@@ -17,7 +17,8 @@ Origami is a video editor where the whole edit is one JavaScript file. The app s
 - Paths are relative to the script.
 - Make the smallest change that does what was asked, and keep the way the script is already written.
 - When the user says "this clip" or "here", they mean `selected` and `playhead` from `get_project`.
-- If `unsaved` is true, the user has changes in Origami that are not in the file yet. Ask them to save with cmd+s before you write to the file.
+- If `unsaved` is true, the user has changes in Origami that are not in the file yet. You can still save the file: Origami merges your changes into theirs and asks them about any line you both changed.
+- If `conflicts` is above 0, the user is still choosing between their lines and yours. Do not write to the file again until it is 0, and read the file again before your next edit.
 - `get_timeline` lists every clip with the script line it comes from and how long its source file is.
 - Use only the functions and methods listed below. For details and examples call `get_guide` with one of these topics: basics, video, arranging, methods, color, motion, formats, editor.
 

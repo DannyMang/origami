@@ -108,7 +108,7 @@ impl Origami {
             (true, "s") => {
                 self.store();
                 if self.clash {
-                    self.note = "the file changed on disk: keep mine or use disk, above the code".into();
+                    self.note = "the file changed on disk: choose what to keep, above the code".into();
                 }
             }
             (true, "f") => {

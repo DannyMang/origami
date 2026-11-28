@@ -45,6 +45,7 @@ struct Seen {
     err: (u32, String),
     issues: Vec<(usize, String)>,
     unsaved: bool,
+    rifts: usize,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -134,7 +135,7 @@ impl Agent {
     }
 
     #[tool(
-        description = "State of the open project: script path, frame rate, size, duration, playhead, selected clip, the script error if any, and warnings. Call it after every edit to the script."
+        description = "State of the open project: script path, frame rate, size, duration, playhead, selected clip, the script error if any, warnings, and how many of your changes the user is still choosing over their own. Call it after every edit to the script."
     )]
     async fn get_project(&self, Parameters(Which { project }): Parameters<Which>) -> Result<String, String> {
         let seen = seen(project)?;
@@ -154,6 +155,7 @@ impl Agent {
             "error": Some(&seen.err).filter(|e| !e.1.is_empty()).map(|(line, text)| json!({ "line": line, "text": text })),
             "issues": issues,
             "unsaved": seen.unsaved,
+            "conflicts": seen.rifts,
         });
         Ok(state.to_string())
     }
@@ -218,6 +220,7 @@ impl Origami {
                 err: (self.bad, self.err.clone()),
                 issues: self.issues().into_iter().map(|i| (i.row, i.text)).collect(),
                 unsaved: self.dirty,
+                rifts: self.rifts.len(),
             });
         }
     }

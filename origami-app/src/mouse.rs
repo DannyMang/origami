@@ -96,6 +96,7 @@ impl Origami {
         let _ = origami_lang::save(&list, listed(&self.recent));
         self.hoist(cx);
         (self.script, self.mtime, self.t, self.dirty, self.clash) = (path, None, 0., false, false);
+        self.rifts.clear();
         (self.past, self.future, self.cursor, self.top, self.left) = (Default::default(), Default::default(), None, 0., 0.);
         (self.folded, self.fresh, self.saves) = (vec![], true, None);
         self.marks.clear();

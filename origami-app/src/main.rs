@@ -11,6 +11,7 @@ mod keys;
 mod knob;
 mod lint;
 mod menu;
+mod merge;
 mod motion;
 mod mouse;
 mod peek;
@@ -159,6 +160,10 @@ struct Origami {
     reading: bool,
     boot: Option<(Instant, bool)>,
     clash: bool,
+    agreed: Vec<String>,
+    origin: Vec<String>,
+    rifts: Vec<merge::Rift>,
+    rifted: usize,
     sealed: bool,
     player: Option<(Instant, f64, Option<Player>)>,
     cued: bool,
@@ -276,16 +281,40 @@ impl Origami {
         self.sealed = read.is_err() && fs::metadata(&self.script).is_ok();
         let gone = read.is_err() && !self.fresh;
         let disk: Vec<String> = read.as_deref().unwrap_or_default().lines().map(String::from).collect();
-        let differs = disk != self.lines;
-        if self.dirty || gone {
-            (self.clash, self.dirty) = (differs, differs);
-            if let (true, Ok(text), Some(shelf)) = (differs, read, &self.shelf) {
-                shelf.put(text, Some("changed on disk".into()));
+        let mine: Vec<String> = self.mine().cloned().collect();
+        let (differs, read) = (disk != mine, read.ok());
+        if let (true, Some(text), Some(shelf)) = (self.dirty && differs, &read, &self.shelf) {
+            shelf.put(text.clone(), Some("changed on disk".into()));
+        }
+        if self.dirty && !self.fresh && read.is_some() {
+            let open = !self.rifts.is_empty();
+            let mine = if open { mem::take(&mut self.origin) } else { mine };
+            let (lines, rifts) = merge::merge(&self.agreed, &mine, &disk);
+            (self.clash, self.dirty, self.rifted) = (!rifts.is_empty(), lines != disk, rifts.len());
+            if !open && lines != mine {
+                self.past.push(mine.clone());
             }
-        } else if differs {
-            let old = std::mem::replace(&mut self.lines, disk);
-            if !self.fresh {
-                self.past.push(old);
+            match rifts.is_empty() {
+                true => self.agreed = disk,
+                false => self.origin = mine,
+            }
+            (self.lines, self.rifts) = (lines, rifts);
+            if let Some(first) = self.rifts.first().copied() {
+                self.reveal(first.0);
+            }
+        } else if self.dirty || gone {
+            (self.clash, self.dirty) = (differs, differs);
+            if read.is_some() {
+                self.agreed = disk;
+            }
+        } else {
+            self.rifts.clear();
+            self.agreed.clone_from(&disk);
+            if differs {
+                let old = std::mem::replace(&mut self.lines, disk);
+                if !self.fresh {
+                    self.past.push(old);
+                }
             }
         }
         if std::mem::take(&mut self.fresh) {
@@ -636,6 +665,10 @@ fn fresh(focus: FocusHandle, recent: Vec<PathBuf>) -> Origami {
         reading: false,
         boot: None,
         clash: false,
+        agreed: vec![],
+        origin: vec![],
+        rifts: vec![],
+        rifted: 0,
         sealed: false,
         player: None,
         cued: false,

@@ -360,7 +360,7 @@ impl Origami {
             let pick = answer.await.unwrap_or(2);
             this.update_in(cx, |this, window, cx| {
                 if pick == 0 {
-                    this.clash = false;
+                    this.stay();
                     this.store();
                 }
                 match pick {

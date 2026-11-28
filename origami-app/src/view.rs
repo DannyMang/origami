@@ -119,6 +119,21 @@ pub fn faces() -> Vec<Cow<'static, [u8]>> {
     faces.map(Cow::Borrowed).into()
 }
 
+fn chip(label: &'static str) -> Div {
+    div()
+        .px_2()
+        .rounded(px(3.))
+        .bg(rgb(BAR))
+        .text_color(rgb(TEXT))
+        .cursor_pointer()
+        .child(label)
+}
+
+fn strip() -> Div {
+    let bar = div().h(px(30.)).flex_none().flex().items_center().gap_2().px_3();
+    bar.bg(rgb(PANEL)).border_b_1().border_color(rgb(BORDER)).text_size(px(12.))
+}
+
 fn shown(s: &str, cols: Range<usize>) -> (usize, StyledText) {
     let edge = |c: usize| s.char_indices().nth(c).map_or(s.len(), |x| x.0);
     let (lead, a, b) = (edge(cols.start.saturating_sub(1 << 12)), edge(cols.start), edge(cols.end));
@@ -628,10 +643,12 @@ impl Origami {
         let active = focus.map_or(0, |c| c.line as usize);
         let caret = self.cursor;
         let span = self.chosen();
-        let state = match self.dirty {
-            true => "unsaved changes".into(),
-            false if self.saved.is_empty() => String::new(),
-            false => format!("saved {}", self.saved),
+        let state = match (self.dirty, self.rifts.len()) {
+            (_, 1) => "1 conflict".into(),
+            (_, 2..) => format!("{} conflicts", self.rifts.len()),
+            (true, _) => "unsaved changes".into(),
+            _ if self.saved.is_empty() => String::new(),
+            _ => format!("saved {}", self.saved),
         };
         let name = self.script.file_name().unwrap_or_default().to_string_lossy().to_string();
         let scans = self.scans();
@@ -667,6 +684,18 @@ impl Origami {
                 .items_center()
                 .whitespace_nowrap()
                 .when(on, |d| d.bg(rgb(PANEL)))
+                .when_some(self.rifts.iter().position(|r| (r.0..r.0 + r.1 + r.2).contains(&i)), |d, n| {
+                    let (at, mine, _) = self.rifts[n];
+                    let (tone, side) = if i < at + mine {
+                        (BLUE, "current change")
+                    } else {
+                        (GREEN, "incoming change")
+                    };
+                    let label = div().absolute().top_0().bottom_0().right_0().px_3().flex().items_center();
+                    let label = label.text_size(px(11.)).text_color(rgb(tone)).child(side);
+                    d.bg(rgba(tone << 8 | if n == 0 { 0x30 } else { 0x18 }))
+                        .children((i == at || i == at + mine).then_some(label))
+                })
                 .when_some(lit.filter(|l| (l.1..l.1 + l.2).contains(&i)), |d, l| {
                     d.bg(rgba(BLUE << 8 | (l.0 * 96.) as u32))
                 })
@@ -805,42 +834,45 @@ impl Origami {
             )
             .children(self.clash.then(|| {
                 let pick = |label: &'static str, mine: bool| {
-                    div()
-                        .px_2()
-                        .rounded(px(3.))
-                        .bg(rgb(BAR))
-                        .text_color(rgb(TEXT))
-                        .cursor_pointer()
-                        .child(label)
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            Self::touch(cx, move |this, _, _, cx| {
-                                (this.clash, this.dirty) = (false, mine);
-                                match mine {
-                                    true => this.store(),
-                                    false => {
-                                        this.shelve(this.text());
-                                        this.load(cx)
-                                    }
+                    chip(label).on_mouse_down(
+                        MouseButton::Left,
+                        Self::touch(cx, move |this, _, _, cx| {
+                            this.stay();
+                            this.dirty = mine;
+                            match mine {
+                                true => this.store(),
+                                false => {
+                                    this.shelve(this.text());
+                                    this.load(cx)
                                 }
-                            }),
-                        )
+                            }
+                        }),
+                    )
                 };
-                div()
-                    .h(px(30.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_3()
-                    .bg(rgb(PANEL))
-                    .border_b_1()
-                    .border_color(rgb(BORDER))
-                    .text_size(px(12.))
-                    .child(div().text_color(rgb(ORANGE)).child("changed on disk while you were editing"))
+                let (told, mine, theirs) = match self.rifts.is_empty() {
+                    true => ("changed on disk while you were editing", "keep mine", "use disk"),
+                    false => ("changed on disk", "accept all current", "accept all incoming"),
+                };
+                strip()
+                    .child(div().text_color(rgb(ORANGE)).child(told))
                     .child(div().flex_1())
-                    .child(pick("keep mine", true))
-                    .child(pick("use disk", false))
+                    .child(pick(mine, true))
+                    .child(pick(theirs, false))
+            }))
+            .children((!self.rifts.is_empty()).then(|| {
+                let pick = |label: &'static str, mine: bool, theirs: bool| {
+                    chip(label).on_mouse_down(MouseButton::Left, Self::touch(cx, move |this, _, _, _| this.accept(mine, theirs)))
+                };
+                strip()
+                    .child(
+                        div()
+                            .text_color(rgb(DIM))
+                            .child(format!("conflict {} of {}", self.rifted + 1 - self.rifts.len(), self.rifted)),
+                    )
+                    .child(div().flex_1())
+                    .child(pick("accept current", true, false))
+                    .child(pick("accept incoming", false, true))
+                    .child(pick("accept both", true, true))
             }))
             .children(self.finding.as_ref().map(|q| {
                 let hits = found.len();

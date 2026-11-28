@@ -249,7 +249,9 @@ Click in the code to type. What you type is not saved, and the picture does not 
 
 - When a save cannot be written, such as onto a full disk or a read-only file, the status bar says why and the code stays on screen as unsaved.
 - Opening another script, closing the window or quitting with unsaved changes asks first: Save, Discard or Cancel.
-- You can edit the script in another editor while Origami is open. When the file changes on disk, Origami loads it and the picture follows. If you also have unsaved changes in Origami, a bar above the code asks: keep mine or use disk.
+- You can edit the script in another editor while Origami is open. When the file changes on disk, Origami loads it and the picture follows. If you also have unsaved changes in Origami, it merges the two: changes to different lines are both kept, and your code stays unsaved.
+- Where you and the other program changed the same lines, the code shows both, your lines tinted blue and marked current change, the incoming ones green and marked incoming change, and the tab says how many conflicts are left. A bar above the code takes them one at a time: accept current keeps your lines, accept incoming takes the ones from disk, accept both keeps the two. Accept all current and accept all incoming settle every conflict at once: the first saves your code over the file, the second drops your unsaved changes. Until the last one is settled the code cannot be edited and the picture shows the file on disk. If the file changes again meanwhile, the merge starts over from your unsaved code and the new file.
+- If the file is deleted or cannot be read while you have unsaved changes, the bar asks: keep mine or use disk.
 - Unsaved code survives a crash, a force quit and a power cut. The next time you open the script, it comes back with the same keep mine / use disk bar.
 
 ## History
