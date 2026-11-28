@@ -71,6 +71,7 @@ The later crates depend on the earlier ones by relative path.
 | `keys.rs` | Key handling, vim mode, `:` commands, script rewrites |
 | `edit.rs` | Code pane text editing, selection, undo and redo |
 | `complete.rs` | Autocomplete and the list of script functions (`DEFS`) |
+| `agent.rs` | The MCP server a coding agent connects to while the app is open: its tools, and `agent.md`, the guide it hands the agent |
 | `knob.rs` | Sliders, colour wheel and curve editor for numbers in the script |
 | `lint.rs` | Inline warnings and hover tips |
 | `fold.rs`, `search.rs` | Code folding and find |

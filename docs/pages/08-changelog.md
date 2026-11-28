@@ -2,6 +2,12 @@
 
 What changed in each version of Origami. The launch screen shows the version you are running under the name; when a newer one is out, that line turns blue and underlined, and clicking it opens the download page.
 
+## 0.2.0 (not yet released)
+
+### Nov 27
+
+- Agents: a coding agent such as Claude Code can now ask the open app what the script language can do, which project is open, where the playhead is, which clip is selected, whether the script has an error and what a moment of the video looks like. Help › Copy Agent Setup Command copies the one line that connects Claude Code. The agent still edits the script file itself; Origami only answers, on `127.0.0.1:47600`, while it is open. See [Agents](using-an-agent.html).
+
 ## 0.1.0 (Nov 25, 2026)
 
 ### Nov 24
