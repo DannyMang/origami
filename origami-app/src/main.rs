@@ -16,12 +16,14 @@ mod motion;
 mod mouse;
 mod peek;
 mod pen;
+mod prefs;
 mod pulse;
 mod quill;
 mod release;
 mod saves;
 mod scene;
 mod search;
+mod settings;
 mod shelf;
 mod ship;
 mod stage;
@@ -136,7 +138,6 @@ struct Origami {
     rate: f64,
     side: f32,
     dock: f32,
-    font: f32,
     pull: Option<bool>,
     menu: &'static str,
     sift: (String, f32),
@@ -149,7 +150,6 @@ struct Origami {
     layer: usize,
     query: String,
     last: String,
-    looping: bool,
     help: bool,
     preview: Arc<Mutex<Preview>>,
     image: Option<Arc<RenderImage>>,
@@ -186,10 +186,13 @@ struct Origami {
     glow: Option<(Instant, usize, usize)>,
     ghost: Option<Vec<(f64, f64)>>,
     words: Option<words::Words>,
-    mic: Option<String>,
     mics: Vec<String>,
     stir: Instant,
     latest: Option<release::Update>,
+    prefs: prefs::Prefs,
+    prior: prefs::Prefs,
+    desk: Option<settings::Page>,
+    deaf: bool,
     focus: FocusHandle,
 }
 
@@ -286,7 +289,8 @@ impl Origami {
         if let (true, Some(text), Some(shelf)) = (self.dirty && differs, &read, &self.shelf) {
             shelf.put(text.clone(), Some("changed on disk".into()));
         }
-        if self.dirty && !self.fresh && read.is_some() {
+        let held = !self.prefs.reload && differs && !self.fresh && disk != self.agreed;
+        if self.dirty && !self.fresh && read.is_some() && self.prefs.merge {
             let open = !self.rifts.is_empty();
             let mine = if open { mem::take(&mut self.origin) } else { mine };
             let (lines, rifts) = merge::merge(&self.agreed, &mine, &disk);
@@ -302,7 +306,7 @@ impl Origami {
             if let Some(first) = self.rifts.first().copied() {
                 self.reveal(first.0);
             }
-        } else if self.dirty || gone {
+        } else if self.dirty || gone || held {
             (self.clash, self.dirty) = (differs, differs);
             if read.is_some() {
                 self.agreed = disk;
@@ -317,7 +321,7 @@ impl Origami {
                 }
             }
         }
-        if std::mem::take(&mut self.fresh) {
+        if std::mem::take(&mut self.fresh) && self.prefs.fold {
             self.fold_all(true);
         }
         let (script, path) = (self.script.clone(), self.script.clone());
@@ -357,7 +361,11 @@ impl Origami {
     fn took(&mut self, tl: anyhow::Result<Timeline>, cx: &mut Context<Self>) {
         self.reading = false;
         match tl {
-            Ok(tl) => {
+            Ok(mut tl) => {
+                if tl.preview == "auto" {
+                    tl.preview.clone_from(&self.prefs.quality);
+                }
+                tl.proxy &= self.prefs.proxy;
                 (self.tl, self.rev) = (Arc::new(tl), self.rev + 1);
                 self.boot = self.boot.filter(|_| self.tl.duration > 0.);
                 self.menu = if self.menu == "clip" { "" } else { self.menu };
@@ -488,6 +496,7 @@ impl Origami {
         }
         self.watch(cx);
         self.answer();
+        self.poll(cx);
         self.stow(cx);
         crash::mind(
             &mut crash::UNSAVED.lock().unwrap(),
@@ -511,11 +520,14 @@ impl Origami {
         if let Some((since, t0, player)) = self.player.as_ref().filter(|_| !self.scrubbing && !self.cued) {
             let t = player.as_ref().map_or(t0 + since.elapsed().as_secs_f64() * self.rate, Player::time);
             let mark = |m| self.marks.get(&m).copied();
-            let (a, b) = mark('a').zip(mark('b')).filter(|_| self.looping).unwrap_or((0., self.tl.duration));
+            let (a, b) = mark('a')
+                .zip(mark('b'))
+                .filter(|_| self.prefs.looping)
+                .unwrap_or((0., self.tl.duration));
             if t < b && !player.as_ref().is_some_and(Player::done) {
                 self.t = (t * self.fps()).round() / self.fps();
                 self.sync(t);
-            } else if self.looping {
+            } else if self.prefs.looping {
                 self.t = a;
                 self.play();
             } else {
@@ -641,7 +653,6 @@ fn fresh(focus: FocusHandle, recent: Vec<PathBuf>) -> Origami {
         rate: 1.,
         side: 520.,
         dock: 214.,
-        font: 13.,
         pull: None,
         menu: "",
         sift: (String::new(), 0.),
@@ -654,7 +665,6 @@ fn fresh(focus: FocusHandle, recent: Vec<PathBuf>) -> Origami {
         layer: 0,
         query: String::new(),
         last: String::new(),
-        looping: false,
         help: false,
         preview: Arc::default(),
         image: None,
@@ -691,10 +701,13 @@ fn fresh(focus: FocusHandle, recent: Vec<PathBuf>) -> Origami {
         glow: None,
         ghost: None,
         words: None,
-        mic: None,
         mics: vec![],
         stir: Instant::now(),
         latest: None,
+        prefs: Default::default(),
+        prior: Default::default(),
+        desk: None,
+        deaf: false,
         focus,
     }
 }
@@ -705,6 +718,11 @@ unsafe extern "C" {
 
 fn main() {
     crash::guard();
+    let prefs = prefs::Prefs::load();
+    if !prefs.ffmpeg.is_empty() {
+        origami_lang::prefer(PathBuf::from(&prefs.ffmpeg));
+    }
+    prefs.apply();
     origami_lang::serve(footprint);
     thread::spawn(|| unsafe {
         MTLCreateSystemDefaultDevice();
@@ -727,7 +745,7 @@ fn main() {
         });
     }
     thread::spawn(Player::warm);
-    agent::serve();
+    agent::serve(prefs.port);
     let app = Application::new();
     app.on_open_urls(|urls| {
         if let Some(path) = urls.iter().filter_map(|u| menu::local(u)).next_back() {
@@ -742,13 +760,19 @@ fn main() {
             .map(PathBuf::from)
             .collect();
         menu::install(cx);
+        menu::bind(cx, &prefs);
+        let (wide, tall) = if prefs.layout { prefs.window } else { (1512., 900.) };
         let options = WindowOptions {
             titlebar: Some(TitlebarOptions {
                 title: Some("origami".into()),
                 appears_transparent: true,
                 traffic_light_position: None,
             }),
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1512.), px(900.)), cx))),
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                None,
+                size(px(wide.max(680.)), px(tall.max(330.))),
+                cx,
+            ))),
             window_min_size: Some(size(px(680.), px(330.))),
             ..Default::default()
         };
@@ -780,16 +804,22 @@ fn main() {
                     }
                 })
                 .detach();
+                let check = prefs.updates;
                 cx.spawn_in(window, async move |this, cx| {
-                    let latest = cx.background_executor().spawn(async {
+                    let latest = cx.background_executor().spawn(async move {
                         pulse::launch();
-                        release::latest()
+                        release::latest().filter(|_| check)
                     });
                     let latest = latest.await;
                     this.update_in(cx, |this, window, cx| this.offer(latest, false, window, cx))
                 })
                 .detach();
                 let mut app = fresh(focus, recent);
+                if prefs.layout {
+                    (app.side, app.dock) = (prefs.side, prefs.dock);
+                }
+                (app.prefs, app.prior) = (prefs.clone(), prefs);
+                app.room();
                 match script.as_os_str().is_empty() {
                     true => app.hoist(cx),
                     false => app.open(script, cx),

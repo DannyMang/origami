@@ -693,7 +693,7 @@ impl Origami {
             .overflow_hidden()
             .py(px(8.))
             .bg(rgb(BG))
-            .text_size(px(self.font))
+            .text_size(px(self.prefs.font))
             .on_scroll_wheel(cx.listener(|this, e: &ScrollWheelEvent, _, cx| {
                 this.spin(f32::from(e.delta.pixel_delta(px(22.)).y));
                 cx.notify();

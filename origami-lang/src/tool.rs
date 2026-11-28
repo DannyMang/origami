@@ -10,7 +10,7 @@ use std::{
     os::unix::{fs::PermissionsExt, process::ExitStatusExt},
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Output, Stdio},
-    sync::{LazyLock, Mutex, Once, PoisonError},
+    sync::{LazyLock, Mutex, Once, OnceLock, PoisonError},
     thread,
     time::{Duration, Instant},
 };
@@ -57,12 +57,25 @@ impl Drop for Watch {
     }
 }
 
+static CHOSEN: OnceLock<PathBuf> = OnceLock::new();
+
+pub fn prefer(ffmpeg: PathBuf) {
+    let _ = CHOSEN.set(ffmpeg);
+}
+
 static TOOLS: LazyLock<[PathBuf; 2]> = LazyLock::new(|| {
     let exe = env::current_exe()
         .ok()
         .and_then(|e| e.parent().map(Path::to_path_buf))
         .unwrap_or_default();
-    ["ffmpeg", "ffprobe"].map(|name| find(name, &exe, &env::var_os("PATH").unwrap_or_default()))
+    let chosen = |name: &str| match name {
+        "ffmpeg" => CHOSEN.get().cloned(),
+        _ => CHOSEN.get().map(|p| p.with_file_name(name)),
+    };
+    ["ffmpeg", "ffprobe"].map(|name| {
+        let own = chosen(name).filter(|p| p.is_absolute() && p.is_file());
+        own.unwrap_or_else(|| find(name, &exe, &env::var_os("PATH").unwrap_or_default()))
+    })
 });
 
 fn find(name: &str, exe: &Path, path: &OsStr) -> PathBuf {

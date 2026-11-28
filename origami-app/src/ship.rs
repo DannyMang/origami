@@ -19,9 +19,9 @@ pub struct Ship {
     clip: bool,
 }
 
-const SIZES: [(u32, &str); 4] = [(0, "Timeline"), (2160, "4K"), (1080, "1080p"), (720, "720p")];
-const CODECS: [(Codec, &str); 3] = [(Codec::H264, "H.264"), (Codec::Hevc, "HEVC"), (Codec::ProRes, "ProRes 422")];
-const GRADES: [(u8, &str); 3] = [(80, "High"), (70, "Standard"), (50, "Small")];
+pub const SIZES: [(u32, &str); 4] = [(0, "Timeline"), (2160, "4K"), (1080, "1080p"), (720, "720p")];
+pub const CODECS: [(Codec, &str); 3] = [(Codec::H264, "H.264"), (Codec::Hevc, "HEVC"), (Codec::ProRes, "ProRes 422")];
+pub const GRADES: [(u8, &str); 3] = [(80, "High"), (70, "Standard"), (50, "Small")];
 
 fn bits(o: &Opts) -> f64 {
     match (o.codec, o.quality) {
@@ -67,7 +67,7 @@ fn hit(cx: &Context<Origami>, f: impl Fn(&mut Ship) + 'static) -> impl Fn(&Mouse
     })
 }
 
-fn chip(label: &str, sub: Option<String>, on: bool, live: bool) -> Div {
+pub fn chip(label: &str, sub: Option<String>, on: bool, live: bool) -> Div {
     div()
         .h(px(24.))
         .px(px(10.))
@@ -89,7 +89,7 @@ fn chip(label: &str, sub: Option<String>, on: bool, live: bool) -> Div {
         .children(sub.map(|s| div().text_size(px(11.)).text_color(rgb(DIM)).child(s)))
 }
 
-fn group(chips: Vec<Div>) -> Div {
+pub fn group(chips: Vec<Div>) -> Div {
     div()
         .flex()
         .gap(px(2.))
@@ -210,14 +210,20 @@ impl Origami {
                 },
                 clip: false,
             },
-            _ => Ship {
-                path: dir.join(format!("{name}.mp4")),
-                opts: Opts {
-                    quality: 80,
-                    ..Opts::default()
-                },
-                clip: false,
-            },
+            _ => {
+                let codec = CODECS.get(self.prefs.codec).map_or(Codec::H264, |c| c.0);
+                Ship {
+                    path: suffix(&dir.join(format!("{name}.mp4")), codec),
+                    opts: Opts {
+                        height: self.prefs.height,
+                        codec,
+                        quality: self.prefs.grade,
+                        audio: self.prefs.audio,
+                        range: None,
+                    },
+                    clip: false,
+                }
+            }
         });
     }
 
@@ -487,7 +493,8 @@ pub mod tests {
 
     pub static ONE: Mutex<()> = Mutex::new(());
 
-    // The export dialog opens on the project's name at High quality, Enter exports what was picked (here
+    // The export dialog opens on the project's name with the format, quality and audio choice Settings
+    // names (H.264 at High with audio unless changed), Enter exports what was picked (here
     // ProRes at twice the size, only the selected clip, as a .mov) and the next opening remembers the file
     // and format but not a size the dialog does not offer, Esc closes it without exporting, and exporting
     // onto a file that already exists asks first, Cancel leaving the dialog open and the file alone, Keep
@@ -509,6 +516,11 @@ pub mod tests {
             app
         });
         view.update(cx, |o, _| {
+            (o.prefs.codec, o.prefs.grade, o.prefs.audio) = (2, 50, false);
+            o.ask();
+            let s = o.ship.as_ref().unwrap();
+            assert_eq!((s.path.clone(), s.opts.quality, s.opts.audio), (dir.join("trip.mov"), 50, false));
+            o.prefs = Default::default();
             o.ask();
             let s = o.ship.as_mut().unwrap();
             assert_eq!((s.path.clone(), s.opts.quality), (dir.join("trip.mp4"), 80));

@@ -1,12 +1,13 @@
 use crate::{Origami, complete::DEFS, menu::ARRIVED};
 use base64::{Engine, engine::general_purpose::STANDARD};
+use hyper::http::request::Parts;
 use hyper_util::{rt::TokioIo, service::TowerToHyperService};
 use image::{ExtendedColorType, codecs::jpeg::JpegEncoder};
 use origami_engine::Preview;
 use origami_lang::Timeline;
 use rmcp::{
     ServerHandler,
-    handler::server::wrapper::Parameters,
+    handler::server::{common::Extension, wrapper::Parameters},
     model::{CallToolResult, ContentBlock},
     schemars, tool, tool_handler, tool_router,
     transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService, session::never::NeverSessionManager},
@@ -16,12 +17,18 @@ use serde_json::json;
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, mpsc},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU16, Ordering::Relaxed},
+        mpsc,
+    },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
-const HOST: &str = "127.0.0.1:47600";
+static PORT: AtomicU16 = AtomicU16::new(47600);
+static LIVE: AtomicBool = AtomicBool::new(false);
+static CALLS: Mutex<Vec<(String, &'static str, Instant)>> = Mutex::new(vec![]);
 const WIDE: f64 = 960.;
 const GUIDES: [(&str, &str); 8] = [
     ("basics", include_str!("../../docs/pages/01-basics.md")),
@@ -82,6 +89,33 @@ fn real(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or(path.into())
 }
 
+fn host() -> String {
+    format!("127.0.0.1:{}", PORT.load(Relaxed))
+}
+
+pub fn port() -> Option<u16> {
+    LIVE.load(Relaxed).then(|| PORT.load(Relaxed))
+}
+
+pub fn callers() -> Vec<(String, &'static str, u64)> {
+    let mut calls = CALLS.lock().unwrap();
+    calls.retain(|c| c.2.elapsed() < Duration::from_secs(60));
+    calls.iter().rev().map(|c| (c.0.clone(), c.1, c.2.elapsed().as_secs())).collect()
+}
+
+fn mark(parts: &Parts, did: &'static str) {
+    let agent = parts.headers.get("user-agent").and_then(|a| a.to_str().ok()).unwrap_or_default();
+    let name = agent
+        .split(['/', ' '])
+        .next()
+        .filter(|n| !n.is_empty())
+        .unwrap_or("agent")
+        .to_string();
+    let mut calls = CALLS.lock().unwrap();
+    calls.retain(|c| c.0 != name);
+    calls.push((name, did, Instant::now()));
+}
+
 fn ask() -> Result<Seen, String> {
     let (tell, told) = mpsc::channel();
     ASKS.lock().unwrap().push(tell);
@@ -102,7 +136,8 @@ fn seen(project: Option<String>) -> Result<Seen, String> {
 #[tool_router]
 impl Agent {
     #[tool(description = "How to work in Origami and what the script language can do. Call this before any other Origami tool.")]
-    async fn get_guide(&self, Parameters(Topic { topic }): Parameters<Topic>) -> Result<String, String> {
+    async fn get_guide(&self, Extension(by): Extension<Parts>, Parameters(Topic { topic }): Parameters<Topic>) -> Result<String, String> {
+        mark(&by, "read the guide");
         let Some(topic) = topic else {
             let defs = DEFS
                 .iter()
@@ -114,7 +149,8 @@ impl Agent {
     }
 
     #[tool(description = "The project open in Origami and the ones opened recently.")]
-    async fn list_projects(&self) -> Result<String, String> {
+    async fn list_projects(&self, Extension(by): Extension<Parts>) -> Result<String, String> {
+        mark(&by, "listed the projects");
         let seen = ask()?;
         let open = Some(&seen.script).filter(|s| !s.as_os_str().is_empty());
         let recent: Vec<_> = seen.recent.iter().filter(|p| p.exists()).collect();
@@ -124,7 +160,12 @@ impl Agent {
     #[tool(
         description = "Opens a script in Origami in place of the open project. Origami asks the user first if they have unsaved changes."
     )]
-    async fn open_project(&self, Parameters(Target { path }): Parameters<Target>) -> Result<String, String> {
+    async fn open_project(
+        &self,
+        Extension(by): Extension<Parts>,
+        Parameters(Target { path }): Parameters<Target>,
+    ) -> Result<String, String> {
+        mark(&by, "asked to open a project");
         let path = real(Path::new(&path));
         if !path.is_file() {
             return Err(format!("{} is not a file", path.display()));
@@ -137,7 +178,12 @@ impl Agent {
     #[tool(
         description = "State of the open project: script path, frame rate, size, duration, playhead, selected clip, the script error if any, warnings, and how many of your changes the user is still choosing over their own. Call it after every edit to the script."
     )]
-    async fn get_project(&self, Parameters(Which { project }): Parameters<Which>) -> Result<String, String> {
+    async fn get_project(
+        &self,
+        Extension(by): Extension<Parts>,
+        Parameters(Which { project }): Parameters<Which>,
+    ) -> Result<String, String> {
+        mark(&by, "read the project");
         let seen = seen(project)?;
         let selected = seen.tl.clips.iter().find(|c| Some(c.z) == seen.sel);
         let issues: Vec<_> = seen
@@ -163,7 +209,12 @@ impl Agent {
     #[tool(
         description = "Every clip on the timeline in seconds, with the script line it comes from. total is the length of the source file."
     )]
-    async fn get_timeline(&self, Parameters(Which { project }): Parameters<Which>) -> Result<String, String> {
+    async fn get_timeline(
+        &self,
+        Extension(by): Extension<Parts>,
+        Parameters(Which { project }): Parameters<Which>,
+    ) -> Result<String, String> {
+        mark(&by, "read the timeline");
         let clip = |c: &origami_lang::Clip| {
             json!({
                 "line": c.line,
@@ -182,7 +233,12 @@ impl Agent {
     }
 
     #[tool(description = "A picture of the video at one moment, as the preview shows it. Use it to check your edits.")]
-    async fn get_frame(&self, Parameters(Moment { project, time }): Parameters<Moment>) -> Result<CallToolResult, String> {
+    async fn get_frame(
+        &self,
+        Extension(by): Extension<Parts>,
+        Parameters(Moment { project, time }): Parameters<Moment>,
+    ) -> Result<CallToolResult, String> {
+        mark(&by, "looked at a frame");
         let seen = seen(project)?;
         let (tl, t) = (seen.tl, time.unwrap_or(seen.t));
         if !(0.0..tl.duration.max(f64::MIN_POSITIVE)).contains(&t) {
@@ -227,18 +283,20 @@ impl Origami {
 }
 
 pub fn link() -> String {
-    format!("claude mcp add --transport http origami http://{HOST}/mcp")
+    format!("claude mcp add --transport http origami http://{}/mcp", host())
 }
 
-pub fn serve() {
+pub fn serve(port: u16) {
+    PORT.store(port, Relaxed);
     thread::spawn(|| {
         let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
             return;
         };
         runtime.block_on(async {
-            let Ok(door) = tokio::net::TcpListener::bind(HOST).await else {
+            let Ok(door) = tokio::net::TcpListener::bind(host()).await else {
                 return;
             };
+            LIVE.store(true, Relaxed);
             let config = StreamableHttpServerConfig::default()
                 .with_legacy_session_mode(false)
                 .with_json_response(true)
@@ -260,7 +318,7 @@ pub fn serve() {
 
 #[cfg(test)]
 mod tests {
-    use super::{HOST, serve};
+    use super::{callers, host, serve};
     use crate::{Origami, tests::window};
     use gpui::{Entity, TestAppContext, VisualTestContext};
     use serde_json::{Value, json};
@@ -268,7 +326,7 @@ mod tests {
 
     fn post(view: &Entity<Origami>, cx: &mut VisualTestContext, body: Value, origin: &'static str) -> (Value, String) {
         let job = thread::spawn(move || {
-            let url = format!("http://{HOST}/mcp");
+            let url = format!("http://{}/mcp", host());
             let heads = [
                 "Content-Type: application/json",
                 "Accept: application/json, text/event-stream",
@@ -297,12 +355,13 @@ mod tests {
         (serde_json::from_str::<Value>(body).unwrap_or_default(), code.to_string())
     }
 
-    // Every tool should answer over real HTTP from the open project, and a request from a web page should be refused.
+    // Every tool should answer over real HTTP from the open project and leave its caller's name for the
+    // Settings page, and a request from a web page should be refused.
     #[gpui::test]
     fn agent_reads_the_open_project(cx: &mut TestAppContext) {
         let (view, cx) = window(cx, "agent", "color(\"#ff0000\").for(2)\n");
         let script = view.update(cx, |o, _| o.script.canonicalize().unwrap());
-        serve();
+        serve(47601);
         let mut call = |name: &str, args: Value| {
             let ask = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": args } });
             post(&view, cx, ask, "X-None: 1").0["result"].take()
@@ -333,6 +392,10 @@ mod tests {
         assert_eq!(call("get_frame", json!({ "time": 9 }))["isError"], true);
         assert_eq!(call("get_project", json!({ "project": "/no/such.js" }))["isError"], true);
         assert_eq!(call("open_project", json!({ "path": "/no/such.js" }))["isError"], true);
+        assert_eq!(
+            callers().first().map(|c| (c.0.as_str(), c.1)),
+            Some(("curl", "asked to open a project"))
+        );
         let list = post(&view, cx, json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }), "X-None: 1").0;
         assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 6);
         assert_eq!(

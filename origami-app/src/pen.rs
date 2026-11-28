@@ -8,9 +8,13 @@ use gpui::{Context, Div, FontWeight, Pixels, Point, prelude::*, px, rgb, rgba};
 
 const WORD: &str = "text";
 
-fn typed(lines: &mut Vec<String>, t: f64, (x, y): (f64, f64)) -> (usize, usize) {
+fn typed(lines: &mut Vec<String>, t: f64, secs: f64, (x, y): (f64, f64)) -> (usize, usize) {
     let at = (t * 100.).round() / 100.;
-    let item = format!("text(\"{WORD}\").at({at}).for(3).pos({}, {})", rest(x, 0., 0.), rest(y, 0., 0.));
+    let item = format!(
+        "text(\"{WORD}\").at({at}).for({secs}).pos({}, {})",
+        rest(x, 0., 0.),
+        rest(y, 0., 0.)
+    );
     let row = placed(lines, 0, &item, &["stack("]);
     (row, lines[row].rfind(&item).unwrap_or(0))
 }
@@ -29,7 +33,7 @@ impl Origami {
             return self.note = "click inside the picture to place the text".into();
         }
         let (mut row, mut from) = (0, 0);
-        self.change(|this| (row, from) = typed(&mut this.lines, this.t, share(sheet, at)));
+        self.change(|this| (row, from) = typed(&mut this.lines, this.t, this.prefs.text, share(sheet, at)));
         self.pen = false;
         pulse::beat("type tool used");
         self.reveal(row);
@@ -59,7 +63,7 @@ mod tests {
     fn lands() {
         let on = |src: &str, t: f64, at: (f64, f64)| {
             let mut lines: Vec<String> = src.lines().map(String::from).collect();
-            let (row, from) = typed(&mut lines, t, at);
+            let (row, from) = typed(&mut lines, t, 3., at);
             assert!(lines[row][from..].starts_with("text(\"text\")"));
             lines.join("\n")
         };

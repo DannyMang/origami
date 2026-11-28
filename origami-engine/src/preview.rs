@@ -395,7 +395,7 @@ pub struct Preview {
     at: f64,
     back: bool,
     primed: (Vec<u32>, (usize, usize)),
-    pub(crate) room: usize,
+    pub room: usize,
     most: usize,
     shown: usize,
     pub fast: bool,
