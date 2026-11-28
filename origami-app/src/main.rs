@@ -1,3 +1,4 @@
+mod agent;
 mod begin;
 mod clip;
 mod complete;
@@ -457,6 +458,7 @@ impl Origami {
             self.switch(path, window, cx);
         }
         self.watch(cx);
+        self.answer();
         self.stow(cx);
         crash::mind(
             &mut crash::UNSAVED.lock().unwrap(),
@@ -692,6 +694,7 @@ fn main() {
         });
     }
     thread::spawn(Player::warm);
+    agent::serve();
     let app = Application::new();
     app.on_open_urls(|urls| {
         if let Some(path) = urls.iter().filter_map(|u| menu::local(u)).next_back() {

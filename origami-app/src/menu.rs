@@ -1,11 +1,11 @@
 use crate::{
-    Origami, pulse,
+    Origami, agent, pulse,
     release::{Update, VERSION, latest},
     view::DOCS,
 };
 use gpui::{
-    Action, App, Context, Div, KeyBinding, KeyDownEvent, Keystroke, Menu, MenuItem, OsAction, PathPromptOptions, PromptButton, PromptLevel,
-    Window, actions, prelude::*,
+    Action, App, ClipboardItem, Context, Div, KeyBinding, KeyDownEvent, Keystroke, Menu, MenuItem, OsAction, PathPromptOptions,
+    PromptButton, PromptLevel, Window, actions, prelude::*,
 };
 use std::{
     ffi::OsStr,
@@ -17,7 +17,8 @@ use std::{
 actions!(
     origami,
     [
-        About, Updates, Hide, HideOthers, Quit, New, Open, Export, History, Close, Minimize, Zoom, FullScreen, Docs, WhatsNew, Share
+        About, Updates, Hide, HideOthers, Quit, New, Open, Export, History, Close, Minimize, Zoom, FullScreen, Docs, WhatsNew, Share,
+        Connect
     ]
 );
 
@@ -155,7 +156,12 @@ pub fn menus(recent: &[PathBuf]) -> Vec<Menu> {
         ),
         menu(
             "Help",
-            vec![MenuItem::action("Origami Docs", Docs), MenuItem::action("What's New", WhatsNew)],
+            vec![
+                MenuItem::action("Origami Docs", Docs),
+                MenuItem::action("What's New", WhatsNew),
+                MenuItem::separator(),
+                MenuItem::action("Copy Agent Setup Command", Connect),
+            ],
         ),
     ]
 }
@@ -181,6 +187,11 @@ pub fn install(cx: &mut App) {
     route(cx, |_, _: &About, window, cx| {
         let version = format!("Version {VERSION}");
         drop(window.prompt(PromptLevel::Info, "Origami", Some(&version), &[PromptButton::ok("OK")], cx));
+    });
+    route(cx, |this, _: &Connect, _, cx| {
+        cx.write_to_clipboard(ClipboardItem::new_string(agent::link()));
+        this.note = "copied: paste it in a terminal to connect Claude Code".into();
+        cx.notify();
     });
     route(cx, |this, _: &Updates, window, cx| this.check(window, cx));
     route(cx, |this, _: &Share, _, cx| this.share(pulse::shared() != Some(true), cx));
