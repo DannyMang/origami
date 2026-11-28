@@ -25,7 +25,7 @@ Any agent that speaks MCP over HTTP can use the same address. Origami has to be 
 
 - "This clip" and "here" work: the agent sees the selected clip and the playhead.
 - Nothing here changes your script. The agent edits the file with its own tools, so its changes arrive like a save from any other editor, and undo steps back over them.
-- If you have unsaved changes in the code when the agent saves, the bar above the code asks: keep mine or use disk. Saving with cmd+s before you ask the agent for a change avoids it.
+- If you have unsaved changes in the code when the agent saves, Origami merges the two. Where you both changed the same lines it shows both and asks which to keep: see [Editor](editor.html).
 
 ## Privacy
 

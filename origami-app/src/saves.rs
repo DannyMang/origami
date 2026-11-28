@@ -313,7 +313,7 @@ impl Origami {
             return;
         };
         if self.clash {
-            return self.note = "the file changed on disk: keep mine or use disk, above the code".into();
+            return self.note = "the file changed on disk: choose what to keep, above the code".into();
         }
         if lines == self.lines {
             return self.note = "this version is already the code on screen".into();

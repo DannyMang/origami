@@ -95,7 +95,7 @@ impl Origami {
     }
 
     pub fn text(&self) -> String {
-        self.lines.iter().flat_map(|l| [l.as_str(), "\n"]).collect()
+        self.mine().flat_map(|l| [l.as_str(), "\n"]).collect()
     }
 
     pub fn store(&mut self) {
@@ -113,6 +113,10 @@ impl Origami {
     }
 
     fn mutate(&mut self, f: impl FnOnce(&mut Self)) -> bool {
+        if !self.rifts.is_empty() {
+            self.note = "the file changed on disk: accept one side of each conflict, above the code".into();
+            return false;
+        }
         let old = self.lines.clone();
         f(self);
         let changed = self.lines != old;
@@ -140,14 +144,18 @@ impl Origami {
     }
 
     pub fn undo(&mut self) {
-        if let Some(lines) = self.past.pop() {
+        if self.rifts.is_empty()
+            && let Some(lines) = self.past.pop()
+        {
             self.future.push(mem::replace(&mut self.lines, lines));
             self.apply();
         }
     }
 
     pub fn redo(&mut self) {
-        if let Some(lines) = self.future.pop() {
+        if self.rifts.is_empty()
+            && let Some(lines) = self.future.pop()
+        {
             self.past.push(mem::replace(&mut self.lines, lines));
             self.apply();
         }
@@ -207,7 +215,10 @@ impl Origami {
     }
 
     pub fn head(&self) -> f32 {
-        76. + if self.finding.is_some() { 30. } else { 0. } + if self.clash { 30. } else { 0. } + self.ledge()
+        76. + if self.finding.is_some() { 30. } else { 0. }
+            + if self.clash { 30. } else { 0. }
+            + if self.rifts.is_empty() { 0. } else { 30. }
+            + self.ledge()
     }
 
     pub fn line_y(&self, row: usize) -> Option<f32> {

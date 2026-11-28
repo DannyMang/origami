@@ -8,6 +8,10 @@ What changed in each version of Origami. The launch screen shows the version you
 
 - Agents: a coding agent such as Claude Code can now ask the open app what the script language can do, which project is open, where the playhead is, which clip is selected, whether the script has an error and what a moment of the video looks like. Help › Copy Agent Setup Command copies the one line that connects Claude Code. The agent still edits the script file itself; Origami only answers, on `127.0.0.1:47600`, while it is open. See [Agents](using-an-agent.html).
 
+### Nov 28
+
+- When the script changes on disk while the code has unsaved changes, Origami now merges the two. Changes to different lines are both kept with nothing to answer. Where the same lines changed, the code shows your lines and the incoming ones together, tinted and labelled current change and incoming change, and a bar above the code steps through them one at a time: accept current, accept incoming or accept both. Accept all current and accept all incoming settle everything at once. Before, the only choice was the whole of your version or the whole of the one on disk.
+
 ## 0.1.0 (Nov 25, 2026)
 
 ### Nov 24
