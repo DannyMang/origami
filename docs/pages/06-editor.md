@@ -237,7 +237,7 @@ Press `:` in either mode, type a command and press enter.
 
 A project is a folder with a script in it, usually `edit.js`, and its media beside it.
 
-Opening Origami with no script shows the launch screen: New project, Open…, Docs, and the projects you opened last. The line under the name is the version you are running. It turns blue when a newer one is out, and a click opens the download page.
+Opening Origami with no script shows the launch screen: New project, Open…, Docs, and the projects you opened last. The line under the name is the version you are running. Clicking it opens that version's release on GitHub. It turns blue when a newer one is out, and a click opens the download page.
 
 - **New project** (cmd+n) asks for a name and a location, starting in `~/Movies/Origami`. Create makes a folder with that name, puts a starter `edit.js` in it and opens it. A folder that already has an `edit.js` is refused.
 - **Open…** (cmd+o) opens any `.js` script. So does double-clicking a `.js` file in Finder (or Open With › Origami), File › Open Recent, and a path given when starting the app: `origami-app edit.js`.

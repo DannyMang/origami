@@ -28,6 +28,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+const TAGS: &str = "https://github.com/DannyMang/origami/releases/tag/";
+
 pub type Scans = (Vec<Region>, Vec<bool>, Vec<Issue>, Vec<(usize, usize, usize)>);
 
 pub const FONT: &str = "Paper Mono";
@@ -1106,7 +1108,12 @@ impl Origami {
                             .cursor_pointer()
                             .on_mouse_down(MouseButton::Left, move |_, _, cx| cx.open_url(&url))
                             .child(format!("v{VERSION} \u{b7} v{tag} available")),
-                        None => div().text_size(px(12.)).text_color(rgb(DIM)).child(format!("v{VERSION}")),
+                        None => div()
+                            .text_size(px(12.))
+                            .text_color(rgb(DIM))
+                            .cursor_pointer()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.open_url(&format!("{TAGS}v{VERSION}")))
+                            .child(format!("v{VERSION}")),
                     }),
             )
             .child(

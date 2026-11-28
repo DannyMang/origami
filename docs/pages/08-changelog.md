@@ -1,6 +1,6 @@
 # Changelog
 
-What changed in each version of Origami. The launch screen shows the version you are running under the name; when a newer one is out, that line turns blue and underlined, and clicking it opens the download page.
+What changed in each version of Origami. The launch screen shows the version you are running under the name, and clicking it opens that version's release on GitHub; when a newer one is out, that line turns blue and underlined, and clicking it opens the download page.
 
 ## 0.2.0 (not yet released)
 
@@ -10,6 +10,7 @@ What changed in each version of Origami. The launch screen shows the version you
 
 ### Nov 28
 
+- Clicking the version on the launch screen opens that version's release on GitHub.
 - When the script changes on disk while the code has unsaved changes, Origami now merges the two. Changes to different lines are both kept with nothing to answer. Where the same lines changed, the code shows your lines and the incoming ones together, tinted and labelled current change and incoming change, and a bar above the code steps through them one at a time: accept current, accept incoming or accept both. Accept all current and accept all incoming settle everything at once. Before, the only choice was the whole of your version or the whole of the one on disk.
 
 ## 0.1.0 (Nov 25, 2026)
