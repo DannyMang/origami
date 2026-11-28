@@ -278,10 +278,10 @@ Every command is also in the menu bar, with its shortcut.
 | Edit | Undo (cmd+z), Redo (cmd+shift+z), Cut (cmd+x), Copy (cmd+c), Paste (cmd+v), Duplicate (cmd+d), Select All (cmd+a), Find (cmd+f) |
 | View | Full-screen Preview (f), Bigger Text (cmd+=), Smaller Text (cmd+-), Actual Size (cmd+0), Fold (cmd+opt+[), Unfold (cmd+opt+]) |
 | Window | Minimize (cmd+m), Zoom |
-| Help | Origami Docs, What's New |
+| Help | Origami Docs, What's New, Copy Agent Setup Command |
 
 - Cut, Copy and Paste work on text while the caret is in the code, and on the selected clip otherwise. Duplicate works on the selected clip.
-- About Origami shows the version. Help › Origami Docs opens these pages, and What's New opens the changelog.
+- About Origami shows the version. Help › Origami Docs opens these pages, and What's New opens the changelog. Copy Agent Setup Command copies the line that connects a coding agent to Origami: see [Agents](using-an-agent.html).
 - Check for Updates… says whether a newer version is out, with a Download button, or "Could not check for updates" when it cannot reach origami.video. Origami also checks when it opens. When the version you run is no longer supported, an alert says so each time it opens, with Download and Later; Origami keeps working either way. Starting it with `ORIGAMI_NO_UPDATE_CHECK=1` set skips the check.
 - Share Usage and Crash Reports turns anonymous usage and crash reports on or off; a tick shows they are on. The launch screen asks once, Yes or No thanks, and nothing is sent before a yes. Starting Origami with `ORIGAMI_NO_TELEMETRY=1` set turns them off and hides the question and the menu item.
 
