@@ -114,7 +114,7 @@ fn tempo(mut s: f64) -> String {
         out.push("atempo=100".into());
         s /= 100.;
     }
-    out.push(format!("atempo={s}"));
+    out.push(if s == 1. { "anull".into() } else { format!("atempo={s}") });
     out.join(",")
 }
 
@@ -355,7 +355,7 @@ fn args(tl: &Timeline, out: &str, o: &Opts, dir: &Path) -> Vec<String> {
 
 pub fn audio_args(tl: &Timeline, t: f64, rate: u32, speed: f64) -> Vec<String> {
     let (mut a, f) = graph(tl, false, t, &env::temp_dir(), (1., (tl.size.0 as usize, tl.size.1 as usize)));
-    let f = format!("{f};[a]atempo={speed}[o]");
+    let f = format!("{f};[a]{}[o]", tempo(speed));
     let tail = [
         "-filter_complex",
         &f,
@@ -897,6 +897,29 @@ mod tests {
         let made = heard(own(&["-i", &out, "-f", "f32le", "-ar", "48000", "-ac", "2", "-"]));
         let played = heard(audio_args(&tl, 0., 48000, 1.));
         assert_eq!((made, played), ((30, true, true), (30, true, true)));
+    }
+
+    // A sound at its own speed is heard where it sits on the timeline, in the export and in playback,
+    // to the millisecond instead of a fiftieth of a second early.
+    #[test]
+    fn sounds_land_on_time() {
+        let _tidy = TIDY.read();
+        let dir = scratch("click");
+        film(&dir.join("c.wav"), "aevalsrc='if(lt(mod(t,1),0.003),0.9,0)':s=48000:d=3", &[]);
+        let src = "settings({ size: [64, 36] })\nstack(color('#000').for(3), sound('c.wav').trim(0.5).at(0.25))";
+        let tl = script(&dir, src);
+        let out = dir.join("click.mp4").to_string_lossy().to_string();
+        render(&tl, &out, &Opts::default(), |_| {}).unwrap();
+        let clicks = |args: Vec<String>| {
+            let pcm = origami_lang::output(ffmpeg().args(["-v", "error"]).args(args)).unwrap().stdout;
+            let samples = pcm.chunks_exact(8).map(|s| f32::from_le_bytes(s[..4].try_into().unwrap()));
+            let loud: Vec<usize> = samples.enumerate().filter(|s| s.1.abs() > 0.3).map(|s| s.0).collect();
+            let starts = loud.iter().enumerate().filter(|(j, i)| *j == 0 || **i - loud[j - 1] > 4800);
+            starts.map(|(_, i)| (*i as f64 / 48.).round() as i64).collect::<Vec<_>>()
+        };
+        let made = clicks(own(&["-i", &out, "-f", "f32le", "-ar", "48000", "-ac", "2", "-"]));
+        let played = clicks(audio_args(&tl, 0., 48000, 1.));
+        assert_eq!((made, played), (vec![750, 1750], vec![750, 1750]));
     }
 
     // The command a dry run prints should name layer pictures that are there to be read when it is run
