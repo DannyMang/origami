@@ -95,6 +95,13 @@ impl Origami {
     }
 
     pub fn used(&mut self, mut c: Clip, verb: &str) -> Option<(Clip, Range<usize>, String)> {
+        if c.line as usize > self.sure() {
+            self.note = format!(
+                "the code has unsaved lines added or removed, cmd+s saves it so you can {verb} {}",
+                c.label
+            );
+            return None;
+        }
         let last = (c.line as usize).checked_sub(1).filter(|i| *i < self.lines.len())?;
         let first = (0..=last).rev().find(|i| !self.lines[*i].trim_start().starts_with('.'))?;
         let twins: Vec<u32> = self.tl.clips.iter().filter(|o| o.line == c.line).map(|o| o.z).collect();

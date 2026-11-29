@@ -521,7 +521,7 @@ fn omit(s: &str, from: usize, kind: Kind, name: &str) -> Option<String> {
 impl Origami {
     pub fn offset(&self, c: &Clip) -> Option<usize> {
         let row = (c.home as usize).checked_sub(1).filter(|r| *r < self.lines.len())?;
-        Some(self.lines[..row].iter().map(|l| l.len() + 1).sum())
+        (row < self.sure()).then(|| self.lines[..row].iter().map(|l| l.len() + 1).sum())
     }
 
     pub fn sites(&self) -> (String, Vec<Option<usize>>) {
@@ -529,6 +529,7 @@ impl Origami {
             .lines
             .iter()
             .scan(0, |at, l| Some(mem::replace(at, *at + l.len() + 1)))
+            .take(self.sure())
             .collect();
         let at = self.tl.clips.iter().map(|c| starts.get((c.home as usize).checked_sub(1)?).copied());
         (self.lines.join("\n"), at.collect())

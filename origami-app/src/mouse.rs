@@ -868,6 +868,31 @@ mod tests {
         });
     }
 
+    // A clip moved, shifted, deleted or opened in the Motion tab while the code has unsaved lines added above
+    // it leaves the code alone with a note instead of rewriting the line that now sits where the clip was.
+    #[gpui::test]
+    fn edits_wait_for_moved_lines(cx: &mut gpui::TestAppContext) {
+        let src = "stack(\n  text(\"a\").for(2),\n  text(\"b\").for(2).at(1),\n)";
+        let (view, cx) = window(cx, "moved-lines", src);
+        view.update(cx, |o, _| {
+            o.agreed = o.lines.clone();
+            o.draft(|o| o.lines.insert(1, "  text(\"new\").for(1),".into()));
+            let (typed, c) = (o.lines.clone(), o.tl.clips[1].clone());
+            o.base = o.lines.clone();
+            o.reshape(&Grab::Move, &c, 0.5);
+            o.sel = Some(c.z);
+            o.shift(0.5);
+            o.delete();
+            assert_eq!(o.lines, typed);
+            assert!(o.note.starts_with("the code has unsaved lines"), "{}", o.note);
+            assert_eq!(o.offset(&c), None);
+            o.lines = o.agreed.clone();
+            o.draft(|o| o.lines.insert(3, "  text(\"new\").for(1),".into()));
+            o.reshape(&Grab::Move, &c, 0.5);
+            assert_eq!(o.lines[2], "  text(\"b\").for(2).at(1).shift(0.5000),");
+        });
+    }
+
     // Play shows at once and holds the playhead while the player is built in the background, and pausing,
     // seeking or editing the script meanwhile leaves nothing playing or a player for the new spot and script.
     #[gpui::test]

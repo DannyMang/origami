@@ -99,6 +99,13 @@ impl Origami {
         self.mine().flat_map(|l| [l.as_str(), "\n"]).collect()
     }
 
+    pub fn sure(&self) -> usize {
+        match self.dirty && self.lines.len() != self.agreed.len() {
+            true => same(&self.agreed, &self.lines).0,
+            false => usize::MAX,
+        }
+    }
+
     pub fn store(&mut self) {
         self.dirty = self.clash || self.sealed;
         if !self.dirty {
