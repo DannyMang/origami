@@ -492,6 +492,28 @@ mod tests {
         );
     }
 
+    // One-key shortcuts moved to other keys in Settings still leave their old keys typing into the code.
+    #[gpui::test]
+    fn moved_keys_still_type(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = crate::tests::window(cx, "moved", "stack()");
+        view.update_in(cx, |o, window, _| {
+            for (id, key) in [
+                ("play", "p"),
+                ("split", "q"),
+                ("type", "y"),
+                ("full", "g"),
+                ("delete", "z"),
+                ("back", "["),
+            ] {
+                o.prefs.assign(id, key);
+            }
+            o.cursor = Some((0, 6));
+            window.focus(&o.focus);
+        });
+        cx.simulate_keystrokes("s space t f backspace left x");
+        assert_eq!(view.update(cx, |o, _| o.lines.clone()), ["stack(s xt)"]);
+    }
+
     // Clicking the timecode should copy a time that, pasted into .at(...), starts on the frame shown,
     // even at high frame rates.
     #[gpui::test]
