@@ -73,6 +73,15 @@ pub fn memo(key: Option<String>, make: impl FnOnce() -> (String, bool)) -> Strin
     })
 }
 
+pub fn remembered() -> u64 {
+    fs::metadata(file()).map_or(0, |m| m.len())
+}
+
+pub fn forget() {
+    MEMO.lock().unwrap().0.clear();
+    let _ = fs::remove_file(file());
+}
+
 fn store() {
     thread::sleep(Duration::from_secs(2));
     let text = {

@@ -27,13 +27,31 @@ pub struct Player {
 
 pub struct Plan(cpal::Device, cpal::SampleRate, Vec<String>, f64, f64);
 
+static OUT: Mutex<String> = Mutex::new(String::new());
+
+pub fn output(name: &str) {
+    *OUT.lock().unwrap() = name.into();
+}
+
+pub fn outputs() -> Vec<String> {
+    let all = cpal::default_host().output_devices().into_iter().flatten();
+    all.filter_map(|d| d.name().ok()).collect()
+}
+
+fn device() -> Option<cpal::Device> {
+    let (host, want) = (cpal::default_host(), OUT.lock().unwrap().clone());
+    let named = host.output_devices().ok().filter(|_| !want.is_empty());
+    let named = named.and_then(|mut all| all.find(|d| d.name().is_ok_and(|n| n == want)));
+    named.or_else(|| host.default_output_device())
+}
+
 impl Player {
     pub fn warm() {
-        let _ = cpal::default_host().default_output_device().map(|d| d.default_output_config());
+        let _ = device().map(|d| d.default_output_config());
     }
 
     pub fn plan(tl: &Timeline, t: f64, speed: f64) -> Result<Plan> {
-        let dev = cpal::default_host().default_output_device().context("no audio device")?;
+        let dev = device().context("no audio device")?;
         let rate = dev.default_output_config()?.sample_rate();
         let args = audio_args(tl, t, rate.0, speed);
         Ok(Plan(dev, rate, args, t, speed))

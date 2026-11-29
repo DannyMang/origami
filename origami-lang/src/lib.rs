@@ -37,7 +37,7 @@ use std::{
     thread,
     time::{Duration, Instant, UNIX_EPOCH},
 };
-pub use tool::{ffmpeg, ffprobe, literal, missing, output, start, status, stop, watch};
+pub use tool::{ffmpeg, ffprobe, literal, missing, output, prefer, start, status, stop, watch};
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 struct Media {

@@ -70,11 +70,11 @@ impl History {
 
 impl Origami {
     pub fn glyph(&self) -> f32 {
-        self.font * 0.606
+        self.prefs.font * 0.606
     }
 
     pub fn gutter(&self) -> f32 {
-        12. + 5. * self.glyph()
+        12. + if self.prefs.numbers { 5. } else { 1.5 } * self.glyph()
     }
 
     pub fn inset(&self) -> f32 {
@@ -87,11 +87,12 @@ impl Origami {
     }
 
     pub fn row(&self) -> f32 {
-        (self.font * 1.7).round()
+        (self.prefs.font * 1.7).round()
     }
 
     pub fn scale(&mut self, by: f32) {
-        self.font = (self.font + by).clamp(9., 28.);
+        self.prefs.font = (self.prefs.font + by).clamp(9., 28.);
+        self.prefs.save();
     }
 
     pub fn text(&self) -> String {
@@ -205,7 +206,7 @@ impl Origami {
     }
 
     pub fn write(&mut self, word: &str) {
-        let code = format!("{word}(\"{word}\").at({:.2}).for(3)", self.t);
+        let code = format!("{word}(\"{word}\").at({:.2}).for({})", self.t, self.prefs.text);
         if let Some(row) = self.add(&code, false) {
             let col = self.lines[row].find('"').map_or(0, |i| i + 1);
             self.cursor = Some((row, col));
@@ -339,10 +340,11 @@ impl Origami {
                     rest.insert(0, '.');
                 }
                 let head = &self.lines[r];
-                let deep = head.trim_end().ends_with(['(', '[', '{']) as usize * 2;
+                let tab = self.prefs.tab;
+                let deep = head.trim_end().ends_with(['(', '[', '{']) as usize * tab;
                 let chain = k == "enter" && rest.starts_with('.') && !head.trim().is_empty();
                 let deep = if chain {
-                    !head.trim_start().starts_with('.') as usize * 2
+                    !head.trim_start().starts_with('.') as usize * tab
                 } else {
                     deep
                 };
@@ -364,9 +366,10 @@ impl Origami {
                 (r - 1, n)
             }
             k => {
+                let tab = " ".repeat(self.prefs.tab);
                 let s = match k {
                     "space" => " ",
-                    "tab" => "  ",
+                    "tab" => &tab,
                     k if k.chars().count() == 1 => k,
                     _ => "",
                 };

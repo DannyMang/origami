@@ -1,7 +1,6 @@
 use crate::{
     Origami, crash,
     menu::STARTER,
-    mouse::recent,
     ship::{button, frame, hint, home, row},
     view::{BAR, BG, BLUE, BORDER, DIM, MUTED, RED},
 };
@@ -17,10 +16,6 @@ pub struct Begin {
     dir: PathBuf,
     folders: Vec<String>,
     note: String,
-}
-
-fn last() -> PathBuf {
-    recent().with_file_name("projects")
 }
 
 fn folders(dir: &Path) -> Vec<String> {
@@ -47,7 +42,8 @@ impl Begin {
 
 impl Origami {
     pub fn create(&mut self) {
-        let last = origami_lang::load(&last()).map(PathBuf::from).ok();
+        self.desk = None;
+        let last = Some(PathBuf::from(&self.prefs.folder));
         let dir = last.filter(|d| d.is_dir()).unwrap_or(crash::home().join("Movies/Origami"));
         self.begin = Some(Begin {
             name: String::new(),
@@ -94,15 +90,19 @@ impl Origami {
             return b.note = format!("{name} already has a script here: pick another name or folder.");
         }
         self.unsaved(&format!("Save them before creating {name}?"), window, cx, move |this, _, cx| {
+            let paced = match this.prefs.fps {
+                30 => String::new(),
+                fps => format!("settings({{ fps: {fps} }})\n"),
+            };
             let made = fs::create_dir_all(path.parent().unwrap())
                 .and_then(|_| fs::File::create_new(&path))
-                .and_then(|mut f| f.write_all(STARTER.as_bytes()));
+                .and_then(|mut f| f.write_all(format!("{paced}{STARTER}").as_bytes()));
             match (made, &mut this.begin) {
                 (Err(e), Some(b)) => b.note = format!("Could not create it: {e}"),
                 _ => {
                     let dir = path.parent().and_then(Path::parent).unwrap_or(Path::new("/"));
-                    let _ = fs::create_dir_all(last().parent().unwrap());
-                    let _ = origami_lang::save(&last(), dir.to_string_lossy().to_string());
+                    this.prefs.folder = dir.to_string_lossy().to_string();
+                    this.prefs.save();
                     this.begin = None;
                     this.open(fs::canonicalize(&path).unwrap_or(path), cx);
                 }
@@ -208,7 +208,6 @@ mod tests {
             window.activate_window();
             app
         });
-        let _ = fs::remove_file(last());
         let seen = |cx: &mut gpui::VisualTestContext| view.update(cx, |o, _| o.begin.as_ref().map(|b| (b.dir.clone(), b.folders.clone())));
         cx.simulate_keystrokes("cmd-n");
         cx.run_until_parked();

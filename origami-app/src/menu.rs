@@ -1,5 +1,7 @@
 use crate::{
-    Origami, agent, pulse,
+    Origami, agent,
+    prefs::{COMMANDS, Prefs},
+    pulse,
     release::{Update, VERSION, latest},
     view::DOCS,
 };
@@ -17,8 +19,8 @@ use std::{
 actions!(
     origami,
     [
-        About, Updates, Hide, HideOthers, Quit, New, Open, Export, History, Close, Minimize, Zoom, FullScreen, Docs, WhatsNew, Share,
-        Connect
+        About, Updates, Settings, Hide, HideOthers, Quit, New, Open, Export, History, Close, Minimize, Zoom, FullScreen, Docs, WhatsNew,
+        Share, Connect
     ]
 );
 
@@ -102,6 +104,7 @@ pub fn menus(recent: &[PathBuf]) -> Vec<Menu> {
             [
                 MenuItem::action("About Origami", About),
                 MenuItem::action("Check for Updates\u{2026}", Updates),
+                MenuItem::action("Settings\u{2026}", Settings),
             ]
             .into_iter()
             .chain(share)
@@ -166,20 +169,31 @@ pub fn menus(recent: &[PathBuf]) -> Vec<Menu> {
     ]
 }
 
-pub fn install(cx: &mut App) {
+pub fn bind(cx: &mut App, prefs: &Prefs) {
+    let key = |id: &str| Some(prefs.key(id).to_string()).filter(|k| Keystroke::parse(k).is_ok());
+    let chord = |k: &'static str| match COMMANDS.iter().find(|c| c.3 == k) {
+        Some(c) => key(c.0),
+        None => Some(k.to_string()),
+    };
+    cx.clear_key_bindings();
     cx.bind_keys([
         KeyBinding::new("cmd-h", Hide, None),
         KeyBinding::new("alt-cmd-h", HideOthers, None),
         KeyBinding::new("cmd-q", Quit, None),
-        KeyBinding::new("cmd-n", New, None),
-        KeyBinding::new("cmd-o", Open, None),
-        KeyBinding::new("shift-cmd-e", Export, None),
-        KeyBinding::new("cmd-y", History, None),
         KeyBinding::new("cmd-w", Close, None),
         KeyBinding::new("cmd-m", Minimize, None),
-        KeyBinding::new("f", FullScreen, Some("menu")),
     ]);
-    cx.bind_keys(CHORDS.map(|k| KeyBinding::new(k, Chord(k), None)));
+    cx.bind_keys(key("new").map(|k| KeyBinding::new(&k, New, None)));
+    cx.bind_keys(key("open").map(|k| KeyBinding::new(&k, Open, None)));
+    cx.bind_keys(key("export").map(|k| KeyBinding::new(&k, Export, None)));
+    cx.bind_keys(key("history").map(|k| KeyBinding::new(&k, History, None)));
+    cx.bind_keys(key("settings").map(|k| KeyBinding::new(&k, Settings, None)));
+    cx.bind_keys(key("full").map(|k| KeyBinding::new(&k, FullScreen, Some("menu"))));
+    cx.bind_keys(CHORDS.iter().filter_map(|&k| Some(KeyBinding::new(&chord(k)?, Chord(k), None))));
+}
+
+pub fn install(cx: &mut App) {
+    bind(cx, &Prefs::default());
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &Docs, cx| cx.open_url(DOCS));
@@ -194,6 +208,7 @@ pub fn install(cx: &mut App) {
         cx.notify();
     });
     route(cx, |this, _: &Updates, window, cx| this.check(window, cx));
+    route(cx, |this, _: &Settings, _, cx| this.tuning(cx));
     route(cx, |this, _: &Share, _, cx| this.share(pulse::shared() != Some(true), cx));
     route(cx, |this, _: &Quit, window, cx| this.leave(window, cx));
     route(cx, |this, _: &New, _, cx| {
@@ -238,7 +253,7 @@ impl Origami {
             .on_action(cx.listener(|this, _: &Close, window, cx| this.leave(window, cx)))
             .on_action(|_: &Minimize, window, _| window.minimize_window())
             .on_action(|_: &Zoom, window, _| window.zoom_window())
-            .when(!self.script.as_os_str().is_empty(), |root| {
+            .when(!self.script.as_os_str().is_empty() && self.desk.is_none(), |root| {
                 root.on_action(cx.listener(chord))
                     .on_action(cx.listener(|this, _: &FullScreen, _, cx| {
                         this.fullscreen();

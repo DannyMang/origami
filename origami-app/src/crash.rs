@@ -71,6 +71,10 @@ pub fn mind(kept: &mut Option<(PathBuf, String)>, now: Option<(PathBuf, String)>
 
 impl Origami {
     pub fn keep(&mut self, _: &mut Context<Self>) -> Ready<()> {
+        if self.prefs.layout {
+            (self.prefs.side, self.prefs.dock) = (self.side, self.dock);
+            self.prefs.save();
+        }
         match self.dirty {
             true => stash(&self.script, &self.text()),
             false => {

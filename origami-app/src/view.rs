@@ -62,7 +62,8 @@ click a key for its time, value and ease, drag it to move it, delete removes it 
 drag a property's dot onto another clip's property to make it follow, or click the dot to pick one; click the chip to break it     Graph tab: what follows what
 Program: click text, a shape or a placed clip to select it, drag it to move it; with keys on its position the drag sets a key at the playhead
 T beside the speed, or the t key, then a click in the picture adds text there at the playhead: type the words, cmd+s applies them
-fold code with the gutter arrows, cmd+opt+[ and cmd+opt+], or za zM zR in vim keys     esc  vim keys, i  back
+fold code with the gutter arrows, cmd+opt+[ and cmd+opt+], or za zM zR in vim keys     cmd+,  settings
+vim keys, once Vim mode is on in settings: esc enters them, i goes back
 h l  frame        H L  second       w b  clip boundary    0 $ gg G  start, end
 j k  layer        < >  shift clip   x  delete clip    space  play, pause    m' + letter  marks
 v    select       y    yank code    gd  open in editor    / n N  search    .  repeat
@@ -210,7 +211,7 @@ impl Origami {
         let color = tint(c.kind);
         let rim = if focused { rgb(TEXT) } else { rgba(color << 8 | 0x80) };
         let body = match c.kind {
-            Kind::Video | Kind::Image => {
+            Kind::Video | Kind::Image if self.prefs.thumbs => {
                 let n = ((b - a) / d * 12.).ceil().clamp(1., 48.) as usize;
                 let grid = 2f64.powf((len * c.speed / n as f64).max(0.1).log2().floor());
                 let at = |i| {
@@ -234,7 +235,7 @@ impl Origami {
                         .children((0..n).map(|i| thumb(self, at(i))).collect::<Vec<_>>()),
                 )
             }
-            Kind::Sound => {
+            Kind::Sound if self.prefs.waves => {
                 let a = (c.src_in * 20.) as usize;
                 let b = (((c.src_in + len * c.speed) * 20.) as usize).max(a);
                 let bars: Vec<f32> = match self.asset(c.src.clone(), &c.src, None) {
@@ -808,7 +809,7 @@ impl Origami {
                         .flex()
                         .items_center()
                         .bg(rgb(if on { PANEL } else { BG }))
-                        .child(number)
+                        .children(self.prefs.numbers.then_some(number))
                         .child(arrow),
                 )
         };
@@ -947,7 +948,7 @@ impl Origami {
                     .overflow_hidden()
                     .when(self.comparing(), |d| d.hidden())
                     .pt_2()
-                    .text_size(px(self.font))
+                    .text_size(px(self.prefs.font))
                     .when(self.mouse, |d| d.cursor_text())
                     .on_scroll_wheel(cx.listener(|this, e: &ScrollWheelEvent, _, cx| {
                         let by = e.delta.pixel_delta(px(22.));
@@ -1014,11 +1015,11 @@ impl Origami {
                     .child(
                         div()
                             .font_weight(FontWeight::MEDIUM)
-                            .cursor_pointer()
+                            .when(self.prefs.vim, |d| d.cursor_pointer())
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|this, _, _, cx| {
-                                    (this.mouse, this.mode) = (!this.mouse, Mode::Normal);
+                                    (this.mouse, this.mode) = (!this.mouse || !this.prefs.vim, Mode::Normal);
                                     cx.notify();
                                 }),
                             )
@@ -1034,7 +1035,7 @@ impl Origami {
                     .gap_4()
                     .text_color(rgb(MUTED))
                     .child(keys)
-                    .child(if self.looping { "loop" } else { "" })
+                    .child(if self.prefs.looping { "loop" } else { "" })
                     .child(div().text_color(rgb(TEXT)).child(self.timecode())),
             )
     }
@@ -1092,7 +1093,7 @@ impl Origami {
             .text_color(rgb(TEXT))
             .text_size(px(13.))
             .font_family(FONT)
-            .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| this.key(e, window, cx)))
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| this.typed(e, window, cx)))
             .child(
                 div()
                     .flex()
@@ -1167,6 +1168,13 @@ impl Origami {
 
 impl Render for Origami {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !window.is_fullscreen() {
+            let seen = window.viewport_size();
+            self.prefs.window = (f32::from(seen.width), f32::from(seen.height));
+        }
+        if self.desk.is_some() {
+            return self.settings(cx);
+        }
         if self.script.as_os_str().is_empty() {
             return self.launch(cx);
         }
@@ -1263,7 +1271,7 @@ impl Render for Origami {
             .text_color(rgb(TEXT))
             .text_size(px(13.))
             .font_family(FONT)
-            .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| this.key(e, window, cx)))
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| this.typed(e, window, cx)))
             .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
                 (this.cursor, this.anchor) = (None, None);
                 this.kept = this.knobbed.take();

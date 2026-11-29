@@ -9,13 +9,16 @@ use std::{
     },
     path::{Path, PathBuf},
     process::Command,
-    sync::{Mutex, MutexGuard},
+    sync::{
+        Mutex, MutexGuard,
+        atomic::{AtomicU64, Ordering::Relaxed},
+    },
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 const MERGE: u64 = 60;
-const CAP: u64 = 50 << 20;
+pub static CAP: AtomicU64 = AtomicU64::new(50 << 20);
 const SLACK: u64 = 1 << 16;
 pub const DAY: i64 = 86400;
 
@@ -316,7 +319,7 @@ impl Shelf {
                 let kept = log.take().filter(|l| l.size == self.size());
                 let log = log.insert(kept.unwrap_or_else(|| self.load(t, sync)));
                 log.size = match self.add(log, text, t, mark) {
-                    Ok(end) if end <= CAP => self.size(),
+                    Ok(end) if end <= CAP.load(Relaxed) => self.size(),
                     _ => (u64::MAX, 0),
                 };
             }
@@ -388,11 +391,12 @@ impl Shelf {
     fn load(&self, now: u64, sync: bool) -> Log {
         let (listed, size) = (self.list(), len(&self.dir.join("log")));
         let all: Vec<Entry> = listed.iter().filter(|e| e.end <= size).cloned().collect();
-        let cut = match size > CAP {
+        let cap = CAP.load(Relaxed);
+        let cut = match size > cap {
             true => all
                 .iter()
                 .map(|e| e.base)
-                .filter(|b| size.saturating_sub(*b) <= CAP)
+                .filter(|b| size.saturating_sub(*b) <= cap)
                 .min()
                 .unwrap_or(size),
             false => 0,

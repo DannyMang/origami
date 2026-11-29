@@ -1,5 +1,5 @@
 use crate::{Mode, Origami, clip::set, knob::close};
-use gpui::{ClipboardItem, Context, KeyDownEvent, Window};
+use gpui::{ClipboardItem, Context, KeyDownEvent, Keystroke, Window};
 use origami_engine::{Opts, shell};
 use origami_lang::Clip;
 use std::{env, fs, mem, process::Command};
@@ -7,6 +7,13 @@ use std::{env, fs, mem, process::Command};
 pub fn stamp(t: f64) -> String {
     let c = (t * 100.).round() as u64;
     format!("{}:{:02}.{:02}", c / 6000, c / 100 % 60, c % 100)
+}
+
+pub fn named(key: &Keystroke) -> String {
+    match key.key.as_str() {
+        k @ ("enter" | "escape" | "backspace" | "delete" | "space" | "tab") => k.to_string(),
+        k => key.key_char.clone().unwrap_or(k.to_string()),
+    }
 }
 
 pub fn secs(s: &str) -> Option<f64> {
@@ -40,9 +47,19 @@ impl Origami {
         format!("{}.trim(\"{}\", \"{}\")", c.label, src(a), src(b))
     }
 
+    pub fn typed(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match self.desk.is_none() && self.prefs.orphan(&e.keystroke) {
+            true => cx.stop_propagation(),
+            false => self.key(e, window, cx),
+        }
+    }
+
     pub fn key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
         let key = &e.keystroke;
+        if self.desk.is_some() {
+            return self.steer(key, cx);
+        }
         if self.begin.is_some() {
             return self.name(key, window, cx);
         }
@@ -62,12 +79,9 @@ impl Origami {
             self.strike(key, cx);
             return cx.notify();
         }
-        let k = match key.key.as_str() {
-            k @ ("enter" | "escape" | "backspace" | "delete" | "space" | "tab") => k.to_string(),
-            k => key.key_char.clone().unwrap_or(k.to_string()),
-        };
+        let k = named(key);
         let plain = !(key.modifiers.platform || key.modifiers.shift || key.modifiers.alt || save);
-        let shown = matches!(k.as_str(), "escape" | "f" | "space" | "left" | "right");
+        let shown = matches!(self.prefs.plain(&k), "escape" | "f" | "space" | "left" | "right");
         if self.full && !(shown || key.modifiers.platform && key.key == "s") {
             return;
         }
@@ -150,7 +164,6 @@ impl Origami {
                 self.suggest(&k);
             }
             (_, "escape") if self.full => self.fullscreen(),
-            (_, "f") if self.mouse && self.mode == Mode::Normal => self.fullscreen(),
             _ => return self.press(&k, window, cx),
         }
         cx.notify();
@@ -188,8 +201,9 @@ impl Origami {
             mode => {
                 self.mode = mode;
                 let f = self.fps();
-                match k {
+                match self.prefs.plain(k) {
                     _ if !self.mouse => self.normal(k, window, cx),
+                    "f" => self.fullscreen(),
                     "space" => self.toggle(),
                     "backspace" | "delete" => self.delete(),
                     "s" | "S" => self.split(),
@@ -197,7 +211,7 @@ impl Origami {
                     "left" => self.seek(self.t - 1. / f),
                     "right" => self.seek(self.t + 1. / f),
                     ":" => self.mode = Mode::Command(String::new()),
-                    "escape" => (self.mouse, self.help) = (false, false),
+                    "escape" => (self.mouse, self.help) = (!self.prefs.vim, false),
                     _ => {}
                 }
             }
@@ -310,7 +324,10 @@ impl Origami {
             "f" => self.seek(arg.parse::<f64>().map_or(self.t, |n| n / self.fps())),
             "e" if !dir.join(arg).is_file() => self.note = format!("no script named {arg} here, nothing opened"),
             "e" => self.switch(dir.join(arg), window, cx),
-            "set" => self.looping = arg == "loop",
+            "set" => {
+                self.prefs.looping = arg == "loop";
+                self.prefs.save();
+            }
             "help" => self.help = !self.help,
             "history" if arg == "clear" => self.purge(window, cx),
             "history" => self.saves = self.versions(Some(0)),
