@@ -1,8 +1,8 @@
 use crate::place::{place, plain};
-use crate::preview::{Preview, lead, learn, warm};
+use crate::preview::{Preview, lead, learn, recheck, warm};
 use crate::{grade, lut::Lut, shape, text};
 use anyhow::{Result, bail};
-use origami_lang::{Kind, Timeline, Val, ffmpeg, literal, picture, start, stop};
+use origami_lang::{Kind, Timeline, Val, ffmpeg, literal, lost, picture, start, stop};
 use std::{
     env,
     fs::{self, DirBuilder},
@@ -410,7 +410,8 @@ pub fn render(tl: &Timeline, out: &str, o: &Opts, mut progress: impl FnMut(f64))
         );
     }
     guard(tl, out)?;
-    let (dir, mut salt) = (room(), [0; 8]);
+    recheck();
+    let (dir, mut salt, calm) = (room(), [0; 8], lost());
     fs::File::open("/dev/urandom")?.read_exact(&mut salt)?;
     let part = Path::new(out).with_file_name(format!(
         ".{:016x}.{}",
@@ -469,9 +470,9 @@ pub fn render(tl: &Timeline, out: &str, o: &Opts, mut progress: impl FnMut(f64))
     });
     LIVE.lock().unwrap().retain(|l| l.0 != pid);
     let err = String::from_utf8_lossy(&err);
-    let done = child.wait()?.success();
+    let (done, shaky) = (child.wait()?.success(), lost() != calm);
     let _ = fs::remove_dir_all(dir);
-    if !done || stuck.load(Relaxed) {
+    if !done || stuck.load(Relaxed) || shaky {
         let _ = fs::remove_file(part);
     }
     if stuck.load(Relaxed) {
@@ -486,6 +487,9 @@ pub fn render(tl: &Timeline, out: &str, o: &Opts, mut progress: impl FnMut(f64))
             .find(|c| matches!(c.kind, Kind::Video | Kind::Sound | Kind::Image) && err.contains(&c.src));
         let at = clip.map_or(String::new(), |c| format!(" at line {} ({})", c.line, c.label));
         bail!("export of {out} failed{at}: {}", why.chars().take(200).collect::<String>());
+    }
+    if shaky {
+        bail!("export of {out} failed: reading the media took too long while the Mac was busy, so frames could be wrong: try again");
     }
     fs::rename(part, out).or_else(|e| {
         let _ = fs::remove_file(part);
