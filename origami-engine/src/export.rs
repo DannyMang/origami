@@ -119,7 +119,8 @@ fn tempo(mut s: f64) -> String {
 }
 
 fn piped(tl: &Timeline, o: &Opts) -> bool {
-    span(tl, o) != (0., tl.duration) || !tl.clips.iter().all(|c| plain(c) && c.opacity == Val::Fixed(1.))
+    let many = tl.clips.iter().filter(|c| c.video).count() > 64;
+    many || span(tl, o) != (0., tl.duration) || !tl.clips.iter().all(|c| plain(c) && c.opacity == Val::Fixed(1.))
 }
 
 pub(crate) fn hold(tl: &Timeline, (w, h): (usize, usize), k: f64) -> usize {
@@ -901,6 +902,21 @@ mod tests {
         let made = heard(own(&["-i", &out, "-f", "f32le", "-ar", "48000", "-ac", "2", "-"]));
         let played = heard(audio_args(&tl, 0., 48000, 1.));
         assert_eq!((made, played), ((30, true, true), (30, true, true)));
+    }
+
+    // A montage of hundreds of cuts exports every frame, instead of failing because ffmpeg cannot start a
+    // decoder for every cut at once.
+    #[test]
+    fn many_cuts_export() {
+        let _tidy = TIDY.read();
+        let dir = scratch("cuts");
+        film(&dir.join("a.mp4"), "testsrc=s=64x36:r=30:d=4", &[]);
+        let src =
+            "settings({ size: [64, 36] })\ncat(Array.from({ length: 300 }, (_, i) => video('a.mp4').trim(i % 30 / 10, i % 30 / 10 + 0.1)))";
+        let out = dir.join("cuts.mp4").to_string_lossy().to_string();
+        render(&script(&dir, src), &out, &Opts::default(), |_| {}).unwrap();
+        let args = ["-v", "error", "-i", &out, "-f", "rawvideo", "-pix_fmt", "gray", "-"];
+        assert_eq!(origami_lang::output(ffmpeg().args(args)).unwrap().stdout.len(), 64 * 36 * 900);
     }
 
     // A sound at its own speed is heard where it sits on the timeline, in the export and in playback,
