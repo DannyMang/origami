@@ -282,7 +282,7 @@ Origami › Settings… (cmd+,), or the gear at the top right of the window, ope
 | Audio | Output device, microphone |
 | Export | The format, quality, resolution and audio choice the Export dialog starts with, and which ffmpeg to use |
 | Files | Reload when the script changes on disk, merge disk changes into unsaved code, history size, clear every project's saved versions |
-| Agent | Which agents called in the last minute, the port, and the setup command |
+| Agent | Up to 8 agents that called in the last minute, the port, and the setup command |
 | Keyboard | The key for each command |
 
 - **Shortcuts.** In Keyboard, click a shortcut and press the new keys; esc cancels. Commands that work while you type in the code (save, find, fold, text size, new, open, export, history, settings, duplicate) need cmd in the shortcut; play, step, full screen, split, delete and the type tool take one key without it. If another command has the keys, Origami asks before taking them from it: Use here instead takes them, and Use here, then set… takes them and goes straight on to recording new keys for the command that lost them. Keys Origami keeps for itself, such as cmd+q and cmd+c, are refused. A blue dot marks a changed shortcut, with Reset beside it. These pages show the keys Origami starts with; the help sheet (`:help`) adds a line naming every shortcut you changed.
