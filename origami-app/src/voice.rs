@@ -1,6 +1,7 @@
 use crate::{
     Origami,
     edit::links,
+    feel::{ENTER, enter},
     fold::depth,
     knob::close,
     pulse,
@@ -268,7 +269,7 @@ impl Origami {
             move |t, _, _| open(t),
         )
         .relative()
-        .children((self.menu == "mic").then(|| deferred(Self::list(items).left_0())))
+        .children((self.menu == "mic").then(|| deferred(enter(Self::list(items).left_0(), "mic", ENTER, true))))
     }
 
     pub fn growing(&self) -> Option<Div> {

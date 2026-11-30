@@ -271,11 +271,11 @@ Click a version, or move with j and k (or the arrow keys) and press enter, to co
 
 ## Settings
 
-Origami › Settings… (cmd+,) opens the settings page in place of the editor. Pick a group on the left, or type to search every setting and shortcut by name. Changes apply and save as you make them; esc or Back closes the page. Each group has Reset this page, and General has Reset all settings.
+Origami › Settings… (cmd+,), or the gear at the top right of the window, opens the settings page in place of the editor. Pick a group on the left, or type to search every setting and shortcut by name. Changes apply and save as you make them; esc or Back closes the page. Each group has Reset this page, and General has Reset all settings.
 
 | Group | Settings |
 |---|---|
-| General | Check for updates on launch, share usage and crash reports, the folder and frame rate new projects start with, remember the window size and layout |
+| General | Check for updates on launch, share usage and crash reports, the folder and frame rate new projects start with, remember the window size, position and layout |
 | Editor | Vim mode, font size, tab width, line numbers, autocomplete, fold long blocks on open |
 | Timeline | Snapping, loop playback, whether the scroll wheel zooms or pans, thumbnails, waveforms, how long new text stays on screen |
 | Preview | Default quality, proxy files while scrubbing, frame cache memory, clear the media cache |
@@ -285,11 +285,11 @@ Origami › Settings… (cmd+,) opens the settings page in place of the editor. 
 | Agent | Which agents called in the last minute, the port, and the setup command |
 | Keyboard | The key for each command |
 
-- **Shortcuts.** In Keyboard, click a shortcut and press the new keys; esc cancels. Commands that work while you type in the code (save, find, fold, text size, new, open, export, history, settings, duplicate) need cmd in the shortcut; play, step, full screen, split, delete and the type tool take one key without it. If another command has the keys, Origami asks before taking them from it. Keys Origami keeps for itself, such as cmd+q and cmd+c, are refused. A blue dot marks a changed shortcut, with Reset beside it. The help sheet and these pages show the keys Origami starts with.
+- **Shortcuts.** In Keyboard, click a shortcut and press the new keys; esc cancels. Commands that work while you type in the code (save, find, fold, text size, new, open, export, history, settings, duplicate) need cmd in the shortcut; play, step, full screen, split, delete and the type tool take one key without it. If another command has the keys, Origami asks before taking them from it: Use here instead takes them, and Use here, then set… takes them and goes straight on to recording new keys for the command that lost them. Keys Origami keeps for itself, such as cmd+q and cmd+c, are refused. A blue dot marks a changed shortcut, with Reset beside it. These pages show the keys Origami starts with; the help sheet (`:help`) adds a line naming every shortcut you changed.
 - **Per script.** A script's own `settings({ fps, preview, proxy })` wins over the defaults here. Preview quality from Settings is used when the script says `"auto"` or nothing, and proxies are used only when both allow them.
 - **Next launch.** A different ffmpeg and a different agent port take effect the next time Origami opens. The ffmpeg you pick needs `ffprobe` in the same folder, or Origami looks for ffprobe as before.
 - **Reloading off.** When a script changes on disk, the code stays as it is and a bar above it asks whether to keep yours or use the file's.
-- **Where.** In `~/Library/Application Support/Origami/settings.json`, a plain file you can also edit by hand while Origami is closed. Keep it valid JSON: if Origami cannot read the file, every setting starts from its default and the file is rewritten on the next change.
+- **Where.** In `~/Library/Application Support/Origami/settings.json`, a plain file you can also edit by hand while Origami is closed. A value Origami cannot read goes back to its default and the rest are kept. If the whole file is not valid JSON, Origami moves it aside as `settings.broken.json` and starts from the defaults.
 
 ## Menus
 
