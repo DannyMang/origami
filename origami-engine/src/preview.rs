@@ -212,6 +212,12 @@ fn lands(src: &str, at: f64, start: f64) -> f64 {
     })
 }
 
+pub fn recheck(tl: &Timeline) {
+    let used = |src: &String| tl.clips.iter().any(|c| c.src == *src);
+    KNOWN.lock().unwrap().retain(|src, (_, left)| *left > AGAIN || !used(src));
+    LANDS.lock().unwrap().retain(|(src, _), (_, left)| *left > AGAIN || !used(src));
+}
+
 pub fn learn(tl: &Timeline, from: f64) {
     let used = tl
         .clips
@@ -1432,6 +1438,31 @@ mod tests {
         let file = scratch("slow").join("a.wav");
         film(&file, "aevalsrc=0.5*sin(t):s=1:d=120", &["-c:a", "pcm_u8"]);
         assert_eq!(peaks(&file.to_string_lossy()).len(), DAY.parse::<usize>().unwrap() * 20);
+    }
+
+    // An export asks again where a cut of footage with B-frames starts when an earlier look failed, as when
+    // the film was not there yet or the Mac was too busy, so the cut starts on its own frame, not one before.
+    #[test]
+    fn exports_ask_again_after_a_failed_look() {
+        let _tidy = TIDY.read();
+        let dir = scratch("again");
+        let (file, out) = (dir.join("a.mp4"), dir.join("out.mp4").to_string_lossy().into_owned());
+        let path = file.to_string_lossy().into_owned();
+        lands(&path, 0.38, 0.);
+        film(&file, "color=black:s=64x36:r=30:d=1,geq=lum='N*12':cb=128:cr=128", &["-bf", "2"]);
+        let c = Clip {
+            src: path,
+            w: 64,
+            h: 36,
+            end: 0.2,
+            src_in: 0.38,
+            opacity: Val::Fixed(0.999),
+            ..clip("video", "")
+        };
+        crate::render(&timeline(30, (64, 36), 0.2, vec![c]), &out, &Default::default(), |_| {}).unwrap();
+        let px = output(ffmpeg().args(["-v", "error", "-i", &out, "-f", "rawvideo", "-pix_fmt", "gray", "-"]));
+        let first = px.unwrap().stdout[18 * 64 + 32];
+        assert!(first.abs_diff(12 * 12) < 5, "{first}");
     }
 
     // Warming a timeline works out, all at once and before any frame is drawn, the first frame of every clip

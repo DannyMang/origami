@@ -31,8 +31,11 @@ fn main() -> Result<()> {
         ["frame", script, t, out] => {
             let tl = read(script)?;
             origami_engine::guard(&tl, out)?;
-            let size = format!("{}x{}", tl.size.0, tl.size.1);
+            let (size, calm) = (format!("{}x{}", tl.size.0, tl.size.1), origami_lang::lost());
             let px = Preview::default().frame(&tl, t.parse()?, (tl.size.0 as usize, tl.size.1 as usize));
+            if origami_lang::lost() != calm {
+                bail!("could not draw the frame at {t} seconds: reading the media took too long while the Mac was busy: try again");
+            }
             let mut child = origami_lang::start(
                 origami_lang::ffmpeg()
                     .args([
