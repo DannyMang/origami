@@ -110,10 +110,14 @@ fn mark(parts: &Parts, did: &'static str) {
         .next()
         .filter(|n| !n.is_empty())
         .unwrap_or("agent")
-        .to_string();
+        .chars()
+        .take(32)
+        .collect();
     let mut calls = CALLS.lock().unwrap();
     calls.retain(|c| c.0 != name);
     calls.push((name, did, Instant::now()));
+    let old = calls.len().saturating_sub(8);
+    calls.drain(..old);
 }
 
 fn ask() -> Result<Seen, String> {
@@ -318,7 +322,7 @@ pub fn serve(port: u16) {
 
 #[cfg(test)]
 mod tests {
-    use super::{callers, host, serve};
+    use super::{callers, host, mark, serve};
     use crate::{Origami, tests::window};
     use gpui::{Entity, TestAppContext, VisualTestContext};
     use serde_json::{Value, json};
@@ -355,8 +359,8 @@ mod tests {
         (serde_json::from_str::<Value>(body).unwrap_or_default(), code.to_string())
     }
 
-    // Every tool should answer over real HTTP from the open project and leave its caller's name for the
-    // Settings page, and a request from a web page should be refused.
+    // Every tool should answer over real HTTP from the open project and leave its caller's name, cut to 32
+    // letters and among the last 8 callers, for the Settings page, and a request from a web page should be refused.
     #[gpui::test]
     fn agent_reads_the_open_project(cx: &mut TestAppContext) {
         let (view, cx) = window(cx, "agent", "color(\"#ff0000\").for(2)\n");
@@ -396,6 +400,14 @@ mod tests {
             callers().first().map(|c| (c.0.as_str(), c.1)),
             Some(("curl", "asked to open a project"))
         );
+        let mut by = hyper::http::Request::new(()).into_parts().0;
+        for i in 0..20 {
+            by.headers
+                .insert("user-agent", format!("{i}{}", "x".repeat(1 << 16)).parse().unwrap());
+            mark(&by, "read the guide");
+        }
+        let kept = callers();
+        assert!(kept.len() == 8 && kept.iter().all(|c| c.0.len() == 32));
         let list = post(&view, cx, json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }), "X-None: 1").0;
         assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 6);
         assert_eq!(
