@@ -899,7 +899,7 @@ impl Origami {
                 .on_mouse_down(
                     MouseButton::Left,
                     turn(cx, move |page| {
-                        (page.pane, page.query, page.open, page.port, page.clash) = (i, String::new(), "", None, None)
+                        (page.pane, page.query, page.open, page.port, page.clash, page.hearing) = (i, String::new(), "", None, None, None)
                     }),
                 )
         };
@@ -1107,6 +1107,34 @@ mod tests {
         };
         assert!(edit(cx, "cmd-s"));
         assert!(!edit(cx, "cmd-e") && fs::read_to_string(path).unwrap().contains("// mine"));
+    }
+
+    // Going to another pane while a shortcut waits for its new keys stops waiting, so typing there
+    // searches instead of quietly giving the command those keys, and the menu keys work again.
+    #[gpui::test]
+    fn leaving_the_keyboard_pane_stops_recording(cx: &mut TestAppContext) {
+        let (view, cx, _) = open(cx, "hear-leave");
+        view.update(cx, |o, cx| {
+            o.desk = Some(Page {
+                pane: KEYBOARD,
+                hearing: Some("play"),
+                ..Default::default()
+            });
+            o.deaf = true;
+            cx.clear_key_bindings();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let side = cx.debug_bounds("settings").unwrap();
+        cx.simulate_click(
+            side.origin + gpui::point(px(40.), px(20. + 30. + 14. + 32. + 15.)),
+            Default::default(),
+        );
+        cx.simulate_keystrokes("v");
+        view.update(cx, |o, cx| o.poll(cx));
+        let page = view.update(cx, |o, _| o.desk.as_ref().map(|d| (d.pane, d.query.clone(), d.hearing)));
+        assert_eq!(page, Some((1, "v".into(), None)));
+        assert!(view.update(cx, |o, _| o.prefs.keys.is_empty() && !o.deaf));
     }
 
     // The Settings page draws every pane, typing filters settings and shortcuts by name, and Escape
