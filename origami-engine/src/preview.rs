@@ -556,7 +556,8 @@ impl Preview {
     }
 
     fn block(&self, key: &Key) -> i64 {
-        (self.room / 4 / (key.1 * key.2 * 4).max(1)).min(45) as i64
+        let slots = self.frames.cap().get() / 4 / self.shown.max(1);
+        (self.room / 4 / (key.1 * key.2 * 4).max(1)).min(45).min(slots) as i64
     }
 
     fn lap(&self, key: &Key, k: i64) -> i64 {
@@ -604,8 +605,14 @@ impl Preview {
                         .stderr(Stdio::null()),
                 )
                 .ok()?;
-                self.decoders
-                    .drain(..self.decoders.len().saturating_sub(self.most.max(self.shown) - 1));
+                let back = |d: &Decoder| d.feed.as_ref().is_some_and(|f| f.2);
+                let idle = self.decoders.iter().filter(|(_, d)| !back(d)).count();
+                let mut over = idle.saturating_sub(self.most.max(self.shown) - 1);
+                self.decoders.retain(|(_, d)| {
+                    let keep = back(d) || over == 0;
+                    over -= !keep as usize;
+                    keep
+                });
                 (
                     key.clone(),
                     Decoder {
@@ -701,12 +708,13 @@ impl Preview {
                 recycle(&mut self.spare, give, len);
             }
             let Some(px) = d.feed.as_ref().and_then(|f| f.0.recv().ok()) else {
-                let died = d.feed.as_ref().is_some_and(|f| f.2) || d.child.take().is_some_and(|mut c| c.wait().is_ok_and(|s| !s.success()));
+                let ended = d.feed.as_ref().is_some_and(|f| f.2);
+                let died = !ended && d.child.take().is_some_and(|mut c| c.wait().is_ok_and(|s| !s.success()));
                 if died && soft(&key.0) {
                     self.decoders.retain(|(o, _)| o.0 != key.0);
                 }
-                if died && again && self.decoder(key, k, d.next, rate).is_some() {
-                    (again, d) = (false, self.decoders.pop()?.1);
+                if (ended || died && again) && self.decoder(key, k, d.next, rate).is_some() {
+                    (again, d) = (again && ended, self.decoders.pop()?.1);
                     continue;
                 }
                 break;
@@ -1156,6 +1164,38 @@ mod tests {
             pv.frame(&tl, k as f64 / 30., (64, 36));
         }
         assert_eq!((first.len(), ids(&pv)), (n, first));
+    }
+
+    // Stepping backwards with more videos on screen than the usual number of decoders should start a few
+    // ffmpegs per video, not new ones on every step, and show the same pictures as playing forwards.
+    #[test]
+    fn stepping_back_past_many_videos_keeps_its_decoders() {
+        let file = scratch("wallback").join("a.mp4");
+        film(&file, "testsrc=s=64x36:r=30:d=4", &[]);
+        let n = Preview::default().most * 3;
+        let layer = |i: usize| Clip {
+            src: file.to_string_lossy().into(),
+            w: 64,
+            h: 36,
+            end: 4.,
+            scale: Val::Fixed(1. - i as f64 * 0.04),
+            ..clip("video", "")
+        };
+        let tl = timeline(30, (64, 36), 4., (0..n).map(layer).collect());
+        let (mut back, mut played, mut ids) = (Preview::default(), Preview::default(), vec![]);
+        let mut stepped: Vec<_> = (20..=110)
+            .rev()
+            .map(|k| {
+                let px = back.frame(&tl, k as f64 / 30., (64, 36));
+                ids.extend(back.decoders.iter().flat_map(|(_, d)| d.child.as_ref().map(Child::id)));
+                px
+            })
+            .collect();
+        stepped.reverse();
+        ids.sort();
+        ids.dedup();
+        assert!(ids.len() <= 20 * n, "{} ffmpegs for {n} videos", ids.len());
+        assert!(stepped == (20..=110).map(|k| played.frame(&tl, k as f64 / 30., (64, 36))).collect::<Vec<_>>());
     }
 
     // A media file replaced on disk under the same name should show its new pictures in a preview
