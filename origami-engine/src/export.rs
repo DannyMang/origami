@@ -54,7 +54,7 @@ impl Default for Opts {
 pub fn sized(tl: &Timeline, o: &Opts) -> (f64, (usize, usize)) {
     let k = match o.height {
         0 => 1.,
-        h => (h as f64 / tl.size.1 as f64).min(16384. / tl.size.0.max(tl.size.1) as f64),
+        h => (h as f64 / tl.size.0.min(tl.size.1) as f64).min(16384. / tl.size.0.max(tl.size.1) as f64),
     };
     let even = |v: u32| ((v as f64 * k / 2.).round() as usize).max(1) * 2;
     (k, (even(tl.size.0), even(tl.size.1)))
@@ -580,8 +580,9 @@ mod tests {
     }
 
     // Export options should change only what they say: a range starts on its first frame and keeps its
-    // length, a size scales the whole frame but never past 16384 on a side and refuses, naming its line, a
-    // clip it would draw past that, audio can be left out, and each format writes its codec.
+    // length, a size such as 1080p sets the short side, also of an upright frame, and scales the whole
+    // frame but never past 16384 on a side and refuses, naming its line, a clip it would draw past that,
+    // audio can be left out, and each format writes its codec.
     #[test]
     fn exports_with_options() {
         let _tidy = TIDY.read();
@@ -594,6 +595,10 @@ mod tests {
         assert_eq!(
             [0, 720, 2160].map(|h| at((1920, 1080), h)),
             [(1920, 1080), (1280, 720), (3840, 2160)]
+        );
+        assert_eq!(
+            [720, 1080, 2160].map(|h| at((1080, 1920), h)),
+            [(720, 1280), (1080, 1920), (2160, 3840)]
         );
         let probe = |out: &str, what: &[&str]| {
             let args = [&["-v", "error", "-i", out][..], what].concat();
