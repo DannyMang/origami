@@ -410,7 +410,7 @@ pub fn render(tl: &Timeline, out: &str, o: &Opts, mut progress: impl FnMut(f64))
         );
     }
     guard(tl, out)?;
-    recheck();
+    recheck(tl);
     let (dir, mut salt, calm) = (room(), [0; 8], lost());
     fs::File::open("/dev/urandom")?.read_exact(&mut salt)?;
     let part = Path::new(out).with_file_name(format!(

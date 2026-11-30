@@ -212,9 +212,10 @@ fn lands(src: &str, at: f64, start: f64) -> f64 {
     })
 }
 
-pub fn recheck() {
-    KNOWN.lock().unwrap().retain(|_, (_, left)| *left > AGAIN);
-    LANDS.lock().unwrap().retain(|_, (_, left)| *left > AGAIN);
+pub fn recheck(tl: &Timeline) {
+    let used = |src: &String| tl.clips.iter().any(|c| c.src == *src);
+    KNOWN.lock().unwrap().retain(|src, (_, left)| *left > AGAIN || !used(src));
+    LANDS.lock().unwrap().retain(|(src, _), (_, left)| *left > AGAIN || !used(src));
 }
 
 pub fn learn(tl: &Timeline, from: f64) {
