@@ -4,6 +4,7 @@ mod clip;
 mod complete;
 mod crash;
 mod edit;
+mod feel;
 mod fold;
 mod full;
 mod graph;
@@ -35,7 +36,7 @@ mod words;
 
 use gpui::{
     App, AppContext, Application, Bounds, Context, FocusHandle, Pixels, Point, RenderImage, TitlebarOptions, Window, WindowBounds,
-    WindowOptions, px, size,
+    WindowOptions, point, px, size,
 };
 use image::{Frame, RgbaImage};
 use mouse::Grab;
@@ -193,6 +194,8 @@ struct Origami {
     prior: prefs::Prefs,
     desk: Option<settings::Page>,
     deaf: bool,
+    moved: feel::Moved,
+    keyed: bool,
     focus: FocusHandle,
 }
 
@@ -708,6 +711,8 @@ fn fresh(focus: FocusHandle, recent: Vec<PathBuf>) -> Origami {
         prior: Default::default(),
         desk: None,
         deaf: false,
+        moved: None,
+        keyed: false,
         focus,
     }
 }
@@ -762,17 +767,17 @@ fn main() {
         menu::install(cx);
         menu::bind(cx, &prefs);
         let (wide, tall) = if prefs.layout { prefs.window } else { (1512., 900.) };
+        let room = size(px(wide.max(680.)), px(tall.max(330.)));
+        let spot = prefs.spot.filter(|_| prefs.layout).map(|(x, y)| point(px(x), px(y)));
+        let spot = spot.filter(|at| cx.displays().iter().any(|d| d.bounds().contains(at)));
+        let frame = spot.map_or_else(|| Bounds::centered(None, room, cx), |at| Bounds::new(at, room));
         let options = WindowOptions {
             titlebar: Some(TitlebarOptions {
                 title: Some("origami".into()),
                 appears_transparent: true,
                 traffic_light_position: None,
             }),
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                None,
-                size(px(wide.max(680.)), px(tall.max(330.))),
-                cx,
-            ))),
+            window_bounds: Some(WindowBounds::Windowed(frame)),
             window_min_size: Some(size(px(680.), px(330.))),
             ..Default::default()
         };

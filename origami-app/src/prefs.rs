@@ -1,6 +1,7 @@
 use crate::{crash, shelf};
 use gpui::Keystroke;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, from_value, to_value};
 use std::{collections::BTreeMap, fs, path::PathBuf, sync::atomic::Ordering::Relaxed};
 
 pub const COMMANDS: [(&str, &str, &str, &str); 20] = [
@@ -49,6 +50,7 @@ pub struct Prefs {
     pub fps: u32,
     pub layout: bool,
     pub window: (f32, f32),
+    pub spot: Option<(f32, f32)>,
     pub side: f32,
     pub dock: f32,
     pub vim: bool,
@@ -88,6 +90,7 @@ impl Default for Prefs {
             fps: 30,
             layout: true,
             window: (1512., 900.),
+            spot: None,
             side: 520.,
             dock: 214.,
             vim: false,
@@ -161,16 +164,43 @@ pub fn caps(key: &str) -> Vec<String> {
 }
 
 impl Prefs {
-    pub fn load() -> Self {
-        let read = origami_lang::load(&file()).ok().and_then(|s| serde_json::from_str::<Self>(&s).ok());
-        let mut p = read.unwrap_or_default();
+    fn read(text: &str) -> Option<Self> {
+        let told: Map<String, Value> = serde_json::from_str(text).ok()?;
+        let mut kept = to_value(Self::default()).ok()?;
+        for (name, value) in told {
+            let mut tried = kept.clone();
+            tried[&name] = value;
+            if from_value::<Self>(tried.clone()).is_ok() {
+                kept = tried;
+            }
+        }
+        let mut p: Self = from_value(kept).ok()?;
         p.font = p.font.clamp(9., 28.);
         p.tab = p.tab.clamp(1, 8);
         p.fps = p.fps.clamp(1, 240);
         p.text = p.text.clamp(0.5, 60.);
         p.port = p.port.max(1024);
         p.history = p.history.clamp(1, 4096);
-        p
+        Some(p)
+    }
+
+    pub fn load() -> Self {
+        let Ok(text) = origami_lang::load(&file()) else {
+            return Self::default();
+        };
+        Self::read(&text).unwrap_or_else(|| {
+            let _ = fs::rename(file(), file().with_extension("broken.json"));
+            Self::default()
+        })
+    }
+
+    pub fn moved(&self) -> Option<String> {
+        let told = |c: &(&str, &str, &str, &str)| match self.key(c.0) {
+            "" => format!("{} not set", c.2.trim_end_matches('\u{2026}')),
+            key => format!("{} {}", c.2.trim_end_matches('\u{2026}'), caps(key).concat()),
+        };
+        let all: Vec<String> = COMMANDS.iter().filter(|c| self.keys.contains_key(c.0)).map(told).collect();
+        (!all.is_empty()).then(|| format!("changed in settings: {}", all.join("     ")))
     }
 
     pub fn save(&self) {
@@ -225,19 +255,30 @@ mod tests {
     use super::*;
 
     // A settings file written by an older version, or by hand with a few values, keeps what it names and
-    // takes the defaults for the rest; out-of-range numbers are pulled back in and nonsense reads as defaults.
+    // takes the defaults for the rest; out-of-range numbers are pulled back in, one value of the wrong
+    // kind or an unknown name costs only itself, and a file that is not a JSON object is not read at all.
     #[test]
     fn reads_partial_and_odd_files() {
-        let some: Prefs = serde_json::from_str(r#"{ "vim": true, "tab": 4, "keys": { "save": "cmd-e" } }"#).unwrap();
+        let some = Prefs::read(r#"{ "vim": true, "tab": 4, "keys": { "save": "cmd-e" } }"#).unwrap();
         assert!(some.vim && some.tab == 4 && some.numbers && some.font == 13. && some.port == 47600);
         assert_eq!((some.key("save"), some.key("find")), ("cmd-e", "cmd-f"));
-        let _ = fs::create_dir_all(file().parent().unwrap());
-        fs::write(file(), r#"{ "font": 400, "port": 80, "fps": 0 }"#).unwrap();
-        let odd = Prefs::load();
+        let odd = Prefs::read(r#"{ "font": 400, "port": 80, "fps": 0 }"#).unwrap();
         assert_eq!((odd.font, odd.port, odd.fps), (28., 1024, 1));
-        fs::write(file(), "not json").unwrap();
-        assert!(Prefs::load() == Prefs::default());
-        let _ = fs::remove_file(file());
+        let part = Prefs::read(r#"{ "vim": "yes", "tab": 8, "later": 1, "spot": [10, 20] }"#).unwrap();
+        assert_eq!((part.vim, part.tab, part.spot), (false, 8, Some((10., 20.))));
+        assert!(Prefs::read("not json").is_none() && Prefs::read("[1]").is_none());
+    }
+
+    // The help sheet gains a line naming each shortcut changed in Settings, and none while every
+    // command has the key it started with.
+    #[test]
+    fn help_names_changed_keys() {
+        let mut p = Prefs::default();
+        assert_eq!(p.moved(), None);
+        p.assign("split", "t");
+        p.assign("export", "shift-cmd-x");
+        let said = "changed in settings: Split at playhead t     Type tool not set     Export \u{21e7}\u{2318}X";
+        assert_eq!(p.moved().as_deref(), Some(said));
     }
 
     // Giving a command a key another command holds takes it from that command, a key the app keeps for

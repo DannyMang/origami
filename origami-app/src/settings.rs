@@ -1,19 +1,20 @@
 use crate::{
     Origami, agent, crash,
+    feel::{ENTER, Hit, Moved, SLIDE, calm, chip, enter, group, knob, mix},
     keys::named,
     menu,
     prefs::{COMMANDS, Prefs, TAKEN, caps, chord, chorded, file},
     pulse,
     scene::LINE,
-    ship::{CODECS, GRADES, SIZES, button, chip, group, home},
+    ship::{CODECS, GRADES, SIZES, button, home},
     view::{BAR, BG, BLUE, BORDER, DIM, FONT, GREEN, INK, MUTED, ORANGE, PANEL, RED, TEXT, card},
 };
 use gpui::{
-    App, ClipboardItem, Context, Div, FontWeight, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent, PathPromptOptions, PromptLevel,
-    Window, deferred, div, prelude::*, px, rgb,
+    Animation, AnimationExt, App, Bounds, ClipboardItem, Context, Div, FontWeight, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent,
+    PathBuilder, PathPromptOptions, Pixels, PromptLevel, Stateful, Window, canvas, deferred, div, point, prelude::*, px, rgb, rgba,
 };
 use origami_engine::{Preview, forget, inputs, outputs, remembered};
-use std::{fs, path::PathBuf};
+use std::{fs, path::PathBuf, time::Instant};
 
 const PANES: [(&str, &str); 9] = [
     ("General", "Updates, new projects and the settings file."),
@@ -42,10 +43,32 @@ pub struct Page {
     open: &'static str,
     devices: Vec<String>,
     held: (u64, u64, usize),
+    warm: Option<(usize, Instant)>,
+    cool: Option<(usize, Instant)>,
     pub ticks: u8,
 }
 
 type Row = (usize, &'static str, &'static str, Div);
+
+pub fn gear() -> Div {
+    let draw = |b: Bounds<Pixels>, _, window: &mut Window, _: &mut App| {
+        let (mid, r, step) = (b.center(), f32::from(b.size.width) / 2., std::f32::consts::TAU / 32.);
+        let at = |turn: f32, r: f32| mid + point(px(r * turn.cos()), px(r * turn.sin()));
+        let rim = (0..32).map(|i| at((i as f32 - 0.5) * step, if i % 4 < 2 { r } else { r * 0.72 }));
+        let hub = (0..16).map(|i| at(i as f32 * step * 2., r * 0.3));
+        for ring in [rim.collect::<Vec<_>>(), hub.collect()] {
+            let mut line = PathBuilder::stroke(px(1.2));
+            line.add_polygon(&ring, true);
+            if let Ok(line) = line.build() {
+                window.paint_path(line, rgb(MUTED));
+            }
+        }
+    };
+    div()
+        .size(px(14.))
+        .debug_selector(|| "gear".into())
+        .child(canvas(|_, _, _| (), draw).size_full())
+}
 
 fn history() -> PathBuf {
     crash::home().join("Library/Application Support/Origami/history")
@@ -106,28 +129,41 @@ fn turn(cx: &Context<Origami>, f: impl Fn(&mut Page) + 'static) -> impl Fn(&Mous
     })
 }
 
-fn switch(on: bool, cx: &Context<Origami>, f: fn(&mut Prefs)) -> Div {
-    knob(on).on_mouse_down(MouseButton::Left, set(cx, f))
+fn switch(name: &'static str, moved: Moved, on: bool, cx: &Context<Origami>, f: fn(&mut Prefs)) -> Div {
+    let flip = cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+        f(&mut this.prefs);
+        this.moved = Some((name, 0, Instant::now()));
+        if let Some(page) = &mut this.desk {
+            page.open = "";
+        }
+        this.tuned(cx);
+        cx.stop_propagation();
+    });
+    knob(name, on, moved).on_mouse_down(MouseButton::Left, flip)
 }
 
-fn knob(on: bool) -> Div {
-    div()
-        .w(px(34.))
-        .h(px(18.))
-        .p(px(2.))
-        .flex()
-        .flex_none()
-        .rounded(px(9.))
-        .cursor_pointer()
-        .bg(rgb(if on { BLUE } else { BORDER }))
-        .when(on, |d| d.justify_end())
-        .child(div().size(px(14.)).rounded(px(7.)).bg(rgb(if on { INK } else { MUTED })))
-}
-
-fn picks<T: Copy + PartialEq + 'static>(now: T, all: &[(T, &str)], cx: &Context<Origami>, f: fn(&mut Prefs, T)) -> Div {
-    let pick =
-        |&(value, label): &(T, &str)| chip(label, None, now == value, true).on_mouse_down(MouseButton::Left, set(cx, move |p| f(p, value)));
-    group(all.iter().map(pick).collect()).flex_none().bg(rgb(PANEL))
+fn picks<T: Copy + PartialEq + 'static>(
+    name: &'static str,
+    moved: Moved,
+    now: T,
+    all: &[(T, &str)],
+    cx: &Context<Origami>,
+    f: fn(&mut Prefs, T),
+) -> Div {
+    let at = all.iter().position(|a| a.0 == now);
+    let pick = |&(value, label): &(T, &str)| {
+        let hit = cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+            f(&mut this.prefs, value);
+            this.moved = Some((name, at.unwrap_or(usize::MAX), Instant::now()));
+            if let Some(page) = &mut this.desk {
+                page.open = "";
+            }
+            this.tuned(cx);
+            cx.stop_propagation();
+        });
+        (label.to_string(), None, true, Some(Box::new(hit) as Hit))
+    };
+    group(name, all.iter().map(pick).collect(), at, moved).bg(rgb(PANEL))
 }
 
 fn stepper(shown: String, cx: &Context<Origami>, f: fn(&mut Prefs, f32)) -> Div {
@@ -351,6 +387,7 @@ impl Origami {
     fn defaults(&mut self, cx: &mut Context<Self>) {
         self.prefs = Prefs {
             window: self.prefs.window,
+            spot: self.prefs.spot,
             side: self.prefs.side,
             dock: self.prefs.dock,
             ..Default::default()
@@ -394,12 +431,14 @@ impl Origami {
             .cursor_pointer()
             .child(div().text_color(rgb(MUTED)).child("\u{25be}"))
             .on_mouse_down(MouseButton::Left, turn(cx, open))
-            .children((page.open == id).then(|| deferred(list.occlude().children(all.map(option)))))
+            .children((page.open == id).then(|| deferred(enter(list.occlude().children(all.map(option)), id, ENTER, true))))
     }
 
     fn options(&self, page: &Page, cx: &Context<Self>) -> Vec<Row> {
-        let p = &self.prefs;
-        let pair = |a: Div, b: Div| div().flex().flex_none().items_center().gap(px(8.)).child(a).child(b);
+        let (p, moved) = (&self.prefs, self.moved);
+        fn pair(a: impl IntoElement, b: impl IntoElement) -> Div {
+            div().flex().flex_none().items_center().gap(px(8.)).child(a).child(b)
+        }
         let act = |label: &str, f: fn(&mut Self, &mut Window, &mut Context<Self>)| {
             button(label, false).px(px(12.)).on_mouse_down(
                 MouseButton::Left,
@@ -422,20 +461,26 @@ impl Origami {
         let quality = QUALITIES.iter().position(|q| q.1.to_lowercase() == p.quality).unwrap_or(0);
         let codecs: Vec<(usize, &str)> = CODECS.iter().enumerate().map(|(i, c)| (i, c.1)).collect();
         let share = pulse::shared().map(|on| {
-            let flip = cx.listener(move |this, _: &MouseDownEvent, _, cx| this.share(!on, cx));
+            let flip = cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                if let Some(page) = &mut this.desk {
+                    page.open = "";
+                }
+                this.moved = Some(("share", 0, Instant::now()));
+                this.share(!on, cx)
+            });
             let said = "Anonymous: which tools get used, and what went wrong in a crash.";
             (
                 0,
                 "Share usage and crash reports",
                 said,
-                knob(on).on_mouse_down(MouseButton::Left, flip),
+                knob("share", on, moved).on_mouse_down(MouseButton::Left, flip),
             )
         });
         let mut rows = vec![(
             0,
             "Check for updates on launch",
             "Shows a newer version on the launch screen. Nothing installs by itself.",
-            switch(p.updates, cx, |p| p.updates = !p.updates),
+            switch("Check for updates on launch", moved, p.updates, cx, |p| p.updates = !p.updates),
         )];
         rows.extend(share);
         rows.extend([
@@ -452,13 +497,20 @@ impl Origami {
                 0,
                 "New project frame rate",
                 "A new script starts with settings({ fps }) when this is not 30.",
-                picks(p.fps, &[(24, "24"), (30, "30"), (60, "60")], cx, |p, fps| p.fps = fps),
+                picks(
+                    "New project frame rate",
+                    moved,
+                    p.fps,
+                    &[(24, "24"), (30, "30"), (60, "60")],
+                    cx,
+                    |p, fps| p.fps = fps,
+                ),
             ),
             (
                 0,
                 "Remember window size and layout",
-                "Reopen with the same window size, code width and timeline height.",
-                switch(p.layout, cx, |p| p.layout = !p.layout),
+                "Reopen with the same window size and place, code width and timeline height.",
+                switch("Remember window size and layout", moved, p.layout, cx, |p| p.layout = !p.layout),
             ),
             (
                 0,
@@ -479,7 +531,7 @@ impl Origami {
                 1,
                 "Vim mode",
                 "Escape puts the timeline in NORMAL mode, with h j k l, counts and marks. When off, Escape only closes what is open.",
-                switch(p.vim, cx, |p| p.vim = !p.vim),
+                switch("Vim mode", moved, p.vim, cx, |p| p.vim = !p.vim),
             ),
             (
                 1,
@@ -491,41 +543,58 @@ impl Origami {
                 1,
                 "Tab width",
                 "Spaces added by Tab and by a new line after an open bracket.",
-                picks(p.tab, &[(2, "2"), (4, "4"), (8, "8")], cx, |p, tab| p.tab = tab),
+                picks("Tab width", moved, p.tab, &[(2, "2"), (4, "4"), (8, "8")], cx, |p, tab| p.tab = tab),
             ),
-            (1, "Line numbers", "", switch(p.numbers, cx, |p| p.numbers = !p.numbers)),
+            (
+                1,
+                "Line numbers",
+                "",
+                switch("Line numbers", moved, p.numbers, cx, |p| p.numbers = !p.numbers),
+            ),
             (
                 1,
                 "Autocomplete",
                 "Suggest clip names, methods and file paths as you type.",
-                switch(p.complete, cx, |p| p.complete = !p.complete),
+                switch("Autocomplete", moved, p.complete, cx, |p| p.complete = !p.complete),
             ),
             (
                 1,
                 "Fold long blocks on open",
                 "Blocks of 8 or more lines start folded when a script opens.",
-                switch(p.fold, cx, |p| p.fold = !p.fold),
+                switch("Fold long blocks on open", moved, p.fold, cx, |p| p.fold = !p.fold),
             ),
             (
                 2,
                 "Snapping",
                 "A dragged clip catches on other clips' edges, the playhead and 0:00.",
-                switch(p.snap, cx, |p| p.snap = !p.snap),
+                switch("Snapping", moved, p.snap, cx, |p| p.snap = !p.snap),
             ),
             (
                 2,
                 "Loop playback",
                 "Repeat the whole timeline, or the range between marks a and b.",
-                switch(p.looping, cx, |p| p.looping = !p.looping),
+                switch("Loop playback", moved, p.looping, cx, |p| p.looping = !p.looping),
             ),
             (
                 2,
                 "Scroll wheel",
                 "Pans moves along the timeline, and \u{2318} scroll zooms.",
-                picks(p.pans, &[(false, "Zooms"), (true, "Pans")], cx, |p, pans| p.pans = pans),
+                picks("Scroll wheel", moved, p.pans, &[(false, "Zooms"), (true, "Pans")], cx, |p, pans| {
+                    p.pans = pans
+                }),
             ),
-            (2, "Thumbnails on video clips", "", switch(p.thumbs, cx, |p| p.thumbs = !p.thumbs)),
-            (2, "Waveforms on audio clips", "", switch(p.waves, cx, |p| p.waves = !p.waves)),
+            (
+                2,
+                "Thumbnails on video clips",
+                "",
+                switch("Thumbnails on video clips", moved, p.thumbs, cx, |p| p.thumbs = !p.thumbs),
+            ),
+            (
+                2,
+                "Waveforms on audio clips",
+                "",
+                switch("Waveforms on audio clips", moved, p.waves, cx, |p| p.waves = !p.waves),
+            ),
             (
                 2,
                 "New text clip length",
@@ -538,19 +607,23 @@ impl Origami {
                 3,
                 "Default quality",
                 "Used when a script does not set its own with settings({ preview }).",
-                picks(quality, &QUALITIES, cx, |p, q| p.quality = QUALITIES[q].1.to_lowercase()),
+                picks("Default quality", moved, quality, &QUALITIES, cx, |p, q| {
+                    p.quality = QUALITIES[q].1.to_lowercase()
+                }),
             ),
             (
                 3,
                 "Use proxy files while scrubbing",
                 "Scrub on the camera's small .LRF copy when one sits beside the clip.",
-                switch(p.proxy, cx, |p| p.proxy = !p.proxy),
+                switch("Use proxy files while scrubbing", moved, p.proxy, cx, |p| p.proxy = !p.proxy),
             ),
             (
                 3,
                 "Frame cache memory",
                 "Auto uses an eighth of this Mac's memory, up to 1 GB.",
                 picks(
+                    "Frame cache memory",
+                    moved,
                     p.cache,
                     &[(0, "Auto"), (512, "512 MB"), (1024, "1 GB"), (2048, "2 GB"), (4096, "4 GB")],
                     cx,
@@ -583,10 +656,30 @@ impl Origami {
                 "Used for voiceover takes.",
                 self.device(page, "mic", &p.mic, cx, |p, name| p.mic = name),
             ),
-            (5, "Format", "", picks(p.codec, &codecs, cx, |p, codec| p.codec = codec)),
-            (5, "Quality", "", picks(p.grade, &GRADES, cx, |p, grade| p.grade = grade)),
-            (5, "Resolution", "", picks(p.height, &SIZES, cx, |p, height| p.height = height)),
-            (5, "Include audio", "", switch(p.audio, cx, |p| p.audio = !p.audio)),
+            (
+                5,
+                "Format",
+                "",
+                picks("Format", moved, p.codec, &codecs, cx, |p, codec| p.codec = codec),
+            ),
+            (
+                5,
+                "Quality",
+                "",
+                picks("Quality", moved, p.grade, &GRADES, cx, |p, grade| p.grade = grade),
+            ),
+            (
+                5,
+                "Resolution",
+                "",
+                picks("Resolution", moved, p.height, &SIZES, cx, |p, height| p.height = height),
+            ),
+            (
+                5,
+                "Include audio",
+                "",
+                switch("Include audio", moved, p.audio, cx, |p| p.audio = !p.audio),
+            ),
             (
                 5,
                 "ffmpeg",
@@ -606,19 +699,23 @@ impl Origami {
                 6,
                 "Reload when the script changes on disk",
                 "Picks up edits made in another editor or by an agent. When off, you are asked which version to keep.",
-                switch(p.reload, cx, |p| p.reload = !p.reload),
+                switch("Reload when the script changes on disk", moved, p.reload, cx, |p| {
+                    p.reload = !p.reload
+                }),
             ),
             (
                 6,
                 "Merge disk changes into unsaved code",
                 "When off, you pick between your version and the one on disk.",
-                switch(p.merge, cx, |p| p.merge = !p.merge),
+                switch("Merge disk changes into unsaved code", moved, p.merge, cx, |p| p.merge = !p.merge),
             ),
             (
                 6,
                 "History size per project",
                 "The oldest saved versions drop off past this.",
                 picks(
+                    "History size per project",
+                    moved,
                     p.history,
                     &[(20, "20 MB"), (50, "50 MB"), (200, "200 MB"), (1024, "1 GB")],
                     cx,
@@ -705,11 +802,7 @@ impl Origami {
             .gap(px(12.))
             .bg(rgb(INK))
             .child(div().text_size(px(12.)).child(agent::link()))
-            .child(
-                chip("Copy", None, true, true)
-                    .cursor_pointer()
-                    .on_mouse_down(MouseButton::Left, copy),
-            );
+            .child(chip("Copy").cursor_pointer().on_mouse_down(MouseButton::Left, copy));
         vec![
             row().flex().flex_col().gap(px(8.)).children(callers),
             row().flex().items_center().justify_between().gap(px(24.)).child(words).child(port),
@@ -773,13 +866,23 @@ impl Origami {
             false => format!("{} already runs {by}.", caps(&new).concat()),
         };
         let cancel = turn(cx, |page| page.clash = None);
-        let take = cx.listener(move |this, _: &MouseDownEvent, _, cx| {
-            if let Some(page) = &mut this.desk {
-                page.clash = None;
-            }
-            this.rebind(id, &new, cx);
-            cx.stop_propagation();
-        });
+        let other = COMMANDS.iter().find(|c| c.2 == *by).map(|c| c.0);
+        let took = move |next: Option<&'static str>| {
+            let new = new.clone();
+            cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                this.rebind(id, &new, cx);
+                if let Some(page) = &mut this.desk {
+                    (page.clash, page.hearing) = (None, next);
+                }
+                if next.is_some() {
+                    this.deaf = true;
+                    cx.clear_key_bindings();
+                }
+                cx.stop_propagation();
+            })
+        };
+        let (take, then) = (took(None), other.filter(|_| !fixed).map(|_| took(other)));
+        let after = format!("Use here, then set {}", by.trim_end_matches('\u{2026}'));
         let plain = |label: &'static str| div().text_color(rgb(MUTED)).cursor_pointer().child(label);
         let answer = div()
             .h(px(36.))
@@ -792,10 +895,12 @@ impl Origami {
             .text_size(px(12.))
             .child(div().flex_1().text_color(rgb(ORANGE)).child(said))
             .child(plain("Cancel").on_mouse_down(MouseButton::Left, cancel))
-            .children((!fixed).then(|| {
-                chip("Use here instead", None, true, true)
+            .children((!fixed).then(|| chip("Use here instead").cursor_pointer().on_mouse_down(MouseButton::Left, take)))
+            .children(then.map(|then| {
+                chip(&after)
+                    .debug_selector(|| "then".into())
                     .cursor_pointer()
-                    .on_mouse_down(MouseButton::Left, take)
+                    .on_mouse_down(MouseButton::Left, then)
             }));
         card()
             .border_color(rgb(ORANGE))
@@ -842,11 +947,24 @@ impl Origami {
         }
         let moved = self.prefs.keys.len();
         let filter = |label: String, changed: bool| {
-            chip(&label, None, page.changed == changed, true).on_mouse_down(MouseButton::Left, turn(cx, move |page| page.changed = changed))
+            let from = page.changed as usize;
+            let hit = cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                this.moved = Some(("changed", from, Instant::now()));
+                if let Some(page) = &mut this.desk {
+                    page.changed = changed;
+                }
+                cx.stop_propagation();
+                cx.notify();
+            });
+            (label, None, true, Some(Box::new(hit) as Hit))
         };
         let filters = (pane == KEYBOARD && !searching).then(|| {
             let both = vec![filter("All".into(), false), filter(format!("Changed \u{b7} {moved}"), true)];
-            div().pt(px(14.)).flex().child(group(both).bg(rgb(PANEL)))
+            let on = Some(page.changed as usize);
+            div()
+                .pt(px(14.))
+                .flex()
+                .child(group("changed", both, on, self.moved).bg(rgb(PANEL)))
         });
         let (title, about) = match searching {
             true => ("Search", "Settings and shortcuts that match."),
@@ -882,7 +1000,19 @@ impl Origami {
         let nav = |(i, name): (usize, &(&'static str, &str))| {
             let on = !searching && pane == i;
             let count = (i == KEYBOARD).then(|| div().text_size(px(12.)).text_color(rgb(DIM)).child(COMMANDS.len().to_string()));
-            div()
+            let over = cx.listener(move |this, over: &bool, _, cx| {
+                if let Some(page) = &mut this.desk {
+                    let now = Some((i, Instant::now()));
+                    (page.warm, page.cool) = if *over {
+                        (now, page.cool)
+                    } else {
+                        (page.warm.filter(|w| w.0 != i), now)
+                    };
+                }
+                cx.notify();
+            });
+            let item = div()
+                .id(("nav", i))
                 .h(px(30.))
                 .px(px(10.))
                 .flex()
@@ -893,7 +1023,8 @@ impl Origami {
                 .cursor_pointer()
                 .text_color(rgb(if on { TEXT } else { MUTED }))
                 .when(on, |d| d.bg(rgb(BAR)).font_weight(FontWeight::MEDIUM))
-                .hover(|s| s.text_color(rgb(TEXT)))
+                .when(calm() && !on, |d| d.hover(|s| s.bg(rgba(BAR << 8 | 0x80)).text_color(rgb(TEXT))))
+                .on_hover(over)
                 .child(name.0)
                 .children(count)
                 .on_mouse_down(
@@ -901,7 +1032,17 @@ impl Origami {
                     turn(cx, move |page| {
                         (page.pane, page.query, page.open, page.port, page.clash) = (i, String::new(), "", None, None)
                     }),
-                )
+                );
+            let lit = |d: Stateful<Div>, t: f32| d.bg(rgba(BAR << 8 | (t * 128.) as u32)).text_color(rgb(mix(MUTED, TEXT, t)));
+            let fade = Animation::new(SLIDE);
+            let leaving = page.cool.filter(|c| c.0 == i && c.1.elapsed() < SLIDE * 2);
+            match (on || calm(), page.warm.filter(|w| w.0 == i), leaving) {
+                (false, Some(_), _) => item.with_animation(("warm", i), fade, lit).into_any_element(),
+                (false, None, Some(_)) => item
+                    .with_animation(("cool", i), fade, move |d, t| lit(d, 1. - t))
+                    .into_any_element(),
+                _ => item.into_any_element(),
+            }
         };
         let search = card()
             .h(px(30.))
@@ -911,25 +1052,23 @@ impl Origami {
             .flex_none()
             .items_center()
             .bg(rgb(BG))
-            .when(!searching, |d| d.flex_row_reverse().justify_end().text_color(rgb(DIM)))
-            .child(if searching { page.query.clone() } else { "Search settings".into() })
-            .child(div().w(px(1.)).h(px(14.)).bg(rgb(BLUE)));
+            .children(searching.then(|| page.query.clone()))
+            .child(div().w(px(1.)).h(px(14.)).bg(rgb(BLUE)))
+            .children((!searching).then(|| div().text_color(rgb(DIM)).child("Search settings")));
         let back = div()
-            .h(px(30.))
-            .px(px(10.))
+            .h(px(24.))
+            .px(px(8.))
             .flex()
             .flex_none()
             .items_center()
             .gap(px(8.))
+            .rounded(px(4.))
+            .debug_selector(|| "back".into())
             .text_color(rgb(MUTED))
             .cursor_pointer()
-            .hover(|s| s.text_color(rgb(TEXT)))
-            .child("\u{2039}")
-            .child(if self.script.as_os_str().is_empty() {
-                "Back"
-            } else {
-                "Back to editor"
-            })
+            .hover(|s| s.bg(rgb(BORDER)).text_color(rgb(TEXT)))
+            .text_size(px(16.))
+            .child("\u{2190}")
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.tuning(cx)));
         let side = div()
             .w(px(248.))
@@ -946,9 +1085,7 @@ impl Origami {
             .child(search)
             .children(PANES.iter().enumerate().take(KEYBOARD).map(&nav))
             .child(div().h(px(1.)).my(px(6.)).flex_none().bg(rgb(BORDER)))
-            .child(nav((KEYBOARD, &PANES[KEYBOARD])))
-            .child(div().flex_1())
-            .child(back);
+            .child(nav((KEYBOARD, &PANES[KEYBOARD])));
         let sheet = div()
             .id("settings")
             .flex_1()
@@ -986,11 +1123,13 @@ impl Origami {
                     .flex_none()
                     .flex()
                     .items_center()
-                    .pl(px(80.))
+                    .pl(px(74.))
+                    .gap(px(8.))
                     .bg(rgb(BAR))
                     .border_b_1()
                     .border_color(rgb(BORDER))
-                    .child("Settings"),
+                    .child(back)
+                    .child(div().text_color(rgb(DIM)).child("Settings")),
             )
             .child(div().flex().flex_1().min_h_0().child(side).child(sheet))
             .child(
@@ -1055,8 +1194,9 @@ mod tests {
     }
 
     // A shortcut recorded in Settings takes over at once: a plain key moved elsewhere stops doing its
-    // old job, a key another command holds is only taken after asking, a key the app keeps for itself
-    // is refused, and a shortcut with cmd moves the same way, its old keys then doing nothing.
+    // old job, a key another command holds is only taken after asking, with the choice to go straight
+    // on to giving that command a new key, a key the app keeps for itself is refused, and a shortcut
+    // with cmd moves the same way, its old keys then doing nothing.
     #[gpui::test]
     fn recorded_keys_take_over(cx: &mut TestAppContext) {
         let (view, cx, path) = open(cx, "rebind");
@@ -1089,6 +1229,20 @@ mod tests {
         assert_eq!(keys(cx, ["split", "type"]), ["s", "t"]);
         cx.simulate_keystrokes("enter");
         assert_eq!(keys(cx, ["split", "type"]), ["t", ""]);
+        hear(cx, "type", "t");
+        view.update(cx, |o, cx| {
+            o.desk.as_mut().unwrap().pane = KEYBOARD;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let then = cx.debug_bounds("then").unwrap().center();
+        cx.simulate_mouse_down(then, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(then, MouseButton::Left, gpui::Modifiers::default());
+        assert_eq!(keys(cx, ["type", "split"]), ["t", ""]);
+        assert!(view.update(cx, |o, _| o.desk.as_ref().unwrap().hearing == Some("split")));
+        cx.simulate_keystrokes("s");
+        view.update(cx, |o, cx| o.poll(cx));
+        assert_eq!(keys(cx, ["type", "split"]), ["t", "s"]);
         hear(cx, "save", "cmd-q");
         cx.simulate_keystrokes("enter");
         hear(cx, "save", "e");
@@ -1109,15 +1263,23 @@ mod tests {
         assert!(!edit(cx, "cmd-e") && fs::read_to_string(path).unwrap().contains("// mine"));
     }
 
-    // The Settings page draws every pane, typing filters settings and shortcuts by name, and Escape
-    // first clears the search and then closes the page.
+    // The gear at the top right opens the Settings page, which draws every pane, with a switch and a
+    // segmented choice in mid-slide and the sidebar's hover fading in and out; typing filters
+    // settings and shortcuts by name, Escape first clears the search and then closes the page, and
+    // Back, at the top left beside the window buttons, closes it too.
     #[gpui::test]
     fn page_draws_searches_and_closes(cx: &mut TestAppContext) {
         let (view, cx, _) = open(cx, "settings-page");
-        view.update(cx, |o, cx| o.tuning(cx));
+        let gear = cx.debug_bounds("gear").unwrap().center();
+        cx.simulate_mouse_down(gear, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(gear, MouseButton::Left, gpui::Modifiers::default());
+        assert!(view.update(cx, |o, _| o.desk.is_some()));
         for pane in 0..PANES.len() {
             view.update(cx, |o, cx| {
-                o.desk.as_mut().unwrap().pane = pane;
+                let page = o.desk.as_mut().unwrap();
+                (page.pane, page.warm, page.cool) = (pane, Some((0, Instant::now())), Some((1, Instant::now())));
+                o.prefs.tab = 4;
+                o.moved = Some((["Vim mode", "Tab width"][pane % 2], 0, Instant::now()));
                 cx.notify();
             });
             cx.run_until_parked();
@@ -1137,6 +1299,12 @@ mod tests {
         cx.simulate_keystrokes("escape");
         assert!(view.update(cx, |o, _| o.desk.as_ref().is_some_and(|d| d.query.is_empty())));
         cx.simulate_keystrokes("escape");
+        assert!(view.update(cx, |o, _| o.desk.is_none()));
+        view.update(cx, |o, cx| o.tuning(cx));
+        cx.run_until_parked();
+        let back = cx.debug_bounds("back").unwrap();
+        assert!(f32::from(back.top()) < 34. && f32::from(back.left()) < 120.);
+        cx.simulate_mouse_down(back.center(), MouseButton::Left, gpui::Modifiers::default());
         assert!(view.update(cx, |o, _| o.desk.is_none()));
     }
 

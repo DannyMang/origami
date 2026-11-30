@@ -1,22 +1,27 @@
 use crate::{
     Origami, crash,
+    feel::{DIALOG, Hit, enter, group, knob, press},
     keys::stamp,
     menu::place,
     pulse,
-    view::{BAR, BG, BLUE, BORDER, DIM, INK, MUTED, PANEL, TEXT},
+    view::{BAR, BG, BLUE, BORDER, DIM, INK, MUTED, PANEL},
 };
-use gpui::{App, Context, Div, MouseButton, MouseDownEvent, PromptLevel, Window, div, prelude::*, px, rgb, rgba};
+use gpui::{
+    AnyElement, App, Context, Div, MouseButton, MouseDownEvent, PromptLevel, SharedString, Stateful, Window, div, prelude::*, px, rgb, rgba,
+};
 use origami_engine::{Codec, Opts, render, sized};
 use std::{
     env, fs,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
+    time::Instant,
 };
 
 pub struct Ship {
     path: PathBuf,
     opts: Opts,
     clip: bool,
+    soft: bool,
 }
 
 pub const SIZES: [(u32, &str); 4] = [(0, "Timeline"), (2160, "4K"), (1080, "1080p"), (720, "720p")];
@@ -57,47 +62,19 @@ pub fn home(path: &Path) -> String {
     }
 }
 
-fn hit(cx: &Context<Origami>, f: impl Fn(&mut Ship) + 'static) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
+fn hit(
+    cx: &Context<Origami>,
+    slid: Option<(&'static str, usize)>,
+    f: impl Fn(&mut Ship) + 'static,
+) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
     cx.listener(move |this, _, _, cx| {
         if let Some(s) = &mut this.ship {
             f(s);
         }
+        this.moved = slid.map(|(name, from)| (name, from, Instant::now())).or(this.moved);
         cx.stop_propagation();
         cx.notify();
     })
-}
-
-pub fn chip(label: &str, sub: Option<String>, on: bool, live: bool) -> Div {
-    div()
-        .h(px(24.))
-        .px(px(10.))
-        .flex()
-        .items_center()
-        .gap(px(6.))
-        .rounded(px(4.))
-        .whitespace_nowrap()
-        .text_color(rgb(if on {
-            TEXT
-        } else if live {
-            MUTED
-        } else {
-            DIM
-        }))
-        .when(on, |d| d.bg(rgb(BAR)))
-        .when(live && !on, |d| d.cursor_pointer().hover(|s| s.text_color(rgb(TEXT))))
-        .child(label.to_string())
-        .children(sub.map(|s| div().text_size(px(11.)).text_color(rgb(DIM)).child(s)))
-}
-
-pub fn group(chips: Vec<Div>) -> Div {
-    div()
-        .flex()
-        .gap(px(2.))
-        .p(px(2.))
-        .border_1()
-        .border_color(rgb(BORDER))
-        .rounded(px(6.))
-        .children(chips)
 }
 
 pub fn hint(text: &str) -> Div {
@@ -119,8 +96,8 @@ pub fn row(label: &str, body: Div) -> Div {
         .child(body.flex_1().min_w_0().flex().flex_col().items_start().gap(px(6.)))
 }
 
-pub fn button(label: &str, main: bool) -> Div {
-    div()
+pub fn button(label: &str, main: bool) -> Stateful<Div> {
+    press(div(), SharedString::from(label.to_string()))
         .h(px(30.))
         .px(px(16.))
         .flex()
@@ -209,6 +186,7 @@ impl Origami {
                     range: None,
                 },
                 clip: false,
+                soft: !self.keyed,
             },
             _ => {
                 let codec = CODECS.get(self.prefs.codec).map_or(Codec::H264, |c| c.0);
@@ -222,6 +200,7 @@ impl Origami {
                         range: None,
                     },
                     clip: false,
+                    soft: !self.keyed,
                 }
             }
         });
@@ -342,7 +321,7 @@ impl Origami {
         .detach();
     }
 
-    pub fn dialog(&self, cx: &mut Context<Self>) -> Option<Div> {
+    pub fn dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let s = self.ship.as_ref()?;
         let (tl, o) = (&self.tl, s.opts);
         let (_, (w, h)) = sized(tl, &o);
@@ -367,28 +346,36 @@ impl Origami {
             tl.size.1,
             tl.fps
         );
+        let slot = |label: &str, sub: Option<String>, live: bool, hit: Option<Hit>| (label.to_string(), sub, live, hit);
+        let (zoned, coded) = (
+            SIZES.iter().position(|z| z.0 == o.height),
+            CODECS.iter().position(|c| c.0 == o.codec),
+        );
         let sizes = SIZES.iter().map(|&(height, label)| {
             let sub = (height == 0).then(|| format!("{}\u{d7}{}", tl.size.0, tl.size.1));
-            chip(label, sub, o.height == height, true).on_mouse_down(MouseButton::Left, hit(cx, move |s| s.opts.height = height))
+            let pick = hit(cx, zoned.map(|at| ("size", at)), move |s| s.opts.height = height);
+            slot(label, sub, true, Some(Box::new(pick)))
         });
         let codecs = CODECS.iter().map(|&(codec, label)| {
-            chip(label, None, o.codec == codec, true).on_mouse_down(
-                MouseButton::Left,
-                hit(cx, move |s| {
-                    s.opts.codec = codec;
-                    s.path = suffix(&s.path, codec);
-                }),
-            )
+            let pick = hit(cx, coded.map(|at| ("format", at)), move |s| {
+                s.opts.codec = codec;
+                s.path = suffix(&s.path, codec);
+            });
+            slot(label, None, true, Some(Box::new(pick)))
         });
         let pro = o.codec == Codec::ProRes;
+        let graded = GRADES.iter().position(|g| g.0 == o.quality).filter(|_| !pro);
         let grades = GRADES.iter().map(|&(q, label)| {
-            let c = chip(label, None, !pro && o.quality == q, !pro);
-            c.when(!pro, |c| c.on_mouse_down(MouseButton::Left, hit(cx, move |s| s.opts.quality = q)))
+            let pick = hit(cx, graded.map(|at| ("quality", at)), move |s| s.opts.quality = q);
+            slot(label, None, !pro, (!pro).then(|| Box::new(pick) as Hit))
         });
-        let whole =
-            chip("Whole timeline", None, !s.clip || clip.is_none(), true).on_mouse_down(MouseButton::Left, hit(cx, |s| s.clip = false));
-        let picked = chip("Selected clip", None, s.clip && clip.is_some(), clip.is_some())
-            .when(clip.is_some(), |c| c.on_mouse_down(MouseButton::Left, hit(cx, |s| s.clip = true)));
+        let ranged = (s.clip && clip.is_some()) as usize;
+        let whole = hit(cx, Some(("range", ranged)), |s| s.clip = false);
+        let picked = hit(cx, Some(("range", ranged)), |s| s.clip = true);
+        let range = vec![
+            slot("Whole timeline", None, true, Some(Box::new(whole))),
+            slot("Selected clip", None, clip.is_some(), clip.map(|_| Box::new(picked) as Hit)),
+        ];
         let span = match (s.clip, clip) {
             (true, Some(c)) => format!("{} \u{b7} {}\u{2013}{}", c.label, stamp(c.start), stamp(c.end)),
             (false, Some(_)) => format!("0:00\u{2013}{}", stamp(tl.duration)),
@@ -397,17 +384,8 @@ impl Origami {
                 stamp(tl.duration)
             ),
         };
-        let switch = div()
-            .w(px(30.))
-            .h(px(18.))
-            .p(px(2.))
-            .flex()
-            .rounded(px(9.))
-            .cursor_pointer()
-            .bg(rgb(if o.audio { BLUE } else { BAR }))
-            .when(o.audio, |d| d.justify_end())
-            .child(div().size(px(14.)).rounded(px(7.)).bg(rgb(if o.audio { INK } else { MUTED })))
-            .on_mouse_down(MouseButton::Left, hit(cx, |s| s.opts.audio = !s.opts.audio));
+        let flip = hit(cx, Some(("audio", 0)), |s| s.opts.audio = !s.opts.audio);
+        let switch = knob("audio", o.audio, self.moved).on_mouse_down(MouseButton::Left, flip);
         let saving = div()
             .flex()
             .gap(px(8.))
@@ -437,19 +415,27 @@ impl Origami {
             .child(row("Save as", div().child(saving).child(hint(&home(&s.path)))))
             .child(row(
                 "Resolution",
-                div().child(group(sizes.collect())).child(hint(
+                div().child(group("size", sizes.collect(), zoned, self.moved)).child(hint(
                     "4K draws text and name tags sharp at full size; video is scaled up from the clips.",
                 )),
             ))
-            .child(row("Format", div().child(group(codecs.collect())).child(hint(say))))
+            .child(row(
+                "Format",
+                div().child(group("format", codecs.collect(), coded, self.moved)).child(hint(say)),
+            ))
             .child(row(
                 "Quality",
-                div().child(group(grades.collect())).child(hint(match pro {
-                    true => "ProRes has one quality.",
-                    false => "High for the final cut, Small for a quick draft.",
-                })),
+                div()
+                    .child(group("quality", grades.collect(), graded, self.moved))
+                    .child(hint(match pro {
+                        true => "ProRes has one quality.",
+                        false => "High for the final cut, Small for a quick draft.",
+                    })),
             ))
-            .child(row("Range", div().child(group(vec![whole, picked])).child(hint(&span))))
+            .child(row(
+                "Range",
+                div().child(group("range", range, Some(ranged), self.moved)).child(hint(&span)),
+            ))
             .child(row(
                 "Audio",
                 div().child(
@@ -482,7 +468,12 @@ impl Origami {
                     .child(div().text_size(px(11.)).child("\u{21b5}"))
                     .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.go(window, cx))),
             );
-        Some(frame("Export", head, body, foot, cx.listener(shut)))
+        Some(enter(
+            frame("Export", head, body, foot, cx.listener(shut)),
+            "export",
+            DIALOG,
+            s.soft,
+        ))
     }
 }
 

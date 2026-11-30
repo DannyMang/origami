@@ -1,12 +1,13 @@
 use crate::{
     Origami,
     edit::links,
+    feel::{ENTER, enter},
     keys::{link, rewrite, secs, stamp},
     knob::close,
     view::{BORDER, DIM, RED},
     voice::placed,
 };
-use gpui::{ClipboardItem, Context, Div, Window, div, prelude::*, px, rgb};
+use gpui::{AnyElement, ClipboardItem, Context, Window, div, prelude::*, px, rgb};
 use origami_engine::Preview;
 use origami_lang::{Clip, Kind};
 use std::ops::Range;
@@ -228,7 +229,7 @@ impl Origami {
         self.note = format!("pasted {item}");
     }
 
-    pub fn actions(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
+    pub fn actions(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let c = self.focused().filter(|_| self.menu == "clip")?;
         let row = |label: &'static str, key: &'static str, cx: &mut Context<Self>, f: fn(&mut Self, &mut Context<Self>)| {
             let hint = div().text_color(rgb(DIM)).child(key);
@@ -246,7 +247,8 @@ impl Origami {
         ];
         let (w, h) = (f32::from(window.viewport_size().width), f32::from(window.viewport_size().height));
         let (x, y) = (f32::from(self.pin.x).min(w - 228.), f32::from(self.pin.y));
-        Some(Self::list(items).w(px(220.)).left(px(x)).bottom(px(h - y)))
+        let list = Self::list(items).w(px(220.)).left(px(x)).bottom(px(h - y));
+        Some(enter(list, "clip", ENTER, true))
     }
 }
 
