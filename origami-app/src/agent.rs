@@ -311,14 +311,23 @@ pub fn serve(port: u16) {
                 .with_json_response(true)
                 .with_sse_keep_alive(None)
                 .enforce_origin_validation();
-            let preview = Arc::<Mutex<Preview>>::default();
+            let (preview, open) = (Arc::<Mutex<Preview>>::default(), Arc::new(()));
             let service = StreamableHttpService::new(move || Ok(Agent(preview.clone())), Arc::new(NeverSessionManager::default()), config);
-            while let Ok((stream, _)) = door.accept().await {
-                let service = TowerToHyperService::new(service.clone());
+            loop {
+                let Ok((stream, _)) = door.accept().await else {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    continue;
+                };
+                if Arc::strong_count(&open) > 16 {
+                    continue;
+                }
+                let (service, held) = (TowerToHyperService::new(service.clone()), open.clone());
                 tokio::spawn(async move {
-                    hyper::server::conn::http1::Builder::new()
+                    let served = hyper::server::conn::http1::Builder::new()
                         .serve_connection(TokioIo::new(stream), service)
-                        .await
+                        .await;
+                    drop(held);
+                    served
                 });
             }
         });
@@ -331,7 +340,12 @@ mod tests {
     use crate::{Origami, tests::window};
     use gpui::{Entity, TestAppContext, VisualTestContext};
     use serde_json::{Value, json};
-    use std::{process::Command, thread};
+    use std::{
+        net::TcpStream,
+        process::Command,
+        thread,
+        time::{Duration, Instant},
+    };
 
     fn post(view: &Entity<Origami>, cx: &mut VisualTestContext, body: Value, origin: &'static str) -> (Value, String) {
         let job = thread::spawn(move || {
@@ -366,7 +380,7 @@ mod tests {
 
     // Every tool should answer over real HTTP from the open project and leave its caller's name, cut to 32
     // letters and among the last 8 callers, for the Settings page, while a file another account owns is not
-    // opened and a request from a web page is refused.
+    // opened, a request from a web page is refused and a program opening many connections gets only 16 held.
     #[gpui::test]
     fn agent_reads_the_open_project(cx: &mut TestAppContext) {
         let (view, cx) = window(cx, "agent", "color(\"#ff0000\").for(2)\n");
@@ -427,5 +441,13 @@ mod tests {
             .1,
             "403"
         );
+        let crowd: Vec<_> = (0..40).flat_map(|_| TcpStream::connect(host())).collect();
+        crowd.iter().for_each(|s| s.set_nonblocking(true).unwrap());
+        let shut = || crowd.iter().filter(|s| matches!(s.peek(&mut [0]), Ok(0))).count();
+        let start = Instant::now();
+        while shut() < 24 && start.elapsed() < Duration::from_secs(5) {
+            thread::yield_now();
+        }
+        assert!(crowd.len() == 40 && shut() >= 24, "{}", shut());
     }
 }
