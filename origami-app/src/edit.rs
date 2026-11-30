@@ -99,6 +99,13 @@ impl Origami {
         self.mine().flat_map(|l| [l.as_str(), "\n"]).collect()
     }
 
+    pub fn sure(&self) -> usize {
+        match self.dirty && self.lines.len() != self.agreed.len() {
+            true => same(&self.agreed, &self.lines).0,
+            false => usize::MAX,
+        }
+    }
+
     pub fn store(&mut self) {
         self.dirty = self.clash || self.sealed;
         if !self.dirty {
@@ -611,6 +618,29 @@ mod tests {
         let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         let kept = (fs::read_to_string(dir.join("keep.js")).unwrap(), fs::read_to_string(&path).unwrap());
         assert_eq!((kept, path.is_symlink(), mode), (("k\n".into(), "t\n".into()), false, 0o640));
+    }
+
+    // Redo after the script changed on disk, here by another program after an undo, does nothing
+    // instead of writing the undone version over the other program's change.
+    #[gpui::test]
+    fn redo_keeps_a_change_from_disk(cx: &mut TestAppContext) {
+        let path = crate::tests::scratch("redo-disk").join("edit.js");
+        fs::write(&path, "text(\"a\").for(1)\n").unwrap();
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut app = crate::fresh(cx.focus_handle(), vec![]);
+            app.open(path.clone(), cx);
+            app
+        });
+        settle(&view, cx);
+        view.update(cx, |o, _| o.change(|o| o.lines[0] = "text(\"b\").for(1)".into()));
+        settle(&view, cx);
+        view.update(cx, |o, _| o.undo());
+        settle(&view, cx);
+        fs::write(&path, "text(\"c\").for(1)\n").unwrap();
+        settle(&view, cx);
+        view.update(cx, |o, _| o.redo());
+        settle(&view, cx);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "text(\"c\").for(1)\n");
     }
 
     // A save that cannot be written, here into a folder made read-only, keeps the code on screen as

@@ -199,7 +199,7 @@ impl Prefs {
 
     pub fn orphan(&self, k: &Keystroke) -> bool {
         let pressed = chord(k);
-        COMMANDS.iter().any(|c| c.3 == pressed && self.keys.contains_key(c.0))
+        chorded(&pressed) && COMMANDS.iter().any(|c| c.3 == pressed && self.keys.contains_key(c.0))
     }
 
     pub fn holder(&self, id: &str, key: &str) -> Option<&'static str> {

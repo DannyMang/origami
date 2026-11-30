@@ -62,7 +62,9 @@ impl Origami {
             };
             return self.peek = Some(Peek::new(row, tl));
         }
-        let line = self.lines[row].trim_start();
+        let Some(line) = self.lines.get(row).map(|l| l.trim_start()) else {
+            return;
+        };
         let named = ["const ", "let ", "var "].iter().find_map(|k| line.strip_prefix(k));
         let Some(name) = named
             .filter(|_| line.contains("video(") || line.contains("sound("))
@@ -304,6 +306,47 @@ mod tests {
         });
         cx.run_until_parked();
         assert!(view.update_in(cx, |o, window, cx| o.peep(window, cx).is_some()));
+    }
+
+    // A triple click whose last click lands on a line that a script changed on disk has just taken away,
+    // while the code pane still shows it until the new script is read, does nothing instead of stopping Origami.
+    #[gpui::test]
+    fn triple_clicks_past_a_shorter_reload(cx: &mut gpui::TestAppContext) {
+        use gpui::{MouseDownEvent, MouseUpEvent};
+        let path = crate::tests::scratch("peek-reload").join("edit.js");
+        std::fs::write(&path, "stack(\n  color(\"#203040\").for(1),\n  color(\"#203040\").for(1),\n)\n").unwrap();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut app = crate::fresh(cx.focus_handle(), vec![]);
+            app.open(path.clone(), cx);
+            window.focus(&app.focus);
+            app
+        });
+        cx.run_until_parked();
+        let at = view.update_in(cx, |o, window, _| {
+            let w = f32::from(window.viewport_size().width);
+            point(px(w - o.side + o.inset() + 4.), px(o.head() + 3.5 * o.row()))
+        });
+        for click_count in 1..=3 {
+            if click_count == 3 {
+                std::fs::write(&path, "color(\"#203040\").for(1)\n").unwrap();
+                view.update(cx, |o, cx| o.watch(cx));
+            }
+            let (button, modifiers) = (MouseButton::Left, Modifiers::default());
+            cx.simulate_event(MouseDownEvent {
+                position: at,
+                button,
+                modifiers,
+                click_count,
+                first_mouse: false,
+            });
+            cx.simulate_event(MouseUpEvent {
+                position: at,
+                button,
+                modifiers,
+                click_count,
+            });
+        }
+        assert_eq!(view.update(cx, |o, _| (o.lines.len(), o.peek.is_none())), (1, true));
     }
 
     // Dragging along the bar of the hover preview should move its playhead, keep following the drag

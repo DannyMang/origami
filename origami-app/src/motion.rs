@@ -521,7 +521,7 @@ fn omit(s: &str, from: usize, kind: Kind, name: &str) -> Option<String> {
 impl Origami {
     pub fn offset(&self, c: &Clip) -> Option<usize> {
         let row = (c.home as usize).checked_sub(1).filter(|r| *r < self.lines.len())?;
-        Some(self.lines[..row].iter().map(|l| l.len() + 1).sum())
+        (row < self.sure()).then(|| self.lines[..row].iter().map(|l| l.len() + 1).sum())
     }
 
     pub fn sites(&self) -> (String, Vec<Option<usize>>) {
@@ -529,6 +529,7 @@ impl Origami {
             .lines
             .iter()
             .scan(0, |at, l| Some(mem::replace(at, *at + l.len() + 1)))
+            .take(self.sure())
             .collect();
         let at = self.tl.clips.iter().map(|c| starts.get((c.home as usize).checked_sub(1)?).copied());
         (self.lines.join("\n"), at.collect())
@@ -779,12 +780,15 @@ impl Origami {
         }
     }
 
-    fn site(&self, row: usize) -> (String, usize) {
-        (self.lines.join("\n"), self.lines[..row].iter().map(|l| l.len() + 1).sum())
+    fn site(&self, row: usize) -> Option<(String, usize)> {
+        let from = (row < self.lines.len().min(self.sure())).then(|| self.lines[..row].iter().map(|l| l.len() + 1).sum())?;
+        Some((self.lines.join("\n"), from))
     }
 
     pub fn fonting(&mut self, row: usize) {
-        let (text, from) = self.site(row);
+        let Some((text, from)) = self.site(row) else {
+            return self.note = "the code has unsaved lines added or removed, cmd+s saves it so you can change this font".into();
+        };
         if self.shut == "font" {
             return;
         }
@@ -797,7 +801,7 @@ impl Origami {
     }
 
     pub fn face(&mut self, row: usize, name: &str) {
-        let (text, from) = self.site(row);
+        let Some((text, from)) = self.site(row) else { return };
         let new = match name {
             "" => omit(&text, from, Kind::Text, "font"),
             _ if name.contains(['"', '\\', '\n', '\r']) => None,

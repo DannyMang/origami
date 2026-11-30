@@ -1075,6 +1075,29 @@ stack(a, b, c)";
         assert_eq!(motion, Some((2, 128.)));
     }
 
+    // Picking a font in the Motion tab for a text whose line has moved in the unsaved code, here by
+    // lines deleted or typed above it, leaves the code alone with a note instead of stopping Origami or
+    // writing the font into another text.
+    #[gpui::test]
+    fn fonts_wait_for_moved_lines(cx: &mut gpui::TestAppContext) {
+        let src = "stack(\n  text(\"a\").for(1),\n  text(\"b\").for(1),\n  text(\"c\").for(1),\n  text(\"d\").for(1),\n)";
+        let (view, cx) = crate::tests::window(cx, "font-moved", src);
+        view.update(cx, |o, _| {
+            o.agreed = o.lines.clone();
+            let row = |o: &Origami, z: usize| (o.tl.clips[z].home as usize).saturating_sub(1);
+            o.draft(|o| drop(o.lines.drain(1..4)));
+            o.fonting(row(o, 3));
+            o.face(row(o, 3), "Menlo");
+            o.lines = o.agreed.clone();
+            o.draft(|o| o.lines.insert(1, "  text(\"new\").for(1),".into()));
+            let typed = o.lines.clone();
+            o.fonting(row(o, 1));
+            o.face(row(o, 1), "Menlo");
+            assert_eq!((o.lines.clone(), o.menu), (typed, ""));
+            assert!(o.note.starts_with("the code has unsaved lines"), "{}", o.note);
+        });
+    }
+
     // A clip opened in the Motion tab whose code now follows another clip's position, before the
     // script has been read again, draws an empty lane instead of crashing.
     #[gpui::test]

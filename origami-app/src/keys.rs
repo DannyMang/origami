@@ -192,7 +192,8 @@ impl Origami {
                         match k {
                             "backspace" => drop(s.pop()),
                             "space" => s.push(' '),
-                            k => s.push_str(k),
+                            k if k.chars().count() == 1 => s.push_str(k),
+                            _ => {}
                         }
                         self.mode = if cmd { Mode::Command(s) } else { Mode::Search(s) };
                     }
@@ -490,6 +491,40 @@ mod tests {
             view.update(cx, |o, _| (o.note.clone(), dir.join("export.sh").exists())),
             ("could not write export.sh".into(), false)
         );
+    }
+
+    // One-key shortcuts moved to other keys in Settings still leave their old keys typing into the code.
+    #[gpui::test]
+    fn moved_keys_still_type(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = crate::tests::window(cx, "moved", "stack()");
+        view.update_in(cx, |o, window, _| {
+            for (id, key) in [
+                ("play", "p"),
+                ("split", "q"),
+                ("type", "y"),
+                ("full", "g"),
+                ("delete", "z"),
+                ("back", "["),
+            ] {
+                o.prefs.assign(id, key);
+            }
+            o.cursor = Some((0, 6));
+            window.focus(&o.focus);
+        });
+        cx.simulate_keystrokes("s space t f backspace left x");
+        assert_eq!(view.update(cx, |o, _| o.lines.clone()), ["stack(s xt)"]);
+    }
+
+    // Arrow, tab and delete keys pressed while typing a : command or a / search leave the typed text as it
+    // is instead of adding their names to it.
+    #[gpui::test]
+    fn command_line_ignores_named_keys(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = crate::tests::window(cx, "named", "stack(color(\"#203040\").for(4))");
+        view.update_in(cx, |o, window, _| window.focus(&o.focus));
+        cx.simulate_keystrokes(": 2 left right up down tab delete");
+        assert!(view.update(cx, |o, _| o.mode == Mode::Command("2".into())));
+        cx.simulate_keystrokes("enter");
+        assert_eq!(view.update(cx, |o, _| (o.t, o.note.clone())), (2., String::new()));
     }
 
     // Clicking the timecode should copy a time that, pasted into .at(...), starts on the frame shown,
