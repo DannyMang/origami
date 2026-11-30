@@ -780,12 +780,15 @@ impl Origami {
         }
     }
 
-    fn site(&self, row: usize) -> (String, usize) {
-        (self.lines.join("\n"), self.lines[..row].iter().map(|l| l.len() + 1).sum())
+    fn site(&self, row: usize) -> Option<(String, usize)> {
+        let from = (row < self.lines.len().min(self.sure())).then(|| self.lines[..row].iter().map(|l| l.len() + 1).sum())?;
+        Some((self.lines.join("\n"), from))
     }
 
     pub fn fonting(&mut self, row: usize) {
-        let (text, from) = self.site(row);
+        let Some((text, from)) = self.site(row) else {
+            return self.note = "the code has unsaved lines added or removed, cmd+s saves it so you can change this font".into();
+        };
         if self.shut == "font" {
             return;
         }
@@ -798,7 +801,7 @@ impl Origami {
     }
 
     pub fn face(&mut self, row: usize, name: &str) {
-        let (text, from) = self.site(row);
+        let Some((text, from)) = self.site(row) else { return };
         let new = match name {
             "" => omit(&text, from, Kind::Text, "font"),
             _ if name.contains(['"', '\\', '\n', '\r']) => None,
