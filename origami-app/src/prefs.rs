@@ -169,6 +169,7 @@ impl Prefs {
         p.fps = p.fps.clamp(1, 240);
         p.text = p.text.clamp(0.5, 60.);
         p.port = p.port.max(1024);
+        (p.side, p.dock) = (p.side.max(260.), p.dock.max(70.));
         p.history = p.history.clamp(1, 4096);
         p
     }
@@ -232,9 +233,9 @@ mod tests {
         assert!(some.vim && some.tab == 4 && some.numbers && some.font == 13. && some.port == 47600);
         assert_eq!((some.key("save"), some.key("find")), ("cmd-e", "cmd-f"));
         let _ = fs::create_dir_all(file().parent().unwrap());
-        fs::write(file(), r#"{ "font": 400, "port": 80, "fps": 0 }"#).unwrap();
+        fs::write(file(), r#"{ "font": 400, "port": 80, "fps": 0, "side": 50, "dock": -5 }"#).unwrap();
         let odd = Prefs::load();
-        assert_eq!((odd.font, odd.port, odd.fps), (28., 1024, 1));
+        assert_eq!((odd.font, odd.port, odd.fps, odd.side, odd.dock), (28., 1024, 1, 260., 70.));
         fs::write(file(), "not json").unwrap();
         assert!(Prefs::load() == Prefs::default());
         let _ = fs::remove_file(file());
