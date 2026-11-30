@@ -247,6 +247,10 @@ fn graph(tl: &Timeline, video: bool, from: f64, dir: &Path, (k, (w, h)): (f64, (
                             ",split[p{i}][q{i}];[p{i}]format=bgr24[o{i}];[q{i}]alphaextract[a{i}];[o{i}][{m}:v]overlay=format=rgb,format=bgra[v{i}];[v{i}][a{i}]alphamerge"
                         );
                     }
+                    let (ox, oy) = (x.rem_euclid(2.), y.rem_euclid(2.));
+                    if ox + oy > 0. {
+                        s += &format!(",format=rgba,pad=w=iw+{ox}:h=ih+{oy}:x={ox}:y={oy}:color=black@0");
+                    }
                     s += ",format=yuva420p";
                     if c.fade.0 > 0. {
                         s += &format!(",fade=in:st={}:d={}:alpha=1", c.start, c.fade.0);
@@ -254,7 +258,7 @@ fn graph(tl: &Timeline, video: bool, from: f64, dir: &Path, (k, (w, h)): (f64, (
                     if c.fade.1 > 0. {
                         s += &format!(",fade=out:st={}:d={}:alpha=1", c.end - c.fade.1, c.fade.1);
                     }
-                    format!("{s}[c{i}];[b{b0}][c{i}]overlay={x}:{y}:eof_action=pass:{on}[b{}]", b0 + 1)
+                    format!("{s}[c{i}];[b{b0}][c{i}]overlay={}:{}:eof_action=pass:{on}[b{}]", x - ox, y - oy, b0 + 1)
                 }
             });
             b0 += 1;
@@ -907,6 +911,38 @@ mod tests {
         let made = heard(own(&["-i", &out, "-f", "f32le", "-ar", "48000", "-ac", "2", "-"]));
         let played = heard(audio_args(&tl, 0., 48000, 1.));
         assert_eq!((made, played), ((30, true, true), (30, true, true)));
+    }
+
+    // A layer at an odd pixel lands on that very pixel in the export, as in the preview, not one up and to
+    // the left where ffmpeg's overlay would round it.
+    #[test]
+    fn odd_places_stay_put() {
+        let _tidy = TIDY.read();
+        let dir = scratch("odd-place");
+        let src = "settings({ size: [64, 36] })\nstack(color('#000').for(1), rect(10, 10).for(1).pos(13 / 64, 15 / 36))";
+        let tl = script(&dir, src);
+        let out = dir.join("odd.mp4").to_string_lossy().to_string();
+        render(&tl, &out, &Opts::default(), |_| {}).unwrap();
+        let args = [
+            "-v",
+            "error",
+            "-i",
+            &out,
+            "-frames:v",
+            "1",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "gray",
+            "-",
+        ];
+        let made = origami_lang::output(ffmpeg().args(args)).unwrap().stdout;
+        let shown = Preview::default().frame(&tl, 0., (64, 36));
+        let lit = |x: usize, y: usize| (made[y * 64 + x] > 128, shown[(y * 64 + x) * 4] > 128);
+        assert_eq!(
+            [lit(12, 14), lit(13, 15), lit(22, 24), lit(23, 25)],
+            [(false, false), (true, true), (true, true), (false, false)]
+        );
     }
 
     // A montage of hundreds of cuts exports every frame, instead of failing because ffmpeg cannot start a
