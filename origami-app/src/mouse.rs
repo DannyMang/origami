@@ -99,7 +99,7 @@ impl Origami {
         (self.script, self.mtime, self.t, self.dirty, self.clash) = (path, None, 0., false, false);
         self.rifts.clear();
         (self.past, self.future, self.cursor, self.top, self.left) = (Default::default(), Default::default(), None, 0., 0.);
-        (self.folded, self.fresh, self.saves) = (vec![], true, None);
+        (self.folded, self.fresh, self.saves, self.ship) = (vec![], true, None, None);
         self.marks.clear();
         (self.tl, self.rev, self.shown, self.boot) = (Arc::default(), self.rev + 1, None, Some((Instant::now(), false)));
         if let Some(old) = self.image.take() {
