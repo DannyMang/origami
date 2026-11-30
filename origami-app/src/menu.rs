@@ -250,6 +250,7 @@ impl Origami {
             cx.stop_propagation();
         };
         root.track_focus(&self.focus)
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.keyed = false))
             .on_action(cx.listener(|this, _: &Close, window, cx| this.leave(window, cx)))
             .on_action(|_: &Minimize, window, _| window.minimize_window())
             .on_action(|_: &Zoom, window, _| window.zoom_window())

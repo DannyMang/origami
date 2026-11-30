@@ -56,6 +56,7 @@ impl Origami {
 
     pub fn key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
+        self.keyed = true;
         let key = &e.keystroke;
         if self.desk.is_some() {
             return self.steer(key, cx);

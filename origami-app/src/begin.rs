@@ -1,10 +1,11 @@
 use crate::{
     Origami, crash,
+    feel::{DIALOG, enter},
     menu::STARTER,
     ship::{button, frame, hint, home, row},
     view::{BAR, BG, BLUE, BORDER, DIM, MUTED, RED},
 };
-use gpui::{Context, Div, Keystroke, MouseButton, MouseDownEvent, SharedString, Window, div, prelude::*, px, rgb};
+use gpui::{AnyElement, Context, Keystroke, MouseButton, MouseDownEvent, SharedString, Window, div, prelude::*, px, rgb};
 use std::{
     fs,
     io::Write,
@@ -16,6 +17,7 @@ pub struct Begin {
     dir: PathBuf,
     folders: Vec<String>,
     note: String,
+    soft: bool,
 }
 
 fn folders(dir: &Path) -> Vec<String> {
@@ -50,6 +52,7 @@ impl Origami {
             folders: folders(&dir),
             dir,
             note: String::new(),
+            soft: !self.keyed,
         });
     }
 
@@ -111,7 +114,7 @@ impl Origami {
         });
     }
 
-    pub fn starter(&self, cx: &mut Context<Self>) -> Option<Div> {
+    pub fn starter(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let b = self.begin.as_ref()?;
         let shut = |this: &mut Self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>| {
             this.begin = None;
@@ -181,7 +184,12 @@ impl Origami {
                     .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.found(window, cx))),
             );
         let head = "A project is a folder with an edit.js script in it".to_string();
-        Some(frame("New project", head, body, foot, cx.listener(shut)))
+        Some(enter(
+            frame("New project", head, body, foot, cx.listener(shut)),
+            "begin",
+            DIALOG,
+            b.soft,
+        ))
     }
 }
 

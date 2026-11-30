@@ -1,5 +1,6 @@
 use crate::{
     Asset, Mode, Origami,
+    feel::{ENTER, enter, press},
     fold::Region,
     full::corners,
     keys::stamp,
@@ -7,13 +8,14 @@ use crate::{
     menu::place,
     quill::trail,
     release::VERSION,
+    settings::gear,
     stage::{draw, letterbox},
     words::mark,
 };
 use gpui::{
     App, Bounds, ClipboardItem, Context, Div, FontWeight, HighlightStyle, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, Path, PathBuilder, Pixels, Render, ScrollWheelEvent, Styled, StyledImage,
-    StyledText, Window, canvas, deferred, div, img, point, prelude::*, px, relative, rgb, rgba,
+    MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, Path, PathBuilder, Pixels, Render, ScrollWheelEvent, Stateful, Styled,
+    StyledImage, StyledText, Window, canvas, deferred, div, img, point, prelude::*, px, relative, rgb, rgba,
 };
 use origami_lang::{Clip, Kind, Timeline};
 use std::{
@@ -122,8 +124,8 @@ pub fn faces() -> Vec<Cow<'static, [u8]>> {
     faces.map(Cow::Borrowed).into()
 }
 
-fn chip(label: &'static str) -> Div {
-    div()
+fn chip(label: &'static str) -> Stateful<Div> {
+    press(div(), label)
         .px_2()
         .rounded(px(3.))
         .bg(rgb(BAR))
@@ -348,7 +350,7 @@ impl Origami {
     fn menu(&self, label: &'static str, items: Vec<Div>, cx: &mut Context<Self>) -> Div {
         self.tool(label, cx, move |t, _, _| t.menu = if t.shut == label { "" } else { label })
             .relative()
-            .children((self.menu == label).then(|| deferred(Self::list(items).right_0())))
+            .children((self.menu == label).then(|| deferred(enter(Self::list(items).right_0(), label, ENTER, true))))
     }
 
     fn tools(&self, tl: &Timeline, wide: f32, cx: &mut Context<Self>) -> Div {
@@ -780,7 +782,9 @@ impl Origami {
                 .on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, window, cx| {
                     let at = this.over(e.position, window).filter(|_| this.mouse);
                     if this.hover != at {
-                        (this.hover, this.since, this.tipped) = (at, Instant::now(), false);
+                        let (now, warm) = (Instant::now(), this.tipped && this.hover.is_some() && at.is_some());
+                        let since = now.checked_sub(Duration::from_millis(450)).filter(|_| warm).unwrap_or(now);
+                        (this.hover, this.since, this.tipped) = (at, since, false);
                         cx.notify();
                     }
                 }))
@@ -1051,7 +1055,7 @@ impl Origami {
 
     fn launch(&self, cx: &mut Context<Self>) -> Div {
         let button = |label: &'static str| {
-            div()
+            press(div(), label)
                 .h(px(36.))
                 .px(px(18.))
                 .flex()
@@ -1154,6 +1158,13 @@ impl Origami {
             .child(
                 div()
                     .absolute()
+                    .top(px(4.))
+                    .right(px(6.))
+                    .child(self.tool(gear(), cx, |t, _, cx| t.tuning(cx))),
+            )
+            .child(
+                div()
+                    .absolute()
                     .bottom(px(20.))
                     .text_size(px(12.))
                     .text_color(rgb(DIM))
@@ -1169,8 +1180,9 @@ impl Origami {
 impl Render for Origami {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !window.is_fullscreen() {
-            let seen = window.viewport_size();
+            let (seen, at) = (window.viewport_size(), window.bounds().origin);
             self.prefs.window = (f32::from(seen.width), f32::from(seen.height));
+            self.prefs.spot = Some((f32::from(at.x), f32::from(at.y)));
         }
         if self.desk.is_some() {
             return self.settings(cx);
@@ -1199,7 +1211,8 @@ impl Render for Origami {
                 .max_h_full()
                 .overflow_y_scroll()
                 .p_4()
-                .children(HELP.lines().map(|l| div().child(l.to_string()))),
+                .children(HELP.lines().map(|l| div().child(l.to_string())))
+                .children(self.prefs.moved().map(|l| div().text_color(rgb(BLUE)).child(l))),
         );
         let h = f32::from(window.viewport_size().height);
         let rows = ((h - self.head() - 28.) / self.row()).ceil().max(0.) as usize;
@@ -1342,7 +1355,9 @@ impl Render for Origami {
                 .border_b_1()
                 .border_color(rgb(BORDER))
                 .child(dir)
-                .child(div().text_color(rgb(DIM)).child("origami")),
+                .child(div().text_color(rgb(DIM)).child("origami"))
+                .child(div().flex_1())
+                .child(self.tool(gear(), cx, |t, _, cx| t.tuning(cx)).mr(px(6.))),
         )
         .child(
             div()
