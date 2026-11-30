@@ -16,6 +16,7 @@ use serde::Deserialize;
 use serde_json::json;
 use std::{
     fs,
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -25,6 +26,10 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+
+unsafe extern "C" {
+    fn getuid() -> u32;
+}
 
 static PORT: AtomicU16 = AtomicU16::new(47600);
 static LIVE: AtomicBool = AtomicBool::new(false);
@@ -171,8 +176,8 @@ impl Agent {
     ) -> Result<String, String> {
         mark(&by, "asked to open a project");
         let path = real(Path::new(&path));
-        if !path.is_file() {
-            return Err(format!("{} is not a file", path.display()));
+        if !fs::metadata(&path).is_ok_and(|m| m.is_file() && m.uid() == unsafe { getuid() }) {
+            return Err(format!("{} is not a file your account owns", path.display()));
         }
         let told = format!("asked Origami to open {}: call list_projects to see that it did", path.display());
         *ARRIVED.lock().unwrap() = Some(path);
@@ -360,7 +365,8 @@ mod tests {
     }
 
     // Every tool should answer over real HTTP from the open project and leave its caller's name, cut to 32
-    // letters and among the last 8 callers, for the Settings page, and a request from a web page should be refused.
+    // letters and among the last 8 callers, for the Settings page, while a file another account owns is not
+    // opened and a request from a web page is refused.
     #[gpui::test]
     fn agent_reads_the_open_project(cx: &mut TestAppContext) {
         let (view, cx) = window(cx, "agent", "color(\"#ff0000\").for(2)\n");
@@ -396,6 +402,7 @@ mod tests {
         assert_eq!(call("get_frame", json!({ "time": 9 }))["isError"], true);
         assert_eq!(call("get_project", json!({ "project": "/no/such.js" }))["isError"], true);
         assert_eq!(call("open_project", json!({ "path": "/no/such.js" }))["isError"], true);
+        assert_eq!(call("open_project", json!({ "path": "/etc/hosts" }))["isError"], true);
         assert_eq!(
             callers().first().map(|c| (c.0.as_str(), c.1)),
             Some(("curl", "asked to open a project"))
