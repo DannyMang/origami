@@ -1430,6 +1430,14 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
         assert_eq!(span, [(1., 3.), (3., 5.), (0., 5.)]);
     }
 
+    // A time written as "m:ss" with a minus in front counts the whole time back, minutes included.
+    #[test]
+    fn negative_written_times() {
+        let t = tl("stack(text('a').for(100), text('b').for(1).at(95).shift('-1:30'), text('c').for(1).at('1:00').shift(' -0:05.5'))");
+        let span: Vec<_> = t.clips.iter().map(|c| (c.start, c.end)).collect();
+        assert_eq!(span, [(0., 100.), (5., 6.), (54.5, 55.5)]);
+    }
+
     // A stack or merged group given a length with for cuts the clips inside at its end, loop repeats a
     // whole stack or group, and trim on a stack or speed on a merged group stop with an error on its line.
     #[test]
