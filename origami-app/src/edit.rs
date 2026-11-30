@@ -620,6 +620,29 @@ mod tests {
         assert_eq!((kept, path.is_symlink(), mode), (("k\n".into(), "t\n".into()), false, 0o640));
     }
 
+    // Redo after the script changed on disk, here by another program after an undo, does nothing
+    // instead of writing the undone version over the other program's change.
+    #[gpui::test]
+    fn redo_keeps_a_change_from_disk(cx: &mut TestAppContext) {
+        let path = crate::tests::scratch("redo-disk").join("edit.js");
+        fs::write(&path, "text(\"a\").for(1)\n").unwrap();
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut app = crate::fresh(cx.focus_handle(), vec![]);
+            app.open(path.clone(), cx);
+            app
+        });
+        settle(&view, cx);
+        view.update(cx, |o, _| o.change(|o| o.lines[0] = "text(\"b\").for(1)".into()));
+        settle(&view, cx);
+        view.update(cx, |o, _| o.undo());
+        settle(&view, cx);
+        fs::write(&path, "text(\"c\").for(1)\n").unwrap();
+        settle(&view, cx);
+        view.update(cx, |o, _| o.redo());
+        settle(&view, cx);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "text(\"c\").for(1)\n");
+    }
+
     // A save that cannot be written, here into a folder made read-only, keeps the code on screen as
     // unsaved with the reason in the status bar and leaves the file as it was, and Save in the
     // unsaved-changes question then stays put instead of going on to close or open another script.

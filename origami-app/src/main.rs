@@ -297,6 +297,7 @@ impl Origami {
             (self.clash, self.dirty, self.rifted) = (!rifts.is_empty(), lines != disk, rifts.len());
             if !open && lines != mine {
                 self.past.push(mine.clone());
+                self.future.clear();
             }
             match rifts.is_empty() {
                 true => self.agreed = disk,
@@ -318,6 +319,7 @@ impl Origami {
                 let old = std::mem::replace(&mut self.lines, disk);
                 if !self.fresh {
                     self.past.push(old);
+                    self.future.clear();
                 }
             }
         }
