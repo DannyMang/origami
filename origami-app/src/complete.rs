@@ -67,8 +67,23 @@ pub const DEFS: &[Def] = &[
     ),
     global(
         "path",
-        "points, { color, curve }",
-        "Draws a filled shape through points given as fractions of the frame. curve: true rounds it through every point.",
+        "points, { color, curve, width, closed, dash, dashOffset }",
+        "Draws a filled shape through points given as fractions of the frame, or with a width the line through them. curve: true rounds it through every point; dash: [12, 8] breaks the line up.",
+    ),
+    global(
+        "star",
+        "points, outer, inner, { color }",
+        "Draws a star, centered. Its outer and inner radius are in pixels.",
+    ),
+    global(
+        "camera",
+        "{ lens, aperture, focus }",
+        "Looks at the clips that have a depth. lens in mm; an aperture, in pixels as in After Effects, blurs what is away from focus, a distance in frame widths.",
+    ),
+    global(
+        "empty",
+        "",
+        "Draws nothing, but can be a parent: clips given .parent(it) move, turn and scale with it.",
     ),
     global("cat", "...clips", "Plays clips one after another."),
     global("stack", "...clips", "Plays clips at the same time. Later clips draw on top."),
@@ -102,6 +117,37 @@ pub const DEFS: &[Def] = &[
     ),
     method("opacity", "amount", "Fades the picture. 0 to 1, a function of time, or keys."),
     method("rotate", "degrees", "Turns the picture. A number, a function of time, or keys."),
+    method(
+        "depth",
+        "distance",
+        "Puts the clip in 3D, this many frame widths behind the picture plane (negative is nearer). The camera then decides what is in front.",
+    ),
+    method(
+        "rotateX",
+        "degrees",
+        "Tips the clip about its horizontal middle, in 3D: negative lays it back like a floor.",
+    ),
+    method(
+        "rotateY",
+        "degrees",
+        "Swings the clip about its vertical middle, in 3D, like a door.",
+    ),
+    method(
+        "parent",
+        "clip",
+        "Carries the clip along with an empty or another clip: it follows the parent's moves, and turns and scales about the parent.",
+    ),
+    method(
+        "follow",
+        "path, share",
+        "Rides a path: the clip sits a share of the way along it, 0 to 1, wherever the path is put. A camera also turns to look where the path goes.",
+    ),
+    method("centered", "", "Makes pos place the clip's middle instead of its top-left corner."),
+    method(
+        "aim",
+        "x, y, depth",
+        "Points a camera at a place, x and y as shares of the frame and depth in frame widths, wherever the camera moves.",
+    ),
     method(
         "merge",
         "",
@@ -275,7 +321,7 @@ pub fn kind(lines: &[String], name: &str) -> Option<&'static str> {
     let made = |n: &str| match n {
         "video" => Some("Video"),
         "sound" => Some("Audio"),
-        "image" | "color" | "rect" | "line" | "path" => Some("Shape"),
+        "image" | "color" | "rect" | "line" | "path" | "star" | "camera" | "empty" => Some("Shape"),
         "text" | "caption" | "captions" => Some("Text"),
         "cat" | "stack" => Some("Group"),
         _ => None,
@@ -417,11 +463,14 @@ pub fn offers(lines: &[String], (row, col): (usize, usize), dir: &Path) -> (usiz
     let (typed, axis) = (String::from_iter(typed), owner == ['p', 'o', 's']);
     let owner = root(lines, row, &head[..start.saturating_sub(1)]);
     let owner = kind(lines, &owner).filter(|_| dot);
-    let fed = ["pos", "scale", "rotate", "opacity", "shown", "add", "mul"].contains(&inside(&head[..start]).as_str());
+    let fed = [
+        "pos", "scale", "rotate", "opacity", "depth", "rotateX", "rotateY", "shown", "add", "mul",
+    ]
+    .contains(&inside(&head[..start]).as_str());
     if fed && owner.is_some_and(|k| !["Group", "Audio"].contains(&k)) {
         let reads: &[&str] = match axis {
             true => &["x", "y"],
-            false => &["pos", "pos.x", "pos.y", "scale", "rotate", "opacity"],
+            false => &["pos", "pos.x", "pos.y", "scale", "rotate", "opacity", "depth", "rotateX", "rotateY"],
         };
         let fit = reads.iter().filter(|n| starts(n, &typed));
         return (start, fit.map(|n| (n.to_string(), "", "")).collect());
@@ -563,13 +612,13 @@ mod tests {
         assert_eq!(at("let m = sound(\"a\")\nm.o"), [] as [&str; 0]);
         assert_eq!(at("x.opacity(k"), ["keys"]);
         assert_eq!(at("x.opacity(m"), ["mul"]);
-        assert_eq!(at("x.d"), ["duotone", "displace"]);
+        assert_eq!(at("x.d"), ["depth", "duotone", "displace"]);
         assert_eq!((at("stack(a).me"), at("pa")), (vec!["merge".to_string()], vec!["path".to_string()]));
         assert!(at("rect(4, 4).me").is_empty() && at("let m = sound(\"a\")\nm.l") == ["loop"]);
         let title = "const title = text(\"a\")\n";
         assert_eq!(
             at(&format!("{title}x.pos(title.")),
-            ["pos", "pos.x", "pos.y", "scale", "rotate", "opacity"]
+            ["pos", "pos.x", "pos.y", "scale", "rotate", "opacity", "depth", "rotateX", "rotateY"]
         );
         assert_eq!(at(&format!("{title}x.pos(0.5, add(title.pos.")), ["x", "y"]);
         assert_eq!(at(&format!("{title}x.opacity(mul(title.o")), ["opacity"]);
@@ -577,7 +626,7 @@ mod tests {
         assert_eq!(at(&format!("{title}x.pos(0.5).op")), ["opacity"]);
         assert_eq!(
             at("const clip = video()\nconst cut = c"),
-            ["caption", "captions", "color", "cat", "clip", "cut"]
+            ["caption", "captions", "color", "camera", "cat", "clip", "cut"]
         );
         assert_eq!(
             (at("re"), at("li"), at("x.li")),

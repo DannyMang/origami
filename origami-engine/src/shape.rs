@@ -9,15 +9,82 @@ pub fn outline(c: &Clip, i: usize) -> Vec<(f64, f64)> {
     if !c.curve {
         return p;
     }
-    let (n, smooth) = (p.len(), |i: usize| {
+    let (n, open) = (p.len() as i64, c.size > 0. && !c.closed);
+    let pick = |j: i64| p[if open { j.clamp(0, n - 1) } else { j.rem_euclid(n) } as usize];
+    let smooth = |i: usize| {
         let (k, t) = (i / 12, (i % 12) as f64 / 12.);
-        let [a, b, d, e] = [0, 1, 2, 3].map(|o| p[(k + p.len() + o - 1) % p.len()]);
+        let [a, b, d, e] = [-1, 0, 1, 2].map(|o| pick(k as i64 + o));
         let mix = |a: f64, b: f64, d: f64, e: f64| {
             0.5 * (2. * b + (d - a) * t + (2. * a - 5. * b + 4. * d - e) * t * t + (3. * b - a - 3. * d + e) * t * t * t)
         };
         (mix(a.0, b.0, d.0, e.0), mix(a.1, b.1, d.1, e.1))
+    };
+    (0..if open { n as usize * 12 - 11 } else { n as usize * 12 }).map(smooth).collect()
+}
+
+fn fill(pts: &[(f64, f64)], (tw, th): (usize, usize)) -> Vec<f32> {
+    let mut cover = vec![0f32; tw * th];
+    for row in 0..th * 4 {
+        let y = (row as f64 + 0.5) / 4.;
+        let sides = pts.iter().zip(pts.iter().cycle().skip(1)).filter(|(a, b)| (a.1 <= y) != (b.1 <= y));
+        let mut xs: Vec<f64> = sides.map(|(a, b)| a.0 + (y - a.1) / (b.1 - a.1) * (b.0 - a.0)).collect();
+        xs.sort_by(f64::total_cmp);
+        for span in xs.chunks_exact(2) {
+            for x in span[0].max(0.) as usize..span[1].ceil().min(tw as f64) as usize {
+                let part = (span[1].min(x as f64 + 1.) - span[0].max(x as f64)).clamp(0., 1.);
+                cover[row / 4 * tw + x] += part as f32 / 4.;
+            }
+        }
+    }
+    cover
+}
+
+pub fn stroke(pts: &[(f64, f64)], (tw, th): (usize, usize), half: f64, shown: f64, dash: Option<[f64; 3]>) -> Vec<f32> {
+    let (mut cover, mut far) = (vec![0f32; tw * th], vec![0.]);
+    for (a, b) in pts.iter().zip(&pts[1..]) {
+        far.push(far[far.len() - 1] + (b.0 - a.0).hypot(b.1 - a.1));
+    }
+    let end = far[far.len() - 1] * shown.clamp(0., 1.);
+    let runs: Vec<(f64, f64)> = match dash {
+        Some([on, off, slid]) => {
+            let (step, first) = (on + off, ((slid - on) / (on + off)).floor() as i64);
+            let run = |n: i64| (n as f64 * step - slid, n as f64 * step - slid + on);
+            (first..).map(run).take_while(|r| r.0 < end).collect()
+        }
+        None => vec![(0., end)],
+    };
+    spread(&mut cover, tw, |top, rows| {
+        let (top, low) = (top / tw, (top + rows.len()) / tw);
+        for (from, to) in runs.iter().map(|r| (r.0.max(0.), r.1.min(end))).filter(|r| r.0 < r.1) {
+            for (j, (a, b)) in pts
+                .iter()
+                .zip(&pts[1..])
+                .enumerate()
+                .filter(|(j, _)| far[*j] < to && far[j + 1] > from)
+            {
+                let at = |s: f64| {
+                    let t = ((s - far[j]) / (far[j + 1] - far[j])).clamp(0., 1.);
+                    (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t)
+                };
+                let ((ax, ay), (bx, by)) = (at(from), at(to));
+                let ((ex, ey), edge) = ((bx - ax, by - ay), |v: f64, n: usize| v.clamp(0., n as f64) as usize);
+                let (long, (first, last)) = (ex.hypot(ey).max(1e-9), (from >= far[j], to <= far[j + 1]));
+                for y in edge(ay.min(by) - half - 1., th).max(top)..edge(ay.max(by) + half + 2., th).min(low) {
+                    for x in edge(ax.min(bx) - half - 1., tw)..edge(ax.max(bx) + half + 2., tw) {
+                        let (px, py) = (x as f64 + 0.5 - ax, y as f64 + 0.5 - ay);
+                        let along = (px * ex + py * ey) / long;
+                        let t = (along / long).clamp(0., 1.);
+                        let cut = |on: bool, v: f64| if on { (0.5 + v).clamp(0., 1.) } else { 1. };
+                        let ink =
+                            (0.5 + half - (px - t * ex).hypot(py - t * ey)).clamp(0., 1.) * cut(first, along) * cut(last, long - along);
+                        let d = &mut rows[(y - top) * tw + x];
+                        *d = d.max(ink as f32);
+                    }
+                }
+            }
+        }
     });
-    (0..n * 12).map(smooth).collect()
+    cover
 }
 
 pub fn bounds(c: &Clip) -> [f64; 4] {
@@ -39,7 +106,7 @@ pub fn extent(c: &Clip, (w, h): (f64, f64), k: f64) -> (usize, usize) {
     let (tw, th) = match c.kind {
         Kind::Path => {
             let [x0, y0, x1, y1] = bounds(c);
-            ((x1 - x0) * w + 2., (y1 - y0) * h + 2.)
+            ((x1 - x0) * w + 2. + c.size * k, (y1 - y0) * h + 2. + c.size * k)
         }
         Kind::Line => ((x2 - x1).abs() * w + c.size * k, (y2 - y1).abs() * h + c.size * k),
         _ => (c.w as f64 * k, c.h as f64 * k),
@@ -60,7 +127,7 @@ pub fn image(c: &Clip, size: (f64, f64), k: f64, i: usize) -> (Vec<u8>, usize, u
         (c.radius * s).min(hw).min(hh),
         ((hw - half) * (x2 - x1).signum(), (hh - half) * (y2 - y1).signum()),
     );
-    if c.kind == Kind::Path {
+    let cover = if c.kind == Kind::Path {
         let ([x0, y0, x1, y1], grow) = (bounds(c), c.scale.max());
         let to = |p: &(f64, f64)| {
             (
@@ -68,21 +135,34 @@ pub fn image(c: &Clip, size: (f64, f64), k: f64, i: usize) -> (Vec<u8>, usize, u
                 (p.1 - (y0 + y1) / 2.) * size.1 * grow + hh,
             )
         };
-        let (pts, mut cover) = (outline(c, i).iter().map(to).collect::<Vec<_>>(), vec![0f32; tw * th]);
-        for row in 0..th * 4 {
-            let y = (row as f64 + 0.5) / 4.;
-            let sides = pts.iter().zip(pts.iter().cycle().skip(1)).filter(|(a, b)| (a.1 <= y) != (b.1 <= y));
-            let mut xs: Vec<f64> = sides.map(|(a, b)| a.0 + (y - a.1) / (b.1 - a.1) * (b.0 - a.0)).collect();
-            xs.sort_by(f64::total_cmp);
-            for span in xs.chunks_exact(2) {
-                for x in span[0].max(0.) as usize..span[1].ceil().min(tw as f64) as usize {
-                    let part = (span[1].min(x as f64 + 1.) - span[0].max(x as f64)).clamp(0., 1.);
-                    cover[row / 4 * tw + x] += part as f32 / 4.;
-                }
+        let mut pts = outline(c, i).iter().map(to).collect::<Vec<_>>();
+        pts.extend((c.size > 0. && c.closed).then(|| pts[0]));
+        let dash = (c.dash.len() == 3).then(|| [0, 1, 2].map(|n| c.dash[n].at(i) * s));
+        Some(match c.size > 0. {
+            true => stroke(&pts, (tw, th), half, c.shown.at(i), dash),
+            false => fill(&pts, (tw, th)),
+        })
+    } else if c.kind == Kind::Star {
+        let (n, turn) = (c.size as usize * 2, std::f64::consts::PI / c.size);
+        let tip = |j: usize| {
+            let (far, (sin, cos)) = (
+                if j % 2 == 0 { c.w as f64 * s / 2. } else { c.radius * s },
+                (j as f64 * turn).sin_cos(),
+            );
+            (hw + far * sin, hh - far * cos)
+        };
+        Some(fill(&(0..n).map(tip).collect::<Vec<_>>(), (tw, th)))
+    } else {
+        None
+    };
+    if let Some(cover) = cover {
+        let mut px = vec![0; tw * th * 4];
+        spread(&mut px, tw * 4, |from, rows| {
+            for (p, v) in rows.chunks_exact_mut(4).zip(&cover[from / 4..]) {
+                p.copy_from_slice(&[b, g, r, (a as f64 * *v as f64).round() as u8]);
             }
-        }
-        let px = cover.iter().flat_map(|v| [b, g, r, (a as f64 * *v as f64).round() as u8]);
-        return (px.collect(), tw, th);
+        });
+        return (px, tw, th);
     }
     let far = |x: f64, y: f64| match c.kind {
         Kind::Line => {
@@ -136,18 +216,16 @@ mod tests {
     // its box is big enough for every frame while each frame draws the shape where it is then.
     #[test]
     fn path_fills_where_its_points_are() {
-        let still = clip("path", r#","points":[[0.1,0.2],[0.3,0.2],[0.3,0.6],[0.1,0.6]]"#);
+        let filled = |more: &str| Clip {
+            size: 0.,
+            ..clip("path", more)
+        };
+        let still = filled(r#","points":[[0.1,0.2],[0.3,0.2],[0.3,0.6],[0.1,0.6]]"#);
         let (px, w, h) = image(&still, (200., 100.), 1., 0);
         assert_eq!((w, h, px[3], px[(20 * w + 20) * 4 + 3]), (42, 42, 0, 128));
-        let moving = clip(
-            "path",
-            r#","points":[[[1,[0.1,0.5]],0.2],[[1,[0.3,0.7]],0.2],[[1,[0.3,0.7]],0.6],[[1,[0.1,0.5]],0.6]]"#,
-        );
+        let moving = filled(r#","points":[[[1,[0.1,0.5]],0.2],[[1,[0.3,0.7]],0.2],[[1,[0.3,0.7]],0.6],[[1,[0.1,0.5]],0.6]]"#);
         assert_eq!(bounds(&moving), [0.10000000149011612, 0.2, 0.699999988079071, 0.6]);
-        let held = clip(
-            "path",
-            r#","points":[[[1,[0.1,0.5,0.5,0.5]],0.2],[0.3,0.2],[0.3,[1,[0.6,0.6,0.9,0.9]]]]"#,
-        );
+        let held = filled(r#","points":[[[1,[0.1,0.5,0.5,0.5]],0.2],[0.3,0.2],[0.3,[1,[0.6,0.6,0.9,0.9]]]]"#);
         assert_eq!(bounds(&held), [0.10000000149011612, 0.2, 0.5, 0.8999999761581421]);
         let at = |i: usize, x: usize| {
             let (px, w, _) = image(&moving, (200., 100.), 1., i);
@@ -171,5 +249,35 @@ mod tests {
         let flat = clip("line", r#","ends":[0.5,0.5,0.1,0.5]"#);
         let (px, w, h) = image(&flat, (200., 100.), 1., 0);
         assert_eq!((w, h, px[3], px[(3 * w + 40) * 4 + 3]), (86, 6, 0, 128));
+    }
+
+    // A path with a width is drawn as a line through its points instead of being filled: shown draws
+    // only the first part of its length, dashes leave gaps that slide along with the offset, and a
+    // star fills out to its points and in to its inner radius between them.
+    #[test]
+    fn strokes_follow_their_points() {
+        let line = |more: &str| clip("path", &format!(r#","points":[[0.1,0.5],[0.9,0.5]]{more}"#));
+        let at = |c: &Clip, x: usize| {
+            let (px, w, h) = image(c, (200., 100.), 1., 0);
+            (w, h, px[(h / 2 * w + x) * 4 + 3])
+        };
+        assert_eq!([at(&line(""), 10), at(&line(""), 160)], [(168, 8, 128); 2]);
+        let half = Clip {
+            shown: Val::Fixed(0.5),
+            ..line("")
+        };
+        assert_eq!((at(&half, 60).2, at(&half, 100).2), (128, 0));
+        let dashed = line(r#","dash":[20,20,0]"#);
+        assert_eq!([14, 34, 54].map(|x| at(&dashed, x).2), [128, 0, 128]);
+        let slid = line(r#","dash":[20,20,20]"#);
+        assert_eq!([14, 34, 54].map(|x| at(&slid, x).2), [0, 128, 0]);
+        let star = Clip {
+            h: 40,
+            radius: 4.,
+            ..clip("star", "")
+        };
+        let (px, w, h) = image(&star, (200., 100.), 1., 0);
+        let on = |x: usize, y: usize| px[(y * w + x) * 4 + 3];
+        assert_eq!((w, h, on(20, 20), on(20, 10), on(27, 8), on(1, 1)), (40, 40, 128, 128, 0, 0));
     }
 }

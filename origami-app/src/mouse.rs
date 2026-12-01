@@ -262,6 +262,7 @@ impl Origami {
             self.past.pop();
         }
         (self.scrubbing, self.pull, self.picking, self.turning, self.held, self.push) = (false, None, None, None, None, None);
+        self.orbit = None;
         if self.slip.take().is_some() && self.lines != self.base {
             self.past.push(mem::take(&mut self.base));
             self.future.clear();

@@ -4,6 +4,23 @@ What changed in each version of Origami. The launch screen shows the version you
 
 ## 0.1.0 (Nov 25, 2026)
 
+### Nov 27
+
+- Clips can be placed in 3D, following After Effects' 3D layers. `depth` sets how far behind the picture plane a clip sits, `rotateX` tips it like a floor and `rotateY` swings it like a door. Clips with a depth are drawn by how far they are from the camera instead of in the order they are written, and where two cross each shows in front where it is nearer. A clip at depth 0 looks exactly as it did flat. See the new [3D](space.html) page.
+- `camera({ lens, aperture, focus })` looks at the clips that have a depth, and moves and turns with `pos`, `depth` and the rotations. An `aperture` blurs what is nearer or farther than `focus`, more with distance, so a floor is sharp only where it crosses the focus distance. The aperture is in After Effects' pixels and blurs as much as After Effects does on a 1920 wide composition. `aim(x, y, depth)` keeps the camera pointed at a place, like a point of interest.
+- `.centered()` makes `pos` place a clip's middle instead of its top-left corner, the way After Effects places a layer. The [3D](space.html#following-an-after-effects-tutorial) page shows how to carry a tutorial's numbers over.
+- Playing or scrubbing a scene with clips in 3D keeps up with the clock: the preview draws smaller and with fewer blur samples while it moves, as small as it takes, and draws the full picture when it stops. A 1080p camera move with depth of field and motion blur played at about 1 picture a second and now keeps up at 30. Drawing clips in 3D also skips the empty parts of each clip, which takes about a third off the work of the frames measured in an export, with the same pictures.
+- A new ease, `"smooth"`, moves through a key without stopping when the keys on both sides of it are smooth, so a camera can glide past several places in one motion. It is in the Graph tab's ease list too.
+- `clip.follow(path, share)` puts a clip a share of the way along a path, wherever the path is put, and keys ride it along. A camera that follows a path looks where the path goes, so a line drawn with the pen and laid down as a floor becomes a road to fly along.
+- A clip whose parent is a path that sits away from the middle of the frame now turns and scales about the middle of the path. Before, it used the middle of the frame.
+- `clip.parent(other)` carries a clip along with another, and `empty()` makes a parent that draws nothing. The child moves with its parent, and turns and scales about the parent's point. Parents can have parents, which layers one move on another.
+- `settings({ shutter: 180 })` adds motion blur to clips in 3D, from their own movement and the camera's.
+- `path` takes a `width` to draw the line through its points instead of filling a shape, open or `closed`, with `dash` and `dashOffset`. `shown` on such a path draws only the first share of its length. `star(points, outer, inner)` draws a star.
+- The pen tool writes an open line when you press Enter or double-click after two or more points. Before, it could only write a closed shape, after clicking the first point again.
+- When a script has a clip in 3D, the Program header has a button that steps from the camera through a free view, top, front and side. These show the 3D clips with outlines and the camera as an orange wire frame, and the free view turns when dragged. `origami frame` takes `--view=top`, `front`, `side` or `free`.
+- The Motion tab has a depth row on every clip, and rotate x and rotate y rows on clips in 3D. A camera has rows for its position, depth and rotation. `depth`, `rotateX` and `rotateY` can be followed like `pos` and `scale`.
+- A clip in 3D shows its outline in the preview when selected, but cannot be dragged there yet.
+
 ### Nov 24
 
 - The app now includes ffmpeg, so there is nothing to install before opening it: `brew install ffmpeg` is only needed to build Origami from source. It is FFmpeg 8.1.2 built with the dav1d AV1 decoder and no other outside library, which reads the same footage and sound as before. AV1 video plays and exports on every supported Mac, through the Mac's own AV1 hardware on an M3 or later chip and through dav1d on M1 and M2. Exports are H.264, HEVC and ProRes as before.

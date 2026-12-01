@@ -50,6 +50,8 @@ Click the T beside the speed button, or press `t`, then click anywhere in the pi
 
 Click the ✎ beside the T, then click points around a shape in the picture. Click the first point again, after at least three, to close it. Origami writes the shape above the script's last statement as a [path](video.html#path) named `shape`, then `shape2` and so on, as one undo step. Esc, or the ✎ again, cancels.
 
+To draw a line instead of a shape, press Enter or double-click after at least two points. The path is then written with `width: 4`, which leaves it open and draws the line through the points.
+
 ```js
 const shape = path([
   [0.25, 0.25], [0.75, 0.25], [0.5, 0.75],

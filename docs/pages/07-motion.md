@@ -27,6 +27,7 @@ The ease on a key shapes the move into that key. The first key's ease does nothi
 | `"slowIn"` | starts slow |
 | `"slowOut"` | ends slow |
 | `"slowInSlowOut"` | starts and ends slow |
+| `"smooth"` | starts and ends slow, and where the next key is smooth too, keeps moving through the key instead of stopping at it. It can swing a little past a key on the way through |
 | `"springOut"` | overshoots and wobbles to rest |
 | `"overshootOut"` | goes past once, then back |
 | `"bounceOut"` | bounces at the end |
@@ -80,7 +81,7 @@ const tag = text("follows", { size: 32 })
 stack(video("clips/funny.mp4").trim(0, 4), title, tag)
 ```
 
-- `title.pos`, `title.pos.x`, `title.pos.y`, `title.scale`, `title.rotate` and `title.opacity` can be followed. `.pos(title.pos)` follows both axes.
+- `title.pos`, `title.pos.x`, `title.pos.y`, `title.scale`, `title.rotate` and `title.opacity` can be followed, and in [3D](space.html) `title.depth`, `title.rotateX` and `title.rotateY`. `.pos(title.pos)` follows both axes.
 - `add(value, number)` adds an offset. `mul(value, number)` multiplies.
 - The followed clip must be defined above, with `const`, `let` or `var`. It cannot be a group, and `each` cannot follow.
 - The value is read at the same moment on the timeline, not on each clip's own clock. A clip with no `pos` gives where it sits, centred.
@@ -91,10 +92,13 @@ The Motion tab sits beside Timeline in the timeline bar. Every clip is a row wit
 
 | Clip | Rows |
 |---|---|
-| Video, image, colour, path | pos x, pos y, scale, rotate, opacity |
+| Video, image, colour, path, star | pos x, pos y, depth, scale, rotate, opacity |
 | Text, caption | the same, plus shown, size, color, font, background |
 | Rect | the same as video, plus width, height, radius, color |
 | Line | the same as video, plus width, color |
+| Camera | pos x, pos y, depth, rotate |
+
+A clip that is in [3D](space.html) also has rotate x and rotate y. Giving any clip a depth puts it in 3D.
 
 Each row has a dot for connections, the name, the value and a key diamond.
 
@@ -124,7 +128,7 @@ A picture of what follows what. One box per clip lists its animated, connected a
 
 ## Drag in the preview
 
-Click text, a shape (`rect`, `line` or `path`), or a video or image that is scaled or placed, to select it. Drag it to move it.
+Click text, a shape (`rect`, `line`, `path` or `star`), or a video or image that is scaled or placed, to select it. Drag it to move it. A clip in [3D](space.html) is selected and outlined the same way but cannot be dragged.
 
 - With no keys, the drag rewrites `.pos(x, y)`. With keys, it sets the key at the playhead, or adds one. A connected axis stays as it is.
 - The selected clip shows a thin box. When its position has keys, a dotted line shows its path, with a dot for each key.

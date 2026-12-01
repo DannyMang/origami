@@ -35,7 +35,7 @@ use gpui::{
 };
 use image::{Frame, RgbaImage};
 use mouse::Grab;
-use origami_engine::{Player, Preview, footprint, halt, near, peaks, thumb, warm};
+use origami_engine::{Look, Player, Preview, footprint, halt, near, peaks, thumb, warm};
 use origami_lang::{Clip, Kind, Timeline};
 use std::{
     cell::RefCell,
@@ -155,6 +155,8 @@ struct Origami {
     rough: bool,
     rest: Option<Instant>,
     busy: bool,
+    pace: f64,
+    lag: i32,
     reading: bool,
     boot: Option<(Instant, bool)>,
     clash: bool,
@@ -177,6 +179,8 @@ struct Origami {
     take: Option<voice::Take>,
     pen: bool,
     trace: Option<Vec<(f64, f64)>>,
+    look: Option<Look>,
+    orbit: Option<(Point<Pixels>, f64, f64)>,
     glow: Option<(Instant, usize, usize)>,
     ghost: Option<Vec<(f64, f64)>>,
     words: Option<words::Words>,
@@ -366,7 +370,9 @@ impl Origami {
             f32::from(self.sheet().size.width) * self.dense,
             self.player.is_none() && !self.scrubbing,
         );
-        let (w, h) = Preview::size(&self.tl, wide as f64, still);
+        let deep = !still && self.tl.clips.iter().any(|c| c.depth.is_some());
+        let lean = (wide as f64).min(1920.).min(self.tl.size.0 as f64) * self.pace;
+        let (w, h) = Preview::size(&self.tl, if deep { lean } else { wide as f64 }, still);
         let want = ((self.t * self.fps()).round() as i64, self.rev, (w, h));
         if self.scrubbing && !self.busy && self.shown == Some(want) && self.rest.is_some_and(|r| r.elapsed() > Duration::from_millis(150)) {
             self.rest = None;
@@ -385,9 +391,11 @@ impl Origami {
         }
         self.busy = true;
         let (scrub, hop) = (self.tl.proxy && self.scrubbing, self.tl.proxy && still && self.shown != Some(want));
-        let (preview, tl, t) = (self.preview.clone(), self.tl.clone(), want.0 as f64 / self.fps());
+        let (preview, tl, t, look) = (self.preview.clone(), self.tl.clone(), want.0 as f64 / self.fps(), self.look);
+        let began = Instant::now();
         let draw = cx.background_executor().spawn(async move {
             let mut preview = preview.lock().unwrap();
+            (preview.look, preview.live) = (look, !still);
             preview.fast = scrub || hop && !preview.ready(&tl, t, (w, h));
             (preview.frame(&tl, t, (w, h)), preview.rough)
         });
@@ -402,7 +410,18 @@ impl Origami {
                     let tl = this.tl.clone();
                     cx.background_executor().spawn(async move { warm(&tl, 0.) }).detach();
                 }
+                let settled = deep && this.shown.is_some_and(|s| s.2 == want.2);
                 (this.busy, this.shown, this.rough, this.rest) = (false, Some(want), rough, Some(Instant::now()));
+                let frames = began.elapsed().as_secs_f64() * this.fps();
+                this.lag = match (settled, frames > 1., frames < 0.4) {
+                    (true, true, _) => this.lag.max(0) + 1,
+                    (true, _, true) => this.lag.min(0) - 1,
+                    _ => 0,
+                };
+                if this.lag >= 2 || this.lag <= -12 || settled && frames > 2. {
+                    let step = if frames > 1. { frames.sqrt().recip().max(0.5) } else { 1.25 };
+                    (this.pace, this.lag) = ((this.pace * step).clamp(0.125, 1.), 0);
+                }
                 this.refresh(cx);
                 cx.notify();
             })
@@ -631,6 +650,8 @@ fn fresh(focus: FocusHandle, recent: Vec<PathBuf>) -> Origami {
         rough: false,
         rest: None,
         busy: false,
+        pace: 1.,
+        lag: 0,
         reading: false,
         boot: None,
         clash: false,
@@ -653,6 +674,8 @@ fn fresh(focus: FocusHandle, recent: Vec<PathBuf>) -> Origami {
         take: None,
         pen: false,
         trace: None,
+        look: None,
+        orbit: None,
         glow: None,
         ghost: None,
         words: None,

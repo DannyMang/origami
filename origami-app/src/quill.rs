@@ -6,7 +6,7 @@ use crate::{
 };
 use gpui::{Bounds, Context, Div, PathBuilder, Pixels, Point, Window, point, prelude::*, px, quad, rgb, rgba, size};
 
-fn drawn(lines: &mut Vec<String>, points: &[(f64, f64)]) -> usize {
+fn drawn(lines: &mut Vec<String>, points: &[(f64, f64)], open: bool) -> usize {
     let taken = |n: &String| lines.iter().any(|l| l.starts_with(&format!("const {n} ")));
     let name = (1..)
         .map(|n| if n == 1 { "shape".into() } else { format!("shape{n}") })
@@ -19,7 +19,12 @@ fn drawn(lines: &mut Vec<String>, points: &[(f64, f64)]) -> usize {
         .chunks(3)
         .map(|c| format!("  {},", c.iter().map(pair).collect::<Vec<_>>().join(", ")));
     let head = format!("const {} = path([", name.unwrap_or_default());
-    let made = [head].into_iter().chain(rows).chain(["], { curve: true })".into(), String::new()]);
+    let tail = if open {
+        "], { curve: true, width: 4 })"
+    } else {
+        "], { curve: true })"
+    };
+    let made = [head].into_iter().chain(rows).chain([tail.into(), String::new()]);
     lines.splice(at..at, made);
     at
 }
@@ -75,11 +80,28 @@ impl Origami {
     pub fn quill(&mut self) {
         (self.pen, self.trace) = (false, self.trace.take().xor(Some(vec![])));
         if self.trace.is_some() {
-            self.note = "click around the shape \u{b7} click the first point to close \u{b7} esc cancels".into();
+            self.note = "click around the shape \u{b7} click the first point to close, or press enter for a line \u{b7} esc cancels".into();
         }
     }
 
-    pub fn dot(&mut self, at: Point<Pixels>) {
+    pub fn ink(&mut self, open: bool) {
+        let (points, mut row, was) = (self.trace.take().unwrap_or_default(), 0, self.lines.len());
+        self.change(|this| row = drawn(&mut this.lines, &points, open));
+        self.reveal(row);
+        self.flash(row, self.lines.len() - was - 1);
+        self.note = format!(
+            "{} is a {} \u{b7} add it to the stack{}",
+            &self.lines[row][6..].split(' ').next().unwrap_or_default(),
+            if open { "line" } else { "shape" },
+            if open {
+                ", and .shown(keys([0, 0], [1, 1])) draws it on"
+            } else {
+                ", or mask with clip.matte(...)"
+            }
+        );
+    }
+
+    pub fn dot(&mut self, at: Point<Pixels>, clicks: usize) {
         let sheet = self.sheet();
         let Some(points) = self.trace.as_mut().filter(|_| sheet.contains(&at)) else {
             return self.note = "click inside the picture to draw the shape".into();
@@ -88,17 +110,13 @@ impl Origami {
             .first()
             .map(|&(x, y)| sheet.origin + point(sheet.size.width * x as f32, sheet.size.height * y as f32));
         let near = |p: Point<Pixels>| f32::from(p.x - at.x).hypot(f32::from(p.y - at.y)) < 10.;
+        if clicks == 2 && points.len() > 1 {
+            return self.ink(true);
+        }
         if points.len() < 3 || !first.is_some_and(near) {
             return points.push(share(sheet, at));
         }
-        let (points, mut row, was) = (self.trace.take().unwrap_or_default(), 0, self.lines.len());
-        self.change(|this| row = drawn(&mut this.lines, &points));
-        self.reveal(row);
-        self.flash(row, self.lines.len() - was - 1);
-        self.note = format!(
-            "{} is a shape \u{b7} add it to the stack, or mask with clip.matte(...)",
-            &self.lines[row][6..].split(' ').next().unwrap_or_default()
-        );
+        self.ink(false);
     }
 
     pub fn refer(&mut self) {
@@ -143,9 +161,10 @@ mod tests {
     use std::{env, fs, sync::Arc};
 
     // The pencil button after the T button arms the shape tool. While it is armed, clicks in the picture
-    // drop points and clicks beside it do nothing, escape throws the points away, and clicking the first
-    // point after three or more writes the shape into the script as one undo step, disarms the tool and
-    // lights the new lines for two seconds. Double-clicking the shape's name outlines it on the picture
+    // drop points and clicks beside it do nothing, escape throws the points away, enter after two or more
+    // writes them as an open line with a width, and clicking the first point after three or more writes
+    // the shape into the script as one undo step, disarms the tool and lights the new lines for two
+    // seconds. Double-clicking the shape's name outlines it on the picture
     // until escape, and once the shape is in the timeline also moves the playhead to where it first
     // appears, as does a double or triple click anywhere else in its definition. A name that is neither
     // a shape nor in the timeline does nothing.
@@ -188,6 +207,13 @@ mod tests {
         assert_eq!(spot(cx, 0.2, 0.2), Some(3));
         cx.simulate_keystrokes("escape");
         assert_eq!(view.update(cx, |o, _| (o.trace.clone(), o.lines.clone())), (None, lines.clone()));
+        view.update(cx, |o, _| o.quill());
+        assert_eq!((spot(cx, 0.2, 0.2), spot(cx, 0.8, 0.6)), (Some(1), Some(2)));
+        cx.simulate_keystrokes("enter");
+        let line = view.update(cx, |o, _| (o.trace.clone(), o.lines[1..3].join("")));
+        assert_eq!(line, (None, "  [0.2, 0.2], [0.8, 0.6],], { curve: true, width: 4 })".into()));
+        cx.simulate_keystrokes("cmd-z");
+        assert_eq!(view.update(cx, |o, _| o.lines.clone()), lines);
         view.update(cx, |o, _| o.quill());
         assert_eq!(
             (spot(cx, 0.25, 0.25), spot(cx, 0.75, 0.25), spot(cx, 0.5, 0.75)),
@@ -244,14 +270,22 @@ mod tests {
     fn lands_above_the_last_statement() {
         let mut lines: Vec<String> = "const a = color(\"#000\")\n\nstack(\n  a,\n)".lines().map(String::from).collect();
         let points = [(0.1, 0.2), (0.5, 0.12345), (0.9, 0.2), (0.5, 1.2)];
-        assert_eq!(drawn(&mut lines, &points), 2);
+        assert_eq!(drawn(&mut lines, &points, false), 2);
         assert_eq!(
             lines.join("\n"),
             "const a = color(\"#000\")\n\nconst shape = path([\n  [0.1, 0.2], [0.5, 0.123], [0.9, 0.2],\n  [0.5, 1],\n], { curve: true })\n\nstack(\n  a,\n)"
         );
-        assert_eq!(drawn(&mut lines, &points[..3]), 7);
+        assert_eq!(drawn(&mut lines, &points[..3], false), 7);
         assert_eq!(lines[7], "const shape2 = path([");
         let mut empty = vec![];
-        assert_eq!((drawn(&mut empty, &points[..3]), empty[0].as_str()), (0, "const shape = path(["));
+        assert_eq!(
+            (drawn(&mut empty, &points[..3], false), empty[0].as_str()),
+            (0, "const shape = path([")
+        );
+        let mut open = vec![];
+        assert_eq!(
+            (drawn(&mut open, &points[..2], true), open[2].as_str()),
+            (0, "], { curve: true, width: 4 })")
+        );
     }
 }

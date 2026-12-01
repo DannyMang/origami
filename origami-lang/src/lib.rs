@@ -13,7 +13,7 @@ use boa_engine::{
 pub use disk::{load, save};
 pub use error::Error;
 pub use grade::{Curves, Grade, Secondary, Vignette, Wheels};
-pub use ir::{Clip, Fx, Kind, Part, Timeline, Val};
+pub use ir::{Clip, Fx, Joint, Kind, Part, Timeline, Val};
 pub use picture::picture;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -1105,6 +1105,7 @@ mod tests {
 
     // Keyframes should give the right value on every frame: between keys, before the first and after
     // the last, with times counted from the clip's end or as a percentage, and with each easing style.
+    // Smooth keys start and end at rest and keep their speed through a smooth key in between.
     #[test]
     fn keys_sample_per_frame() {
         let t = tl("settings({ fps: 10 })
@@ -1118,6 +1119,7 @@ stack(
   e('slowIn'), e('slowOut'), e('slowInSlowOut'), e(bezier(0.3, 0.3, 0.6, 0.6)),
   e('overshootOut'), e('bounceOut'), e('springOut'),
   text('a').for(1).rotate(delay(keys([0, 0], [0.4, 4]), 0.2)).opacity((t, d) => d),
+  e('smooth'), k([0, 0], [0.4, 4, 'smooth'], [0.8, 8, 'smooth'], [1, 8, 'smooth']),
 )");
         let at = |c: usize, i| (t.clips[c].opacity.at(i) * 1e4).round() / 1e4;
         assert_eq!((at(0, 0), at(0, 4), at(0, 6), at(0, 9), at(0, 99)), (1., 2., 3., 3., 3.));
@@ -1129,6 +1131,9 @@ stack(
         let turn = |i| t.clips[11].rotate.at(i);
         assert_eq!((turn(1), turn(4), turn(8), &t.clips[11].opacity), (0., 2., 4., &Val::Fixed(1.)));
         assert!(matches!(t.clips[0].opacity, Val::Frames(2, ref s) if s.len() == 10));
+        assert_eq!((at(12, 2), at(12, 5), at(12, 8)), (0.104, 0.5, 0.896));
+        assert_eq!((at(13, 0), at(13, 4), at(13, 8)), (0., 4., 8.));
+        assert!(at(13, 5) - at(13, 3) > 2. && at(13, 1) < 0.7);
     }
 
     // Keys given straight to a clip, worked out for the whole clip at once, give exactly the values the
@@ -2317,5 +2322,93 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
         let all = fonts();
         assert!(all.contains(&"Menlo".to_string()) && all.iter().all(|n| face(Path::new("/nowhere"), n).is_some()));
         assert!(all.windows(2).all(|w| w[0] != w[1]));
+    }
+
+    // Depth, the two extra rotations and a parent put a clip in 3D. A parent's place, scale and turns
+    // reach its children sampled on the timeline clock, with the point it started from; a camera, a
+    // star and a path with a width keep their settings, a camera keeps the place it is aimed at, a
+    // centered clip says so, and an empty never becomes a clip itself.
+    #[test]
+    fn clips_in_depth_and_their_parents() {
+        let t = tl("settings({ shutter: 180 })
+const rig = empty().pos(keys([0, 0.5], [1, 0.7]), 0.4).rotateY(30).scale(2)
+const a = text('a').for(1).pos(0.2, 0.3).centered().depth(0.5).rotateX(-80)
+const b = text('b').for(1).parent(rig)
+const trail = path([[0.1, 0.1], [0.9, 0.5]], { width: 4, dash: [12, 8], dashOffset: 3 }).shown(0.5)
+stack(a, b, trail, star(5, 80, 35), camera({ lens: 35, aperture: 300, focus: 2 }).aim(0.2, null, 1.5), rig)");
+        let c = &t.clips;
+        assert_eq!((t.shutter, c.len()), (180., 5));
+        assert_eq!(
+            (&c[0].depth, &c[0].pitch, c[0].rig.len()),
+            (&Some(Val::Fixed(0.5)), &Val::Fixed(-80.), 0)
+        );
+        let j = &c[1].rig[0];
+        assert_eq!(
+            (&c[1].depth, j.at, &j.yaw, &j.scale, &j.y),
+            (
+                &Some(Val::Fixed(0.)),
+                [0.5, 0.4, 0.],
+                &Val::Fixed(30.),
+                &Val::Fixed(2.),
+                &Val::Fixed(0.4)
+            )
+        );
+        assert!(matches!(&j.x, Val::Frames(2, s) if s[0] == 0.5 && (s[29] - 0.5 - 0.2 * 29. / 30.).abs() < 1e-6));
+        assert_eq!((c[2].size, c[2].closed, &c[2].shown), (4., false, &Val::Fixed(0.5)));
+        assert_eq!(c[2].dash, [12., 8., 3.].map(Val::Fixed));
+        assert_eq!((c[3].kind, c[3].w, c[3].h, c[3].size, c[3].radius), (Kind::Star, 160, 160, 5., 35.));
+        assert_eq!(
+            (c[4].kind, c[4].size, c[4].aperture, &c[4].focus, c[4].video),
+            (Kind::Camera, 35., 300., &Some(Val::Fixed(2.)), false)
+        );
+        assert_eq!(c[4].depth, Some(Val::Fixed(-35. / 36.)));
+        assert_eq!((&c[4].aim, &c[0].aim), (&Some([0.2, 0.5, 1.5].map(Val::Fixed)), &None));
+        assert_eq!((c[0].mid, c[1].mid), (true, false));
+        let d = scratch("depth");
+        assert_eq!(
+            fails(&d, "text('a').parent(stack(text('b')))"),
+            "line 1: parent takes an empty or one clip, like title.parent(rig)"
+        );
+        assert_eq!(
+            fails(&d, "text('a').aim(0.5, 0.5, 0)"),
+            "line 1: aim goes on a camera, like camera().aim(0.5, 0.5, 0)"
+        );
+        assert_eq!(
+            fails(&d, "rect(9, 9).shown(0.5)"),
+            "line 1: shown is for text, caption and a path with a width"
+        );
+        assert!(fails(&d, "path([[0, 0], [1, 1]], { dash: [12, 8] })").starts_with("line 1: path is written"));
+        assert!(fails(&d, "path([[0, 0], [1, 1]], { width: 2, dash: [12] })").starts_with("line 1: dash is written"));
+    }
+
+    // A camera that follows a path sits on it, a share of its length along, and turns to look where
+    // the path goes; another clip rides it without turning. Both go wherever the path is put. Only a
+    // path whose points stay still can be followed.
+    #[test]
+    fn clips_follow_a_path() {
+        let t = tl("settings({ size: [1000, 500] })
+const road = path([[0.2, 0.2], [0.8, 0.2], [0.8, 0.8]], { width: 4 }).depth(0.3).rotateX(-90)
+stack(road, rect(10, 10).follow(road, 0.75), camera().follow(road, keys([0, 0], [1, 1]))).for(1)");
+        let (dot, cam) = (&t.clips[1], &t.clips[2]);
+        let j = &dot.rig[0];
+        assert_eq!(
+            (dot.rig.len(), &dot.depth, &dot.pitch, dot.mid),
+            (2, &Some(Val::Fixed(0.3)), &Val::Fixed(0.), true)
+        );
+        assert!((j.x.at(0) - 0.8).abs() < 1e-9 && (j.y.at(0) - 0.35).abs() < 1e-9 && j.at == [j.x.at(0), j.y.at(0), 0.3]);
+        assert_eq!(
+            (&j.rotate, &dot.rig[1].pitch, dot.rig[1].at),
+            (&Val::Fixed(0.), &Val::Fixed(-90.), [0.5, 0.5, 0.3])
+        );
+        let j = &cam.rig[0];
+        assert_eq!(
+            (&cam.pitch, &cam.pos),
+            (&Val::Fixed(90.), &(Some(Val::Fixed(0.2)), Some(Val::Fixed(0.2))))
+        );
+        assert!((j.x.at(20) - 0.8).abs() < 1e-6 && (j.y.at(29) - 0.74).abs() < 1e-6);
+        assert!((j.rotate.at(5) - 90.).abs() < 1e-6 && (j.rotate.at(25) - 180.).abs() < 1e-6);
+        let d = scratch("ride");
+        assert!(fails(&d, "text('a').follow(text('b'), 0.5)").starts_with("line 1: follow takes a path"));
+        assert!(fails(&d, "text('a').follow(path([[0, 0], [t => t, 1]], { width: 2 }), 0.5)").starts_with("line 1: follow takes a path"));
     }
 }

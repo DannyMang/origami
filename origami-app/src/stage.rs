@@ -4,7 +4,7 @@ use crate::{
     view::{INK, TEXT},
 };
 use gpui::{Bounds, PathBuilder, Pixels, Point, Window, point, px, quad, rgb, size};
-use origami_engine::{place, seat};
+use origami_engine::{Look, corners, place, seat};
 use origami_lang::{Clip, Kind, Val};
 
 type Quad = ((f64, f64), (f64, f64), f64);
@@ -40,6 +40,14 @@ fn inside(((cx, cy), (w, h), deg): Quad, (x, y): (f64, f64)) -> bool {
     (dx * cos + dy * sin).abs() <= w / 2. && (dy * cos - dx * sin).abs() <= h / 2.
 }
 
+fn within(q: [(f64, f64); 4], (x, y): (f64, f64)) -> bool {
+    let side = |i: usize| {
+        let (a, b) = (q[i], q[(i + 1) % 4]);
+        (b.0 - a.0) * (y - a.1) - (b.1 - a.1) * (x - a.0) >= 0.
+    };
+    (1..4).all(|i| side(i) == side(0))
+}
+
 pub fn rest(from: f64, by: f64, wide: f64) -> f64 {
     ((from + by).clamp(-wide / 2., 1. - wide / 2.) * 1e3).round() / 1e3
 }
@@ -57,9 +65,9 @@ pub fn drag(text: &str, from: usize, kind: Kind, to: [Option<f64>; 2], (t, len, 
 fn loose(c: &Clip) -> bool {
     c.video
         && match c.kind {
-            Kind::Text | Kind::Rect | Kind::Line | Kind::Path => true,
+            Kind::Text | Kind::Rect | Kind::Line | Kind::Path | Kind::Star => true,
             Kind::Color | Kind::Sound => false,
-            _ => c.scale != Val::Fixed(1.) || c.pos != (None, None),
+            _ => c.scale != Val::Fixed(1.) || c.pos != (None, None) || c.depth.is_some(),
         }
 }
 
@@ -101,6 +109,34 @@ impl Origami {
         (seat(c, size, (tw, th), i), (tw * q, th * q), c.rotate.at(i))
     }
 
+    fn deep(&self, c: &Clip) -> Option<[(f64, f64); 4]> {
+        let size = (self.tl.size.0 as f64, self.tl.size.1 as f64);
+        c.depth.as_ref().and_then(|_| corners(&self.tl, c, self.t, size, 1., None))
+    }
+
+    pub fn views(&self) -> bool {
+        self.tl.clips.iter().any(|c| c.depth.is_some())
+    }
+
+    pub fn view(&mut self) {
+        self.look = match self.look {
+            None => Some(Look::Free(-35., -20.)),
+            Some(Look::Free(..)) => Some(Look::Top),
+            Some(Look::Top) => Some(Look::Front),
+            Some(Look::Front) => Some(Look::Side),
+            Some(Look::Side) => None,
+        };
+        self.shown = None;
+    }
+
+    pub fn orbit(&mut self, at: Point<Pixels>) {
+        if let (Some((from, yaw, pitch)), Some(Look::Free(..))) = (self.orbit, self.look) {
+            let by = |a: Pixels, b: Pixels| f32::from(a - b) as f64 * 0.4;
+            self.look = Some(Look::Free(yaw - by(at.x, from.x), (pitch - by(at.y, from.y)).clamp(-89., 89.)));
+            self.shown = None;
+        }
+    }
+
     pub fn turned(&self, c: &Clip) -> impl Fn((f64, f64)) -> (f64, f64) + use<> {
         let ((w, h), ((cx, cy), _, deg)) = ((self.tl.size.0 as f64, self.tl.size.1 as f64), self.quad(c));
         let (sin, cos) = deg.to_radians().sin_cos();
@@ -110,7 +146,13 @@ impl Origami {
     pub fn hit(&self, at: Point<Pixels>) -> Option<Clip> {
         let (x, y) = share(self.sheet(), at);
         let at = (x * self.tl.size.0 as f64, y * self.tl.size.1 as f64);
-        let hit = |c: &&&Clip| loose(c) && inside(self.quad(c), at);
+        let hit = |c: &&&Clip| {
+            loose(c)
+                && match c.depth {
+                    Some(_) => self.deep(c).is_some_and(|q| within(q, at)),
+                    None => inside(self.quad(c), at),
+                }
+        };
         self.under().iter().rev().find(hit).map(|c| (*c).clone())
     }
 
@@ -122,6 +164,9 @@ impl Origami {
         if self.sel != Some(c.z) {
             self.pick(c.z);
         }
+        if c.depth.is_some() {
+            return true;
+        }
         let (rows, (_, wide, _)) = (self.rows(&c), self.quad(&c));
         let from = ["x", "y"].map(|n| rows.iter().find(|r| r.name == n && r.form.free()).map(|r| r.now));
         let gain = [sheet.size.width, sheet.size.height].map(|s| 1. / f32::from(s).max(1.) as f64);
@@ -132,6 +177,13 @@ impl Origami {
     pub fn marks(&self) -> Option<Marks> {
         let c = self.opened().filter(|c| loose(c) && c.start <= self.t && self.t < c.end)?;
         let ((w, h), (len, fps)) = ((self.tl.size.0 as f64, self.tl.size.1 as f64), (c.end - c.start, self.fps()));
+        if c.depth.is_some() {
+            return Some(Marks {
+                corners: self.deep(c)?.map(|(x, y)| (x / w, y / h)),
+                path: vec![],
+                keys: vec![],
+            });
+        }
         let ((tw, th, ..), (_, (bw, bh), _), turn) = (place(c, (w, h), 1.), self.quad(c), self.turned(c));
         let corner = |(x, y): (f64, f64)| turn((x * bw / 2., y * bh / 2.));
         let at = |i: usize| {
@@ -190,6 +242,8 @@ mod tests {
         assert!(inside(turned, (100., 89.)) && inside(turned, (109., 12.)) && !inside(turned, (139., 50.)));
         let tilted = ((0., 0.), (100., 10.), 45.);
         assert!(inside(tilted, (30., 30.)) && !inside(tilted, (30., -30.)));
+        let leaning = [(10., 10.), (90., 30.), (80., 70.), (0., 50.)];
+        assert!(within(leaning, (45., 40.)) && !within(leaning, (80., 15.)) && !within(leaning, (5., 60.)));
     }
 
     // A clip dragged in the preview cannot be dropped completely outside the frame, and its position

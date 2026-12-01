@@ -132,7 +132,7 @@ impl Origami {
         if let Some(d) = DEFS.iter().find(|d| d.name == name && call && d.method == dot) {
             return Some((from, format!("{}({})  {}", d.name, d.args, d.about)));
         }
-        if dot && !call && ["pos", "scale", "rotate", "opacity"].contains(&name.as_str()) {
+        if dot && !call && ["pos", "scale", "rotate", "opacity", "depth", "rotateX", "rotateY"].contains(&name.as_str()) {
             let tip = format!(
                 "{name} read as an argument: the property it is given to follows this clip's {name} at the same moment on the timeline"
             );

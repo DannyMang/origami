@@ -138,4 +138,30 @@ Each number in a point also takes keys or a function of time, so the shape can c
 path([[0.3, 0.8], [keys([0, 0.3], [2, 0.7]), 0.2], [0.7, 0.8]])
 ```
 
+With a `width`, in pixels, the path is not filled: it is the line through its points, open unless `closed: true`, and two points are enough. `dash: [dash, gap]` breaks the line into dashes, measured in pixels along it, and `dashOffset` slides them: negative moves them toward the end, and it takes keys. On such a path, [shown](motion.html#shown) draws only the first share of its length, so keys on it draw the line on.
+
+```origami
+settings({ size: [640, 360] })
+stack(
+  color("#203040").for(3),
+  path([[0.1, 0.7], [0.3, 0.3], [0.5, 0.7], [0.7, 0.3], [0.9, 0.7]], {
+    color: "#ffcc00", curve: true, width: 6, dash: [26, 16], dashOffset: keys([0, 0], [3, -120]),
+  }).shown(keys([0, 0], [1.5, 1])).for(3),
+)
+```
+
 The [pen tool](editor.html#pen-tool) draws a path by clicking in the picture.
+
+## star
+
+Draws a star, centered: the number of points, then the outer and inner radius in pixels. Options: color.
+
+```origami
+settings({ size: [640, 360] })
+stack(
+  color("#203040").for(3),
+  star(5, 110, 46, { color: "#ffcc00" }).rotate(keys([0, 0], [3, 144])).for(3),
+)
+```
+
+A circle is a `rect` whose radius is half its side: `rect(80, 80, { radius: 40 })`.

@@ -10,22 +10,26 @@ use origami_engine::{place, tone};
 use origami_lang::{Clip, Kind, Val};
 use std::mem;
 
-pub const EASES: [&str; 9] = [
+pub const EASES: [&str; 10] = [
     "linear",
     "step",
     "slowIn",
     "slowOut",
     "slowInSlowOut",
+    "smooth",
     "springOut",
     "overshootOut",
     "bounceOut",
     "bezier",
 ];
-pub const ATTRS: [(&str, &str, f64, f64, f64, usize); 10] = [
+pub const ATTRS: [(&str, &str, f64, f64, f64, usize); 13] = [
     ("x", "pos x", 0.001, f64::MIN, f64::MAX, 3),
     ("y", "pos y", 0.001, f64::MIN, f64::MAX, 3),
+    ("depth", "depth", 0.001, f64::MIN, f64::MAX, 3),
     ("scale", "scale", 0.01, 0.01, f64::MAX, 2),
     ("rotate", "rotate", 1., f64::MIN, f64::MAX, 0),
+    ("rotateX", "rotate x", 1., f64::MIN, f64::MAX, 0),
+    ("rotateY", "rotate y", 1., f64::MIN, f64::MAX, 0),
     ("opacity", "opacity", 1. / 56., 0., 1., 2),
     ("shown", "shown", 1. / 56., 0., 1., 2),
     ("size", "size", 1., 8., 300., 0),
@@ -34,8 +38,10 @@ pub const ATTRS: [(&str, &str, f64, f64, f64, usize); 10] = [
     ("radius", "radius", 1., 0., f64::MAX, 0),
 ];
 pub const STILL: [&str; 4] = ["size", "width", "height", "radius"];
-pub const FOLLOWS: [&str; 6] = ["x", "y", "scale", "rotate", "opacity", "shown"];
-const MAKERS: [(&str, Kind); 8] = [
+pub const FOLLOWS: [&str; 9] = ["x", "y", "scale", "rotate", "opacity", "depth", "rotateX", "rotateY", "shown"];
+const MAKERS: [(&str, Kind); 10] = [
+    ("star", Kind::Star),
+    ("camera", Kind::Camera),
     ("video", Kind::Video),
     ("image", Kind::Image),
     ("text", Kind::Text),
@@ -248,7 +254,7 @@ pub fn link(arg: &str) -> Option<Link> {
     let attr = match attr {
         "pos.x" => "x",
         "pos.y" => "y",
-        a => FOLLOWS[2..5].iter().copied().find(|r| *r == a)?,
+        a => FOLLOWS[2..8].iter().copied().find(|r| *r == a)?,
     };
     let word = !clip.is_empty() && clip.chars().all(|c| c.is_alphanumeric() || c == '_');
     word.then(|| Link {
@@ -472,8 +478,8 @@ pub fn follow(s: &str, to: (usize, Kind, &str), from: (usize, Kind, &'static str
             "{clip} must come first in the script: a clip can only follow one defined above it"
         ));
     }
-    if !FOLLOWS[..5].contains(&from.2) {
-        return Err("pos, scale, rotate and opacity can be followed".into());
+    if !FOLLOWS[..8].contains(&from.2) {
+        return Err("pos, depth, scale, the rotations and opacity can be followed".into());
     }
     let new = Link {
         clip: clip.into(),
@@ -552,7 +558,8 @@ impl Origami {
         let (wide, frame) = (from.and_then(|from| spread(text, from, c.kind)), self.frame(c) as usize);
         let (text, from) = wide.as_ref().map_or((text, from), |w| (w.0.as_str(), Some(0)));
         let fits = |a: &&(&str, &str, f64, f64, f64, usize)| match (c.kind, a.0) {
-            (Kind::Sound, _) => false,
+            (Kind::Sound, _) | (Kind::Camera, "scale" | "opacity") => false,
+            (_, "rotateX" | "rotateY") => c.depth.is_some(),
             (Kind::Text, "shown" | "size") | (Kind::Rect, "width" | "height" | "radius") | (Kind::Line, "width") => true,
             (_, name) => !STILL.contains(&name) && name != "shown",
         };
@@ -572,7 +579,8 @@ impl Origami {
                     (name, _) if STILL.contains(&name) => (Form::Plain, live),
                     ("x" | "y", None) => (Form::Plain, self.centre(c, name)),
                     ("y", Some(Val::Fixed(v))) if caption && *v == 0.84 => (Form::Plain, live),
-                    ("rotate", Some(Val::Fixed(v))) if *v == 0. => (Form::Plain, live),
+                    ("depth", None) => (Form::Plain, live),
+                    ("rotate" | "depth" | "rotateX" | "rotateY", Some(Val::Fixed(v))) if *v == 0. => (Form::Plain, live),
                     ("scale" | "opacity" | "shown", Some(Val::Fixed(v))) if *v == 1. => (Form::Plain, live),
                     _ => (Form::Code, live),
                 },
@@ -1194,7 +1202,7 @@ stack(shot, title.at(1), tag, twin, text(\"inline\"))";
         assert!(late.starts_with("twin must come first in the script"), "{late}");
         assert!(on("x", (at(3), Kind::Text, "y")).unwrap_err().starts_with("tag must come first"));
         assert!(on("x", (at(7), Kind::Text, "x")).unwrap_err().starts_with("give that clip a name"));
-        assert!(on("x", (at(1), Kind::Text, "size")).unwrap_err().starts_with("pos, scale, rotate"));
+        assert!(on("x", (at(1), Kind::Text, "size")).unwrap_err().starts_with("pos, depth, scale"));
         let twin = follow(TIED, (at(6), Kind::Text, "y"), (at(3), Kind::Text, "y")).unwrap();
         assert_eq!(
             row(&twin, 6),

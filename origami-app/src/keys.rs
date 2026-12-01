@@ -85,6 +85,10 @@ impl Origami {
         if k == "escape" && (mem::take(&mut self.pen) | self.trace.take().is_some() | self.ghost.take().is_some()) {
             return cx.notify();
         }
+        if k == "enter" && self.trace.as_ref().is_some_and(|p| p.len() > 1) {
+            self.ink(true);
+            return cx.notify();
+        }
         if self.take.is_some() && matches!(k.as_str(), "escape" | "space") {
             self.finish(k == "space", false);
             return cx.notify();
