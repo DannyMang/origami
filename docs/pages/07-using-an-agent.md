@@ -1,0 +1,32 @@
+# Agents
+
+A coding agent such as Claude Code can edit your video with you. While Origami is open it answers the agent's questions on your own Mac: what the script language can do, which project is open, where the playhead is, which clip is selected, whether the script has an error, and what a moment of the video looks like. The agent changes the video by editing the script file, and Origami reloads it as it does for any other editor.
+
+## Connect
+
+Help › Copy Agent Setup Command copies this line. Run it once in a terminal:
+
+```sh
+claude mcp add --transport http origami http://127.0.0.1:47600/mcp
+```
+
+Any agent that speaks MCP over HTTP can use the same address. Origami has to be open: the address answers only while it is.
+
+## What the agent can ask
+
+| Tool | Answer |
+| --- | --- |
+| `get_guide` | How to work in Origami and every function and method, or one of these pages in full |
+| `list_projects` | The open project and the ones opened recently |
+| `open_project` | Opens a script your account owns in Origami. Origami asks you first when you have unsaved changes |
+| `get_project` | Script path, frame rate, size, duration, playhead, selected clip, the script error and warnings |
+| `get_timeline` | Every clip with its times and the script line it comes from |
+| `get_frame` | A picture of the video at the playhead or at a time it names |
+
+- "This clip" and "here" work: the agent sees the selected clip and the playhead.
+- Nothing here changes your script. The agent edits the file with its own tools, so its changes arrive like a save from any other editor, and undo steps back over them.
+- If you have unsaved changes in the code when the agent saves, Origami merges the two. Where you both changed the same lines it shows both and asks which to keep: see [Editor](editor.html).
+
+## Privacy
+
+The address is on your Mac only and is not reachable from the network. Requests sent by a web page are refused. Whatever the agent reads through it, your script, file paths and pictures of your video, goes wherever that agent sends what it reads.

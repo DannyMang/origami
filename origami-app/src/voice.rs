@@ -1,6 +1,7 @@
 use crate::{
     Origami,
     edit::links,
+    feel::{ENTER, enter},
     fold::depth,
     knob::close,
     pulse,
@@ -139,7 +140,7 @@ impl Origami {
         let n = slot(&dir, &self.lines);
         let path = dir.join(format!("take-{n}.wav"));
         let _ = fs::create_dir_all(&dir);
-        match Mic::new(&path, self.mic.as_deref()) {
+        match Mic::new(&path, Some(self.prefs.mic.as_str()).filter(|m| !m.is_empty())) {
             Ok(mic) => {
                 self.play();
                 self.take = Some(Take {
@@ -243,9 +244,19 @@ impl Origami {
         };
         let meter = div().flex().items_end().gap(px(1.)).children((0..3).map(bar));
         let pick = |(i, name): (usize, &String)| {
-            let (name, on) = (name.clone(), self.mic.as_ref().map_or(i == 0, |m| m == name));
-            self.tool(name.clone(), cx, move |t, _, _| t.mic = Some(name.clone()))
-                .when(on, |d| d.text_color(rgb(TEXT)))
+            let (name, on) = (
+                name.clone(),
+                if self.prefs.mic.is_empty() {
+                    i == 0
+                } else {
+                    self.prefs.mic == *name
+                },
+            );
+            self.tool(name.clone(), cx, move |t, _, _| {
+                t.prefs.mic.clone_from(&name);
+                t.prefs.save();
+            })
+            .when(on, |d| d.text_color(rgb(TEXT)))
         };
         let mut items: Vec<Div> = self.mics.iter().enumerate().map(pick).collect();
         if items.is_empty() {
@@ -258,7 +269,7 @@ impl Origami {
             move |t, _, _| open(t),
         )
         .relative()
-        .children((self.menu == "mic").then(|| deferred(Self::list(items).left_0())))
+        .children((self.menu == "mic").then(|| deferred(enter(Self::list(items).left_0(), "mic", ENTER, true))))
     }
 
     pub fn growing(&self) -> Option<Div> {

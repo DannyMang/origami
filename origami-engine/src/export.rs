@@ -1,8 +1,8 @@
 use crate::place::{place, plain};
-use crate::preview::{Preview, lead, learn, warm};
+use crate::preview::{Preview, lead, learn, recheck, warm};
 use crate::{grade, lut::Lut, shape, text};
 use anyhow::{Result, bail};
-use origami_lang::{Kind, Timeline, Val, ffmpeg, literal, picture, start, stop};
+use origami_lang::{Kind, Timeline, Val, ffmpeg, literal, lost, picture, start, stop};
 use std::{
     env,
     fs::{self, DirBuilder},
@@ -54,7 +54,7 @@ impl Default for Opts {
 pub fn sized(tl: &Timeline, o: &Opts) -> (f64, (usize, usize)) {
     let k = match o.height {
         0 => 1.,
-        h => (h as f64 / tl.size.1 as f64).min(16384. / tl.size.0.max(tl.size.1) as f64),
+        h => (h as f64 / tl.size.0.min(tl.size.1) as f64).min(16384. / tl.size.0.max(tl.size.1) as f64),
     };
     let even = |v: u32| ((v as f64 * k / 2.).round() as usize).max(1) * 2;
     (k, (even(tl.size.0), even(tl.size.1)))
@@ -114,12 +114,13 @@ fn tempo(mut s: f64) -> String {
         out.push("atempo=100".into());
         s /= 100.;
     }
-    out.push(format!("atempo={s}"));
+    out.push(if s == 1. { "anull".into() } else { format!("atempo={s}") });
     out.join(",")
 }
 
 fn piped(tl: &Timeline, o: &Opts) -> bool {
-    span(tl, o) != (0., tl.duration) || !tl.clips.iter().all(|c| plain(c) && c.opacity == Val::Fixed(1.))
+    let many = tl.clips.iter().filter(|c| c.video).count() > 64;
+    many || span(tl, o) != (0., tl.duration) || !tl.clips.iter().all(|c| plain(c) && c.opacity == Val::Fixed(1.))
 }
 
 pub(crate) fn hold(tl: &Timeline, (w, h): (usize, usize), k: f64) -> usize {
@@ -246,6 +247,10 @@ fn graph(tl: &Timeline, video: bool, from: f64, dir: &Path, (k, (w, h)): (f64, (
                             ",split[p{i}][q{i}];[p{i}]format=bgr24[o{i}];[q{i}]alphaextract[a{i}];[o{i}][{m}:v]overlay=format=rgb,format=bgra[v{i}];[v{i}][a{i}]alphamerge"
                         );
                     }
+                    let (ox, oy) = (x.rem_euclid(2.), y.rem_euclid(2.));
+                    if ox + oy > 0. {
+                        s += &format!(",format=rgba,pad=w=iw+{ox}:h=ih+{oy}:x={ox}:y={oy}:color=black@0");
+                    }
                     s += ",format=yuva420p";
                     if c.fade.0 > 0. {
                         s += &format!(",fade=in:st={}:d={}:alpha=1", c.start, c.fade.0);
@@ -253,7 +258,7 @@ fn graph(tl: &Timeline, video: bool, from: f64, dir: &Path, (k, (w, h)): (f64, (
                     if c.fade.1 > 0. {
                         s += &format!(",fade=out:st={}:d={}:alpha=1", c.end - c.fade.1, c.fade.1);
                     }
-                    format!("{s}[c{i}];[b{b0}][c{i}]overlay={x}:{y}:eof_action=pass:{on}[b{}]", b0 + 1)
+                    format!("{s}[c{i}];[b{b0}][c{i}]overlay={}:{}:eof_action=pass:{on}[b{}]", x - ox, y - oy, b0 + 1)
                 }
             });
             b0 += 1;
@@ -355,7 +360,7 @@ fn args(tl: &Timeline, out: &str, o: &Opts, dir: &Path) -> Vec<String> {
 
 pub fn audio_args(tl: &Timeline, t: f64, rate: u32, speed: f64) -> Vec<String> {
     let (mut a, f) = graph(tl, false, t, &env::temp_dir(), (1., (tl.size.0 as usize, tl.size.1 as usize)));
-    let f = format!("{f};[a]atempo={speed}[o]");
+    let f = format!("{f};[a]{}[o]", tempo(speed));
     let tail = [
         "-filter_complex",
         &f,
@@ -410,7 +415,8 @@ pub fn render(tl: &Timeline, out: &str, o: &Opts, mut progress: impl FnMut(f64))
         );
     }
     guard(tl, out)?;
-    let (dir, mut salt) = (room(), [0; 8]);
+    recheck(tl);
+    let (dir, mut salt, calm) = (room(), [0; 8], lost());
     fs::File::open("/dev/urandom")?.read_exact(&mut salt)?;
     let part = Path::new(out).with_file_name(format!(
         ".{:016x}.{}",
@@ -469,9 +475,9 @@ pub fn render(tl: &Timeline, out: &str, o: &Opts, mut progress: impl FnMut(f64))
     });
     LIVE.lock().unwrap().retain(|l| l.0 != pid);
     let err = String::from_utf8_lossy(&err);
-    let done = child.wait()?.success();
+    let (done, shaky) = (child.wait()?.success(), lost() != calm);
     let _ = fs::remove_dir_all(dir);
-    if !done || stuck.load(Relaxed) {
+    if !done || stuck.load(Relaxed) || shaky {
         let _ = fs::remove_file(part);
     }
     if stuck.load(Relaxed) {
@@ -486,6 +492,9 @@ pub fn render(tl: &Timeline, out: &str, o: &Opts, mut progress: impl FnMut(f64))
             .find(|c| matches!(c.kind, Kind::Video | Kind::Sound | Kind::Image) && err.contains(&c.src));
         let at = clip.map_or(String::new(), |c| format!(" at line {} ({})", c.line, c.label));
         bail!("export of {out} failed{at}: {}", why.chars().take(200).collect::<String>());
+    }
+    if shaky {
+        bail!("export of {out} failed: reading the media took too long while the Mac was busy, so frames could be wrong: try again");
     }
     fs::rename(part, out).or_else(|e| {
         let _ = fs::remove_file(part);
@@ -575,8 +584,9 @@ mod tests {
     }
 
     // Export options should change only what they say: a range starts on its first frame and keeps its
-    // length, a size scales the whole frame but never past 16384 on a side and refuses, naming its line, a
-    // clip it would draw past that, audio can be left out, and each format writes its codec.
+    // length, a size such as 1080p sets the short side, also of an upright frame, and scales the whole
+    // frame but never past 16384 on a side and refuses, naming its line, a clip it would draw past that,
+    // audio can be left out, and each format writes its codec.
     #[test]
     fn exports_with_options() {
         let _tidy = TIDY.read();
@@ -589,6 +599,10 @@ mod tests {
         assert_eq!(
             [0, 720, 2160].map(|h| at((1920, 1080), h)),
             [(1920, 1080), (1280, 720), (3840, 2160)]
+        );
+        assert_eq!(
+            [720, 1080, 2160].map(|h| at((1080, 1920), h)),
+            [(720, 1280), (1080, 1920), (2160, 3840)]
         );
         let probe = |out: &str, what: &[&str]| {
             let args = [&["-v", "error", "-i", out][..], what].concat();
@@ -897,6 +911,76 @@ mod tests {
         let made = heard(own(&["-i", &out, "-f", "f32le", "-ar", "48000", "-ac", "2", "-"]));
         let played = heard(audio_args(&tl, 0., 48000, 1.));
         assert_eq!((made, played), ((30, true, true), (30, true, true)));
+    }
+
+    // A layer at an odd pixel lands on that very pixel in the export, as in the preview, not one up and to
+    // the left where ffmpeg's overlay would round it.
+    #[test]
+    fn odd_places_stay_put() {
+        let _tidy = TIDY.read();
+        let dir = scratch("odd-place");
+        let src = "settings({ size: [64, 36] })\nstack(color('#000').for(1), rect(10, 10).for(1).pos(13 / 64, 15 / 36))";
+        let tl = script(&dir, src);
+        let out = dir.join("odd.mp4").to_string_lossy().to_string();
+        render(&tl, &out, &Opts::default(), |_| {}).unwrap();
+        let args = [
+            "-v",
+            "error",
+            "-i",
+            &out,
+            "-frames:v",
+            "1",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "gray",
+            "-",
+        ];
+        let made = origami_lang::output(ffmpeg().args(args)).unwrap().stdout;
+        let shown = Preview::default().frame(&tl, 0., (64, 36));
+        let lit = |x: usize, y: usize| (made[y * 64 + x] > 128, shown[(y * 64 + x) * 4] > 128);
+        assert_eq!(
+            [lit(12, 14), lit(13, 15), lit(22, 24), lit(23, 25)],
+            [(false, false), (true, true), (true, true), (false, false)]
+        );
+    }
+
+    // A montage of hundreds of cuts exports every frame, instead of failing because ffmpeg cannot start a
+    // decoder for every cut at once.
+    #[test]
+    fn many_cuts_export() {
+        let _tidy = TIDY.read();
+        let dir = scratch("cuts");
+        film(&dir.join("a.mp4"), "testsrc=s=64x36:r=30:d=4", &[]);
+        let src =
+            "settings({ size: [64, 36] })\ncat(Array.from({ length: 300 }, (_, i) => video('a.mp4').trim(i % 30 / 10, i % 30 / 10 + 0.1)))";
+        let out = dir.join("cuts.mp4").to_string_lossy().to_string();
+        render(&script(&dir, src), &out, &Opts::default(), |_| {}).unwrap();
+        let args = ["-v", "error", "-i", &out, "-f", "rawvideo", "-pix_fmt", "gray", "-"];
+        assert_eq!(origami_lang::output(ffmpeg().args(args)).unwrap().stdout.len(), 64 * 36 * 900);
+    }
+
+    // A sound at its own speed is heard where it sits on the timeline, in the export and in playback,
+    // to the millisecond instead of a fiftieth of a second early.
+    #[test]
+    fn sounds_land_on_time() {
+        let _tidy = TIDY.read();
+        let dir = scratch("click");
+        film(&dir.join("c.wav"), "aevalsrc='if(lt(mod(t,1),0.003),0.9,0)':s=48000:d=3", &[]);
+        let src = "settings({ size: [64, 36] })\nstack(color('#000').for(3), sound('c.wav').trim(0.5).at(0.25))";
+        let tl = script(&dir, src);
+        let out = dir.join("click.mp4").to_string_lossy().to_string();
+        render(&tl, &out, &Opts::default(), |_| {}).unwrap();
+        let clicks = |args: Vec<String>| {
+            let pcm = origami_lang::output(ffmpeg().args(["-v", "error"]).args(args)).unwrap().stdout;
+            let samples = pcm.chunks_exact(8).map(|s| f32::from_le_bytes(s[..4].try_into().unwrap()));
+            let loud: Vec<usize> = samples.enumerate().filter(|s| s.1.abs() > 0.3).map(|s| s.0).collect();
+            let starts = loud.iter().enumerate().filter(|(j, i)| *j == 0 || **i - loud[j - 1] > 4800);
+            starts.map(|(_, i)| (*i as f64 / 48.).round() as i64).collect::<Vec<_>>()
+        };
+        let made = clicks(own(&["-i", &out, "-f", "f32le", "-ar", "48000", "-ac", "2", "-"]));
+        let played = clicks(audio_args(&tl, 0., 48000, 1.));
+        assert_eq!((made, played), (vec![750, 1750], vec![750, 1750]));
     }
 
     // The command a dry run prints should name layer pictures that are there to be read when it is run

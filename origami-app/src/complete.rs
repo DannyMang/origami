@@ -504,7 +504,8 @@ pub fn fill(line: &str, start: usize, col: usize, name: &str, tail: &str) -> (St
 
 impl Origami {
     pub fn suggest(&mut self, k: &str) {
-        if let Some(at) = self.cursor.filter(|_| k == "backspace" || k.chars().count() == 1) {
+        let wanted = self.prefs.complete && (k == "backspace" || k.chars().count() == 1);
+        if let Some(at) = self.cursor.filter(|_| wanted) {
             self.offers = offers(&self.lines, at, self.script.parent().unwrap_or(Path::new("")));
             self.pick = 0;
         }
@@ -576,7 +577,7 @@ impl Origami {
                 .p_1()
                 .flex()
                 .flex_col()
-                .text_size(px(self.font))
+                .text_size(px(self.prefs.font))
                 .children(rows)
                 .children((list.len() > shown).then(|| {
                     div()

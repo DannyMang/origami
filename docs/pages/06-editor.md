@@ -194,7 +194,7 @@ The corner icon above the preview, `f`, or View › Full-screen Preview fills th
 
 ## Keyboard mode
 
-The left end of the status bar shows the mode. Origami starts in `-- MOUSE --`, where everything above works. Press esc with nothing else open, or click the mode, for `-- NORMAL --`: the timeline is driven with vim-style keys and the mouse no longer edits. `i` or another click goes back.
+The left end of the status bar shows the mode. Origami starts in `-- MOUSE --`, where everything above works. Vim mode is off until you turn it on in [Settings](#settings). With it on, press esc with nothing else open, or click the mode, for `-- NORMAL --`: the timeline is driven with vim-style keys and the mouse no longer edits. `i` or another click goes back.
 
 | Key | What it does |
 |---|---|
@@ -239,7 +239,7 @@ Press `:` in either mode, type a command and press enter.
 
 A project is a folder with a script in it, usually `edit.js`, and its media beside it.
 
-Opening Origami with no script shows the launch screen: New project, Open…, Docs, and the projects you opened last. The line under the name is the version you are running. It turns blue when a newer one is out, and a click opens the download page.
+Opening Origami with no script shows the launch screen: New project, Open…, Docs, and the projects you opened last. The line under the name is the version you are running. Clicking it opens that version's release on GitHub. It turns blue when a newer one is out, and a click opens the download page.
 
 - **New project** (cmd+n) asks for a name and a location, starting in `~/Movies/Origami`. Create makes a folder with that name, puts a starter `edit.js` in it and opens it. A folder that already has an `edit.js` is refused.
 - **Open…** (cmd+o) opens any `.js` script. So does double-clicking a `.js` file in Finder (or Open With › Origami), File › Open Recent, and a path given when starting the app: `origami-app edit.js`.
@@ -251,7 +251,9 @@ Click in the code to type. What you type is not saved, and the picture does not 
 
 - When a save cannot be written, such as onto a full disk or a read-only file, the status bar says why and the code stays on screen as unsaved.
 - Opening another script, closing the window or quitting with unsaved changes asks first: Save, Discard or Cancel.
-- You can edit the script in another editor while Origami is open. When the file changes on disk, Origami loads it and the picture follows. If you also have unsaved changes in Origami, a bar above the code asks: keep mine or use disk.
+- You can edit the script in another editor while Origami is open. When the file changes on disk, Origami loads it and the picture follows. If you also have unsaved changes in Origami, it merges the two: changes to different lines are both kept, and your code stays unsaved.
+- Where you and the other program changed the same lines, the code shows both, your lines tinted blue and marked current change, the incoming ones green and marked incoming change, and the tab says how many conflicts are left. A bar above the code takes them one at a time: accept current keeps your lines, accept incoming takes the ones from disk, accept both keeps the two. Accept all current and accept all incoming settle every conflict at once: the first saves your code over the file, the second drops your unsaved changes. Until the last one is settled the code cannot be edited and the picture shows the file on disk. If the file changes again meanwhile, the merge starts over from your unsaved code and the new file.
+- If the file is deleted or cannot be read while you have unsaved changes, the bar asks: keep mine or use disk.
 - Unsaved code survives a crash, a force quit and a power cut. The next time you open the script, it comes back with the same keep mine / use disk bar.
 
 ## History
@@ -269,21 +271,43 @@ Click a version, or move with j and k (or the arrow keys) and press enter, to co
 - **Removing.** A version keeps everything that was in the script when it was saved, including text you later delete, such as a pasted password, for up to a year, and the folder records the script's path. To remove a script's versions, click clear at the bottom of the list and then remove, or type `:history clear` and answer Remove; both ask first, because this cannot be undone. To remove them by hand, quit Origami and delete its folder in `~/Library/Application Support/Origami/history` (the `path` file in each folder names its script), or the whole `history` folder.
 - **How long.** Everything from the last 7 days; then the last version of each hour up to 30 days; then the last version of each day up to a year. Older versions are removed, and each script keeps at most about 50 MB, dropping the oldest first. The thinning happens the first time a script is saved after Origami opens.
 
+## Settings
+
+Origami › Settings… (cmd+,), or the gear at the top right of the window, opens the settings page in place of the editor. Pick a group on the left, or type to search every setting and shortcut by name. Changes apply and save as you make them; esc or Back closes the page. Each group has Reset this page, and General has Reset all settings.
+
+| Group | Settings |
+|---|---|
+| General | Check for updates on launch, share usage and crash reports, the folder and frame rate new projects start with, remember the window size, position and layout |
+| Editor | Vim mode, font size, tab width, line numbers, autocomplete, fold long blocks on open |
+| Timeline | Snapping, loop playback, whether the scroll wheel zooms or pans, thumbnails, waveforms, how long new text stays on screen |
+| Preview | Default quality, proxy files while scrubbing, frame cache memory, clear the media cache |
+| Audio | Output device, microphone |
+| Export | The format, quality, resolution and audio choice the Export dialog starts with, and which ffmpeg to use |
+| Files | Reload when the script changes on disk, merge disk changes into unsaved code, history size, clear every project's saved versions |
+| Agent | Up to 8 agents that called in the last minute, the port, and the setup command |
+| Keyboard | The key for each command |
+
+- **Shortcuts.** In Keyboard, click a shortcut and press the new keys; esc cancels. Commands that work while you type in the code (save, find, fold, text size, new, open, export, history, settings, duplicate) need cmd in the shortcut; play, step, full screen, split, delete and the type tool take one key without it. If another command has the keys, Origami asks before taking them from it: Use here instead takes them, and Use here, then set… takes them and goes straight on to recording new keys for the command that lost them. Keys Origami keeps for itself, such as cmd+q and cmd+c, are refused. A blue dot marks a changed shortcut, with Reset beside it. These pages show the keys Origami starts with; the help sheet (`:help`) adds a line naming every shortcut you changed.
+- **Per script.** A script's own `settings({ fps, preview, proxy })` wins over the defaults here. Preview quality from Settings is used when the script says `"auto"` or nothing, and proxies are used only when both allow them.
+- **Next launch.** A different ffmpeg and a different agent port take effect the next time Origami opens. The ffmpeg you pick needs `ffprobe` in the same folder, or Origami looks for ffprobe as before.
+- **Reloading off.** When a script changes on disk, the code stays as it is and a bar above it asks whether to keep yours or use the file's.
+- **Where.** In `~/Library/Application Support/Origami/settings.json`, a plain file you can also edit by hand while Origami is closed. A value Origami cannot read goes back to its default and the rest are kept. If the whole file is not valid JSON, Origami moves it aside as `settings.broken.json` and starts from the defaults.
+
 ## Menus
 
 Every command is also in the menu bar, with its shortcut.
 
 | Menu | Items |
 |---|---|
-| Origami | About Origami, Check for Updates…, Share Usage and Crash Reports, Hide Origami (cmd+h), Hide Others (cmd+opt+h), Quit Origami (cmd+q) |
+| Origami | About Origami, Check for Updates…, Settings… (cmd+,), Share Usage and Crash Reports, Hide Origami (cmd+h), Hide Others (cmd+opt+h), Quit Origami (cmd+q) |
 | File | New (cmd+n), Open… (cmd+o), Open Recent, Save (cmd+s), History… (cmd+y), Export… (cmd+shift+e), Close Window (cmd+w) |
 | Edit | Undo (cmd+z), Redo (cmd+shift+z), Cut (cmd+x), Copy (cmd+c), Paste (cmd+v), Duplicate (cmd+d), Select All (cmd+a), Find (cmd+f) |
 | View | Full-screen Preview (f), Bigger Text (cmd+=), Smaller Text (cmd+-), Actual Size (cmd+0), Fold (cmd+opt+[), Unfold (cmd+opt+]) |
 | Window | Minimize (cmd+m), Zoom |
-| Help | Origami Docs, What's New |
+| Help | Origami Docs, What's New, Copy Agent Setup Command |
 
 - Cut, Copy and Paste work on text while the caret is in the code, and on the selected clip otherwise. Duplicate works on the selected clip.
-- About Origami shows the version. Help › Origami Docs opens these pages, and What's New opens the changelog.
+- About Origami shows the version. Help › Origami Docs opens these pages, and What's New opens the changelog. Copy Agent Setup Command copies the line that connects a coding agent to Origami: see [Agents](using-an-agent.html).
 - Check for Updates… says whether a newer version is out, with a Download button, or "Could not check for updates" when it cannot reach origami.video. Origami also checks when it opens. When the version you run is no longer supported, an alert says so each time it opens, with Download and Later; Origami keeps working either way. Starting it with `ORIGAMI_NO_UPDATE_CHECK=1` set skips the check.
 - Share Usage and Crash Reports turns anonymous usage and crash reports on or off; a tick shows they are on. The launch screen asks once, Yes or No thanks, and nothing is sent before a yes. Starting Origami with `ORIGAMI_NO_TELEMETRY=1` set turns them off and hides the question and the menu item.
 

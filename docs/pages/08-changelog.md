@@ -1,10 +1,44 @@
 # Changelog
 
-What changed in each version of Origami. The launch screen shows the version you are running under the name; when a newer one is out, that line turns blue and underlined, and clicking it opens the download page.
+What changed in each version of Origami. The launch screen shows the version you are running under the name, and clicking it opens that version's release on GitHub; when a newer one is out, that line turns blue and underlined, and clicking it opens the download page.
 
-## 0.1.0 (Nov 25, 2026)
+## 0.2.0 (not yet released)
 
 ### Nov 27
+
+- Agents: a coding agent such as Claude Code can now ask the open app what the script language can do, which project is open, where the playhead is, which clip is selected, whether the script has an error and what a moment of the video looks like. Help › Copy Agent Setup Command copies the one line that connects Claude Code. The agent still edits the script file itself; Origami only answers, on `127.0.0.1:47600`, while it is open. See [Agents](using-an-agent.html).
+
+### Nov 28
+
+- Clicking the version on the launch screen opens that version's release on GitHub.
+- When the script changes on disk while the code has unsaved changes, Origami now merges the two. Changes to different lines are both kept with nothing to answer. Where the same lines changed, the code shows your lines and the incoming ones together, tinted and labelled current change and incoming change, and a bar above the code steps through them one at a time: accept current, accept incoming or accept both. Accept all current and accept all incoming settle everything at once. Before, the only choice was the whole of your version or the whole of the one on disk.
+
+### Nov 30
+
+- Sound in exports and in playback starts exactly where the script puts it. Before, every sound at normal speed came about 21 ms early in exports and 43 ms early in playback.
+- `captions()` reads every cue of an `.srt` file, including cues with spaces or a position such as `X1:…` after their times, or no spaces around `-->`. Before, those cues were silently left out.
+- A written time with a minus in front counts back as a whole: `shift("-1:30")` moves a clip 90 seconds earlier. Before, only the minutes counted back, so `"-1:30"` meant 30 seconds earlier and `"-0:05"` meant 5 seconds later.
+- When the Mac is so busy that reading a media file takes too long, an export or `origami frame` stops with "reading the media took too long while the Mac was busy, so frames could be wrong: try again" and leaves no file behind. Before, it could finish without a word with a cut starting a frame off.
+- A timeline with more than 64 videos, pictures and titles is exported by Origami drawing each frame itself, so montages of hundreds of cuts or titles export. Before, they stalled or failed with "Resource temporarily unavailable". Such an export can take about twice as long as the old way did for the ones it managed.
+- 4K, 1080p and 720p exports set the short side of the frame, so an upright 1080×1920 timeline exports at 1080×1920 at 1080p. Before, the size set the height, so it came out at 608×1080. Landscape exports are unchanged.
+- Exports put every layer on the pixel the preview shows. Before, a title, shape or picture placed at an odd pixel could land one pixel up and to the left.
+- Moving a one-key shortcut in Settings, such as Play from space to P, no longer stops the old key from typing in the code, the project name or a search.
+- Dragging, shifting, splitting or deleting a clip on the timeline, or changing it in the Motion tab or by dragging in the picture, while unsaved lines have been added or removed above it, leaves the code alone and says cmd+s saves it first. Before, the edit landed on whichever line now sat where the clip had been and was saved at once, so deleting one clip could delete another.
+- Opening another script closes the Export dialog. Before, pressing Enter in a dialog left open exported the new script into the old project's folder under the old project's name.
+- Picking a font in the Motion tab after unsaved lines were added or removed above the text no longer crashes Origami or changes another text.
+- A triple click on one of the last lines of the code while another program shortens the script no longer crashes Origami.
+- Arrow, Tab and Delete keys no longer type their names into a `:` command or a `/` search. Before, `:2` and then the left arrow ran `:2left`.
+- Leaving Settings › Keyboard while a shortcut waits for its new keys stops the waiting. Before, it kept waiting out of sight, the menu shortcuts did nothing, and the next key typed became that command's shortcut.
+- Redo after the script changed on disk no longer writes the older version over the change. Before, cmd+shift+Z after an agent or another editor had changed the file put the undone text back over it.
+- A coding agent can open only scripts that belong to your Mac account. Before, another account on the same Mac could have Origami open a script of its own that reads your files, then read them back through the agent tools.
+- The Agent list in Settings keeps the last 8 callers, each name cut to 32 letters. Before, a program calling the agent address over and over with long names could fill Origami's memory.
+- The agent address keeps answering after a burst of connections and holds at most 16 at once. Before, a program holding many connections open could stop it for good while Settings still said it was listening.
+- A shortcut in the settings file that cannot be read leaves that command without a shortcut. Before, Origami crashed at every launch until the file was fixed.
+- A code pane width or timeline height in the settings file below the smallest size you can drag to is brought back to that size. Before, Origami crashed on the first key typed.
+- Stepping back frame by frame with many videos on screen no longer takes about a second per step, and no longer now and then leaves a video out of the picture.
+- Playing layers that are moved, turned or blended takes a little less time per frame.
+
+### Dec 1
 
 - Clips can be placed in 3D, following After Effects' 3D layers. `depth` sets how far behind the picture plane a clip sits, `rotateX` tips it like a floor and `rotateY` swings it like a door. Clips with a depth are drawn by how far they are from the camera instead of in the order they are written, and where two cross each shows in front where it is nearer. A clip at depth 0 looks exactly as it did flat. See the new [3D](space.html) page.
 - `camera({ lens, aperture, focus })` looks at the clips that have a depth, and moves and turns with `pos`, `depth` and the rotations. An `aperture` blurs what is nearer or farther than `focus`, more with distance, so a floor is sharp only where it crosses the focus distance. The aperture is in After Effects' pixels and blurs as much as After Effects does on a 1920 wide composition. `aim(x, y, depth)` keeps the camera pointed at a place, like a point of interest.
@@ -20,6 +54,8 @@ What changed in each version of Origami. The launch screen shows the version you
 - When a script has a clip in 3D, the Program header has a button that steps from the camera through a free view, top, front and side. These show the 3D clips with outlines and the camera as an orange wire frame, and the free view turns when dragged. `origami frame` takes `--view=top`, `front`, `side` or `free`.
 - The Motion tab has a depth row on every clip, and rotate x and rotate y rows on clips in 3D. A camera has rows for its position, depth and rotation. `depth`, `rotateX` and `rotateY` can be followed like `pos` and `scale`.
 - A clip in 3D shows its outline in the preview when selected, but cannot be dragged there yet.
+
+## 0.1.0 (Nov 25, 2026)
 
 ### Nov 24
 

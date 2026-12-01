@@ -1,0 +1,453 @@
+use crate::{Origami, complete::DEFS, menu::ARRIVED};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use hyper::http::request::Parts;
+use hyper_util::{rt::TokioIo, service::TowerToHyperService};
+use image::{ExtendedColorType, codecs::jpeg::JpegEncoder};
+use origami_engine::Preview;
+use origami_lang::Timeline;
+use rmcp::{
+    ServerHandler,
+    handler::server::{common::Extension, wrapper::Parameters},
+    model::{CallToolResult, ContentBlock},
+    schemars, tool, tool_handler, tool_router,
+    transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService, session::never::NeverSessionManager},
+};
+use serde::Deserialize;
+use serde_json::json;
+use std::{
+    fs,
+    os::unix::fs::MetadataExt,
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU16, Ordering::Relaxed},
+        mpsc,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+unsafe extern "C" {
+    fn getuid() -> u32;
+}
+
+static PORT: AtomicU16 = AtomicU16::new(47600);
+static LIVE: AtomicBool = AtomicBool::new(false);
+static CALLS: Mutex<Vec<(String, &'static str, Instant)>> = Mutex::new(vec![]);
+const WIDE: f64 = 960.;
+const GUIDES: [(&str, &str); 8] = [
+    ("basics", include_str!("../../docs/pages/01-basics.md")),
+    ("video", include_str!("../../docs/pages/02-video.md")),
+    ("arranging", include_str!("../../docs/pages/03-arranging.md")),
+    ("methods", include_str!("../../docs/pages/04-methods.md")),
+    ("color", include_str!("../../docs/pages/05-color.md")),
+    ("motion", include_str!("../../docs/pages/07-motion.md")),
+    ("formats", include_str!("../../docs/pages/07-supported-formats.md")),
+    ("editor", include_str!("../../docs/pages/06-editor.md")),
+];
+
+static ASKS: Mutex<Vec<mpsc::Sender<Seen>>> = Mutex::new(vec![]);
+
+struct Seen {
+    script: PathBuf,
+    recent: Vec<PathBuf>,
+    tl: Arc<Timeline>,
+    t: f64,
+    sel: Option<u32>,
+    err: (u32, String),
+    issues: Vec<(usize, String)>,
+    unsaved: bool,
+    rifts: usize,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+struct Topic {
+    #[schemars(
+        description = "Leave out for the workflow and the full list of functions. Or one of: basics, video, arranging, methods, color, motion, formats, editor."
+    )]
+    topic: Option<String>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+struct Which {
+    #[schemars(description = "Path of the script the user named. Leave out to use the project that is open.")]
+    project: Option<String>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+struct Moment {
+    #[schemars(description = "Path of the script the user named. Leave out to use the project that is open.")]
+    project: Option<String>,
+    #[schemars(description = "Seconds from the start. Leave out to use the playhead.")]
+    time: Option<f64>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+struct Target {
+    #[schemars(description = "Path of the script to open.")]
+    path: String,
+}
+
+struct Agent(Arc<Mutex<Preview>>);
+
+fn real(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or(path.into())
+}
+
+fn host() -> String {
+    format!("127.0.0.1:{}", PORT.load(Relaxed))
+}
+
+pub fn port() -> Option<u16> {
+    LIVE.load(Relaxed).then(|| PORT.load(Relaxed))
+}
+
+pub fn callers() -> Vec<(String, &'static str, u64)> {
+    let mut calls = CALLS.lock().unwrap();
+    calls.retain(|c| c.2.elapsed() < Duration::from_secs(60));
+    calls.iter().rev().map(|c| (c.0.clone(), c.1, c.2.elapsed().as_secs())).collect()
+}
+
+fn mark(parts: &Parts, did: &'static str) {
+    let agent = parts.headers.get("user-agent").and_then(|a| a.to_str().ok()).unwrap_or_default();
+    let name = agent
+        .split(['/', ' '])
+        .next()
+        .filter(|n| !n.is_empty())
+        .unwrap_or("agent")
+        .chars()
+        .take(32)
+        .collect();
+    let mut calls = CALLS.lock().unwrap();
+    calls.retain(|c| c.0 != name);
+    calls.push((name, did, Instant::now()));
+    let old = calls.len().saturating_sub(8);
+    calls.drain(..old);
+}
+
+fn ask() -> Result<Seen, String> {
+    let (tell, told) = mpsc::channel();
+    ASKS.lock().unwrap().push(tell);
+    told.recv_timeout(Duration::from_secs(2))
+        .map_err(|_| "Origami did not answer".into())
+}
+
+fn seen(project: Option<String>) -> Result<Seen, String> {
+    let seen = ask()?;
+    let open = seen.script.display();
+    match project.map(|p| real(Path::new(&p))) {
+        _ if seen.script.as_os_str().is_empty() => Err("no project is open: call list_projects, then open_project".into()),
+        Some(p) if p != seen.script => Err(format!("{} is not open, {open} is: call open_project first", p.display())),
+        _ => Ok(seen),
+    }
+}
+
+#[tool_router]
+impl Agent {
+    #[tool(description = "How to work in Origami and what the script language can do. Call this before any other Origami tool.")]
+    async fn get_guide(&self, Extension(by): Extension<Parts>, Parameters(Topic { topic }): Parameters<Topic>) -> Result<String, String> {
+        mark(&by, "read the guide");
+        let Some(topic) = topic else {
+            let defs = DEFS
+                .iter()
+                .map(|d| format!("- `{}{}({})`: {}\n", if d.method { "." } else { "" }, d.name, d.args, d.about));
+            return Ok(include_str!("agent.md").chars().chain(defs.collect::<String>().chars()).collect());
+        };
+        let guide = GUIDES.iter().find(|g| g.0 == topic).map(|g| g.1.into());
+        guide.ok_or(format!("no such topic: {topic}"))
+    }
+
+    #[tool(description = "The project open in Origami and the ones opened recently.")]
+    async fn list_projects(&self, Extension(by): Extension<Parts>) -> Result<String, String> {
+        mark(&by, "listed the projects");
+        let seen = ask()?;
+        let open = Some(&seen.script).filter(|s| !s.as_os_str().is_empty());
+        let recent: Vec<_> = seen.recent.iter().filter(|p| p.exists()).collect();
+        Ok(json!({ "open": open, "recent": recent }).to_string())
+    }
+
+    #[tool(
+        description = "Opens a script in Origami in place of the open project. Origami asks the user first if they have unsaved changes."
+    )]
+    async fn open_project(
+        &self,
+        Extension(by): Extension<Parts>,
+        Parameters(Target { path }): Parameters<Target>,
+    ) -> Result<String, String> {
+        mark(&by, "asked to open a project");
+        let path = real(Path::new(&path));
+        if !fs::metadata(&path).is_ok_and(|m| m.is_file() && m.uid() == unsafe { getuid() }) {
+            return Err(format!("{} is not a file your account owns", path.display()));
+        }
+        let told = format!("asked Origami to open {}: call list_projects to see that it did", path.display());
+        *ARRIVED.lock().unwrap() = Some(path);
+        Ok(told)
+    }
+
+    #[tool(
+        description = "State of the open project: script path, frame rate, size, duration, playhead, selected clip, the script error if any, warnings, and how many of your changes the user is still choosing over their own. Call it after every edit to the script."
+    )]
+    async fn get_project(
+        &self,
+        Extension(by): Extension<Parts>,
+        Parameters(Which { project }): Parameters<Which>,
+    ) -> Result<String, String> {
+        mark(&by, "read the project");
+        let seen = seen(project)?;
+        let selected = seen.tl.clips.iter().find(|c| Some(c.z) == seen.sel);
+        let issues: Vec<_> = seen
+            .issues
+            .iter()
+            .map(|(row, text)| json!({ "line": row + 1, "text": text }))
+            .collect();
+        let state = json!({
+            "script": seen.script,
+            "fps": seen.tl.fps,
+            "size": seen.tl.size,
+            "duration": seen.tl.duration,
+            "playhead": seen.t,
+            "selected": selected.map(|c| json!({ "line": c.line, "kind": c.kind, "label": c.label })),
+            "error": Some(&seen.err).filter(|e| !e.1.is_empty()).map(|(line, text)| json!({ "line": line, "text": text })),
+            "issues": issues,
+            "unsaved": seen.unsaved,
+            "conflicts": seen.rifts,
+        });
+        Ok(state.to_string())
+    }
+
+    #[tool(
+        description = "Every clip on the timeline in seconds, with the script line it comes from. total is the length of the source file."
+    )]
+    async fn get_timeline(
+        &self,
+        Extension(by): Extension<Parts>,
+        Parameters(Which { project }): Parameters<Which>,
+    ) -> Result<String, String> {
+        mark(&by, "read the timeline");
+        let clip = |c: &origami_lang::Clip| {
+            json!({
+                "line": c.line,
+                "kind": c.kind,
+                "label": c.label,
+                "src": c.src,
+                "start": c.start,
+                "end": c.end,
+                "src_in": c.src_in,
+                "speed": c.speed,
+                "total": c.total,
+                "track": c.z,
+            })
+        };
+        Ok(json!(seen(project)?.tl.clips.iter().map(clip).collect::<Vec<_>>()).to_string())
+    }
+
+    #[tool(description = "A picture of the video at one moment, as the preview shows it. Use it to check your edits.")]
+    async fn get_frame(
+        &self,
+        Extension(by): Extension<Parts>,
+        Parameters(Moment { project, time }): Parameters<Moment>,
+    ) -> Result<CallToolResult, String> {
+        mark(&by, "looked at a frame");
+        let seen = seen(project)?;
+        let (tl, t) = (seen.tl, time.unwrap_or(seen.t));
+        if !(0.0..tl.duration.max(f64::MIN_POSITIVE)).contains(&t) {
+            return Err(format!("{t} is outside the video, which is {} s long", tl.duration));
+        }
+        let (w, h) = (tl.size.0 as f64, tl.size.1 as f64);
+        let n = (8. * WIDE / w).ceil().clamp(1., 8.) / 8.;
+        let (w, h) = ((w * n) as usize, (h * n) as usize);
+        let px = self.0.lock().unwrap().frame(&tl, t, (w, h));
+        let (rgb, mut jpeg): (Vec<u8>, _) = (px.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0]]).collect(), vec![]);
+        let made = JpegEncoder::new_with_quality(&mut jpeg, 80).encode(&rgb, w as u32, h as u32, ExtendedColorType::Rgb8);
+        made.map_err(|e| e.to_string())?;
+        Ok(CallToolResult::success(vec![
+            ContentBlock::image(STANDARD.encode(jpeg), "image/jpeg"),
+            ContentBlock::text(format!("{t} s of {} s, {w}x{h}", tl.duration)),
+        ]))
+    }
+}
+
+#[tool_handler(
+    name = "origami",
+    instructions = "Origami is a video editor where the whole edit is one JavaScript file, and this server is the Origami app the user has open. Call get_guide before any other tool. Edit the script with your own file tools: Origami reloads it when it is saved. After every edit call get_project and fix any error it reports, then call get_frame and look at the result before you say you are done."
+)]
+impl ServerHandler for Agent {}
+
+impl Origami {
+    pub fn answer(&self) {
+        for ask in ASKS.lock().unwrap().drain(..) {
+            let _ = ask.send(Seen {
+                script: real(&self.script),
+                recent: self.recent.clone(),
+                tl: self.tl.clone(),
+                t: self.t,
+                sel: self.sel,
+                err: (self.bad, self.err.clone()),
+                issues: self.issues().into_iter().map(|i| (i.row, i.text)).collect(),
+                unsaved: self.dirty,
+                rifts: self.rifts.len(),
+            });
+        }
+    }
+}
+
+pub fn link() -> String {
+    format!("claude mcp add --transport http origami http://{}/mcp", host())
+}
+
+pub fn serve(port: u16) {
+    PORT.store(port, Relaxed);
+    thread::spawn(|| {
+        let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
+            return;
+        };
+        runtime.block_on(async {
+            let Ok(door) = tokio::net::TcpListener::bind(host()).await else {
+                return;
+            };
+            LIVE.store(true, Relaxed);
+            let config = StreamableHttpServerConfig::default()
+                .with_legacy_session_mode(false)
+                .with_json_response(true)
+                .with_sse_keep_alive(None)
+                .enforce_origin_validation();
+            let (preview, open) = (Arc::<Mutex<Preview>>::default(), Arc::new(()));
+            let service = StreamableHttpService::new(move || Ok(Agent(preview.clone())), Arc::new(NeverSessionManager::default()), config);
+            loop {
+                let Ok((stream, _)) = door.accept().await else {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    continue;
+                };
+                if Arc::strong_count(&open) > 16 {
+                    continue;
+                }
+                let (service, held) = (TowerToHyperService::new(service.clone()), open.clone());
+                tokio::spawn(async move {
+                    let served = hyper::server::conn::http1::Builder::new()
+                        .serve_connection(TokioIo::new(stream), service)
+                        .await;
+                    drop(held);
+                    served
+                });
+            }
+        });
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{callers, host, mark, serve};
+    use crate::{Origami, tests::window};
+    use gpui::{Entity, TestAppContext, VisualTestContext};
+    use serde_json::{Value, json};
+    use std::{
+        net::TcpStream,
+        process::Command,
+        thread,
+        time::{Duration, Instant},
+    };
+
+    fn post(view: &Entity<Origami>, cx: &mut VisualTestContext, body: Value, origin: &'static str) -> (Value, String) {
+        let job = thread::spawn(move || {
+            let url = format!("http://{}/mcp", host());
+            let heads = [
+                "Content-Type: application/json",
+                "Accept: application/json, text/event-stream",
+                origin,
+            ];
+            let mut curl = Command::new("/usr/bin/curl");
+            curl.args([
+                "-s",
+                "--retry",
+                "5",
+                "--retry-connrefused",
+                "-w",
+                "\n%{http_code}",
+                "-d",
+                &body.to_string(),
+                &url,
+            ]);
+            String::from_utf8(curl.args(heads.iter().flat_map(|h| ["-H", h])).output().unwrap().stdout).unwrap()
+        });
+        while !job.is_finished() {
+            view.update(cx, |o, _| o.answer());
+            thread::yield_now();
+        }
+        let out = job.join().unwrap();
+        let (body, code) = out.rsplit_once('\n').unwrap();
+        (serde_json::from_str::<Value>(body).unwrap_or_default(), code.to_string())
+    }
+
+    // Every tool should answer over real HTTP from the open project and leave its caller's name, cut to 32
+    // letters and among the last 8 callers, for the Settings page, while a file another account owns is not
+    // opened, a request from a web page is refused and a program opening many connections gets only 16 held.
+    #[gpui::test]
+    fn agent_reads_the_open_project(cx: &mut TestAppContext) {
+        let (view, cx) = window(cx, "agent", "color(\"#ff0000\").for(2)\n");
+        let script = view.update(cx, |o, _| o.script.canonicalize().unwrap());
+        serve(47601);
+        let mut call = |name: &str, args: Value| {
+            let ask = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": args } });
+            post(&view, cx, ask, "X-None: 1").0["result"].take()
+        };
+        let text = |v: &Value| v["content"][0]["text"].as_str().unwrap_or_default().to_string();
+        let guide = text(&call("get_guide", json!({})));
+        assert!(guide.contains("# Working in Origami") && guide.contains("- `.trim(") && guide.contains("- `video(path)`"));
+        assert!(text(&call("get_guide", json!({ "topic": "color" }))).starts_with("# Color"));
+        assert_eq!(call("get_guide", json!({ "topic": "none" }))["isError"], true);
+        let open: Value = serde_json::from_str(&text(&call("list_projects", json!({})))).unwrap();
+        assert_eq!(open["open"], script.to_str().unwrap());
+        let state: Value = serde_json::from_str(&text(&call("get_project", json!({})))).unwrap();
+        assert_eq!(
+            (&state["duration"], &state["playhead"], &state["error"], &state["unsaved"]),
+            (&json!(2.0), &json!(0.0), &json!(null), &json!(false))
+        );
+        let clips: Value = serde_json::from_str(&text(&call("get_timeline", json!({ "project": script })))).unwrap();
+        assert_eq!(
+            (&clips[0]["line"], &clips[0]["kind"], &clips[0]["end"]),
+            (&json!(1), &json!("color"), &json!(2.0))
+        );
+        let frame = call("get_frame", json!({ "time": 1 }));
+        assert_eq!(
+            (&frame["content"][0]["type"], &frame["content"][0]["mimeType"]),
+            (&json!("image"), &json!("image/jpeg"))
+        );
+        assert!(frame["content"][0]["data"].as_str().unwrap().len() > 500);
+        assert_eq!(call("get_frame", json!({ "time": 9 }))["isError"], true);
+        assert_eq!(call("get_project", json!({ "project": "/no/such.js" }))["isError"], true);
+        assert_eq!(call("open_project", json!({ "path": "/no/such.js" }))["isError"], true);
+        assert_eq!(call("open_project", json!({ "path": "/etc/hosts" }))["isError"], true);
+        assert_eq!(
+            callers().first().map(|c| (c.0.as_str(), c.1)),
+            Some(("curl", "asked to open a project"))
+        );
+        let mut by = hyper::http::Request::new(()).into_parts().0;
+        for i in 0..20 {
+            by.headers
+                .insert("user-agent", format!("{i}{}", "x".repeat(1 << 16)).parse().unwrap());
+            mark(&by, "read the guide");
+        }
+        let kept = callers();
+        assert!(kept.len() == 8 && kept.iter().all(|c| c.0.len() == 32));
+        let list = post(&view, cx, json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }), "X-None: 1").0;
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 6);
+        assert_eq!(
+            post(
+                &view,
+                cx,
+                json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
+                "Origin: https://example.com"
+            )
+            .1,
+            "403"
+        );
+        let crowd: Vec<_> = (0..40).flat_map(|_| TcpStream::connect(host())).collect();
+        crowd.iter().for_each(|s| s.set_nonblocking(true).unwrap());
+        let shut = || crowd.iter().filter(|s| matches!(s.peek(&mut [0]), Ok(0))).count();
+        let start = Instant::now();
+        while shut() < 24 && start.elapsed() < Duration::from_secs(5) {
+            thread::yield_now();
+        }
+        assert!(crowd.len() == 40 && shut() >= 24, "{}", shut());
+    }
+}

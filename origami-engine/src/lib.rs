@@ -14,8 +14,9 @@ mod space;
 mod text;
 mod timing;
 
-pub use audio::Player;
+pub use audio::{Player, output, outputs};
 pub use export::{Codec, Opts, guard, halt, render, shell, sized};
+pub use memo::{forget, remembered};
 pub use mic::{Mic, inputs};
 pub use place::{footprint, place, seat};
 pub use preview::{Preview, near, peaks, thumb, warm};

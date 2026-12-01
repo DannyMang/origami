@@ -1,11 +1,13 @@
 use crate::{
-    Origami, pulse,
+    Origami, agent,
+    prefs::{COMMANDS, Prefs},
+    pulse,
     release::{Update, VERSION, latest},
     view::DOCS,
 };
 use gpui::{
-    Action, App, Context, Div, KeyBinding, KeyDownEvent, Keystroke, Menu, MenuItem, OsAction, PathPromptOptions, PromptButton, PromptLevel,
-    Window, actions, prelude::*,
+    Action, App, ClipboardItem, Context, Div, KeyBinding, KeyDownEvent, Keystroke, Menu, MenuItem, OsAction, PathPromptOptions,
+    PromptButton, PromptLevel, Window, actions, prelude::*,
 };
 use std::{
     ffi::OsStr,
@@ -17,7 +19,8 @@ use std::{
 actions!(
     origami,
     [
-        About, Updates, Hide, HideOthers, Quit, New, Open, Export, History, Close, Minimize, Zoom, FullScreen, Docs, WhatsNew, Share
+        About, Updates, Settings, Hide, HideOthers, Quit, New, Open, Export, History, Close, Minimize, Zoom, FullScreen, Docs, WhatsNew,
+        Share, Connect
     ]
 );
 
@@ -101,6 +104,7 @@ pub fn menus(recent: &[PathBuf]) -> Vec<Menu> {
             [
                 MenuItem::action("About Origami", About),
                 MenuItem::action("Check for Updates\u{2026}", Updates),
+                MenuItem::action("Settings\u{2026}", Settings),
             ]
             .into_iter()
             .chain(share)
@@ -155,25 +159,41 @@ pub fn menus(recent: &[PathBuf]) -> Vec<Menu> {
         ),
         menu(
             "Help",
-            vec![MenuItem::action("Origami Docs", Docs), MenuItem::action("What's New", WhatsNew)],
+            vec![
+                MenuItem::action("Origami Docs", Docs),
+                MenuItem::action("What's New", WhatsNew),
+                MenuItem::separator(),
+                MenuItem::action("Copy Agent Setup Command", Connect),
+            ],
         ),
     ]
 }
 
-pub fn install(cx: &mut App) {
+pub fn bind(cx: &mut App, prefs: &Prefs) {
+    let key = |id: &str| Some(prefs.key(id).to_string()).filter(|k| k.split_whitespace().all(|k| Keystroke::parse(k).is_ok()));
+    let chord = |k: &'static str| match COMMANDS.iter().find(|c| c.3 == k) {
+        Some(c) => key(c.0),
+        None => Some(k.to_string()),
+    };
+    cx.clear_key_bindings();
     cx.bind_keys([
         KeyBinding::new("cmd-h", Hide, None),
         KeyBinding::new("alt-cmd-h", HideOthers, None),
         KeyBinding::new("cmd-q", Quit, None),
-        KeyBinding::new("cmd-n", New, None),
-        KeyBinding::new("cmd-o", Open, None),
-        KeyBinding::new("shift-cmd-e", Export, None),
-        KeyBinding::new("cmd-y", History, None),
         KeyBinding::new("cmd-w", Close, None),
         KeyBinding::new("cmd-m", Minimize, None),
-        KeyBinding::new("f", FullScreen, Some("menu")),
     ]);
-    cx.bind_keys(CHORDS.map(|k| KeyBinding::new(k, Chord(k), None)));
+    cx.bind_keys(key("new").map(|k| KeyBinding::new(&k, New, None)));
+    cx.bind_keys(key("open").map(|k| KeyBinding::new(&k, Open, None)));
+    cx.bind_keys(key("export").map(|k| KeyBinding::new(&k, Export, None)));
+    cx.bind_keys(key("history").map(|k| KeyBinding::new(&k, History, None)));
+    cx.bind_keys(key("settings").map(|k| KeyBinding::new(&k, Settings, None)));
+    cx.bind_keys(key("full").map(|k| KeyBinding::new(&k, FullScreen, Some("menu"))));
+    cx.bind_keys(CHORDS.iter().filter_map(|&k| Some(KeyBinding::new(&chord(k)?, Chord(k), None))));
+}
+
+pub fn install(cx: &mut App) {
+    bind(cx, &Prefs::default());
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &Docs, cx| cx.open_url(DOCS));
@@ -182,7 +202,13 @@ pub fn install(cx: &mut App) {
         let version = format!("Version {VERSION}");
         drop(window.prompt(PromptLevel::Info, "Origami", Some(&version), &[PromptButton::ok("OK")], cx));
     });
+    route(cx, |this, _: &Connect, _, cx| {
+        cx.write_to_clipboard(ClipboardItem::new_string(agent::link()));
+        this.note = "copied: paste it in a terminal to connect Claude Code".into();
+        cx.notify();
+    });
     route(cx, |this, _: &Updates, window, cx| this.check(window, cx));
+    route(cx, |this, _: &Settings, _, cx| this.tuning(cx));
     route(cx, |this, _: &Share, _, cx| this.share(pulse::shared() != Some(true), cx));
     route(cx, |this, _: &Quit, window, cx| this.leave(window, cx));
     route(cx, |this, _: &New, _, cx| {
@@ -224,10 +250,11 @@ impl Origami {
             cx.stop_propagation();
         };
         root.track_focus(&self.focus)
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.keyed = false))
             .on_action(cx.listener(|this, _: &Close, window, cx| this.leave(window, cx)))
             .on_action(|_: &Minimize, window, _| window.minimize_window())
             .on_action(|_: &Zoom, window, _| window.zoom_window())
-            .when(!self.script.as_os_str().is_empty(), |root| {
+            .when(!self.script.as_os_str().is_empty() && self.desk.is_none(), |root| {
                 root.on_action(cx.listener(chord))
                     .on_action(cx.listener(|this, _: &FullScreen, _, cx| {
                         this.fullscreen();
@@ -349,7 +376,7 @@ impl Origami {
             let pick = answer.await.unwrap_or(2);
             this.update_in(cx, |this, window, cx| {
                 if pick == 0 {
-                    this.clash = false;
+                    this.stay();
                     this.store();
                 }
                 match pick {
@@ -498,6 +525,17 @@ mod tests {
         assert_eq!(state(cx).0, "xy");
         cx.dispatch_action(Chord("cmd-v"));
         assert_eq!(state(cx).0, "xyxy");
+    }
+
+    // A shortcut in the settings file that gpui reads as two keys, one of them not a key, is left unbound
+    // instead of stopping Origami from opening.
+    #[gpui::test]
+    fn odd_saved_keys_are_skipped(cx: &mut TestAppContext) {
+        let mut prefs = Prefs::default();
+        prefs.keys.insert("new".into(), "x->y z-w".into());
+        cx.update(|cx| bind(cx, &prefs));
+        let bound = cx.update(|cx| cx.key_bindings().borrow().bindings_for_action(&New).count());
+        assert_eq!(bound, 0);
     }
 
     // On the launch screen the editing, save and export items are disabled and their keys do nothing, while

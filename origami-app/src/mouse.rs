@@ -88,6 +88,7 @@ impl Origami {
     }
 
     pub fn open(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.desk = None;
         self.recent.retain(|p| *p != path);
         self.recent.insert(0, path.clone());
         self.recent.truncate(6);
@@ -96,8 +97,9 @@ impl Origami {
         let _ = origami_lang::save(&list, listed(&self.recent));
         self.hoist(cx);
         (self.script, self.mtime, self.t, self.dirty, self.clash) = (path, None, 0., false, false);
+        self.rifts.clear();
         (self.past, self.future, self.cursor, self.top, self.left) = (Default::default(), Default::default(), None, 0., 0.);
-        (self.folded, self.fresh, self.saves) = (vec![], true, None);
+        (self.folded, self.fresh, self.saves, self.ship) = (vec![], true, None, None);
         self.marks.clear();
         (self.tl, self.rev, self.shown, self.boot) = (Arc::default(), self.rev + 1, None, Some((Instant::now(), false)));
         if let Some(old) = self.image.take() {
@@ -131,7 +133,8 @@ impl Origami {
     }
 
     pub fn reset(&mut self) {
-        (self.side, self.dock, self.font) = (520., 214., 13.);
+        (self.side, self.dock, self.prefs.font) = (520., 214., 13.);
+        self.prefs.save();
         (self.zoom, self.pan) = (1., 0.);
     }
 
@@ -217,7 +220,7 @@ impl Origami {
         } else {
             ((t - t0) * f).round() / f
         };
-        if grab == Grab::Move && dt != 0. {
+        if grab == Grab::Move && dt != 0. && self.prefs.snap {
             let edges = self.tl.clips.iter().filter(|o| o.z != c.z).flat_map(|o| [o.start, o.end]);
             let near = edges
                 .chain([0., self.t])
@@ -300,12 +303,13 @@ impl Origami {
         if self.motion && t < self.pan {
             return self.lift -= f32::from(d.y);
         }
-        let k = (t - self.pan) / self.span();
-        match !self.motion && !e.modifiers.platform && self.climb.1 > 0. {
-            true => self.climb.0 -= f32::from(d.y),
-            false => self.zoom = deep(self.zoom * (f64::from(d.y) / 200.).exp(), self.tl.duration, self.fps()),
+        let (k, free, mut along) = ((t - self.pan) / self.span(), !e.modifiers.platform, f64::from(d.x));
+        match (!self.motion && free && self.climb.1 > 0., self.prefs.pans && free) {
+            (true, _) => self.climb.0 -= f32::from(d.y),
+            (_, true) => along += f64::from(d.y),
+            _ => self.zoom = deep(self.zoom * (f64::from(d.y) / 200.).exp(), self.tl.duration, self.fps()),
         }
-        self.pan = within(t - k * self.span() - f64::from(d.x) * per, self.tl.duration, self.span());
+        self.pan = within(t - k * self.span() - along * per, self.tl.duration, self.span());
     }
 }
 
@@ -644,6 +648,7 @@ mod tests {
         }
         let (view, cx) = cx.add_window_view(|window, cx| {
             let mut app = crate::fresh(cx.focus_handle(), vec![]);
+            app.prefs.vim = true;
             app.open(one.clone(), cx);
             window.focus(&app.focus);
             app
@@ -861,6 +866,31 @@ mod tests {
             o.reshape(&Grab::Move, &c, 0.5);
             assert_eq!(o.lines[0], "const a = text(\"a\").for(2.50).shift(0.5000)");
             assert!(o.used(c, "duplicate").is_none());
+        });
+    }
+
+    // A clip moved, shifted, deleted or opened in the Motion tab while the code has unsaved lines added above
+    // it leaves the code alone with a note instead of rewriting the line that now sits where the clip was.
+    #[gpui::test]
+    fn edits_wait_for_moved_lines(cx: &mut gpui::TestAppContext) {
+        let src = "stack(\n  text(\"a\").for(2),\n  text(\"b\").for(2).at(1),\n)";
+        let (view, cx) = window(cx, "moved-lines", src);
+        view.update(cx, |o, _| {
+            o.agreed = o.lines.clone();
+            o.draft(|o| o.lines.insert(1, "  text(\"new\").for(1),".into()));
+            let (typed, c) = (o.lines.clone(), o.tl.clips[1].clone());
+            o.base = o.lines.clone();
+            o.reshape(&Grab::Move, &c, 0.5);
+            o.sel = Some(c.z);
+            o.shift(0.5);
+            o.delete();
+            assert_eq!(o.lines, typed);
+            assert!(o.note.starts_with("the code has unsaved lines"), "{}", o.note);
+            assert_eq!(o.offset(&c), None);
+            o.lines = o.agreed.clone();
+            o.draft(|o| o.lines.insert(3, "  text(\"new\").for(1),".into()));
+            o.reshape(&Grab::Move, &c, 0.5);
+            assert_eq!(o.lines[2], "  text(\"b\").for(2).at(1).shift(0.5000),");
         });
     }
 

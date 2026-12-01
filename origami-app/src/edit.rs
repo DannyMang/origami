@@ -70,11 +70,11 @@ impl History {
 
 impl Origami {
     pub fn glyph(&self) -> f32 {
-        self.font * 0.606
+        self.prefs.font * 0.606
     }
 
     pub fn gutter(&self) -> f32 {
-        12. + 5. * self.glyph()
+        12. + if self.prefs.numbers { 5. } else { 1.5 } * self.glyph()
     }
 
     pub fn inset(&self) -> f32 {
@@ -87,15 +87,23 @@ impl Origami {
     }
 
     pub fn row(&self) -> f32 {
-        (self.font * 1.7).round()
+        (self.prefs.font * 1.7).round()
     }
 
     pub fn scale(&mut self, by: f32) {
-        self.font = (self.font + by).clamp(9., 28.);
+        self.prefs.font = (self.prefs.font + by).clamp(9., 28.);
+        self.prefs.save();
     }
 
     pub fn text(&self) -> String {
-        self.lines.iter().flat_map(|l| [l.as_str(), "\n"]).collect()
+        self.mine().flat_map(|l| [l.as_str(), "\n"]).collect()
+    }
+
+    pub fn sure(&self) -> usize {
+        match self.dirty && self.lines.len() != self.agreed.len() {
+            true => same(&self.agreed, &self.lines).0,
+            false => usize::MAX,
+        }
     }
 
     pub fn store(&mut self) {
@@ -113,6 +121,10 @@ impl Origami {
     }
 
     fn mutate(&mut self, f: impl FnOnce(&mut Self)) -> bool {
+        if !self.rifts.is_empty() {
+            self.note = "the file changed on disk: accept one side of each conflict, above the code".into();
+            return false;
+        }
         let old = self.lines.clone();
         f(self);
         let changed = self.lines != old;
@@ -140,14 +152,18 @@ impl Origami {
     }
 
     pub fn undo(&mut self) {
-        if let Some(lines) = self.past.pop() {
+        if self.rifts.is_empty()
+            && let Some(lines) = self.past.pop()
+        {
             self.future.push(mem::replace(&mut self.lines, lines));
             self.apply();
         }
     }
 
     pub fn redo(&mut self) {
-        if let Some(lines) = self.future.pop() {
+        if self.rifts.is_empty()
+            && let Some(lines) = self.future.pop()
+        {
             self.past.push(mem::replace(&mut self.lines, lines));
             self.apply();
         }
@@ -197,7 +213,7 @@ impl Origami {
     }
 
     pub fn write(&mut self, word: &str) {
-        let code = format!("{word}(\"{word}\").at({:.2}).for(3)", self.t);
+        let code = format!("{word}(\"{word}\").at({:.2}).for({})", self.t, self.prefs.text);
         if let Some(row) = self.add(&code, false) {
             let col = self.lines[row].find('"').map_or(0, |i| i + 1);
             self.cursor = Some((row, col));
@@ -207,7 +223,10 @@ impl Origami {
     }
 
     pub fn head(&self) -> f32 {
-        76. + if self.finding.is_some() { 30. } else { 0. } + if self.clash { 30. } else { 0. } + self.ledge()
+        76. + if self.finding.is_some() { 30. } else { 0. }
+            + if self.clash { 30. } else { 0. }
+            + if self.rifts.is_empty() { 0. } else { 30. }
+            + self.ledge()
     }
 
     pub fn line_y(&self, row: usize) -> Option<f32> {
@@ -328,10 +347,11 @@ impl Origami {
                     rest.insert(0, '.');
                 }
                 let head = &self.lines[r];
-                let deep = head.trim_end().ends_with(['(', '[', '{']) as usize * 2;
+                let tab = self.prefs.tab;
+                let deep = head.trim_end().ends_with(['(', '[', '{']) as usize * tab;
                 let chain = k == "enter" && rest.starts_with('.') && !head.trim().is_empty();
                 let deep = if chain {
-                    !head.trim_start().starts_with('.') as usize * 2
+                    !head.trim_start().starts_with('.') as usize * tab
                 } else {
                     deep
                 };
@@ -353,9 +373,10 @@ impl Origami {
                 (r - 1, n)
             }
             k => {
+                let tab = " ".repeat(self.prefs.tab);
                 let s = match k {
                     "space" => " ",
-                    "tab" => "  ",
+                    "tab" => &tab,
                     k if k.chars().count() == 1 => k,
                     _ => "",
                 };
@@ -597,6 +618,29 @@ mod tests {
         let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         let kept = (fs::read_to_string(dir.join("keep.js")).unwrap(), fs::read_to_string(&path).unwrap());
         assert_eq!((kept, path.is_symlink(), mode), (("k\n".into(), "t\n".into()), false, 0o640));
+    }
+
+    // Redo after the script changed on disk, here by another program after an undo, does nothing
+    // instead of writing the undone version over the other program's change.
+    #[gpui::test]
+    fn redo_keeps_a_change_from_disk(cx: &mut TestAppContext) {
+        let path = crate::tests::scratch("redo-disk").join("edit.js");
+        fs::write(&path, "text(\"a\").for(1)\n").unwrap();
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut app = crate::fresh(cx.focus_handle(), vec![]);
+            app.open(path.clone(), cx);
+            app
+        });
+        settle(&view, cx);
+        view.update(cx, |o, _| o.change(|o| o.lines[0] = "text(\"b\").for(1)".into()));
+        settle(&view, cx);
+        view.update(cx, |o, _| o.undo());
+        settle(&view, cx);
+        fs::write(&path, "text(\"c\").for(1)\n").unwrap();
+        settle(&view, cx);
+        view.update(cx, |o, _| o.redo());
+        settle(&view, cx);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "text(\"c\").for(1)\n");
     }
 
     // A save that cannot be written, here into a folder made read-only, keeps the code on screen as

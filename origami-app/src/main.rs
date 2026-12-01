@@ -1,8 +1,10 @@
+mod agent;
 mod begin;
 mod clip;
 mod complete;
 mod crash;
 mod edit;
+mod feel;
 mod fold;
 mod full;
 mod graph;
@@ -10,16 +12,19 @@ mod keys;
 mod knob;
 mod lint;
 mod menu;
+mod merge;
 mod motion;
 mod mouse;
 mod peek;
 mod pen;
+mod prefs;
 mod pulse;
 mod quill;
 mod release;
 mod saves;
 mod scene;
 mod search;
+mod settings;
 mod shelf;
 mod ship;
 mod stage;
@@ -31,7 +36,7 @@ mod words;
 
 use gpui::{
     App, AppContext, Application, Bounds, Context, FocusHandle, Pixels, Point, RenderImage, TitlebarOptions, Window, WindowBounds,
-    WindowOptions, px, size,
+    WindowOptions, point, px, size,
 };
 use image::{Frame, RgbaImage};
 use mouse::Grab;
@@ -134,7 +139,6 @@ struct Origami {
     rate: f64,
     side: f32,
     dock: f32,
-    font: f32,
     pull: Option<bool>,
     menu: &'static str,
     sift: (String, f32),
@@ -147,7 +151,6 @@ struct Origami {
     layer: usize,
     query: String,
     last: String,
-    looping: bool,
     help: bool,
     preview: Arc<Mutex<Preview>>,
     image: Option<Arc<RenderImage>>,
@@ -160,6 +163,10 @@ struct Origami {
     reading: bool,
     boot: Option<(Instant, bool)>,
     clash: bool,
+    agreed: Vec<String>,
+    origin: Vec<String>,
+    rifts: Vec<merge::Rift>,
+    rifted: usize,
     sealed: bool,
     player: Option<(Instant, f64, Option<Player>)>,
     cued: bool,
@@ -184,10 +191,15 @@ struct Origami {
     glow: Option<(Instant, usize, usize)>,
     ghost: Option<Vec<(f64, f64)>>,
     words: Option<words::Words>,
-    mic: Option<String>,
     mics: Vec<String>,
     stir: Instant,
     latest: Option<release::Update>,
+    prefs: prefs::Prefs,
+    prior: prefs::Prefs,
+    desk: Option<settings::Page>,
+    deaf: bool,
+    moved: feel::Moved,
+    keyed: bool,
     focus: FocusHandle,
 }
 
@@ -279,19 +291,46 @@ impl Origami {
         self.sealed = read.is_err() && fs::metadata(&self.script).is_ok();
         let gone = read.is_err() && !self.fresh;
         let disk: Vec<String> = read.as_deref().unwrap_or_default().lines().map(String::from).collect();
-        let differs = disk != self.lines;
-        if self.dirty || gone {
-            (self.clash, self.dirty) = (differs, differs);
-            if let (true, Ok(text), Some(shelf)) = (differs, read, &self.shelf) {
-                shelf.put(text, Some("changed on disk".into()));
+        let mine: Vec<String> = self.mine().cloned().collect();
+        let (differs, read) = (disk != mine, read.ok());
+        if let (true, Some(text), Some(shelf)) = (self.dirty && differs, &read, &self.shelf) {
+            shelf.put(text.clone(), Some("changed on disk".into()));
+        }
+        let held = !self.prefs.reload && differs && !self.fresh && disk != self.agreed;
+        if self.dirty && !self.fresh && read.is_some() && self.prefs.merge {
+            let open = !self.rifts.is_empty();
+            let mine = if open { mem::take(&mut self.origin) } else { mine };
+            let (lines, rifts) = merge::merge(&self.agreed, &mine, &disk);
+            (self.clash, self.dirty, self.rifted) = (!rifts.is_empty(), lines != disk, rifts.len());
+            if !open && lines != mine {
+                self.past.push(mine.clone());
+                self.future.clear();
             }
-        } else if differs {
-            let old = std::mem::replace(&mut self.lines, disk);
-            if !self.fresh {
-                self.past.push(old);
+            match rifts.is_empty() {
+                true => self.agreed = disk,
+                false => self.origin = mine,
+            }
+            (self.lines, self.rifts) = (lines, rifts);
+            if let Some(first) = self.rifts.first().copied() {
+                self.reveal(first.0);
+            }
+        } else if self.dirty || gone || held {
+            (self.clash, self.dirty) = (differs, differs);
+            if read.is_some() {
+                self.agreed = disk;
+            }
+        } else {
+            self.rifts.clear();
+            self.agreed.clone_from(&disk);
+            if differs {
+                let old = std::mem::replace(&mut self.lines, disk);
+                if !self.fresh {
+                    self.past.push(old);
+                    self.future.clear();
+                }
             }
         }
-        if std::mem::take(&mut self.fresh) {
+        if std::mem::take(&mut self.fresh) && self.prefs.fold {
             self.fold_all(true);
         }
         let (script, path) = (self.script.clone(), self.script.clone());
@@ -331,7 +370,11 @@ impl Origami {
     fn took(&mut self, tl: anyhow::Result<Timeline>, cx: &mut Context<Self>) {
         self.reading = false;
         match tl {
-            Ok(tl) => {
+            Ok(mut tl) => {
+                if tl.preview == "auto" {
+                    tl.preview.clone_from(&self.prefs.quality);
+                }
+                tl.proxy &= self.prefs.proxy;
                 (self.tl, self.rev) = (Arc::new(tl), self.rev + 1);
                 self.boot = self.boot.filter(|_| self.tl.duration > 0.);
                 self.menu = if self.menu == "clip" { "" } else { self.menu };
@@ -476,6 +519,8 @@ impl Origami {
             self.switch(path, window, cx);
         }
         self.watch(cx);
+        self.answer();
+        self.poll(cx);
         self.stow(cx);
         crash::mind(
             &mut crash::UNSAVED.lock().unwrap(),
@@ -499,11 +544,14 @@ impl Origami {
         if let Some((since, t0, player)) = self.player.as_ref().filter(|_| !self.scrubbing && !self.cued) {
             let t = player.as_ref().map_or(t0 + since.elapsed().as_secs_f64() * self.rate, Player::time);
             let mark = |m| self.marks.get(&m).copied();
-            let (a, b) = mark('a').zip(mark('b')).filter(|_| self.looping).unwrap_or((0., self.tl.duration));
+            let (a, b) = mark('a')
+                .zip(mark('b'))
+                .filter(|_| self.prefs.looping)
+                .unwrap_or((0., self.tl.duration));
             if t < b && !player.as_ref().is_some_and(Player::done) {
                 self.t = (t * self.fps()).round() / self.fps();
                 self.sync(t);
-            } else if self.looping {
+            } else if self.prefs.looping {
                 self.t = a;
                 self.play();
             } else {
@@ -629,7 +677,6 @@ fn fresh(focus: FocusHandle, recent: Vec<PathBuf>) -> Origami {
         rate: 1.,
         side: 520.,
         dock: 214.,
-        font: 13.,
         pull: None,
         menu: "",
         sift: (String::new(), 0.),
@@ -642,7 +689,6 @@ fn fresh(focus: FocusHandle, recent: Vec<PathBuf>) -> Origami {
         layer: 0,
         query: String::new(),
         last: String::new(),
-        looping: false,
         help: false,
         preview: Arc::default(),
         image: None,
@@ -655,6 +701,10 @@ fn fresh(focus: FocusHandle, recent: Vec<PathBuf>) -> Origami {
         reading: false,
         boot: None,
         clash: false,
+        agreed: vec![],
+        origin: vec![],
+        rifts: vec![],
+        rifted: 0,
         sealed: false,
         player: None,
         cued: false,
@@ -679,10 +729,15 @@ fn fresh(focus: FocusHandle, recent: Vec<PathBuf>) -> Origami {
         glow: None,
         ghost: None,
         words: None,
-        mic: None,
         mics: vec![],
         stir: Instant::now(),
         latest: None,
+        prefs: Default::default(),
+        prior: Default::default(),
+        desk: None,
+        deaf: false,
+        moved: None,
+        keyed: false,
         focus,
     }
 }
@@ -693,6 +748,11 @@ unsafe extern "C" {
 
 fn main() {
     crash::guard();
+    let prefs = prefs::Prefs::load();
+    if !prefs.ffmpeg.is_empty() {
+        origami_lang::prefer(PathBuf::from(&prefs.ffmpeg));
+    }
+    prefs.apply();
     origami_lang::serve(footprint);
     thread::spawn(|| unsafe {
         MTLCreateSystemDefaultDevice();
@@ -715,6 +775,7 @@ fn main() {
         });
     }
     thread::spawn(Player::warm);
+    agent::serve(prefs.port);
     let app = Application::new();
     app.on_open_urls(|urls| {
         if let Some(path) = urls.iter().filter_map(|u| menu::local(u)).next_back() {
@@ -729,13 +790,19 @@ fn main() {
             .map(PathBuf::from)
             .collect();
         menu::install(cx);
+        menu::bind(cx, &prefs);
+        let (wide, tall) = if prefs.layout { prefs.window } else { (1512., 900.) };
+        let room = size(px(wide.max(680.)), px(tall.max(330.)));
+        let spot = prefs.spot.filter(|_| prefs.layout).map(|(x, y)| point(px(x), px(y)));
+        let spot = spot.filter(|at| cx.displays().iter().any(|d| d.bounds().contains(at)));
+        let frame = spot.map_or_else(|| Bounds::centered(None, room, cx), |at| Bounds::new(at, room));
         let options = WindowOptions {
             titlebar: Some(TitlebarOptions {
                 title: Some("origami".into()),
                 appears_transparent: true,
                 traffic_light_position: None,
             }),
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1512.), px(900.)), cx))),
+            window_bounds: Some(WindowBounds::Windowed(frame)),
             window_min_size: Some(size(px(680.), px(330.))),
             ..Default::default()
         };
@@ -767,16 +834,22 @@ fn main() {
                     }
                 })
                 .detach();
+                let check = prefs.updates;
                 cx.spawn_in(window, async move |this, cx| {
-                    let latest = cx.background_executor().spawn(async {
+                    let latest = cx.background_executor().spawn(async move {
                         pulse::launch();
-                        release::latest()
+                        release::latest().filter(|_| check)
                     });
                     let latest = latest.await;
                     this.update_in(cx, |this, window, cx| this.offer(latest, false, window, cx))
                 })
                 .detach();
                 let mut app = fresh(focus, recent);
+                if prefs.layout {
+                    (app.side, app.dock) = (prefs.side, prefs.dock);
+                }
+                (app.prefs, app.prior) = (prefs.clone(), prefs);
+                app.room();
                 match script.as_os_str().is_empty() {
                     true => app.hoist(cx),
                     false => app.open(script, cx),

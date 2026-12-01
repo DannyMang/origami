@@ -1,5 +1,5 @@
 (() => {
-  const T = t => typeof t === 'number' ? t : String(t).split(':').reduce((a, x) => a * 60 + +x, 0)
+  const T = t => typeof t === 'number' ? t : /^\s*-/.test(t) ? -T(String(t).replace('-', '')) : String(t).split(':').reduce((a, x) => a * 60 + +x, 0)
   const S = { fps: 30, size: null, preview: 'auto', proxy: true, shutter: 0 }
   let L = {}, code = '', at = 0, N = 0, P = [], Q = [], D = 0, W = [1, 1], note
   const M = new Map(), reads = ['x', 'y', 'scale', 'rotate', 'opacity', 'depth', 'rotateX', 'rotateY'], even = n => Math.round(n / 2) * 2
@@ -369,7 +369,7 @@
     text: words(72),
     caption: words(44, [null, 0.84]),
     captions: line(n => p => pile(JSON.parse(__read(p, 'captions', n)).map(([row, b]) => {
-      const [cue, a, z, s] = b.match(/^(\S+) --> (\S+)\n([\s\S]+)/m) ?? [], t = x => T(x.replace(',', '.'))
+      const [cue, a, z, s] = b.match(/^(\S+?)[ \t]*-->[ \t]*(\S+)[^\n]*\n([\s\S]+)/m) ?? [], t = x => T(x.replace(',', '.'))
       at = n
       if (a && !(t(z) > t(a))) must(false, `captions("${p}") line ${row + b.slice(0, b.indexOf(cue)).split('\n').length - 1}: ${a} --> ${z} is not a time range like 00:00:01,000 --> 00:00:04,000`)
       return a && caption[n](s.trim().replace(/\n/g, ' ')).at[n](t(a)).for[n](t(z) - t(a))

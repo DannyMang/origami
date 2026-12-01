@@ -1,5 +1,6 @@
 use crate::{
     Asset, Mode, Origami,
+    feel::{ENTER, enter, press},
     fold::Region,
     full::corners,
     keys::stamp,
@@ -7,13 +8,14 @@ use crate::{
     menu::place,
     quill::trail,
     release::VERSION,
+    settings::gear,
     stage::{draw, letterbox},
     words::mark,
 };
 use gpui::{
     App, Bounds, ClipboardItem, Context, Div, FontWeight, HighlightStyle, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, Path, PathBuilder, Pixels, Render, ScrollWheelEvent, Styled, StyledImage,
-    StyledText, Window, canvas, deferred, div, img, point, prelude::*, px, relative, rgb, rgba,
+    MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, Path, PathBuilder, Pixels, Render, ScrollWheelEvent, Stateful, Styled,
+    StyledImage, StyledText, Window, canvas, deferred, div, img, point, prelude::*, px, relative, rgb, rgba,
 };
 use origami_engine::Look;
 use origami_lang::{Clip, Kind, Timeline};
@@ -28,6 +30,8 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
+
+const TAGS: &str = "https://github.com/DannyMang/origami/releases/tag/";
 
 pub type Scans = (Vec<Region>, Vec<bool>, Vec<Issue>, Vec<(usize, usize, usize)>);
 
@@ -61,7 +65,8 @@ click a key for its time, value and ease, drag it to move it, delete removes it 
 drag a property's dot onto another clip's property to make it follow, or click the dot to pick one; click the chip to break it     Graph tab: what follows what
 Program: click text, a shape or a placed clip to select it, drag it to move it; with keys on its position the drag sets a key at the playhead
 T beside the speed, or the t key, then a click in the picture adds text there at the playhead: type the words, cmd+s applies them
-fold code with the gutter arrows, cmd+opt+[ and cmd+opt+], or za zM zR in vim keys     esc  vim keys, i  back
+fold code with the gutter arrows, cmd+opt+[ and cmd+opt+], or za zM zR in vim keys     cmd+,  settings
+vim keys, once Vim mode is on in settings: esc enters them, i goes back
 h l  frame        H L  second       w b  clip boundary    0 $ gg G  start, end
 j k  layer        < >  shift clip   x  delete clip    space  play, pause    m' + letter  marks
 v    select       y    yank code    gd  open in editor    / n N  search    .  repeat
@@ -118,6 +123,21 @@ pub fn faces() -> Vec<Cow<'static, [u8]>> {
         include_bytes!("../fonts/PaperMono-Bold.ttf"),
     ];
     faces.map(Cow::Borrowed).into()
+}
+
+fn chip(label: &'static str) -> Stateful<Div> {
+    press(div(), label)
+        .px_2()
+        .rounded(px(3.))
+        .bg(rgb(BAR))
+        .text_color(rgb(TEXT))
+        .cursor_pointer()
+        .child(label)
+}
+
+fn strip() -> Div {
+    let bar = div().h(px(30.)).flex_none().flex().items_center().gap_2().px_3();
+    bar.bg(rgb(PANEL)).border_b_1().border_color(rgb(BORDER)).text_size(px(12.))
 }
 
 fn shown(s: &str, cols: Range<usize>) -> (usize, StyledText) {
@@ -194,7 +214,7 @@ impl Origami {
         let color = tint(c.kind);
         let rim = if focused { rgb(TEXT) } else { rgba(color << 8 | 0x80) };
         let body = match c.kind {
-            Kind::Video | Kind::Image => {
+            Kind::Video | Kind::Image if self.prefs.thumbs => {
                 let n = ((b - a) / d * 12.).ceil().clamp(1., 48.) as usize;
                 let grid = 2f64.powf((len * c.speed / n as f64).max(0.1).log2().floor());
                 let at = |i| {
@@ -218,7 +238,7 @@ impl Origami {
                         .children((0..n).map(|i| thumb(self, at(i))).collect::<Vec<_>>()),
                 )
             }
-            Kind::Sound => {
+            Kind::Sound if self.prefs.waves => {
                 let a = (c.src_in * 20.) as usize;
                 let b = (((c.src_in + len * c.speed) * 20.) as usize).max(a);
                 let bars: Vec<f32> = match self.asset(c.src.clone(), &c.src, None) {
@@ -331,7 +351,7 @@ impl Origami {
     fn menu(&self, label: &'static str, items: Vec<Div>, cx: &mut Context<Self>) -> Div {
         self.tool(label, cx, move |t, _, _| t.menu = if t.shut == label { "" } else { label })
             .relative()
-            .children((self.menu == label).then(|| deferred(Self::list(items).right_0())))
+            .children((self.menu == label).then(|| deferred(enter(Self::list(items).right_0(), label, ENTER, true))))
     }
 
     fn tools(&self, tl: &Timeline, wide: f32, cx: &mut Context<Self>) -> Div {
@@ -631,10 +651,12 @@ impl Origami {
         let active = focus.map_or(0, |c| c.line as usize);
         let caret = self.cursor;
         let span = self.chosen();
-        let state = match self.dirty {
-            true => "unsaved changes".into(),
-            false if self.saved.is_empty() => String::new(),
-            false => format!("saved {}", self.saved),
+        let state = match (self.dirty, self.rifts.len()) {
+            (_, 1) => "1 conflict".into(),
+            (_, 2..) => format!("{} conflicts", self.rifts.len()),
+            (true, _) => "unsaved changes".into(),
+            _ if self.saved.is_empty() => String::new(),
+            _ => format!("saved {}", self.saved),
         };
         let name = self.script.file_name().unwrap_or_default().to_string_lossy().to_string();
         let scans = self.scans();
@@ -670,6 +692,18 @@ impl Origami {
                 .items_center()
                 .whitespace_nowrap()
                 .when(on, |d| d.bg(rgb(PANEL)))
+                .when_some(self.rifts.iter().position(|r| (r.0..r.0 + r.1 + r.2).contains(&i)), |d, n| {
+                    let (at, mine, _) = self.rifts[n];
+                    let (tone, side) = if i < at + mine {
+                        (BLUE, "current change")
+                    } else {
+                        (GREEN, "incoming change")
+                    };
+                    let label = div().absolute().top_0().bottom_0().right_0().px_3().flex().items_center();
+                    let label = label.text_size(px(11.)).text_color(rgb(tone)).child(side);
+                    d.bg(rgba(tone << 8 | if n == 0 { 0x30 } else { 0x18 }))
+                        .children((i == at || i == at + mine).then_some(label))
+                })
                 .when_some(lit.filter(|l| (l.1..l.1 + l.2).contains(&i)), |d, l| {
                     d.bg(rgba(BLUE << 8 | (l.0 * 96.) as u32))
                 })
@@ -751,7 +785,9 @@ impl Origami {
                 .on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, window, cx| {
                     let at = this.over(e.position, window).filter(|_| this.mouse);
                     if this.hover != at {
-                        (this.hover, this.since, this.tipped) = (at, Instant::now(), false);
+                        let (now, warm) = (Instant::now(), this.tipped && this.hover.is_some() && at.is_some());
+                        let since = now.checked_sub(Duration::from_millis(450)).filter(|_| warm).unwrap_or(now);
+                        (this.hover, this.since, this.tipped) = (at, since, false);
                         cx.notify();
                     }
                 }))
@@ -780,7 +816,7 @@ impl Origami {
                         .flex()
                         .items_center()
                         .bg(rgb(if on { PANEL } else { BG }))
-                        .child(number)
+                        .children(self.prefs.numbers.then_some(number))
                         .child(arrow),
                 )
         };
@@ -808,42 +844,45 @@ impl Origami {
             )
             .children(self.clash.then(|| {
                 let pick = |label: &'static str, mine: bool| {
-                    div()
-                        .px_2()
-                        .rounded(px(3.))
-                        .bg(rgb(BAR))
-                        .text_color(rgb(TEXT))
-                        .cursor_pointer()
-                        .child(label)
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            Self::touch(cx, move |this, _, _, cx| {
-                                (this.clash, this.dirty) = (false, mine);
-                                match mine {
-                                    true => this.store(),
-                                    false => {
-                                        this.shelve(this.text());
-                                        this.load(cx)
-                                    }
+                    chip(label).on_mouse_down(
+                        MouseButton::Left,
+                        Self::touch(cx, move |this, _, _, cx| {
+                            this.stay();
+                            this.dirty = mine;
+                            match mine {
+                                true => this.store(),
+                                false => {
+                                    this.shelve(this.text());
+                                    this.load(cx)
                                 }
-                            }),
-                        )
+                            }
+                        }),
+                    )
                 };
-                div()
-                    .h(px(30.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_3()
-                    .bg(rgb(PANEL))
-                    .border_b_1()
-                    .border_color(rgb(BORDER))
-                    .text_size(px(12.))
-                    .child(div().text_color(rgb(ORANGE)).child("changed on disk while you were editing"))
+                let (told, mine, theirs) = match self.rifts.is_empty() {
+                    true => ("changed on disk while you were editing", "keep mine", "use disk"),
+                    false => ("changed on disk", "accept all current", "accept all incoming"),
+                };
+                strip()
+                    .child(div().text_color(rgb(ORANGE)).child(told))
                     .child(div().flex_1())
-                    .child(pick("keep mine", true))
-                    .child(pick("use disk", false))
+                    .child(pick(mine, true))
+                    .child(pick(theirs, false))
+            }))
+            .children((!self.rifts.is_empty()).then(|| {
+                let pick = |label: &'static str, mine: bool, theirs: bool| {
+                    chip(label).on_mouse_down(MouseButton::Left, Self::touch(cx, move |this, _, _, _| this.accept(mine, theirs)))
+                };
+                strip()
+                    .child(
+                        div()
+                            .text_color(rgb(DIM))
+                            .child(format!("conflict {} of {}", self.rifted + 1 - self.rifts.len(), self.rifted)),
+                    )
+                    .child(div().flex_1())
+                    .child(pick("accept current", true, false))
+                    .child(pick("accept incoming", false, true))
+                    .child(pick("accept both", true, true))
             }))
             .children(self.finding.as_ref().map(|q| {
                 let hits = found.len();
@@ -916,7 +955,7 @@ impl Origami {
                     .overflow_hidden()
                     .when(self.comparing(), |d| d.hidden())
                     .pt_2()
-                    .text_size(px(self.font))
+                    .text_size(px(self.prefs.font))
                     .when(self.mouse, |d| d.cursor_text())
                     .on_scroll_wheel(cx.listener(|this, e: &ScrollWheelEvent, _, cx| {
                         let by = e.delta.pixel_delta(px(22.));
@@ -983,11 +1022,11 @@ impl Origami {
                     .child(
                         div()
                             .font_weight(FontWeight::MEDIUM)
-                            .cursor_pointer()
+                            .when(self.prefs.vim, |d| d.cursor_pointer())
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|this, _, _, cx| {
-                                    (this.mouse, this.mode) = (!this.mouse, Mode::Normal);
+                                    (this.mouse, this.mode) = (!this.mouse || !this.prefs.vim, Mode::Normal);
                                     cx.notify();
                                 }),
                             )
@@ -1003,7 +1042,7 @@ impl Origami {
                     .gap_4()
                     .text_color(rgb(MUTED))
                     .child(keys)
-                    .child(if self.looping { "loop" } else { "" })
+                    .child(if self.prefs.looping { "loop" } else { "" })
                     .child(div().text_color(rgb(TEXT)).child(self.timecode())),
             )
     }
@@ -1019,7 +1058,7 @@ impl Origami {
 
     fn launch(&self, cx: &mut Context<Self>) -> Div {
         let button = |label: &'static str| {
-            div()
+            press(div(), label)
                 .h(px(36.))
                 .px(px(18.))
                 .flex()
@@ -1061,7 +1100,7 @@ impl Origami {
             .text_color(rgb(TEXT))
             .text_size(px(13.))
             .font_family(FONT)
-            .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| this.key(e, window, cx)))
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| this.typed(e, window, cx)))
             .child(
                 div()
                     .flex()
@@ -1077,7 +1116,12 @@ impl Origami {
                             .cursor_pointer()
                             .on_mouse_down(MouseButton::Left, move |_, _, cx| cx.open_url(&url))
                             .child(format!("v{VERSION} \u{b7} v{tag} available")),
-                        None => div().text_size(px(12.)).text_color(rgb(DIM)).child(format!("v{VERSION}")),
+                        None => div()
+                            .text_size(px(12.))
+                            .text_color(rgb(DIM))
+                            .cursor_pointer()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.open_url(&format!("{TAGS}v{VERSION}")))
+                            .child(format!("v{VERSION}")),
                     }),
             )
             .child(
@@ -1117,6 +1161,13 @@ impl Origami {
             .child(
                 div()
                     .absolute()
+                    .top(px(4.))
+                    .right(px(6.))
+                    .child(self.tool(gear(), cx, |t, _, cx| t.tuning(cx))),
+            )
+            .child(
+                div()
+                    .absolute()
                     .bottom(px(20.))
                     .text_size(px(12.))
                     .text_color(rgb(DIM))
@@ -1131,6 +1182,14 @@ impl Origami {
 
 impl Render for Origami {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !window.is_fullscreen() {
+            let (seen, at) = (window.viewport_size(), window.bounds().origin);
+            self.prefs.window = (f32::from(seen.width), f32::from(seen.height));
+            self.prefs.spot = Some((f32::from(at.x), f32::from(at.y)));
+        }
+        if self.desk.is_some() {
+            return self.settings(cx);
+        }
         if self.script.as_os_str().is_empty() {
             return self.launch(cx);
         }
@@ -1155,7 +1214,8 @@ impl Render for Origami {
                 .max_h_full()
                 .overflow_y_scroll()
                 .p_4()
-                .children(HELP.lines().map(|l| div().child(l.to_string()))),
+                .children(HELP.lines().map(|l| div().child(l.to_string())))
+                .children(self.prefs.moved().map(|l| div().text_color(rgb(BLUE)).child(l))),
         );
         let h = f32::from(window.viewport_size().height);
         let rows = ((h - self.head() - 28.) / self.row()).ceil().max(0.) as usize;
@@ -1233,7 +1293,7 @@ impl Render for Origami {
             .text_color(rgb(TEXT))
             .text_size(px(13.))
             .font_family(FONT)
-            .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| this.key(e, window, cx)))
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| this.typed(e, window, cx)))
             .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
                 (this.cursor, this.anchor) = (None, None);
                 this.kept = this.knobbed.take();
@@ -1308,7 +1368,9 @@ impl Render for Origami {
                 .border_b_1()
                 .border_color(rgb(BORDER))
                 .child(dir)
-                .child(div().text_color(rgb(DIM)).child("origami")),
+                .child(div().text_color(rgb(DIM)).child("origami"))
+                .child(div().flex_1())
+                .child(self.tool(gear(), cx, |t, _, cx| t.tuning(cx)).mr(px(6.))),
         )
         .child(
             div()

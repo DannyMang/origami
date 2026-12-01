@@ -10,13 +10,17 @@ use std::{
     os::unix::{fs::PermissionsExt, process::ExitStatusExt},
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Output, Stdio},
-    sync::{LazyLock, Mutex, Once, PoisonError},
+    sync::{
+        LazyLock, Mutex, Once, OnceLock, PoisonError,
+        atomic::{AtomicUsize, Ordering::Relaxed},
+    },
     thread,
     time::{Duration, Instant},
 };
 
 static SPAWN: Mutex<()> = Mutex::new(());
 static QUIET: Mutex<Vec<(u32, Instant)>> = Mutex::new(vec![]);
+static LOST: AtomicUsize = AtomicUsize::new(0);
 const STILL: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 20 });
 
 unsafe extern "C" {
@@ -25,6 +29,10 @@ unsafe extern "C" {
 
 pub fn stop(pid: u32) {
     unsafe { kill(pid as i32, 9) };
+}
+
+pub fn lost() -> usize {
+    LOST.load(Relaxed)
 }
 
 pub struct Watch(u32);
@@ -36,7 +44,10 @@ pub fn watch(pid: u32) -> Watch {
             loop {
                 thread::sleep(STILL / 8);
                 let quiet = QUIET.lock().unwrap_or_else(PoisonError::into_inner);
-                quiet.iter().filter(|q| q.1.elapsed() > STILL).for_each(|q| stop(q.0));
+                quiet.iter().filter(|q| q.1.elapsed() > STILL).for_each(|q| {
+                    LOST.fetch_add(1, Relaxed);
+                    stop(q.0)
+                });
             }
         });
     });
@@ -57,12 +68,25 @@ impl Drop for Watch {
     }
 }
 
+static CHOSEN: OnceLock<PathBuf> = OnceLock::new();
+
+pub fn prefer(ffmpeg: PathBuf) {
+    let _ = CHOSEN.set(ffmpeg);
+}
+
 static TOOLS: LazyLock<[PathBuf; 2]> = LazyLock::new(|| {
     let exe = env::current_exe()
         .ok()
         .and_then(|e| e.parent().map(Path::to_path_buf))
         .unwrap_or_default();
-    ["ffmpeg", "ffprobe"].map(|name| find(name, &exe, &env::var_os("PATH").unwrap_or_default()))
+    let chosen = |name: &str| match name {
+        "ffmpeg" => CHOSEN.get().cloned(),
+        _ => CHOSEN.get().map(|p| p.with_file_name(name)),
+    };
+    ["ffmpeg", "ffprobe"].map(|name| {
+        let own = chosen(name).filter(|p| p.is_absolute() && p.is_file());
+        own.unwrap_or_else(|| find(name, &exe, &env::var_os("PATH").unwrap_or_default()))
+    })
 });
 
 fn find(name: &str, exe: &Path, path: &OsStr) -> PathBuf {

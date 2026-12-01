@@ -18,6 +18,8 @@ The later crates depend on the earlier ones by relative path.
 | `origami-engine` | Preview frames, audio playback, ffmpeg export, the `origami` CLI | `origami-lang` |
 | `origami-app` | The desktop app (GPUI) | both |
 
+`docs` holds the guide and language reference and `origami-site` the landing page (Next.js); together they are the site at https://origami.video, and `docs/README.md` explains how to build and deploy it.
+
 ## How data flows
 
 1. `origami_lang::eval(script)` runs the user's script in Boa with `prelude.js` loaded and returns a `Timeline`: fps, size, duration and a flat list of `Clip`s with absolute start and end times.
@@ -69,6 +71,8 @@ The later crates depend on the earlier ones by relative path.
 | `keys.rs` | Key handling, vim mode, `:` commands, script rewrites |
 | `edit.rs` | Code pane text editing, selection, undo and redo |
 | `complete.rs` | Autocomplete and the list of script functions (`DEFS`) |
+| `merge.rs` | Three-way merge of unsaved code with a script changed on disk, and accepting one side of each conflict |
+| `agent.rs` | The MCP server a coding agent connects to while the app is open: its tools, and `agent.md`, the guide it hands the agent |
 | `knob.rs` | Sliders, colour wheel and curve editor for numbers in the script |
 | `lint.rs` | Inline warnings and hover tips |
 | `fold.rs`, `search.rs` | Code folding and find |
