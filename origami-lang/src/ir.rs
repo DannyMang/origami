@@ -16,7 +16,9 @@ pub enum Kind {
     Rect,
     Line,
     Path,
+    Star,
     Group,
+    Camera,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -99,6 +101,11 @@ impl Val {
         }
     }
 
+    pub fn mid(&self, f: f64) -> f64 {
+        let (a, b) = (self.at(f.max(0.) as usize), self.at(f.max(0.).ceil() as usize));
+        a + (b - a) * f.max(0.).fract()
+    }
+
     pub fn max(&self) -> f64 {
         match self {
             Self::Fixed(v) => *v,
@@ -128,6 +135,26 @@ pub struct Part {
     pub y: Val,
     pub scale: Val,
     pub rotate: Val,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Joint {
+    pub x: Val,
+    pub y: Val,
+    pub z: Val,
+    pub at: [f64; 3],
+    pub scale: Val,
+    pub rotate: Val,
+    pub pitch: Val,
+    pub yaw: Val,
+}
+
+fn zero() -> Val {
+    Val::Fixed(0.)
+}
+
+fn flat(v: &Val) -> bool {
+    *v == zero()
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -191,6 +218,26 @@ pub struct Clip {
     pub curve: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub native: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth: Option<Val>,
+    #[serde(default = "zero", skip_serializing_if = "flat")]
+    pub pitch: Val,
+    #[serde(default = "zero", skip_serializing_if = "flat")]
+    pub yaw: Val,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rig: Vec<Joint>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub closed: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dash: Vec<Val>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus: Option<Val>,
+    #[serde(default)]
+    pub aperture: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aim: Option<[Val; 3]>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mid: bool,
 }
 
 impl Clip {
@@ -202,6 +249,9 @@ impl Clip {
             ("opacity", Some(&self.opacity)),
             ("rotate", Some(&self.rotate)),
             ("shown", Some(&self.shown)),
+            ("depth", self.depth.as_ref()),
+            ("rotateX", self.depth.as_ref().map(|_| &self.pitch)),
+            ("rotateY", self.depth.as_ref().map(|_| &self.yaw)),
         ]
         .into_iter()
         .filter_map(|(n, v)| Some((n, v?)))
@@ -217,6 +267,8 @@ pub struct Timeline {
     pub preview: String,
     #[serde(default)]
     pub proxy: bool,
+    #[serde(default)]
+    pub shutter: f64,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub note: String,
     pub clips: Vec<Clip>,

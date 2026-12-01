@@ -204,7 +204,9 @@ impl Origami {
             Kind::Rect => ("\u{25ad}", "rect"),
             Kind::Line => ("\u{2571}", "line"),
             Kind::Path => ("\u{270e}", "path"),
+            Kind::Star => ("\u{2605}", "star"),
             Kind::Group => ("\u{25a6}", "group"),
+            Kind::Camera => ("\u{25c9}", "camera"),
         };
         let slot = |w: f32| div().w(px(w)).flex_none();
         div()
@@ -868,7 +870,7 @@ impl Origami {
         let both = ["pos"].into_iter().filter(|_| at.1.len() == 1);
         let lines = named.iter().map(|(c, name)| {
             let from = c.z;
-            let picks = both.clone().chain(FOLLOWS[..5].iter().copied()).map(|a| {
+            let picks = both.clone().chain(FOLLOWS[..8].iter().copied()).map(|a| {
                 option(title(a).into())
                     .text_color(rgb(MUTED))
                     .on_mouse_down(MouseButton::Left, Self::tap(cx, move |this, _, _| this.bind(at, (from, a))))

@@ -1,4 +1,5 @@
 mod audio;
+mod cast;
 mod export;
 mod fx;
 mod grade;
@@ -9,6 +10,7 @@ mod pixels;
 mod place;
 mod preview;
 mod shape;
+mod space;
 mod text;
 mod timing;
 
@@ -18,6 +20,7 @@ pub use memo::{forget, remembered};
 pub use mic::{Mic, inputs};
 pub use place::{footprint, place, seat};
 pub use preview::{Preview, near, peaks, thumb, warm};
+pub use space::{Look, corners};
 pub use text::tone;
 
 #[cfg(test)]

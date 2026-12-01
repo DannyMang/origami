@@ -102,6 +102,8 @@ video("clips/intro.mp4").trim(0, 2).scale(0.5)
 
 Places the top-left corner, as fractions of the frame. null centers that axis.
 
+`.centered()` makes `pos` place the clip's middle instead of its corner, which is how After Effects places a layer and the easier way to place clips in [3D](space.html): `text("hi").pos(0.25, 0.5).centered()`.
+
 ```origami
 const clip = video("clips/intro.mp4").trim(0, 3)
 stack(

@@ -17,6 +17,7 @@ use gpui::{
     MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, Path, PathBuilder, Pixels, Render, ScrollWheelEvent, Stateful, Styled,
     StyledImage, StyledText, Window, canvas, deferred, div, img, point, prelude::*, px, relative, rgb, rgba,
 };
+use origami_engine::Look;
 use origami_lang::{Clip, Kind, Timeline};
 use std::{
     borrow::Cow,
@@ -184,8 +185,8 @@ pub fn tint(kind: Kind) -> u32 {
         Kind::Video | Kind::Image | Kind::Group => BLUE,
         Kind::Sound => GREEN,
         Kind::Text => PURPLE,
-        Kind::Color => DIM,
-        Kind::Rect | Kind::Line | Kind::Path => ORANGE,
+        Kind::Color | Kind::Camera => DIM,
+        Kind::Rect | Kind::Line | Kind::Path | Kind::Star => ORANGE,
     }
 }
 
@@ -454,10 +455,12 @@ impl Origami {
         };
         let linked: Vec<Clip> = tl.clips.iter().filter(heard).map(sound).collect();
         for c in linked.iter().chain(&tl.clips) {
-            let free = |(v, l): &(bool, Vec<&Clip>)| *v == c.video && l.iter().all(|o| o.end <= c.start + 1e-9 || c.end <= o.start + 1e-9);
+            let free = |(v, l): &(bool, Vec<&Clip>)| {
+                *v == (c.video || c.kind == Kind::Camera) && l.iter().all(|o| o.end <= c.start + 1e-9 || c.end <= o.start + 1e-9)
+            };
             match lanes.iter().position(free) {
                 Some(i) => lanes[i].1.push(c),
-                None => lanes.push((c.video, vec![c])),
+                None => lanes.push((c.video || c.kind == Kind::Camera, vec![c])),
             }
         }
         let (mut rows, audio): (Vec<_>, Vec<_>) = lanes.into_iter().partition(|l| l.0);
@@ -1216,8 +1219,9 @@ impl Render for Origami {
         );
         let h = f32::from(window.viewport_size().height);
         let rows = ((h - self.head() - 28.) / self.row()).ceil().max(0.) as usize;
-        let (me, image, marks, caret) = (cx.weak_entity(), self.image.clone(), self.marks(), self.caret());
-        let (trace, ghost) = (self.trace.clone(), self.ghost.clone());
+        let (me, image, flat) = (cx.weak_entity(), self.image.clone(), self.look.is_none());
+        let (marks, caret) = (self.marks().filter(|_| flat), self.caret().filter(|_| flat));
+        let (trace, ghost) = (self.trace.clone().filter(|_| flat), self.ghost.clone().filter(|_| flat));
         let (pad, size) = (if self.full { 0. } else { 12. }, (tl.size.0 as usize, tl.size.1 as usize));
         let seen = move |b: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
             let _ = me.update(cx, |this, cx| {
@@ -1253,8 +1257,13 @@ impl Render for Origami {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, e: &MouseDownEvent, _, cx| {
-                    if this.trace.is_some() && !this.full {
-                        this.dot(e.position);
+                    if let Some(look) = this.look {
+                        this.orbit = match look {
+                            Look::Free(yaw, pitch) => Some((e.position, yaw, pitch)),
+                            _ => None,
+                        };
+                    } else if this.trace.is_some() && !this.full {
+                        this.dot(e.position, e.click_count);
                     } else if this.pen && !this.full {
                         this.print(e.position, cx);
                     } else if !(e.click_count == 2 && !this.full && this.retype(e.position)) && this.mouse && !this.clasp(e.position) {
@@ -1306,7 +1315,11 @@ impl Render for Origami {
                     this.hover = None;
                     cx.notify();
                 }
-                if this.eyeing {
+                if this.orbit.is_some() {
+                    this.orbit(e.position);
+                    this.watch(cx);
+                    cx.notify();
+                } else if this.eyeing {
                     this.scan(e.position.x, window);
                     cx.notify();
                 } else if let Some(wide) = this.pull {
@@ -1373,6 +1386,16 @@ impl Render for Origami {
                         .child(
                             tab("Program")
                                 .child(div().flex_1())
+                                .children(self.views().then(|| {
+                                    let name = match self.look {
+                                        None => "camera",
+                                        Some(Look::Free(..)) => "free view",
+                                        Some(Look::Top) => "top",
+                                        Some(Look::Front) => "front",
+                                        Some(Look::Side) => "side",
+                                    };
+                                    self.tool(name, cx, |t, _, _| t.view())
+                                }))
                                 .child(self.tool(corners(true), cx, |t, _, _| t.fullscreen())),
                         )
                         .child(stage)

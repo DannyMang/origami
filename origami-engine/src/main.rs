@@ -1,5 +1,5 @@
 use anyhow::{Result, bail};
-use origami_engine::{Preview, footprint};
+use origami_engine::{Look, Preview, footprint};
 use std::{env, io::Write, process::Stdio};
 
 fn main() -> Result<()> {
@@ -32,7 +32,15 @@ fn main() -> Result<()> {
             let tl = read(script)?;
             origami_engine::guard(&tl, out)?;
             let (size, calm) = (format!("{}x{}", tl.size.0, tl.size.1), origami_lang::lost());
-            let px = Preview::default().frame(&tl, t.parse()?, (tl.size.0 as usize, tl.size.1 as usize));
+            let look = [
+                ("--view=free", Look::Free(-35., -20.)),
+                ("--view=top", Look::Top),
+                ("--view=front", Look::Front),
+                ("--view=side", Look::Side),
+            ];
+            let mut preview = Preview::default();
+            preview.look = look.into_iter().find(|l| flag(l.0)).map(|l| l.1);
+            let px = preview.frame(&tl, t.parse()?, (tl.size.0 as usize, tl.size.1 as usize));
             if origami_lang::lost() != calm {
                 bail!("could not draw the frame at {t} seconds: reading the media took too long while the Mac was busy: try again");
             }
@@ -60,7 +68,7 @@ fn main() -> Result<()> {
             }
         }
         _ => bail!(
-            "usage: origami render <script> <out.mp4> [--dry-run] [--relock] | origami frame <script> <seconds> <out.png> | origami ir <script>"
+            "usage: origami render <script> <out.mp4> [--dry-run] [--relock] | origami frame <script> <seconds> <out.png> [--view=free|top|front|side] | origami ir <script>"
         ),
     }
     Ok(())

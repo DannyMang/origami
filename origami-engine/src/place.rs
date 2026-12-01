@@ -3,7 +3,10 @@ use origami_lang::{Clip, Kind, Val};
 
 fn spot(c: &Clip, (w, h): (f64, f64), (tw, th): (f64, f64)) -> (f64, f64, f64, f64) {
     let (at, m) = (
-        |p: &Option<Val>, w, tw, m| p.as_ref().map_or(m * w - tw / 2., |x| x.at(0) * w),
+        |p: &Option<Val>, w, tw, m| {
+            p.as_ref()
+                .map_or(m * w - tw / 2., |x| x.at(0) * w - if c.mid { tw / 2. } else { 0. })
+        },
         mid(c),
     );
     let (x, y) = (at(&c.pos.0, w, tw, m.0), at(&c.pos.1, h, th, m.1));
@@ -27,7 +30,8 @@ pub fn grown(c: &Clip, i: usize) -> f64 {
 
 pub fn seat(c: &Clip, (w, h): (f64, f64), (tw, th): (f64, f64), i: usize) -> (f64, f64) {
     let (q, m) = (grown(c, i), mid(c));
-    let at = |p: &Option<Val>, w: f64, tw: f64, m: f64| p.as_ref().map_or(m * w, |x| x.at(i) * w + tw * q / 2.);
+    let half = if c.mid { 0. } else { q / 2. };
+    let at = |p: &Option<Val>, w: f64, tw: f64, m: f64| p.as_ref().map_or(m * w, |x| x.at(i) * w + tw * half);
     (at(&c.pos.0, w, tw, m.0), at(&c.pos.1, h, th, m.1))
 }
 
@@ -39,7 +43,7 @@ pub fn place(c: &Clip, (w, h): (f64, f64), k: f64) -> (f64, f64, f64, f64) {
             let (_, tw, th) = text::glyphs(c, k, false);
             spot(c, (w, h), (tw as f64, th as f64))
         }
-        Kind::Rect | Kind::Line | Kind::Path => {
+        Kind::Rect | Kind::Line | Kind::Path | Kind::Star => {
             let (tw, th) = shape::extent(c, (w, h), k);
             spot(c, (w, h), (tw as f64, th as f64))
         }
@@ -65,6 +69,8 @@ pub fn plain(c: &Clip) -> bool {
         && c.points.iter().all(|p| matches!(p, (Val::Fixed(_), Val::Fixed(_))))
         && c.rotate == Val::Fixed(0.)
         && c.shown == Val::Fixed(1.)
+        && c.depth.is_none()
+        && c.dash.iter().all(|v| matches!(v, Val::Fixed(_)))
         && c.vals().all(fixed)
 }
 

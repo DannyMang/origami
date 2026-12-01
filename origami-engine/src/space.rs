@@ -1,0 +1,372 @@
+use crate::place::{grown, live, place, seat};
+use origami_lang::{Clip, Joint, Kind, Timeline, Val};
+
+pub type Mat = [[f64; 4]; 3];
+pub type Flat = [[f64; 3]; 3];
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Look {
+    Free(f64, f64),
+    Top,
+    Front,
+    Side,
+}
+
+pub struct Eye {
+    pub view: Mat,
+    pub zoom: f64,
+    pub focus: f64,
+    pub iris: f64,
+    pub lens: f64,
+}
+
+impl Eye {
+    pub fn near(&self) -> f64 {
+        self.zoom / 64.
+    }
+
+    pub fn soft(&self, z: f64) -> f64 {
+        let reach = (self.focus - self.lens).max(self.lens);
+        2. * self.iris * self.lens * (z - self.focus).abs() / (z * reach)
+    }
+}
+
+fn mul(a: &Mat, b: &Mat) -> Mat {
+    let cell = |r: usize, c: usize| (0..3).map(|k| a[r][k] * b[k][c]).sum::<f64>() + if c == 3 { a[r][3] } else { 0. };
+    [0, 1, 2].map(|r| [0, 1, 2, 3].map(|c| cell(r, c)))
+}
+
+fn shift(x: f64, y: f64, z: f64) -> Mat {
+    [[1., 0., 0., x], [0., 1., 0., y], [0., 0., 1., z]]
+}
+
+fn turn(pitch: f64, yaw: f64, roll: f64, k: f64) -> Mat {
+    let [(sx, cx), (sy, cy), (sz, cz)] = [pitch, yaw, roll].map(|d| d.to_radians().sin_cos());
+    let about_x = [[1., 0., 0., 0.], [0., cx, -sx, 0.], [0., sx, cx, 0.]];
+    let about_y = [[cy, 0., sy, 0.], [0., 1., 0., 0.], [-sy, 0., cy, 0.]];
+    let about_z = [[cz * k, -sz * k, 0., 0.], [sz * k, cz * k, 0., 0.], [0., 0., k, 0.]];
+    mul(&mul(&about_x, &about_y), &about_z)
+}
+
+fn flip(m: &Flat) -> Option<Flat> {
+    let co = |r: usize, c: usize| {
+        m[(r + 1) % 3][(c + 1) % 3] * m[(r + 2) % 3][(c + 2) % 3] - m[(r + 1) % 3][(c + 2) % 3] * m[(r + 2) % 3][(c + 1) % 3]
+    };
+    let det: f64 = (0..3).map(|c| m[0][c] * co(0, c)).sum();
+    (det != 0. && det.is_finite()).then(|| [0, 1, 2].map(|r| [0, 1, 2].map(|c| co(c, r) / det)))
+}
+
+fn inverse(m: &Mat) -> Mat {
+    let Some(r) = flip(&[0, 1, 2].map(|i| [m[i][0], m[i][1], m[i][2]])) else {
+        return shift(0., 0., 0.);
+    };
+    [0, 1, 2].map(|i| {
+        let back: f64 = (0..3).map(|k| r[i][k] * m[k][3]).sum();
+        [r[i][0], r[i][1], r[i][2], -back]
+    })
+}
+
+fn link(j: &Joint, i: usize, (w, h): (f64, f64)) -> Mat {
+    let at = |v: &Val| v.at(i);
+    let held = mul(
+        &shift(at(&j.x) * w, at(&j.y) * h, at(&j.z) * w),
+        &turn(at(&j.pitch), at(&j.yaw), at(&j.rotate), at(&j.scale)),
+    );
+    mul(&held, &shift(-j.at[0] * w, -j.at[1] * h, -j.at[2] * w))
+}
+
+fn still(c: &Clip, i: usize, (w, h): (f64, f64), (tw, th): (f64, f64), baked: bool) -> Mat {
+    let (mid, z) = (seat(c, (w, h), (tw, th), i), c.depth.as_ref().map_or(0., |d| d.at(i)) * w);
+    let own = match baked {
+        true => mul(&turn(c.pitch.at(i), c.yaw.at(i), 0., 1.), &shift(-mid.0, -mid.1, 0.)),
+        false => mul(
+            &turn(c.pitch.at(i), c.yaw.at(i), c.rotate.at(i), grown(c, i)),
+            &shift(-tw / 2., -th / 2., 0.),
+        ),
+    };
+    let aimed = c.aim.as_ref().map_or(own, |a| {
+        let d = [a[0].at(i) * w - mid.0, a[1].at(i) * h - mid.1, a[2].at(i) * w - z];
+        let (yaw, pitch) = (d[0].atan2(d[2]), -d[1].atan2(d[0].hypot(d[2])));
+        let toward = mul(&turn(0., yaw.to_degrees(), 0., 1.), &turn(pitch.to_degrees(), 0., 0., 1.));
+        mul(&toward, &own)
+    });
+    c.rig
+        .iter()
+        .fold(mul(&shift(mid.0, mid.1, z), &aimed), |m, j| mul(&link(j, i, (w, h)), &m))
+}
+
+pub fn pose(c: &Clip, f: f64, size: (f64, f64), tile: (f64, f64), baked: bool) -> Mat {
+    let (f, at) = (f.max(0.), |i: f64| still(c, i as usize, size, tile, baked));
+    let (a, b) = (at(f.floor()), at(f.ceil()));
+    [0, 1, 2].map(|r| [0, 1, 2, 3].map(|k| a[r][k] + (b[r][k] - a[r][k]) * f.fract()))
+}
+
+pub fn eye(tl: &Timeline, t: f64, ahead: f64, (w, h): (f64, f64), look: Option<Look>) -> Eye {
+    if let Some(look) = look {
+        let (pitch, yaw, far, zoom) = match look {
+            Look::Free(yaw, pitch) => (pitch, yaw, w * 4., w * 50. / 36.),
+            Look::Top => (-90., 0., w * 200., w * 60.),
+            Look::Front => (0., 0., w * 200., w * 60.),
+            Look::Side => (0., -90., w * 200., w * 60.),
+        };
+        let at = mul(
+            &mul(&shift(w / 2., h / 2., -w * 0.2), &turn(pitch, yaw, 0., 1.)),
+            &shift(0., 0., -far),
+        );
+        return Eye {
+            view: inverse(&at),
+            zoom,
+            focus: zoom,
+            iris: 0.,
+            lens: 0.,
+        };
+    }
+    let cam = tl.clips.iter().rev().find(|c| c.kind == Kind::Camera && live(c, t));
+    let (lens, to) = (cam.map_or(50., |c| c.size), w / 1920.);
+    let zoom = w * lens / 36.;
+    let Some(c) = cam else {
+        return Eye {
+            view: shift(-w / 2., -h / 2., zoom),
+            zoom,
+            focus: zoom,
+            iris: 0.,
+            lens: 0.,
+        };
+    };
+    let f = ((t - c.start) * tl.fps as f64).round() + ahead;
+    Eye {
+        view: inverse(&pose(c, f, (w, h), (0., 0.), false)),
+        zoom,
+        focus: c.focus.as_ref().map_or(zoom, |v| v.mid(f) * w),
+        iris: c.aperture * to,
+        lens: lens / 25.4 * 72. * to,
+    }
+}
+
+fn spot(e: &Eye, world: &Mat, (u, v): (f64, f64), (w, h): (f64, f64)) -> Option<(f64, f64)> {
+    let m = mul(&e.view, world);
+    let p = [0, 1, 2].map(|r| m[r][0] * u + m[r][1] * v + m[r][3]);
+    (p[2] > e.near()).then(|| (e.zoom * p[0] / p[2] + w / 2., e.zoom * p[1] / p[2] + h / 2.))
+}
+
+pub fn corners(tl: &Timeline, c: &Clip, t: f64, size: (f64, f64), k: f64, look: Option<Look>) -> Option<[(f64, f64); 4]> {
+    let ((tw, th, ..), e) = (place(c, size, k), eye(tl, t, 0., size, look));
+    let world = pose(c, ((t - c.start) * tl.fps as f64).round(), size, (tw, th), false);
+    let [a, b, d, f] = [(0., 0.), (tw, 0.), (tw, th), (0., th)].map(|p| spot(&e, &world, p, size));
+    Some([a?, b?, d?, f?])
+}
+
+pub fn frustum(tl: &Timeline, t: f64, (w, h): (f64, f64), look: Look) -> Vec<[(f64, f64); 2]> {
+    let (cam, e) = (eye(tl, t, 0., (w, h), None), eye(tl, t, 0., (w, h), Some(look)));
+    let (world, at) = (inverse(&cam.view), |x: f64, y: f64, z: f64| (x, y, z));
+    let seen = |(x, y, z): (f64, f64, f64)| spot(&e, &mul(&world, &shift(x, y, z)), (0., 0.), (w, h));
+    let frame = [(-1., -1.), (1., -1.), (1., 1.), (-1., 1.)].map(|(x, y)| at(x * w / 2., y * h / 2., cam.zoom));
+    let sides = (0..4).flat_map(|i| [(at(0., 0., 0.), frame[i]), (frame[i], frame[(i + 1) % 4])]);
+    sides.filter_map(|(a, b)| Some([seen(a)?, seen(b)?])).collect()
+}
+
+pub fn sharp(world: &Mat, e: &Eye, (tw, th): (f64, f64)) -> f64 {
+    let at = |u: f64, v: f64| spot(e, world, (u, v), (0., 0.));
+    let (Some(o), Some(a), Some(b)) = (at(tw / 2., th / 2.), at(tw / 2. + 1., th / 2.), at(tw / 2., th / 2. + 1.)) else {
+        return 1.;
+    };
+    let grow = (a.0 - o.0).hypot(a.1 - o.1).max((b.0 - o.0).hypot(b.1 - o.1));
+    2f64.powf(grow.log2().ceil()).clamp(1., (8192. / tw.max(th)).max(1.).min(4.))
+}
+
+pub fn drift(a: &Flat, b: &Flat, (w, h): (f64, f64)) -> f64 {
+    let moved = |(x, y): (f64, f64)| {
+        let at = |m: &Flat, x: f64, y: f64| {
+            let q = m.map(|r| r[0] * x + r[1] * y + r[2]);
+            (q[2] > 0.).then(|| (q[0] / q[2], q[1] / q[2]))
+        };
+        let ((u, v), there) = (at(a, x, y)?, at(b, x, y)?);
+        let (right, down) = (at(a, x + 1., y)?, at(a, x, y + 1.)?);
+        let grain = (right.0 - u).hypot(right.1 - v).max((down.0 - u).hypot(down.1 - v));
+        Some((there.0 - u).hypot(there.1 - v) / grain.max(1e-9))
+    };
+    let spots = [(0.5, 0.5), (0.1, 0.1), (0.9, 0.1), (0.1, 0.9), (0.9, 0.9)];
+    spots.iter().filter_map(|p| moved((p.0 * w, p.1 * h))).fold(0., f64::max)
+}
+
+pub fn plane(world: &Mat, e: &Eye, (pw, ph): (usize, usize), (sw, sh): (f64, f64)) -> Option<(Flat, [usize; 4])> {
+    let (m, (cx, cy)) = (mul(&e.view, world), (pw as f64 / 2., ph as f64 / 2.));
+    let col = |k: usize| [e.zoom * m[0][k] + cx * m[2][k], e.zoom * m[1][k] + cy * m[2][k], m[2][k]];
+    let (a, b, o) = (col(0), col(1), col(3));
+    let fore = [0, 1, 2].map(|r| [a[r], b[r], o[r]]);
+    let shown = |(u, v): (f64, f64)| {
+        let p = fore.map(|r| r[0] * u + r[1] * v + r[2]);
+        (p[2] > e.near()).then(|| (p[0] / p[2], p[1] / p[2], e.soft(p[2])))
+    };
+    let ends = [(0., 0.), (sw, 0.), (0., sh), (sw, sh)].map(shown);
+    let span = match ends {
+        [Some(a), Some(b), Some(c), Some(d)] => {
+            let (all, pad) = ([a, b, c, d], a.2.max(b.2).max(c.2).max(d.2) + 2.);
+            let low =
+                |f: fn(&(f64, f64, f64)) -> f64, n: usize| (all.iter().map(f).fold(f64::MAX, f64::min) - pad).clamp(0., n as f64) as usize;
+            let top = |f: fn(&(f64, f64, f64)) -> f64, n: usize| {
+                (all.iter().map(f).fold(f64::MIN, f64::max) + pad).ceil().clamp(0., n as f64) as usize
+            };
+            [low(|p| p.0, pw), top(|p| p.0, pw), low(|p| p.1, ph), top(|p| p.1, ph)]
+        }
+        _ => [0, pw, 0, ph],
+    };
+    (span[0] < span[1] && span[2] < span[3]).then_some(())?;
+    Some((flip(&fore)?, span))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::{clip, timeline};
+
+    const FRAME: (f64, f64) = (1920., 1080.);
+
+    fn fixed(x: f64, y: f64) -> (Option<Val>, Option<Val>) {
+        (Some(Val::Fixed(x)), Some(Val::Fixed(y)))
+    }
+
+    fn seen(e: &Eye, c: &Clip, (u, v): (f64, f64)) -> (f64, f64, f64) {
+        let m = mul(&e.view, &pose(c, 0., FRAME, (40., 20.), false));
+        let p = [0, 1, 2].map(|r| m[r][0] * u + m[r][1] * v + m[r][3]);
+        (e.zoom * p[0] / p[2] + 960., e.zoom * p[1] / p[2] + 540., p[2])
+    }
+
+    fn near(a: (f64, f64, f64), b: (f64, f64, f64)) -> bool {
+        (a.0 - b.0).abs() < 1e-6 && (a.1 - b.1).abs() < 1e-6 && (a.2 - b.2).abs() < 1e-6
+    }
+
+    fn rest() -> Eye {
+        eye(&timeline(30, (1920, 1080), 1., vec![]), 0., 0., FRAME, None)
+    }
+
+    // With no camera a clip at depth 0 lands exactly where it does flat, the way After Effects' default
+    // 50mm camera sits 2666.67 pixels back from a 1920 wide frame, and a clip twice as far from the
+    // camera is drawn half as big. A centered clip has its middle, not its corner, where it is put.
+    #[test]
+    fn the_default_camera_leaves_depth_zero_alone() {
+        let e = rest();
+        assert!((e.zoom - 1920. / 0.72).abs() < 1e-9 && e.focus == e.zoom && e.iris == 0.);
+        let flat = Clip {
+            pos: fixed(0.25, 0.5),
+            ..clip("rect", r#","depth":0"#)
+        };
+        assert!(near(seen(&e, &flat, (0., 0.)), (480., 540., e.zoom)));
+        assert!(near(seen(&e, &flat, (40., 20.)), (520., 560., e.zoom)));
+        let far = Clip {
+            depth: Some(Val::Fixed(e.zoom / 1920.)),
+            ..flat.clone()
+        };
+        assert!(near(seen(&e, &far, (0., 0.)), (720., 540., 2. * e.zoom)));
+        assert!(near(seen(&e, &far, (40., 20.)), (740., 550., 2. * e.zoom)));
+        let middle = Clip { mid: true, ..flat };
+        assert!(near(seen(&e, &middle, (20., 10.)), (480., 540., e.zoom)));
+        assert_eq!(crate::place::place(&middle, FRAME, 1.), (40., 20., 460., 530.));
+    }
+
+    // Turning follows After Effects: a positive X rotation brings the top edge toward the viewer, a
+    // positive Y rotation brings the right edge toward the viewer and Z turns clockwise, with Z applied
+    // first and X last.
+    #[test]
+    fn rotations_turn_the_way_after_effects_does() {
+        let (e, flat) = (rest(), clip("rect", r#","depth":0"#));
+        let tipped = clip("rect", r#","depth":0,"pitch":30"#);
+        assert!(seen(&e, &tipped, (20., 0.)).2 < e.zoom && seen(&e, &tipped, (20., 20.)).2 > e.zoom);
+        let swung = clip("rect", r#","depth":0,"yaw":30"#);
+        assert!(seen(&e, &swung, (40., 10.)).2 < e.zoom && seen(&e, &swung, (0., 10.)).2 > e.zoom);
+        let turned = Clip {
+            rotate: Val::Fixed(90.),
+            ..flat
+        };
+        assert!(near(seen(&e, &turned, (40., 10.)), (960., 560., e.zoom)));
+        let both = Clip {
+            pitch: Val::Fixed(90.),
+            ..turned
+        };
+        assert!(near(seen(&e, &both, (40., 10.)), (960., 540., e.zoom + 20.)));
+    }
+
+    // A clip keeps its place while its parent rests, follows the parent as it moves, and turns and
+    // scales about the point the parent is at, with the nearest parent applied first.
+    #[test]
+    fn children_ride_their_parents() {
+        let e = rest();
+        let joint = |x: f64, scale: f64, rotate: f64| {
+            format!(r#"{{"x":{x},"y":0.5,"z":0,"at":[0.5,0.5,0],"scale":{scale},"rotate":{rotate},"pitch":0,"yaw":0}}"#)
+        };
+        let child = |rig: String| {
+            let c = Clip {
+                pos: fixed(0.75, 0.5),
+                ..clip("rect", &format!(r#","depth":0,"rig":[{rig}]"#))
+            };
+            seen(&e, &c, (0., 0.))
+        };
+        assert!(near(child(joint(0.5, 1., 0.)), (1440., 540., e.zoom)));
+        assert!(near(child(joint(0.6, 1., 0.)), (1632., 540., e.zoom)));
+        assert!(near(child(joint(0.5, 2., 0.)), (1920., 540., e.zoom)));
+        assert!(near(child(joint(0.5, 1., 90.)), (960., 1020., e.zoom)));
+        let two = format!("{},{}", joint(0.5, 1., 90.), joint(0.6, 1., 0.));
+        assert!(near(child(two), (1152., 1020., e.zoom)));
+    }
+
+    // A camera looks from where it is put: moved right the picture slides left, a longer lens draws
+    // everything larger, aimed at a point it puts that point in the middle of the frame without
+    // tilting sideways, and it focuses where it is told through the opening it is given.
+    #[test]
+    fn cameras_look_from_where_they_are() {
+        let flat = Clip {
+            pos: fixed(0.5, 0.5),
+            ..clip("rect", r#","depth":0"#)
+        };
+        let shot = |cam: Clip| eye(&timeline(30, (1920, 1080), 1., vec![cam]), 0., 0., FRAME, None);
+        let cam = Clip {
+            size: 50.,
+            ..clip("camera", r#","depth":-1.3888888888888888"#)
+        };
+        assert!(near(seen(&shot(cam.clone()), &flat, (0., 0.)), (960., 540., 1920. / 0.72)));
+        let right = Clip {
+            pos: fixed(0.6, 0.5),
+            ..cam.clone()
+        };
+        assert!(near(seen(&shot(right), &flat, (0., 0.)), (768., 540., 1920. / 0.72)));
+        let long = shot(Clip { size: 100., ..cam.clone() });
+        assert!(near(seen(&long, &flat, (40., 20.)), (1040., 580., 1920. / 0.72)));
+        let aimed = shot(Clip {
+            aim: Some([0.8, 0.3, 0.5].map(Val::Fixed)),
+            ..cam.clone()
+        });
+        let spot = |y: f64| Clip {
+            pos: fixed(0.8, y),
+            ..clip("rect", r#","depth":0.5"#)
+        };
+        let away = 576f64.hypot(216.).hypot(960. + 1920. / 0.72);
+        assert!(near(seen(&aimed, &spot(0.3), (0., 0.)), (960., 540., away)));
+        let above = seen(&aimed, &spot(0.1), (0., 0.));
+        assert!((above.0 - 960.).abs() < 1e-6 && above.1 < 540.);
+        let open = shot(Clip {
+            aperture: 100.,
+            focus: Some(Val::Fixed(2.)),
+            ..cam
+        });
+        assert!(open.iris == 100. && open.focus == 3840. && open.soft(3840.) == 0.);
+        assert!((open.soft(7680.) - 3.832).abs() < 1e-2);
+    }
+
+    // The blur is as strong as After Effects makes it. Measured off a 1920 wide composition with a
+    // 50 mm camera: an aperture of 530.3 px focused 4466.7 px away smears a layer 2666.7 px away
+    // across a 24 px square, and 1195.3 px across 52. Twice the opening blurs twice as much.
+    #[test]
+    fn blur_is_as_strong_as_after_effects() {
+        let shot = |aperture: f64| Eye {
+            view: shift(0., 0., 0.),
+            zoom: 1920. / 0.72,
+            focus: 4466.7,
+            iris: aperture,
+            lens: 50. / 25.4 * 72.,
+        };
+        let wide = |aperture: f64| shot(aperture).soft(1920. / 0.72);
+        assert!((wide(530.3) - 24.).abs() < 1. && (wide(1195.3) - 52.).abs() < 2.);
+        assert!((shot(200.).soft(9000.) - 2. * shot(100.).soft(9000.)).abs() < 1e-9);
+        assert!(shot(530.3).soft(4466.7) == 0.);
+    }
+}
