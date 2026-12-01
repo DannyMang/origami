@@ -180,6 +180,7 @@ impl Prefs {
         p.fps = p.fps.clamp(1, 240);
         p.text = p.text.clamp(0.5, 60.);
         p.port = p.port.max(1024);
+        (p.side, p.dock) = (p.side.max(260.), p.dock.max(70.));
         p.history = p.history.clamp(1, 4096);
         Some(p)
     }
@@ -229,7 +230,7 @@ impl Prefs {
 
     pub fn orphan(&self, k: &Keystroke) -> bool {
         let pressed = chord(k);
-        COMMANDS.iter().any(|c| c.3 == pressed && self.keys.contains_key(c.0))
+        chorded(&pressed) && COMMANDS.iter().any(|c| c.3 == pressed && self.keys.contains_key(c.0))
     }
 
     pub fn holder(&self, id: &str, key: &str) -> Option<&'static str> {
@@ -262,8 +263,8 @@ mod tests {
         let some = Prefs::read(r#"{ "vim": true, "tab": 4, "keys": { "save": "cmd-e" } }"#).unwrap();
         assert!(some.vim && some.tab == 4 && some.numbers && some.font == 13. && some.port == 47600);
         assert_eq!((some.key("save"), some.key("find")), ("cmd-e", "cmd-f"));
-        let odd = Prefs::read(r#"{ "font": 400, "port": 80, "fps": 0 }"#).unwrap();
-        assert_eq!((odd.font, odd.port, odd.fps), (28., 1024, 1));
+        let odd = Prefs::read(r#"{ "font": 400, "port": 80, "fps": 0, "side": 50, "dock": -5 }"#).unwrap();
+        assert_eq!((odd.font, odd.port, odd.fps, odd.side, odd.dock), (28., 1024, 1, 260., 70.));
         let part = Prefs::read(r#"{ "vim": "yes", "tab": 8, "later": 1, "spot": [10, 20] }"#).unwrap();
         assert_eq!((part.vim, part.tab, part.spot), (false, 8, Some((10., 20.))));
         assert!(Prefs::read("not json").is_none() && Prefs::read("[1]").is_none());

@@ -10,13 +10,17 @@ use std::{
     os::unix::{fs::PermissionsExt, process::ExitStatusExt},
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Output, Stdio},
-    sync::{LazyLock, Mutex, Once, OnceLock, PoisonError},
+    sync::{
+        LazyLock, Mutex, Once, OnceLock, PoisonError,
+        atomic::{AtomicUsize, Ordering::Relaxed},
+    },
     thread,
     time::{Duration, Instant},
 };
 
 static SPAWN: Mutex<()> = Mutex::new(());
 static QUIET: Mutex<Vec<(u32, Instant)>> = Mutex::new(vec![]);
+static LOST: AtomicUsize = AtomicUsize::new(0);
 const STILL: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 20 });
 
 unsafe extern "C" {
@@ -25,6 +29,10 @@ unsafe extern "C" {
 
 pub fn stop(pid: u32) {
     unsafe { kill(pid as i32, 9) };
+}
+
+pub fn lost() -> usize {
+    LOST.load(Relaxed)
 }
 
 pub struct Watch(u32);
@@ -36,7 +44,10 @@ pub fn watch(pid: u32) -> Watch {
             loop {
                 thread::sleep(STILL / 8);
                 let quiet = QUIET.lock().unwrap_or_else(PoisonError::into_inner);
-                quiet.iter().filter(|q| q.1.elapsed() > STILL).for_each(|q| stop(q.0));
+                quiet.iter().filter(|q| q.1.elapsed() > STILL).for_each(|q| {
+                    LOST.fetch_add(1, Relaxed);
+                    stop(q.0)
+                });
             }
         });
     });

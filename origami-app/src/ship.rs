@@ -599,6 +599,37 @@ pub mod tests {
         assert!(!dir.join("stale.mp4").exists());
     }
 
+    // Opening another script while the Export dialog is open closes the dialog, so Enter cannot export the
+    // new script under the name and folder the dialog picked for the old one.
+    #[gpui::test]
+    fn opening_another_script_closes_export(cx: &mut gpui::TestAppContext) {
+        let _one = ONE.lock();
+        let dir = env::temp_dir().join("origami-ship-test").join("swap");
+        let _ = fs::remove_dir_all(&dir);
+        let (a, b) = (dir.join("a").join("edit.js"), dir.join("b").join("edit.js"));
+        for (script, tone) in [(&a, "#ff0000"), (&b, "#00ff00")] {
+            let _ = fs::remove_file(crash::kept(script, "export"));
+            fs::create_dir_all(script.parent().unwrap()).unwrap();
+            fs::write(script, format!("settings({{ size: [64, 36] }})\ncolor('{tone}').for(1)")).unwrap();
+        }
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut app = crate::fresh(cx.focus_handle(), vec![]);
+            app.open(a.clone(), cx);
+            window.focus(&app.focus);
+            app
+        });
+        cx.run_until_parked();
+        view.update(cx, |o, cx| {
+            o.ask();
+            o.open(b.clone(), cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(view.update(cx, |o, _| o.ship.is_none() && o.export.is_none()));
+        assert!(!dir.join("a").join("a.mp4").exists());
+    }
+
     // A remembered destination shipped inside a downloaded project, such as a web address in its
     // .origami folder, or choices remembered for another script under the same name, are ignored and
     // the dialog offers the file next to the script, and a remembered size or quality the dialog does

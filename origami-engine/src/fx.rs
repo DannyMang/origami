@@ -27,6 +27,7 @@ fn fractal(x: f64, y: f64, seed: i64, layers: i64, gain: f64, ratio: f64) -> f64
     sum
 }
 
+#[inline]
 pub fn taps(px: &[u8], (w, h): (usize, usize), u: f64, v: f64) -> [f64; 4] {
     let ((ux, vy), mut sum) = ((u.floor(), v.floor()), [0.; 4]);
     let (fx, fy) = (u - ux, v - vy);

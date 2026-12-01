@@ -18,7 +18,7 @@ Any agent that speaks MCP over HTTP can use the same address. Origami has to be 
 | --- | --- |
 | `get_guide` | How to work in Origami and every function and method, or one of these pages in full |
 | `list_projects` | The open project and the ones opened recently |
-| `open_project` | Opens a script in Origami. Origami asks you first when you have unsaved changes |
+| `open_project` | Opens a script your account owns in Origami. Origami asks you first when you have unsaved changes |
 | `get_project` | Script path, frame rate, size, duration, playhead, selected clip, the script error and warnings |
 | `get_timeline` | Every clip with its times and the script line it comes from |
 | `get_frame` | A picture of the video at the playhead or at a time it names |

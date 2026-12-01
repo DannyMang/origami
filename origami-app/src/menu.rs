@@ -170,7 +170,7 @@ pub fn menus(recent: &[PathBuf]) -> Vec<Menu> {
 }
 
 pub fn bind(cx: &mut App, prefs: &Prefs) {
-    let key = |id: &str| Some(prefs.key(id).to_string()).filter(|k| Keystroke::parse(k).is_ok());
+    let key = |id: &str| Some(prefs.key(id).to_string()).filter(|k| k.split_whitespace().all(|k| Keystroke::parse(k).is_ok()));
     let chord = |k: &'static str| match COMMANDS.iter().find(|c| c.3 == k) {
         Some(c) => key(c.0),
         None => Some(k.to_string()),
@@ -525,6 +525,17 @@ mod tests {
         assert_eq!(state(cx).0, "xy");
         cx.dispatch_action(Chord("cmd-v"));
         assert_eq!(state(cx).0, "xyxy");
+    }
+
+    // A shortcut in the settings file that gpui reads as two keys, one of them not a key, is left unbound
+    // instead of stopping Origami from opening.
+    #[gpui::test]
+    fn odd_saved_keys_are_skipped(cx: &mut TestAppContext) {
+        let mut prefs = Prefs::default();
+        prefs.keys.insert("new".into(), "x->y z-w".into());
+        cx.update(|cx| bind(cx, &prefs));
+        let bound = cx.update(|cx| cx.key_bindings().borrow().bindings_for_action(&New).count());
+        assert_eq!(bound, 0);
     }
 
     // On the launch screen the editing, save and export items are disabled and their keys do nothing, while

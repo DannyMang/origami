@@ -99,7 +99,7 @@ impl Origami {
         (self.script, self.mtime, self.t, self.dirty, self.clash) = (path, None, 0., false, false);
         self.rifts.clear();
         (self.past, self.future, self.cursor, self.top, self.left) = (Default::default(), Default::default(), None, 0., 0.);
-        (self.folded, self.fresh, self.saves) = (vec![], true, None);
+        (self.folded, self.fresh, self.saves, self.ship) = (vec![], true, None, None);
         self.marks.clear();
         (self.tl, self.rev, self.shown, self.boot) = (Arc::default(), self.rev + 1, None, Some((Instant::now(), false)));
         if let Some(old) = self.image.take() {
@@ -865,6 +865,31 @@ mod tests {
             o.reshape(&Grab::Move, &c, 0.5);
             assert_eq!(o.lines[0], "const a = text(\"a\").for(2.50).shift(0.5000)");
             assert!(o.used(c, "duplicate").is_none());
+        });
+    }
+
+    // A clip moved, shifted, deleted or opened in the Motion tab while the code has unsaved lines added above
+    // it leaves the code alone with a note instead of rewriting the line that now sits where the clip was.
+    #[gpui::test]
+    fn edits_wait_for_moved_lines(cx: &mut gpui::TestAppContext) {
+        let src = "stack(\n  text(\"a\").for(2),\n  text(\"b\").for(2).at(1),\n)";
+        let (view, cx) = window(cx, "moved-lines", src);
+        view.update(cx, |o, _| {
+            o.agreed = o.lines.clone();
+            o.draft(|o| o.lines.insert(1, "  text(\"new\").for(1),".into()));
+            let (typed, c) = (o.lines.clone(), o.tl.clips[1].clone());
+            o.base = o.lines.clone();
+            o.reshape(&Grab::Move, &c, 0.5);
+            o.sel = Some(c.z);
+            o.shift(0.5);
+            o.delete();
+            assert_eq!(o.lines, typed);
+            assert!(o.note.starts_with("the code has unsaved lines"), "{}", o.note);
+            assert_eq!(o.offset(&c), None);
+            o.lines = o.agreed.clone();
+            o.draft(|o| o.lines.insert(3, "  text(\"new\").for(1),".into()));
+            o.reshape(&Grab::Move, &c, 0.5);
+            assert_eq!(o.lines[2], "  text(\"b\").for(2).at(1).shift(0.5000),");
         });
     }
 

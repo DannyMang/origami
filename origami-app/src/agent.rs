@@ -16,6 +16,7 @@ use serde::Deserialize;
 use serde_json::json;
 use std::{
     fs,
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -25,6 +26,10 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+
+unsafe extern "C" {
+    fn getuid() -> u32;
+}
 
 static PORT: AtomicU16 = AtomicU16::new(47600);
 static LIVE: AtomicBool = AtomicBool::new(false);
@@ -110,10 +115,14 @@ fn mark(parts: &Parts, did: &'static str) {
         .next()
         .filter(|n| !n.is_empty())
         .unwrap_or("agent")
-        .to_string();
+        .chars()
+        .take(32)
+        .collect();
     let mut calls = CALLS.lock().unwrap();
     calls.retain(|c| c.0 != name);
     calls.push((name, did, Instant::now()));
+    let old = calls.len().saturating_sub(8);
+    calls.drain(..old);
 }
 
 fn ask() -> Result<Seen, String> {
@@ -167,8 +176,8 @@ impl Agent {
     ) -> Result<String, String> {
         mark(&by, "asked to open a project");
         let path = real(Path::new(&path));
-        if !path.is_file() {
-            return Err(format!("{} is not a file", path.display()));
+        if !fs::metadata(&path).is_ok_and(|m| m.is_file() && m.uid() == unsafe { getuid() }) {
+            return Err(format!("{} is not a file your account owns", path.display()));
         }
         let told = format!("asked Origami to open {}: call list_projects to see that it did", path.display());
         *ARRIVED.lock().unwrap() = Some(path);
@@ -302,14 +311,23 @@ pub fn serve(port: u16) {
                 .with_json_response(true)
                 .with_sse_keep_alive(None)
                 .enforce_origin_validation();
-            let preview = Arc::<Mutex<Preview>>::default();
+            let (preview, open) = (Arc::<Mutex<Preview>>::default(), Arc::new(()));
             let service = StreamableHttpService::new(move || Ok(Agent(preview.clone())), Arc::new(NeverSessionManager::default()), config);
-            while let Ok((stream, _)) = door.accept().await {
-                let service = TowerToHyperService::new(service.clone());
+            loop {
+                let Ok((stream, _)) = door.accept().await else {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    continue;
+                };
+                if Arc::strong_count(&open) > 16 {
+                    continue;
+                }
+                let (service, held) = (TowerToHyperService::new(service.clone()), open.clone());
                 tokio::spawn(async move {
-                    hyper::server::conn::http1::Builder::new()
+                    let served = hyper::server::conn::http1::Builder::new()
                         .serve_connection(TokioIo::new(stream), service)
-                        .await
+                        .await;
+                    drop(held);
+                    served
                 });
             }
         });
@@ -318,11 +336,16 @@ pub fn serve(port: u16) {
 
 #[cfg(test)]
 mod tests {
-    use super::{callers, host, serve};
+    use super::{callers, host, mark, serve};
     use crate::{Origami, tests::window};
     use gpui::{Entity, TestAppContext, VisualTestContext};
     use serde_json::{Value, json};
-    use std::{process::Command, thread};
+    use std::{
+        net::TcpStream,
+        process::Command,
+        thread,
+        time::{Duration, Instant},
+    };
 
     fn post(view: &Entity<Origami>, cx: &mut VisualTestContext, body: Value, origin: &'static str) -> (Value, String) {
         let job = thread::spawn(move || {
@@ -355,8 +378,9 @@ mod tests {
         (serde_json::from_str::<Value>(body).unwrap_or_default(), code.to_string())
     }
 
-    // Every tool should answer over real HTTP from the open project and leave its caller's name for the
-    // Settings page, and a request from a web page should be refused.
+    // Every tool should answer over real HTTP from the open project and leave its caller's name, cut to 32
+    // letters and among the last 8 callers, for the Settings page, while a file another account owns is not
+    // opened, a request from a web page is refused and a program opening many connections gets only 16 held.
     #[gpui::test]
     fn agent_reads_the_open_project(cx: &mut TestAppContext) {
         let (view, cx) = window(cx, "agent", "color(\"#ff0000\").for(2)\n");
@@ -392,10 +416,19 @@ mod tests {
         assert_eq!(call("get_frame", json!({ "time": 9 }))["isError"], true);
         assert_eq!(call("get_project", json!({ "project": "/no/such.js" }))["isError"], true);
         assert_eq!(call("open_project", json!({ "path": "/no/such.js" }))["isError"], true);
+        assert_eq!(call("open_project", json!({ "path": "/etc/hosts" }))["isError"], true);
         assert_eq!(
             callers().first().map(|c| (c.0.as_str(), c.1)),
             Some(("curl", "asked to open a project"))
         );
+        let mut by = hyper::http::Request::new(()).into_parts().0;
+        for i in 0..20 {
+            by.headers
+                .insert("user-agent", format!("{i}{}", "x".repeat(1 << 16)).parse().unwrap());
+            mark(&by, "read the guide");
+        }
+        let kept = callers();
+        assert!(kept.len() == 8 && kept.iter().all(|c| c.0.len() == 32));
         let list = post(&view, cx, json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }), "X-None: 1").0;
         assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 6);
         assert_eq!(
@@ -408,5 +441,13 @@ mod tests {
             .1,
             "403"
         );
+        let crowd: Vec<_> = (0..40).flat_map(|_| TcpStream::connect(host())).collect();
+        crowd.iter().for_each(|s| s.set_nonblocking(true).unwrap());
+        let shut = || crowd.iter().filter(|s| matches!(s.peek(&mut [0]), Ok(0))).count();
+        let start = Instant::now();
+        while shut() < 24 && start.elapsed() < Duration::from_secs(5) {
+            thread::yield_now();
+        }
+        assert!(crowd.len() == 40 && shut() >= 24, "{}", shut());
     }
 }
