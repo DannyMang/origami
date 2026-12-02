@@ -937,4 +937,25 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(state(cx), (0., Some((0., true)), false));
     }
+
+    // Stepping to another frame while paused draws a scene in 3D the way playback does, smaller and with
+    // fewer blur samples, and draws it again in full once the playhead has rested a moment.
+    #[gpui::test]
+    fn steps_draw_light_then_in_full(cx: &mut gpui::TestAppContext) {
+        let src = "settings({ size: [64, 36], shutter: 180 })\nstack(color(\"#000\"), rect(20, 20).depth(keys([0, 0], [1, 1]))).for(1)";
+        let (view, cx) = window(cx, "step", src);
+        let drawn = |cx: &mut gpui::VisualTestContext| {
+            view.update_in(cx, |o, window, cx| o.tick(window, cx));
+            cx.run_until_parked();
+            view.update(cx, |o, _| o.shown.map(|s| s.2))
+        };
+        drawn(cx);
+        view.update(cx, |o, _| {
+            o.pace = 0.5;
+            o.seek(0.5);
+        });
+        assert_eq!(drawn(cx), Some((32, 18)));
+        view.update(cx, |o, _| o.sought = o.sought.map(|s| s - Duration::from_secs(1)));
+        assert_eq!(drawn(cx), Some((64, 36)));
+    }
 }
