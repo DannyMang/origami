@@ -2,7 +2,6 @@ target
 .origami
 .DS_Store
 /demo
-/docs/dist
 /docs/node_modules
 /research
 /dist

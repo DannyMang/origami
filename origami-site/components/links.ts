@@ -1,13 +1,13 @@
 export const links = {
   download: "/download",
   dmg: "https://origami.video/Origami.dmg",
-  docs: "https://origami.video/docs/",
-  changelog: "https://origami.video/docs/changelog.html",
+  docs: "/docs",
+  changelog: "/docs/changelog",
   github: "https://github.com/DannyMang/origami",
-  install: "https://origami.video/docs/start.html",
+  install: "/docs/start",
   author: "https://x.com/DanielUng19",
-  language: "https://origami.video/docs/methods.html",
-  cli: "https://origami.video/docs/basics.html",
+  language: "/docs/methods",
+  cli: "/docs/basics",
   license: "https://github.com/DannyMang/origami/blob/main/LICENSE",
 };
 
