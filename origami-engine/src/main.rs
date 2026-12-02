@@ -40,7 +40,12 @@ fn main() -> Result<()> {
             ];
             let mut preview = Preview::default();
             preview.look = look.into_iter().find(|l| flag(l.0)).map(|l| l.1);
-            let px = preview.frame(&tl, t.parse()?, (tl.size.0 as usize, tl.size.1 as usize));
+            preview.wait = true;
+            let t: f64 = t.parse()?;
+            if preview.look.is_none() {
+                origami_engine::wait(&tl, (t, t), |_, _| {})?;
+            }
+            let px = preview.frame(&tl, t, (tl.size.0 as usize, tl.size.1 as usize));
             if origami_lang::lost() != calm {
                 bail!("could not draw the frame at {t} seconds: reading the media took too long while the Mac was busy: try again");
             }

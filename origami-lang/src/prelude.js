@@ -3,7 +3,7 @@
   const S = { fps: 30, size: null, preview: 'auto', proxy: true, shutter: 0 }
   let L = {}, code = '', at = 0, N = 0, P = [], Q = [], D = 0, W = [1, 1], note
   const M = new Map(), reads = ['x', 'y', 'scale', 'rotate', 'opacity', 'depth', 'rotateX', 'rotateY'], even = n => Math.round(n / 2) * 2
-  const digits = /^\d+$/, share = /^[\d.]+%$/, written = 'keys are written keys([0, 0], ["50%", 1], [-0.5, 0])', named = /(?:const|let|var)\s+(\w+)\s*=/, made = 'video sound image text captions caption color', bare = 'keys rect line path star camera empty add mul cat stack settings delay bezier'
+  const digits = /^\d+$/, share = /^[\d.]+%$/, written = 'keys are written keys([0, 0], ["50%", 1], [-0.5, 0])', named = /(?:const|let|var)\s+(\w+)\s*=/, made = 'video sound image model text captions caption color', bare = 'keys rect line path star camera light empty add mul cat stack settings delay bezier'
   const DAY = 86400, run = Symbol(), calm = Symbol()
   const lined = (say, n = at) => n ? `line ${n}: ${say}` : say
   const here = () => +(new Error().stack?.match(/script:(\d+):/)?.[1] ?? 0)
@@ -91,12 +91,40 @@
       return [0, 1].map(x => pts[i - 1][x] + (pts[i][x] - pts[i - 1][x]) * t)
     }
   }
+  const lone = () => ({ ...base, src: '', video: false, audio: false, home: at, id: ++N })
+  const lit = o => {
+    must(typeof o === 'object' && ['parallel', 'spot', 'point'].includes(o.kind ?? 'parallel'), 'light is written light({ kind: "spot", color: "#ffffff", power: 1, cone: 45, inner: 30, shadow: true }), with kind "parallel", "spot" or "point"')
+    must(!o.shadow || o.kind !== 'point', 'a point light casts no shadows: make it a spot')
+    return {
+      kind: 'light', lamp: o.kind ?? 'parallel', color: paint(o.color ?? '#ffffff'), power: fin('power', o.power ?? 1, 0), size: o.kind === 'spot' ? fin('cone', o.cone ?? 45, 1, 170) : 0,
+      shadow: !!o.shadow, darkness: fin('darkness', o.darkness ?? 1, 0, 1), diffusion: fin('diffusion', o.diffusion ?? 0, 0), inner: fin('inner', o.inner ?? 0, 0, 170),
+    }
+  }
+  const inside = (d, list, what, name) => {
+    must(d.kind === 'model', `${what} with a name is taken from a model, like model("room.glb").${what}("Key")`)
+    const told = JSON.parse(__model(d.src, 'model', at, S.fps, d.animation ?? ''))
+    const found = name == null ? told[list][0] : told[list].find(x => x.name === name)
+    must(found, `${stem(d.src)} has no ${what}${name == null ? '' : ` called ${name}`}: it has ${told[list].map(x => x.name).join(', ') || 'none'}`)
+    return { ...found, bounds: told.bounds, fps: S.fps }
+  }
+  const ridden = (d, { poses, bounds: [lo, hi], fps }) => {
+    const long = Math.max(...hi.map((v, i) => v - lo[i])) || 1, unit = d.size || 0.5, deg = 180 / Math.PI
+    const mid = ['x', 'y', 'depth'].map(k => { let f; return T => (f ??= read(d, k, true))(T) })
+    const born = () => (Q.find(q => q.id === d.id) ?? { start: 0 }).start
+    const now = T => poses[Math.min(Math.max(Math.round((d.in + (T - born()) * d.speed) * fps), 0), poses.length - 1)]
+    const off = (T, i) => (d.size ? now(T)[i * 4 + 3] : (now(T)[i * 4 + 3] - (lo[i] + hi[i]) / 2) / long) * unit
+    const put = f => anim('model', (t, n, T) => f(T))
+    return {
+      parent: d, mid: true, rotate: put(T => Math.atan2(-now(T)[1], now(T)[0]) * deg), rotateX: put(T => Math.atan2(now(T)[6], -now(T)[10]) * deg), rotateY: put(T => Math.asin(Math.min(1, Math.max(-1, now(T)[2]))) * deg),
+      pos: [put(T => mid[0](born()) + off(T, 0)), put(T => mid[1](born()) - off(T, 1) * W[0] / W[1])], depth: put(T => mid[2](born()) - off(T, 2)),
+    }
+  }
   const ops = {
     __proto__: null,
     trim: (d, a, b) => {
       must(!d.kids, 'trim works on one clip, not a stack or cat: trim the clips inside')
       const top = d.total ? Math.ceil(d.total * 1e3) / 1e3 : DAY, i = Math.max(0, Math.min(span('trim', a), top - 0.04))
-      return { ...d, in: i, out: Math.min(Math.max(b == null ? d.out : span('trim', b), i + 0.04), top) }
+      return { ...d, in: i, out: d.kind === 'model' && b == null ? null : Math.min(Math.max(b == null ? d.out : span('trim', b), i + 0.04), top) }
     },
     for: (d, s) => ({ ...d, dur: span('for', s, true) }),
     at: (d, t) => ({ ...d, at: span('at', t) }),
@@ -122,7 +150,7 @@
     rotateX: (d, x) => ({ ...d, depth: d.depth ?? 0, rotateX: anim('rotateX', x) }),
     rotateY: (d, x) => ({ ...d, depth: d.depth ?? 0, rotateY: anim('rotateY', x) }),
     aim: (d, x, y, z) => {
-      must(d.kind === 'camera', 'aim goes on a camera, like camera().aim(0.5, 0.5, 0)')
+      must(d.kind === 'camera' || d.kind === 'light', 'aim goes on a camera or a light, like camera().aim(0.5, 0.5, 0)')
       return { ...d, aim: [x ?? 0.5, y ?? 0.5, z ?? 0].map(v => anim('aim', v)) }
     },
     follow: (d, path, far) => {
@@ -142,6 +170,23 @@
     parent: (d, p) => {
       must(p?.$ && !p.$.kids, 'parent takes an empty or one clip, like title.parent(rig)')
       return { ...d, depth: d.depth ?? 0, parent: p.$ }
+    },
+    casts: (d, x = true) => {
+      must([true, false, 'only'].includes(x), 'casts takes true, false or "only", like title.casts("only")')
+      return { ...d, depth: d.depth ?? 0, casts: x === 'only' ? x : x ? 'on' : '' }
+    },
+    accepts: (d, x = true) => {
+      must([true, false, 'only'].includes(x), 'accepts takes true, false or "only", like floor.accepts("only")')
+      return { ...d, accepts: x === 'only' ? x : x ? '' : 'off' }
+    },
+    camera: (d, name) => {
+      const c = inside(d, 'cameras', 'camera', name)
+      return { ...lone(), ...ridden(d, c), kind: 'camera', label: c.name, fov: c.yfov, aperture: 0 }
+    },
+    light: (d, name, o = {}) => {
+      const l = inside(d, 'lights', 'light', name)
+      const hex = l.color.map(v => Math.round(255 * Math.min(1, v <= 0.0031308 ? v * 12.92 : 1.055 * v ** (1 / 2.4) - 0.055)).toString(16).padStart(2, '0')).join('')
+      return { ...lone(), ...ridden(d, l), ...lit({ kind: l.kind, color: `#${hex}`, power: l.power, cone: l.cone, inner: l.inner, ...o }), label: l.name }
     },
     each: (d, by, f) => {
       if (!split[by] || typeof f !== 'function') throw new Error(lined(`each is written each("char", i => ({ opacity: 1 })) with "char", "word" or "line"`))
@@ -219,7 +264,7 @@
   for (const k of hues) tone[k] = (d, p) => grade(d, { [k]: sorted(p) })
   for (const k of tints) tone[k] = (d, o) => grade(d, { [k]: [o.hue ?? 0, o.amount ?? 0] })
   Object.assign(ops, tone)
-  const deep = ['speed', 'volume', 'mute', 'fade', 'scale', 'pos', 'centered', 'opacity', 'rotate', 'depth', 'rotateX', 'rotateY', 'parent', 'shown', 'each', 'blend', 'fps', 'matte', 'lens', 'blur', 'levels', 'noise', 'fractal', 'roughen', 'displace', ...Object.keys(tone)]
+  const deep = ['speed', 'volume', 'mute', 'fade', 'scale', 'pos', 'centered', 'opacity', 'rotate', 'depth', 'rotateX', 'rotateY', 'parent', 'casts', 'accepts', 'shown', 'each', 'blend', 'fps', 'matte', 'lens', 'blur', 'levels', 'noise', 'fractal', 'roughen', 'displace', ...Object.keys(tone)]
   const loud = ['volume', 'mute']
   const nums = new Set(['speed', 'volume', 'loop', 'fps', 'sharpen', ...dials])
   const called = Object.keys(ops).join(' ')
@@ -397,6 +442,14 @@
       const lens = fin('lens', o.lens ?? 50, 1, 1000)
       return { kind: 'camera', src: '', video: false, audio: false, label: 'camera', size: lens, depth: -lens / 36, aperture: fin('aperture', o.aperture ?? 0, 0), focus: o.focus == null ? null : anim('focus', o.focus) }
     }),
+    model: leaf((p, o = {}) => {
+      must(!/\.blend$/i.test(p), 'model() reads .glb, .gltf, .fbx and .obj files: export this one from Blender as glTF')
+      must(typeof p === 'string' && /\.(glb|gltf|fbx|obj)$/i.test(p) && typeof o === 'object', 'model is written model("case.glb", { light: "studio.exr", unit: 1 }), with a .glb, .gltf, .fbx or .obj file')
+      must(o.animation === undefined || typeof o.animation === 'string' && o.animation, 'animation takes the name of one of the model\'s animations, like "Run"')
+      must(o.unit === undefined || o.unit > 0 && o.unit <= 1e6, 'unit takes a number above 0, the frame widths one metre spans')
+      return { kind: 'model', src: __file(p, 'model', at), video: true, audio: false, label: stem(p), depth: 0, size: o.unit ?? 0, animation: o.animation, light: o.light == null ? '' : __file(o.light, 'light', at) }
+    }),
+    light: leaf((o = {}) => ({ src: '', video: false, audio: false, ...lit(o), label: 'light', depth: -1 })),
     empty: leaf(() => ({ kind: 'empty', src: '', video: false, audio: false, gain: 0, label: 'empty' })),
     cat: group(true, 'cat'),
     stack: pile,
@@ -494,13 +547,14 @@
   const ir = (c, z) => ({
     line: c.line, kind: c.kind, src: c.src, w: c.kind === 'group' ? W[0] : c.w ?? 0, h: c.kind === 'group' ? W[1] : c.h ?? 0, id: c.id, into: c.into, start: c.start, end: c.end, src_in: c.in, speed: c.speed, z,
     scale: sample(c, c.scale), pos: (c.pos ?? [null, null]).map(v => v == null ? null : sample(c, v)), gain: c.gain, fade: c.fade.map(f => Math.min(f, c.end - c.start)), label: c.label, home: c.home, total: c.total ?? 0,
-    video: c.video, audio: c.audio, size: c.size ?? 0, color: c.color ?? '', font: c.font ?? '', grade: c.grade,
+    video: c.video, audio: c.audio, size: c.fov ? 18 * W[1] / W[0] / Math.tan(c.fov / 2) : c.size ?? 0, color: c.color ?? '', font: c.font ?? '', grade: c.grade,
     radius: c.radius ?? 0, ends: c.ends ?? [0, 0, 0, 0], background: c.background ?? '', align: c.align ?? '',
     opacity: sample(c, c.opacity), rotate: sample(c, c.rotate), shown: sample(c, c.shown),
     parts: c.parts?.map(p => Object.fromEntries(Object.entries(p).map(([k, v]) => [k, sample(c, v)]))),
     blend: c.blend ?? '', step: c.step ?? 0, matte: c.matte, native: c.native, points: c.points?.map(q => q.map(v => sample(c, v))), curve: c.curve,
     fx: c.fx?.map(f => drawn(c, f)), depth: c.depth == null ? undefined : sample(c, c.depth), pitch: sample(c, c.rotateX ?? 0), yaw: sample(c, c.rotateY ?? 0), rig: rig(c),
-    closed: c.closed, dash: c.dash?.map(v => sample(c, v)), focus: c.focus == null ? undefined : sample(c, c.focus), aperture: c.aperture, aim: c.aim?.map(v => sample(c, v)), mid: c.mid,
+    closed: c.closed, dash: c.dash?.map(v => sample(c, v)), focus: c.focus == null ? undefined : sample(c, c.focus), aperture: c.aperture, aim: c.aim?.map(v => sample(c, v)), mid: c.mid, light: c.light, animation: c.animation,
+    lamp: c.lamp, power: c.power ?? 0, shadow: c.shadow, darkness: c.darkness ?? 0, diffusion: c.diffusion ?? 0, inner: c.inner ?? 0, casts: c.casts, accepts: c.accepts,
   })
   const rig = c => {
     const out = []
@@ -517,7 +571,7 @@
     const i = ['x', 'y'].indexOf(k), v = i < 0 ? d[k] : d.pos?.[i]
     let all
     const half = j => {
-      if (d.kind === 'empty' || d.kind === 'camera') return 0
+      if (['empty', 'camera', 'model', 'light'].includes(d.kind)) return 0
       if (!M.has(d)) {
         const top = Math.max(...Array.from({ length: frames(n) }, (_, j) => get(d.scale, j)))
         const still = JSON.stringify(ir({ ...d, start: 0, end: n, scale: top, pos: null, opacity: 1, rotate: 0, shown: 1, parts: null, parent: null, depth: null, rotateX: 0, rotateY: 0 }, 0))
@@ -552,5 +606,5 @@
     const clips = P.map(ir)
     return JSON.stringify({ fps: S.fps, size: W, duration: D, preview: S.preview, proxy: S.proxy, shutter: S.shutter, note, clips })
   }
-  for (const k of ['__prep', '__late', '__out', '__probe', '__read', '__lut', '__font', '__measure', '__assigns', '__tag', '__plain', '__dots', '__ramp', '__keep']) Object.defineProperty(globalThis, k, { writable: false, configurable: false })
+  for (const k of ['__prep', '__late', '__out', '__probe', '__read', '__file', '__model', '__lut', '__font', '__measure', '__assigns', '__tag', '__plain', '__dots', '__ramp', '__keep']) Object.defineProperty(globalThis, k, { writable: false, configurable: false })
 })()

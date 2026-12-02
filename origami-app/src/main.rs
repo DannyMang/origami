@@ -17,6 +17,7 @@ mod motion;
 mod mouse;
 mod peek;
 mod pen;
+mod plug;
 mod prefs;
 mod pulse;
 mod quill;
@@ -194,6 +195,7 @@ struct Origami {
     mics: Vec<String>,
     stir: Instant,
     latest: Option<release::Update>,
+    plug: plug::Plug,
     prefs: prefs::Prefs,
     prior: prefs::Prefs,
     desk: Option<settings::Page>,
@@ -560,6 +562,7 @@ impl Origami {
             }
         }
         self.cue(cx);
+        self.films(cx);
         if self.assets.len() > 500 {
             for (key, asset) in mem::replace(&mut self.aged, mem::take(&mut self.assets)) {
                 match asset {
@@ -732,6 +735,7 @@ fn fresh(focus: FocusHandle, recent: Vec<PathBuf>) -> Origami {
         mics: vec![],
         stir: Instant::now(),
         latest: None,
+        plug: plug::Plug::default(),
         prefs: Default::default(),
         prior: Default::default(),
         desk: None,

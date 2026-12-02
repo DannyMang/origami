@@ -207,6 +207,8 @@ impl Origami {
             Kind::Star => ("\u{2605}", "star"),
             Kind::Group => ("\u{25a6}", "group"),
             Kind::Camera => ("\u{25c9}", "camera"),
+            Kind::Light => ("\u{263c}", "light"),
+            Kind::Model => ("\u{25c8}", "model"),
         };
         let slot = |w: f32| div().w(px(w)).flex_none();
         div()

@@ -1,5 +1,6 @@
 use crate::{
     lut::spread,
+    shade::Lamp,
     space::{Eye, Flat},
 };
 use std::sync::Arc;
@@ -52,9 +53,10 @@ fn fetch(px: &[u8], (w, h): (usize, usize), (u, v): (f64, f64), m: f64) -> [f64;
 }
 
 impl Mips {
-    pub fn new(px: Arc<Vec<u8>>, (w, h): (usize, usize)) -> Self {
+    pub fn new(px: Arc<Vec<u8>>, (w, h): (usize, usize), deep: bool) -> Self {
         let mut all = vec![(px, w, h)];
         while let Some((px, w, h)) = all.last()
+            && deep
             && (*w).max(*h) > 1
         {
             let (px, w, h) = halve(px, (*w, *h));
@@ -65,6 +67,18 @@ impl Mips {
 
     pub fn size(&self) -> (f64, f64) {
         (self.0[0].1 as f64, self.0[0].2 as f64)
+    }
+
+    fn dot(&self, x: usize, y: usize) -> [f64; 4] {
+        let (px, w, _) = &self.0[0];
+        let s = &px[(y * w + x) * 4..][..4];
+        let a = s[3] as f64 / 255.;
+        [s[0] as f64 * a, s[1] as f64 * a, s[2] as f64 * a, a]
+    }
+
+    pub fn cover(&self, at: (f64, f64), soft: f64) -> f64 {
+        let lod = soft.max(1.).log2().round().min(self.0.len() as f64 - 1.);
+        self.tap(at, ((0., 0.), 1., lod))[3] / 255.
     }
 
     fn bare(&self, (u, v): (f64, f64), (ru, rv): (f64, f64)) -> bool {
@@ -100,29 +114,236 @@ impl Mips {
     }
 }
 
+pub struct Depth {
+    own: Arc<Vec<u8>>,
+    size: (usize, usize),
+    up: Vec<(Vec<u16>, usize, usize)>,
+    zoom: f64,
+}
+
+fn nearest(read: impl Fn(usize, usize) -> u16 + Sync, (w, h): (usize, usize)) -> (Vec<u16>, usize, usize) {
+    let (nw, nh) = (w.div_ceil(2), h.div_ceil(2));
+    let mut out = vec![0; nw * nh];
+    let fill = |from: usize, rows: &mut [u16]| {
+        for (y, row) in (from / nw..).zip(rows.chunks_exact_mut(nw)) {
+            for (x, d) in row.iter_mut().enumerate() {
+                let at = |ox: usize, oy: usize| {
+                    if x * 2 + ox < w && y * 2 + oy < h {
+                        read(x * 2 + ox, y * 2 + oy)
+                    } else {
+                        0
+                    }
+                };
+                *d = at(0, 0).max(at(1, 0)).max(at(0, 1)).max(at(1, 1));
+            }
+        }
+    };
+    match nw * nh < 1 << 14 {
+        true => fill(0, &mut out),
+        false => spread(&mut out, nw, fill),
+    }
+    (out, nw, nh)
+}
+
+impl Depth {
+    pub fn new(own: Arc<Vec<u8>>, (w, h): (usize, usize), zoom: f64) -> Self {
+        let mut up = vec![nearest(
+            |x, y| u16::from_le_bytes([own[(y * w + x) * 2], own[(y * w + x) * 2 + 1]]),
+            (w, h),
+        )];
+        while let Some((px, w, h)) = up.last()
+            && (*w).max(*h) > 1
+        {
+            up.push(nearest(|x, y| px[y * w + x], (*w, *h)));
+        }
+        Self {
+            own,
+            size: (w, h),
+            up,
+            zoom,
+        }
+    }
+
+    fn far(&self, v: u16) -> f64 {
+        self.zoom * (65535. / v as f64 - 1.)
+    }
+
+    fn blur(&self, e: &Eye) -> f64 {
+        let near = self.far(self.up[self.up.len() - 1].0[0]).max(e.near());
+        e.soft(near).max(e.soft(1e12))
+    }
+
+    pub fn span(&self, e: &Eye) -> Option<[usize; 4]> {
+        let l = self.up.iter().position(|a| a.1 * a.2 <= 4096)?;
+        let ((px, w, _), (pw, ph), pad) = (&self.up[l], self.size, self.blur(e) as usize + 2);
+        let full = px.iter().enumerate().filter(|c| *c.1 > 0).map(|c| (c.0 % w, c.0 / w));
+        let b = full.fold([usize::MAX, 0, usize::MAX, 0], |b, (x, y)| {
+            [b[0].min(x), b[1].max(x + 1), b[2].min(y), b[3].max(y + 1)]
+        });
+        let low = |c: usize| (c << (l + 1)).saturating_sub(pad);
+        let top = |c: usize, n: usize| ((c << (l + 1)) + pad).min(n);
+        (b[0] < b[1]).then(|| [low(b[0]), top(b[1], pw), low(b[2]), top(b[3], ph)])
+    }
+
+    fn around(&self, l: usize, x: usize, y: usize) -> u16 {
+        let ((px, w, h), half) = (&self.up[l - 1], (1 << l) / 2);
+        let (cx, cy) = (((x + half) >> l) as i64 - 1, ((y + half) >> l) as i64 - 1);
+        let at = |x: i64, y: i64| match x >= 0 && y >= 0 && x < *w as i64 && y < *h as i64 {
+            true => px[y as usize * w + x as usize],
+            false => 0,
+        };
+        at(cx, cy).max(at(cx + 1, cy)).max(at(cx, cy + 1)).max(at(cx + 1, cy + 1))
+    }
+
+    pub fn facing(&self, p: [f64; 3], way: [f64; 3], e: &Eye, mid: (f64, f64)) -> f64 {
+        let (x, y) = (e.zoom * p[0] / p[2] + mid.0, e.zoom * p[1] / p[2] + mid.1);
+        let at = |x: f64, y: f64| {
+            let (ix, iy) = (x as usize, y as usize);
+            let v = (x >= 0. && y >= 0. && ix < self.size.0 && iy < self.size.1).then(|| self.own(ix, iy))?;
+            let z = (v > 0).then(|| self.far(v))?;
+            Some([(ix as f64 + 0.5 - mid.0) * z / e.zoom, (iy as f64 + 0.5 - mid.1) * z / e.zoom, z])
+        };
+        let (Some(l), Some(r), Some(u), Some(d)) = (at(x - 2., y), at(x + 2., y), at(x, y - 2.), at(x, y + 2.)) else {
+            return 1.;
+        };
+        let (a, b) = ([0, 1, 2].map(|i| r[i] - l[i]), [0, 1, 2].map(|i| d[i] - u[i]));
+        let n = [a[2] * b[1] - a[1] * b[2], a[0] * b[2] - a[2] * b[0], a[1] * b[0] - a[0] * b[1]];
+        let long = |v: [f64; 3]| v.iter().map(|x| x * x).sum::<f64>().sqrt().max(1e-12);
+        let lit = (0..3).map(|i| n[i] * way[i]).sum::<f64>() / long(n) / long(way);
+        let edge = [l, r, u, d].iter().any(|q| (q[2] - p[2]).abs() > p[2] * 0.01);
+        if edge { 1. } else { lit.max(0.) }
+    }
+
+    fn own(&self, x: usize, y: usize) -> u16 {
+        u16::from_le_bytes([self.own[(y * self.size.0 + x) * 2], self.own[(y * self.size.0 + x) * 2 + 1]])
+    }
+}
+
 pub struct Sheet<'a> {
     pub mips: &'a Mips,
+    pub depth: Option<&'a Depth>,
+    pub casts: bool,
+    pub takes: u8,
     pub back: Flat,
     pub span: [usize; 4],
     pub alpha: f64,
     pub mul: bool,
 }
 
-pub fn cast(rows: &mut [u8], (top, pw): (usize, usize), sheets: &[Sheet], e: &Eye, (shot, shots, taps): (usize, usize, usize), lean: bool) {
+fn film(
+    s: &Sheet,
+    d: &Depth,
+    e: &Eye,
+    (x, y): (usize, usize),
+    top: usize,
+    iris: &[(f64, f64)],
+    grain: f64,
+    lean: bool,
+) -> Option<(f64, [f64; 4])> {
+    let (own, near, (w, h)) = (d.own(x, y), e.near(), d.size);
+    let mine = (own > 0).then(|| d.far(own));
+    if mine.is_some_and(|z| z < near) || own == 0 && d.around(top, x, y) == 0 {
+        return None;
+    }
+    let soft = mine.map_or(0., |z| e.soft(z));
+    let (mut wide, mut z) = (soft, mine);
+    if own == 0 || d.blur(e) > 1. {
+        for l in 1..=top {
+            let v = d.around(l, x, y);
+            let far = d.far(v);
+            if v > 0 && far >= near && mine.is_none_or(|m| far < m) {
+                if z.is_none() || e.soft(far) >= ((1 << l) as f64 / 2.).max(wide * 1.25 + 1.) {
+                    wide = e.soft(far);
+                }
+                z = z.or(Some(far));
+            }
+        }
+    }
+    let (z, dot) = (z?, s.mips.dot(x, y));
+    if wide <= 1. {
+        return (dot[3] > 0.).then_some((z, dot));
+    }
+    let gather = |r: f64| {
+        let (foot, far) = ((r * grain).max(1.), r / 2.);
+        let reach = s.mips.reach((foot, 0.), (0., foot), if lean { 1. } else { 2. });
+        let (mut front, mut hid, mut back, mut kept) = ([0.; 4], 0., [0.; 4], 0.);
+        for (ox, oy) in iris {
+            let (tx, ty) = (x as f64 + 0.5 + ox * far, y as f64 + 0.5 + oy * far);
+            let t = s.mips.tap((tx, ty), reach).map(|v| v / (255. * reach.1));
+            let v = match tx >= 0. && ty >= 0. && tx < w as f64 && ty < h as f64 {
+                true => match (reach.2.round() as usize).min(d.up.len()) {
+                    0 => d.own(tx as usize, ty as usize),
+                    l => d.around(l, tx as usize, ty as usize),
+                },
+                false => 0,
+            };
+            let (tz, off) = (d.far(v), (ox * far).abs().max((oy * far).abs()) - foot / 2.);
+            let blur = e.soft(tz);
+            if v > 0 && mine.is_none_or(|m| tz < m && (blur - soft).abs() > soft / 4. + 1.) {
+                if tz >= near && off <= blur / 2. {
+                    let part = (r / blur.max(1.)).powi(2).min(4.);
+                    front = [0, 1, 2, 3].map(|i| front[i] + t[i] * part);
+                    hid += part;
+                }
+            } else if off <= soft / 2. {
+                back = [0, 1, 2, 3].map(|i| back[i] + t[i]);
+                kept += 1.;
+            }
+        }
+        (front, hid, back, kept)
+    };
+    let (n, (front, hid, back, kept)) = (iris.len() as f64, gather(wide));
+    let (back, kept) = match (wide > soft, soft > 1.) {
+        (false, _) => (back, kept),
+        (true, true) => {
+            let own = gather(soft);
+            (own.2, own.3)
+        }
+        (true, false) => (dot, 1.),
+    };
+    let (back, kept) = if kept > 0. { (back, kept) } else { (dot, 1.) };
+    let (lit, clear) = (1. / hid.max(n), if mine.is_some() { (1. - hid / n).max(0.) / kept } else { 0. });
+    Some((z, [0, 1, 2, 3].map(|i| front[i] * lit + back[i] * clear)))
+}
+
+pub fn cast(
+    rows: &mut [u8],
+    (top, pw): (usize, usize),
+    sheets: &[Sheet],
+    (lamps, mid): (&[Lamp], (f64, f64)),
+    e: &Eye,
+    (shot, shots, taps): (usize, usize, usize),
+    lean: bool,
+) {
     let all = taps * shots;
     let spot = |j: usize| {
         let i = (j * shots + shot) as f64 + 0.5;
         (2. * (i * 0.7548776662).fract() - 1., 2. * (i * 0.569840291).fract() - 1.)
     };
     let (iris, grain): (Vec<(f64, f64)>, _) = ((0..taps).map(spot).collect(), 1. / (all as f64).sqrt());
+    let cap = |d: &Depth| ((d.blur(e) * (0.5 + grain) + 2.).log2().ceil() as usize + 1).min(d.up.len());
+    let tops: Vec<usize> = sheets.iter().map(|s| s.depth.map_or(0, cap)).collect();
     let mut hits: Vec<(f64, [f64; 4], &Sheet)> = vec![];
     for (y, row) in (top..).zip(rows.chunks_exact_mut(pw * 4)) {
-        let on: Vec<&Sheet> = sheets.iter().filter(|s| (s.span[2]..s.span[3]).contains(&y)).collect();
-        let (x0, x1) = on.iter().fold((usize::MAX, 0), |(a, b), s| (a.min(s.span[0]), b.max(s.span[1])));
+        let on: Vec<(&Sheet, usize)> = sheets
+            .iter()
+            .zip(tops.iter().copied())
+            .filter(|s| (s.0.span[2]..s.0.span[3]).contains(&y))
+            .collect();
+        let (x0, x1) = on
+            .iter()
+            .fold((usize::MAX, 0), |(a, b), (s, _)| (a.min(s.span[0]), b.max(s.span[1])));
         for x in x0..x1.max(x0) {
             hits.clear();
-            for s in on.iter().filter(|s| (s.span[0]..s.span[1]).contains(&x)) {
+            for (s, top) in on.iter().filter(|s| (s.0.span[0]..s.0.span[1]).contains(&x)) {
                 let (b, (sx, sy)) = (&s.back, (x as f64 + 0.5, y as f64 + 0.5));
+                if let Some(d) = s.depth {
+                    if let Some((z, ink)) = film(s, d, e, (x, y), *top, &iris, grain, lean).filter(|f| f.1[3] > 0.) {
+                        let at = hits.iter().rposition(|h| h.0 >= z * (1. - 1e-7)).map_or(0, |i| i + 1);
+                        hits.insert(at, (z, ink, s));
+                    }
+                    continue;
+                }
                 let q = [0, 1, 2].map(|r| b[r][0] * sx + b[r][1] * sy + b[r][2]);
                 if q[2] <= 0. || q[2] * e.near() > 1. {
                     continue;
@@ -159,7 +380,22 @@ pub fn cast(rows: &mut [u8], (top, pw): (usize, usize), sheets: &[Sheet], e: &Ey
                 }
             }
             let d = &mut row[x * 4..][..4];
-            for (_, ink, s) in &hits {
+            for (z, ink, s) in &hits {
+                let ink = match lamps.is_empty() || s.takes == 0 {
+                    true => *ink,
+                    false => {
+                        let p = [(x as f64 + 0.5 - mid.0) * z / e.zoom, (y as f64 + 0.5 - mid.1) * z / e.zoom, *z];
+                        let own = sheets.iter().position(|o| std::ptr::eq(o, *s)).unwrap_or(0);
+                        let lit = lamps.iter().fold([1.; 3], |lit, l| {
+                            let left = l.left(p, sheets, own, e, mid);
+                            [0, 1, 2].map(|i| lit[i] * left[i])
+                        });
+                        match s.takes {
+                            2 => [0., 0., 0., ink[3] * (1. - lit[1])],
+                            _ => [ink[0] * lit[0], ink[1] * lit[1], ink[2] * lit[2], ink[3]],
+                        }
+                    }
+                };
                 for i in 0..3 {
                     let tone = if s.mul {
                         ink[i] * (d[i] as f64 + 255. - d[3] as f64) / 255.

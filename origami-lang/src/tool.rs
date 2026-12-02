@@ -1,4 +1,6 @@
+use anyhow::{Result, anyhow, bail};
 use std::{
+    collections::HashMap,
     env,
     ffi::OsStr,
     fs,
@@ -95,6 +97,46 @@ fn find(name: &str, exe: &Path, path: &OsStr) -> PathBuf {
     dirs.map(|d| d.join(name))
         .find(|p| p.is_absolute() && fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0))
         .unwrap_or_else(|| known[0].join(name))
+}
+
+pub const NEEDS: &str = "model() needs the 3D plugin: get it in Settings, under Plugins";
+
+fn found(exe: &Path, home: &Path) -> Option<PathBuf> {
+    let installed = home.join("Library/Application Support/Origami/plugins/origami-3d");
+    [exe.join("origami-3d"), installed]
+        .into_iter()
+        .find(|p| p.is_absolute() && p.is_file())
+}
+
+pub fn plugin(home: &Path) -> Option<PathBuf> {
+    let exe = env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf));
+    found(&exe.unwrap_or_default(), home)
+}
+
+pub fn info(file: &Path, fps: &str, animation: &str) -> Result<String> {
+    static TOLD: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Mutex::default);
+    let home = match cfg!(test) {
+        true => env::temp_dir().join("origami-lang-home-test"),
+        false => env::home_dir().unwrap_or_default(),
+    };
+    let tool = plugin(&home).ok_or_else(|| anyhow!(NEEDS))?;
+    let stamp = |f: &Path| fs::metadata(f).and_then(|m| Ok((m.len(), m.modified()?)));
+    let key = format!("{file:?}{:?}{:?}{fps}|{animation}", stamp(file)?, stamp(&tool)?);
+    if let Some(told) = TOLD.lock().unwrap().get(&key) {
+        return Ok(told.clone());
+    }
+    let mut cmd = Command::new(&tool);
+    cmd.arg("info").arg(file).args(["--fps", fps]);
+    if !animation.is_empty() {
+        cmd.args(["--animation", animation]);
+    }
+    let out = output(cmd.stdin(Stdio::null()))?;
+    let line = |text: &[u8]| String::from_utf8_lossy(text).lines().next().unwrap_or_default().trim().to_string();
+    if !out.status.success() {
+        bail!("{}", line(&out.stderr));
+    }
+    TOLD.lock().unwrap().insert(key, line(&out.stdout));
+    Ok(line(&out.stdout))
 }
 
 pub fn ffmpeg() -> Command {
@@ -224,6 +266,24 @@ mod tests {
         atomic::{AtomicBool, Ordering::Relaxed},
         mpsc,
     };
+
+    // The plugin beside the program wins over the one Settings installs, which is used when it is the only
+    // one, and a folder of that name or nothing at all counts as no plugin.
+    #[test]
+    fn the_plugin_beside_the_program_wins() {
+        let dir = crate::tests::scratch("plugin-find");
+        let (exe, home) = (dir.join("exe"), dir.join("home"));
+        let installed = home.join("Library/Application Support/Origami/plugins");
+        assert_eq!(found(&exe, &home), None);
+        fs::create_dir_all(exe.join("origami-3d")).unwrap();
+        fs::create_dir_all(&installed).unwrap();
+        assert_eq!(found(&exe, &home), None);
+        fs::write(installed.join("origami-3d"), "").unwrap();
+        assert_eq!(found(&exe, &home), Some(installed.join("origami-3d")));
+        fs::remove_dir(exe.join("origami-3d")).unwrap();
+        fs::write(exe.join("origami-3d"), "").unwrap();
+        assert_eq!(found(&exe, &home), Some(exe.join("origami-3d")));
+    }
 
     // A program that sends nothing for too long is stopped and the call says so, while one that keeps
     // talking may run longer than that.

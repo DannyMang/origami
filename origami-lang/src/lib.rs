@@ -37,7 +37,7 @@ use std::{
     thread,
     time::{Duration, Instant, UNIX_EPOCH},
 };
-pub use tool::{ffmpeg, ffprobe, literal, lost, missing, output, prefer, start, status, stop, watch};
+pub use tool::{NEEDS, ffmpeg, ffprobe, info, literal, lost, missing, output, plugin, prefer, start, status, stop, watch};
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 struct Media {
@@ -305,6 +305,18 @@ fn read(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
     })
 }
 
+fn model(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
+    let (fps, animation) = (arg(args, 3, cx)?, arg(args, 4, cx)?);
+    host(args, cx, "__model", find, |_, path| {
+        BUSY.store(true, Relaxed);
+        tool::info(path, &fps, &animation)
+    })
+}
+
+fn file(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
+    host(args, cx, "__file", find, |_, path| Ok(path.to_string_lossy().into()))
+}
+
 pub type Table = (usize, bool, Vec<[f32; 3]>);
 
 pub fn table(text: &str) -> Option<Table> {
@@ -364,15 +376,15 @@ fn extent(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> 
 }
 
 fn stray(c: &Clip, opened: impl Fn(&str) -> bool) -> Option<String> {
-    let media = matches!(c.kind, Kind::Video | Kind::Sound | Kind::Image).then_some(&c.src);
+    let media = matches!(c.kind, Kind::Video | Kind::Sound | Kind::Image | Kind::Model).then_some(&c.src);
     let looks = c.grade.iter().flat_map(|g| g.input_lut.iter().chain(g.look.iter().map(|l| &l.0)));
     let f = media
         .into_iter()
-        .chain([&c.font])
+        .chain([&c.font, &c.light])
         .chain(looks)
         .find(|f| !f.is_empty() && !opened(f.as_str()))?;
     Some(format!(
-        "line {}: {} uses {f}, a file the script did not open with video, sound, image, font or look",
+        "line {}: {} uses {f}, a file the script did not open with video, sound, image, model, font or look",
         c.line, c.label
     ))
 }
@@ -575,6 +587,8 @@ fn boot() -> Context {
             probe as fn(&JsValue, &[JsValue], &mut Context) -> JsResult<JsValue>,
         ),
         (js_string!("__read"), read),
+        (js_string!("__file"), file),
+        (js_string!("__model"), model),
         (js_string!("__lut"), lut),
         (js_string!("__font"), font),
         (js_string!("__measure"), extent),
@@ -2391,7 +2405,7 @@ stack(a, b, trail, star(5, 80, 35), camera({ lens: 35, aperture: 300, focus: 2 }
         );
         assert_eq!(
             fails(&d, "text('a').aim(0.5, 0.5, 0)"),
-            "line 1: aim goes on a camera, like camera().aim(0.5, 0.5, 0)"
+            "line 1: aim goes on a camera or a light, like camera().aim(0.5, 0.5, 0)"
         );
         assert_eq!(
             fails(&d, "rect(9, 9).shown(0.5)"),
@@ -2399,6 +2413,131 @@ stack(a, b, trail, star(5, 80, 35), camera({ lens: 35, aperture: 300, focus: 2 }
         );
         assert!(fails(&d, "path([[0, 0], [1, 1]], { dash: [12, 8] })").starts_with("line 1: path is written"));
         assert!(fails(&d, "path([[0, 0], [1, 1]], { width: 2, dash: [12] })").starts_with("line 1: dash is written"));
+    }
+
+    // A model keeps its file, how many frame widths its metre spans or 0 to fit, its light and the animation it is told to play, sits at
+    // depth 0, lasts as long as it is told to wherever its animation starts and can be followed from its
+    // middle. A file that is missing or is not a .glb or .gltf, a missing light and a unit of 0 are refused
+    // on their line, and a Blender scene is refused with how to make it a file that works.
+    #[test]
+    fn models_keep_their_file_and_options() {
+        let dir = scratch("model");
+        ["case.glb", "room.gltf", "room.blend", "sky.exr", "a.fbx", "a.obj"]
+            .iter()
+            .for_each(|f| fs::write(dir.join(f), "x").unwrap());
+        let src = "const a = model('case.glb', { light: 'sky.exr', unit: 0.5 }).for(2).rotateY(keys([0, 0], [2, 360]))
+const tag = text('t').for(1).pos(a.pos)
+cat(a, model('room.gltf', { animation: 'Run' }).trim(1, 4).speed(2), model('case.glb').trim(3), tag)";
+        let (t, at) = (run(&dir, src).unwrap(), |f: &str| {
+            dir.canonicalize().unwrap().join(f).to_string_lossy().to_string()
+        });
+        let c = &t.clips;
+        assert_eq!(
+            (c[0].kind, &c[0].src, &c[0].light, c[0].size, &c[0].depth, &c[0].label),
+            (
+                Kind::Model,
+                &at("case.glb"),
+                &at("sky.exr"),
+                0.5,
+                &Some(Val::Fixed(0.)),
+                &"a".to_string()
+            )
+        );
+        assert!(matches!(&c[0].yaw, Val::Frames(1, s) if s.len() == 60 && s[30] == 180.) && c[0].video && !c[0].audio);
+        assert_eq!(
+            (&c[1].src, c[1].size, c[1].start, c[1].end, c[1].src_in, c[1].speed),
+            (&at("room.gltf"), 0., 2., 3.5, 1., 2.)
+        );
+        assert_eq!((c[1].animation.as_str(), c[2].animation.as_str()), ("Run", ""));
+        assert_eq!((c[2].end - c[2].start, c[2].src_in, c[2].light.as_str()), (5., 3., ""));
+        assert_eq!(c[3].pos, (Some(Val::Fixed(0.5)), Some(Val::Fixed(0.5))));
+        assert_eq!(t.files.iter().filter(|f| f.1.ends_with("sky.exr")).count(), 1);
+        assert_eq!(run(&dir, "stack(model('a.fbx'), model('a.obj')).for(1)").unwrap().clips.len(), 2);
+        for (src, says) in [
+            (
+                "model('none.glb')",
+                "line 1: model(\"none.glb\") points to a file that does not exist",
+            ),
+            ("model('sky.exr')", "line 1: model is written model(\"case.glb\""),
+            (
+                "text('a')\nmodel('case.glb', { light: 'no.exr' })",
+                "line 2: light(\"no.exr\") points to a file that does not exist",
+            ),
+            (
+                "model('room.blend')",
+                "line 1: model() reads .glb, .gltf, .fbx and .obj files: export this one from Blender as glTF",
+            ),
+            ("model('case.glb', { unit: 0 })", "line 1: unit takes a number above 0"),
+            ("model('case.glb', { animation: 3 })", "line 1: animation takes the name"),
+            (
+                "const m = model('case.glb')\nm.$.light = '/etc/hosts'\nm",
+                "line 1: m uses /etc/hosts, a file the script did not open",
+            ),
+        ] {
+            let e = fails(&dir, src);
+            assert!(e.starts_with(says), "{src}: {e}");
+        }
+    }
+
+    // A light is posed like a camera and keeps its kind, colour, power, cone and shadow settings; a point
+    // light cannot cast shadows. A clip is told whether it casts shadows, which puts it in 3D, and whether
+    // it takes them. A model file's own cameras and lights become clips that ride the model: placed where
+    // the file has them, at the model's size, turned the way the file turns them, with the file's lens,
+    // and moving as the file moves them. A name the file does not have is refused with the names it has.
+    #[test]
+    fn lights_and_cameras_come_from_scripts_and_models() {
+        let dir = scratch("light");
+        let plugins = std::env::temp_dir().join("origami-lang-home-test/Library/Application Support/Origami/plugins");
+        fs::create_dir_all(&plugins).unwrap();
+        let told = r#"{"bounds":[[-1,-1,-1],[1,1,1]],"animations":[],"cameras":[{"name":"Cam","yfov":0.5,"poses":[[1,0,0,0,0,-1,0,0,0,0,-1,4]]}],"lights":[{"name":"Sun","kind":"spot","color":[1,0.5,0],"power":3,"cone":60,"inner":40,"poses":[[1,0,0,0,0,-1,0,2,0,0,-1,0],[0,0,1,1,0,-1,0,2,1,0,0,0]]}]}"#;
+        fs::write(plugins.join("new"), format!("#!/bin/sh\necho '{told}'\n")).unwrap();
+        fs::set_permissions(plugins.join("new"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        fs::rename(plugins.join("new"), plugins.join("origami-3d")).unwrap();
+        fs::write(dir.join("room.glb"), "x").unwrap();
+        let head = "settings({ fps: 30, size: [64, 36] })\nconst m = model('room.glb').pos(0.25, 0.5)\n";
+        let t = run(
+            &dir,
+            &format!(
+                "{head}stack(m, m.camera(), m.light('Sun', {{ shadow: true }}), text('a').casts('only').accepts(false),
+  light({{ kind: 'point', color: '#ff0000', power: 2 }}).pos(0.1, 0.2).depth(-2), light({{ shadow: true, darkness: 0.5, diffusion: 8 }}).aim(0.5, 0.5, 0)).for(1)"
+            ),
+        )
+        .unwrap();
+        let c = &t.clips;
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-5;
+        assert_eq!((c[1].kind, c[1].label.as_str(), c[1].rig.len()), (Kind::Camera, "Cam", 1));
+        assert!(near(c[1].size, 18. * 36. / 64. / 0.25f64.tan()) && c[1].depth == Some(Val::Fixed(-1.)));
+        assert_eq!(
+            (&c[1].pos, &c[1].yaw, &c[1].pitch),
+            (&(Some(Val::Fixed(0.25)), Some(Val::Fixed(0.5))), &Val::Fixed(0.), &Val::Fixed(0.))
+        );
+        assert_eq!(
+            (c[2].kind, c[2].lamp.as_str(), c[2].color.as_str(), c[2].power, c[2].size),
+            (Kind::Light, "spot", "#ffbc00", 3., 60.)
+        );
+        assert!(c[2].shadow && c[2].darkness == 1. && c[2].diffusion == 0. && c[2].inner == 40.);
+        let at = |v: &Option<Val>, i: usize| v.as_ref().unwrap().at(i);
+        assert!(near(at(&c[2].pos.0, 0), 0.25) && near(at(&c[2].pos.0, 1), 0.5) && near(at(&c[2].pos.1, 0), 0.5 - 0.5 * 64. / 36.));
+        assert!(near(c[2].yaw.at(0), 0.) && near(c[2].yaw.at(1), 90.));
+        assert_eq!(
+            (c[3].casts.as_str(), c[3].accepts.as_str(), &c[3].depth),
+            ("only", "off", &Some(Val::Fixed(0.)))
+        );
+        assert_eq!(
+            (c[4].lamp.as_str(), c[4].power, &c[4].depth, c[4].shadow),
+            ("point", 2., &Some(Val::Fixed(-2.)), false)
+        );
+        assert!(c[5].lamp == "parallel" && c[5].shadow && c[5].darkness == 0.5 && c[5].diffusion == 8. && c[5].aim.is_some());
+        for (src, says) in [
+            ("m.light('Moon')", "line 3: room has no light called Moon: it has Sun"),
+            ("text('a').camera()", "line 3: camera with a name is taken from a model"),
+            ("light({ kind: 'point', shadow: true })", "line 3: a point light casts no shadows"),
+            ("light({ kind: 'sun' })", "line 3: light is written light("),
+            ("text('a').casts('yes')", "line 3: casts takes true, false or \"only\""),
+        ] {
+            let e = fails(&dir, &format!("{head}{src}"));
+            assert!(e.starts_with(says), "{src}: {e}");
+        }
     }
 
     // A camera that follows a path sits on it, a share of its length along, and turns to look where

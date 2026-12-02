@@ -1,6 +1,11 @@
 use crate::place::{place, plain};
 use crate::preview::{Preview, lead, learn, recheck, warm};
-use crate::{grade, lut::Lut, shape, text};
+use crate::{
+    grade,
+    lut::Lut,
+    model::{self, wait},
+    shape, text,
+};
 use anyhow::{Result, bail};
 use origami_lang::{Kind, Timeline, Val, ffmpeg, literal, lost, picture, start, stop};
 use std::{
@@ -70,6 +75,7 @@ static LIVE: Mutex<Vec<(u32, String, PathBuf)>> = Mutex::new(vec![]);
 const STALL: Duration = Duration::from_secs(if cfg!(test) { 5 } else { 30 });
 
 pub fn halt() {
+    model::halt();
     let live = LIVE.lock().map(|l| l.clone()).unwrap_or_default();
     for (pid, part, dir) in live {
         stop(pid);
@@ -125,9 +131,9 @@ fn piped(tl: &Timeline, o: &Opts) -> bool {
 
 pub(crate) fn hold(tl: &Timeline, (w, h): (usize, usize), k: f64) -> usize {
     let mut ends = vec![];
-    for c in tl.clips.iter().filter(|c| c.kind == Kind::Video && c.video) {
+    for c in tl.clips.iter().filter(|c| matches!(c.kind, Kind::Video | Kind::Model) && c.video) {
         let (tw, th, ..) = place(c, (w as f64, h as f64), k);
-        let len = (tw as usize * th as usize * 4) as i64;
+        let len = (tw as usize * th as usize * if c.kind == Kind::Model { 6 } else { 4 }) as i64;
         ends.extend([(c.start, len), (c.end, -len)]);
     }
     ends.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
@@ -415,6 +421,11 @@ pub fn render(tl: &Timeline, out: &str, o: &Opts, mut progress: impl FnMut(f64))
         );
     }
     guard(tl, out)?;
+    let mut films = 0.;
+    wait(tl, (from, to), |k, n| {
+        films = n as f64 * 8. / (n as f64 * 8. + (to - from) * tl.fps as f64);
+        progress(films * k as f64 / n.max(1) as f64)
+    })?;
     recheck(tl);
     let (dir, mut salt, calm) = (room(), [0; 8], lost());
     fs::File::open("/dev/urandom")?.read_exact(&mut salt)?;
@@ -459,7 +470,7 @@ pub fn render(tl: &Timeline, out: &str, o: &Opts, mut progress: impl FnMut(f64))
             s.spawn(move || take.iter().try_for_each(|px| pipe.write_all(&px).ok()));
             s.spawn(move || {
                 let (mut pv, fps) = (Preview::default(), tl.fps as f64);
-                pv.room = hold(tl, size, k);
+                (pv.room, pv.wait) = (hold(tl, size, k), true);
                 warm(tl, from);
                 ((from * fps).round() as u32..(to * fps).round() as u32)
                     .try_for_each(|k| send.send(pv.frame(tl, k as f64 / fps, size)).ok())
@@ -468,7 +479,7 @@ pub fn render(tl: &Timeline, out: &str, o: &Opts, mut progress: impl FnMut(f64))
         for line in BufReader::new(child.stdout.take().unwrap()).lines().map_while(Result::ok) {
             let _ = beat.send(());
             if let Some(us) = line.strip_prefix("out_time_us=").and_then(|v| v.parse::<f64>().ok()) {
-                progress((us / 1e6 / (to - from)).clamp(0., 1.));
+                progress(films + (1. - films) * (us / 1e6 / (to - from)).clamp(0., 1.));
             }
         }
         err.join().unwrap_or_default()

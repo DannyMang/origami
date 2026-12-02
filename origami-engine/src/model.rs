@@ -1,0 +1,872 @@
+use crate::{
+    memo::{films, home},
+    place::live,
+    preview::{known, probe},
+    space::{Look, Mat, eye, inverse, mul, pose},
+    text::rgba,
+};
+use anyhow::{Result, bail};
+use lru::LruCache;
+use origami_lang::{Clip, Kind, NEEDS, Timeline, Val, ffmpeg, info, start};
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    fs::{self, FileTimes},
+    hash::{DefaultHasher, Hash, Hasher},
+    io::{self, BufRead, BufReader, Read},
+    iter,
+    num::NonZeroUsize,
+    os::unix::{
+        fs::{DirBuilderExt, MetadataExt},
+        process::CommandExt,
+    },
+    path::{Path, PathBuf},
+    process::{self, Command, Stdio},
+    sync::{
+        LazyLock, Mutex, Once,
+        atomic::{AtomicU64, Ordering::Relaxed},
+    },
+    thread,
+    time::{Duration, SystemTime},
+};
+
+const ROOM: u64 = 2 << 30;
+const MOST: usize = 8;
+pub const SIDE: usize = 1024;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Film {
+    Missing,
+    Rendering(usize, usize),
+    Failed(String),
+    Ready(PathBuf),
+}
+
+struct Job {
+    run: u64,
+    pid: u32,
+    slot: (String, u32),
+    kept: bool,
+    state: Film,
+}
+
+static JOBS: LazyLock<Mutex<HashMap<u64, Job>>> = LazyLock::new(Mutex::default);
+static KEYS: LazyLock<Mutex<LruCache<u64, u64>>> = LazyLock::new(|| Mutex::new(LruCache::new(NonZeroUsize::new(256).unwrap())));
+static TURN: Mutex<()> = Mutex::new(());
+static RUNS: AtomicU64 = AtomicU64::new(0);
+static HALTS: AtomicU64 = AtomicU64::new(0);
+
+unsafe extern "C" {
+    fn killpg(group: i32, sig: i32) -> i32;
+    fn kill(pid: i32, sig: i32) -> i32;
+}
+
+fn end(pid: u32) {
+    if pid > 0 {
+        unsafe { killpg(pid as i32, 9) };
+    }
+}
+
+pub fn plugin() -> Option<PathBuf> {
+    origami_lang::plugin(&home())
+}
+
+fn sweep(key: Option<u64>) {
+    let all: Vec<PathBuf> = fs::read_dir(films()).into_iter().flatten().flatten().map(|e| e.path()).collect();
+    let split = |p: &PathBuf| {
+        let name = p.file_name()?.to_str()?;
+        let (key, rest) = name.split_at_checked(16)?;
+        let beside = rest == ".depth.mkv" || (0..MOST).any(|i| rest == format!(".light{i}.mkv"));
+        let whole = rest == ".mov" || beside && p.with_file_name(format!("{key}.mov")).is_file();
+        (u64::from_str_radix(key, 16).is_ok() && rest.starts_with('.') && !whole).then(|| (key.to_string(), rest.to_string()))
+    };
+    let live = |rest: &str| {
+        let pid = rest.strip_suffix(".json").and_then(|r| r[1..].parse::<i32>().ok());
+        pid.is_some_and(|pid| pid > 0 && unsafe { kill(pid, 0) } == 0)
+    };
+    let busy = |key: &str| all.iter().filter_map(split).any(|(k, rest)| k == key && live(&rest));
+    for (p, (k, _)) in all.iter().filter_map(|p| Some((p, split(p)?))) {
+        let left = match key {
+            Some(key) => k == format!("{key:016x}"),
+            None => !busy(&k),
+        };
+        if left {
+            let _ = match fs::symlink_metadata(p).is_ok_and(|m| m.is_dir()) {
+                true => fs::remove_dir_all(p),
+                false => fs::remove_file(p),
+            };
+        }
+    }
+}
+
+fn spare(mut films: Vec<(SystemTime, u64, bool, PathBuf)>, room: u64) -> Vec<PathBuf> {
+    let mut held: u64 = films.iter().map(|f| f.1).sum();
+    films.sort();
+    let old = films.into_iter().filter(|f| !f.2).take_while(|f| {
+        let over = held > room;
+        held -= if over { f.1 } else { 0 };
+        over
+    });
+    old.map(|f| f.3).collect()
+}
+
+fn evict(used: &[u64]) {
+    let all = fs::read_dir(films()).into_iter().flatten().flatten().map(|e| e.path());
+    let films = all.filter(|p| p.extension().is_some_and(|e| e == "mov")).filter_map(|p| {
+        let (m, stem) = (p.metadata().ok()?, p.file_stem()?.to_str()?.to_string());
+        let all = m.len() + beside(&p).filter_map(|f| f.metadata().ok()).map(|m| m.len()).sum::<u64>();
+        Some((m.accessed().ok()?, all, used.iter().any(|k| format!("{k:016x}") == stem), p))
+    });
+    for p in spare(films.collect(), ROOM) {
+        let _ = fs::remove_file(&p);
+        beside(&p).for_each(|f| drop(fs::remove_file(f)));
+    }
+}
+
+pub fn deep(film: &Path) -> PathBuf {
+    film.with_extension("depth.mkv")
+}
+
+pub fn shade(film: &Path, i: usize) -> PathBuf {
+    film.with_extension(format!("light{i}.mkv"))
+}
+
+fn beside(film: &Path) -> impl Iterator<Item = PathBuf> {
+    iter::once(deep(film)).chain((0..MOST).map(|i| shade(film, i)))
+}
+
+pub fn lights<'a>(tl: &'a Timeline, c: &Clip) -> impl Iterator<Item = (&'a Clip, bool)> {
+    let lit = tl
+        .clips
+        .iter()
+        .filter(|l| l.kind == Kind::Light && l.start < c.end && c.start < l.end);
+    let casts = !c.casts.is_empty();
+    lit.take(MOST).map(move |l| (l, casts && l.shadow && l.lamp != "point"))
+}
+
+fn made(tl: &Timeline, c: &Clip, film: &Path) -> Vec<PathBuf> {
+    let maps = lights(tl, c).enumerate().filter(|l| l.1.1).map(|l| shade(film, l.0));
+    iter::once(film.to_path_buf()).chain([deep(film)]).chain(maps).collect()
+}
+
+fn ball(c: &Clip) -> ([f64; 3], f64) {
+    let told = (c.size > 0.).then(|| info(c.src.as_ref(), "30", &c.animation).ok()).flatten();
+    let ends = told.and_then(|t| serde_json::from_str::<Value>(&t).ok()?["bounds"].as_array().cloned());
+    let side = |i: usize, j: usize| ends.as_ref().and_then(|e| e[i][j].as_f64());
+    let axis = |j: usize| Some((side(0, j)?, side(1, j)?));
+    match (axis(0), axis(1), axis(2)) {
+        (Some(x), Some(y), Some(z)) => {
+            let far = [x, y, z].iter().map(|a| (a.1 - a.0).powi(2)).sum::<f64>().sqrt();
+            ([x, y, z].map(|a| (a.0 + a.1) / 2.), far * 0.625)
+        }
+        _ => ([0.; 3], 1.1),
+    }
+}
+
+pub fn lit(tl: &Timeline, c: &Clip, l: &Clip, (f, ahead): (f64, f64), (w, h): (f64, f64)) -> (Mat, [f64; 3]) {
+    let (lamp, (mid, far)) = (
+        pose(l, f + (c.start - l.start) * tl.fps as f64 + ahead, (w, h), (0., 0.), false),
+        ball(c),
+    );
+    if l.lamp != "parallel" {
+        return (inverse(&lamp), [SIDE as f64 / 2. / (l.size.to_radians() / 2.).tan(), 0., 0.]);
+    }
+    let (world, far) = (world(c, f + ahead, (w, h)), far * metre(c, w));
+    let mid = [0, 1, 2].map(|r| world[r][3] + world[r][0] * mid[0] + world[r][1] * mid[1] + world[r][2] * mid[2]);
+    let long = (0..3).map(|r| lamp[r][2].powi(2)).sum::<f64>().sqrt().max(1e-9);
+    let turned = [0, 1, 2].map(|r| [0, 1, 2].map(|i| lamp[r][i] / long));
+    let from = [0, 1, 2].map(|r| mid[r] - turned[r][2] * 2. * far);
+    let rows = [0, 1, 2].map(|i| {
+        let back: f64 = (0..3).map(|r| turned[r][i] * from[r]).sum();
+        [turned[0][i], turned[1][i], turned[2][i], -back]
+    });
+    (rows, [2. * far, far, 3. * far])
+}
+
+fn frames(tl: &Timeline, c: &Clip) -> usize {
+    ((c.end - c.start) * tl.fps as f64).round() as usize + 1
+}
+
+fn metre(c: &Clip, w: f64) -> f64 {
+    c.scale.max() * w * if c.size > 0. { c.size } else { 0.5 }
+}
+
+fn world(c: &Clip, f: f64, (w, h): (f64, f64)) -> Mat {
+    let k = metre(c, w);
+    mul(
+        &pose(c, f, (w, h), (0., 0.), false),
+        &[[k, 0., 0., 0.], [0., -k, 0., 0.], [0., 0., -k, 0.]],
+    )
+}
+
+pub fn view(tl: &Timeline, c: &Clip, (f, ahead): (f64, f64), size: (f64, f64), look: Option<Look>) -> (Mat, f64) {
+    let e = eye(tl, c.start + f / tl.fps as f64, ahead, size, look);
+    (mul(&e.view, &world(c, f + ahead, size)), e.zoom)
+}
+
+fn job(tl: &Timeline, c: &Clip) -> Value {
+    let (size, fps, n) = ((tl.size.0 as f64, tl.size.1 as f64), tl.fps as f64, frames(tl, c));
+    let (zoom, open) = (view(tl, c, (0., 0.), size, None).1, tl.shutter / 360.);
+    let views = |ahead: f64| -> Vec<Vec<f64>> {
+        let at = |k| {
+            let (mut m, z) = view(tl, c, (k as f64, ahead), size, None);
+            m[..2].as_flattened_mut().iter_mut().for_each(|v| *v *= z / zoom);
+            m.as_flattened().to_vec()
+        };
+        (0..n).map(at).collect()
+    };
+    let times: Vec<f64> = (0..n).map(|k| c.src_in + k as f64 / fps * c.speed).collect();
+    let mut job = json!({ "src": c.src, "size": tl.size, "fps": tl.fps, "zoom": zoom, "times": times, "views": views(0.) });
+    if open > 0. {
+        (job["from"], job["to"], job["span"]) = (views(-open / 2.).into(), views(open / 2.).into(), (open / fps * c.speed).into());
+    }
+    if !c.light.is_empty() {
+        job["light"] = c.light.as_str().into();
+    }
+    if !c.animation.is_empty() {
+        job["animation"] = c.animation.as_str().into();
+    }
+    if c.size <= 0. {
+        job["fit"] = true.into();
+    }
+    let lamps = lights(tl, c).map(|(l, casts)| {
+        let (seen, ends) = (|k: usize| lit(tl, c, l, (k as f64, 0.), size), lit(tl, c, l, (0., 0.), size).1);
+        let views: Vec<Vec<f64>> = (0..n)
+            .map(|k| mul(&seen(k).0, &world(c, k as f64, size)).as_flattened().to_vec())
+            .collect();
+        let color = rgba(&l.color).map(|v| (v as f64 / 255.).powf(2.2));
+        let mut lamp = json!({ "kind": l.lamp, "color": color[..3], "power": l.power, "cone": l.size, "views": views });
+        let lit = |k: usize| live(l, c.start + k.min(n.saturating_sub(2)) as f64 / fps);
+        if !(0..n).all(lit) {
+            lamp["powers"] = (0..n).map(|k| if lit(k) { l.power } else { 0. }).collect();
+        }
+        if l.inner > 0. {
+            lamp["inner"] = l.inner.into();
+        }
+        if c.accepts == "off" {
+            lamp["self"] = false.into();
+        }
+        if casts {
+            lamp["size"] = SIDE.into();
+            match l.lamp == "parallel" {
+                true => (lamp["span"], lamp["near"], lamp["far"]) = (ends[0].into(), ends[1].into(), ends[2].into()),
+                false => lamp["zoom"] = ends[0].into(),
+            }
+        }
+        lamp
+    });
+    let lamps: Vec<Value> = lamps.collect();
+    if !lamps.is_empty() {
+        job["lights"] = lamps.into();
+    }
+    job
+}
+
+fn mark(h: &mut DefaultHasher, c: &Clip) {
+    let joints = c.rig.iter().flat_map(|j| [&j.x, &j.y, &j.z, &j.scale, &j.rotate, &j.pitch, &j.yaw]);
+    let named = c.vals().inspect(|v| v.0.hash(h)).map(|v| v.1).collect::<Vec<_>>();
+    for v in named.into_iter().chain(joints).chain(c.aim.iter().flatten()) {
+        match v {
+            Val::Fixed(x) => x.to_bits().hash(h),
+            Val::Frames(_, s) => s.iter().map(|x| x.to_bits()).collect::<Vec<_>>().hash(h),
+        }
+    }
+    let nums = [c.start, c.end, c.size, c.src_in, c.speed]
+        .into_iter()
+        .chain(c.rig.iter().flat_map(|j| j.at));
+    (
+        nums.map(f64::to_bits).collect::<Vec<_>>(),
+        c.mid,
+        c.aim.is_some(),
+        &c.src,
+        &c.light,
+        &c.animation,
+        (
+            &c.lamp,
+            &c.color,
+            c.power.to_bits(),
+            c.inner.to_bits(),
+            c.shadow,
+            &c.casts,
+            &c.accepts,
+        ),
+    )
+        .hash(h);
+}
+
+fn key(tl: &Timeline, c: &Clip) -> u64 {
+    let stamp = |f: &Path| fs::metadata(f).map(|m| (m.len(), m.mtime(), m.mtime_nsec())).ok();
+    let stamps = (stamp(c.src.as_ref()), stamp(c.light.as_ref()), plugin().and_then(|p| stamp(&p)));
+    let (mut seen, mut h) = (DefaultHasher::new(), DefaultHasher::new());
+    (tl.fps, tl.size, tl.shutter.to_bits(), stamps).hash(&mut seen);
+    let around = tl.clips.iter().filter(|c| matches!(c.kind, Kind::Camera | Kind::Light));
+    iter::once(c).chain(around).for_each(|c| mark(&mut seen, c));
+    let seen = seen.finish();
+    if let Some(key) = KEYS.lock().unwrap().get(&seen) {
+        return *key;
+    }
+    (job(tl, c).to_string(), stamps).hash(&mut h);
+    KEYS.lock().unwrap().put(seen, h.finish());
+    h.finish()
+}
+
+fn said(run: Result<(bool, String), io::Error>, all: &[PathBuf]) -> Option<String> {
+    match run {
+        Err(e) => Some(format!("the 3D plugin could not start: {e}")),
+        Ok((true, _)) if all.iter().all(|f| f.is_file()) => None,
+        Ok((true, _)) => Some("the 3D plugin wrote no film".into()),
+        Ok((false, err)) => {
+            let line = err.lines().map(str::trim).find(|l| !l.is_empty());
+            Some(
+                line.unwrap_or("the 3D plugin stopped without saying why")
+                    .chars()
+                    .take(300)
+                    .collect(),
+            )
+        }
+    }
+}
+
+fn render(tool: Option<PathBuf>, key: u64, run: u64, mut job: Value, all: &[PathBuf], used: &[u64]) {
+    let set = |f: &dyn Fn(&mut Job)| JOBS.lock().unwrap().get_mut(&key).filter(|j| j.run == run).map(f).is_some();
+    let (out, learn) = (&all[0], || all.iter().for_each(|f| drop(probe(&f.to_string_lossy()))));
+    let Some(tool) = tool else {
+        learn();
+        JOBS.lock().unwrap().retain(|k, j| (*k, j.run) != (key, run));
+        return;
+    };
+    let _turn = TURN.lock();
+    if !set(&|_| {}) {
+        return;
+    }
+    let file = out.with_extension(format!("{}.json", process::id()));
+    (job["out"], job["depth"]) = (out.to_string_lossy().into(), deep(out).to_string_lossy().into());
+    job["ffmpeg"] = ffmpeg().get_program().to_string_lossy().into();
+    for (i, lamp) in job
+        .get_mut("lights")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+        .enumerate()
+    {
+        if lamp["size"].is_number() {
+            lamp["shade"] = shade(out, i).to_string_lossy().into();
+        }
+    }
+    let spawn = || {
+        fs::DirBuilder::new().recursive(true).mode(0o700).create(films())?;
+        fs::write(&file, job.to_string())?;
+        let mut cmd = Command::new(&tool);
+        cmd.arg("render").arg(&file).process_group(0);
+        start(cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()))
+    };
+    let ran = spawn().and_then(|mut child| {
+        let (pid, mut err) = (child.id(), child.stderr.take().unwrap());
+        if !set(&|j| j.pid = pid) {
+            end(pid);
+        }
+        let mut tie = Command::new("/bin/sh");
+        tie.args(["-c", "read x; kill -9 -- \"-$0\"", &pid.to_string()]).process_group(0);
+        let tie = start(tie.stdin(Stdio::piped()).stderr(Stdio::null())).ok();
+        let err = thread::spawn(move || {
+            let mut said = vec![];
+            let _ = err.by_ref().take(1 << 20).read_to_end(&mut said);
+            let _ = io::copy(&mut err, &mut io::sink());
+            String::from_utf8_lossy(&said).into_owned()
+        });
+        for line in BufReader::new(child.stdout.take().unwrap()).lines().map_while(Result::ok) {
+            let words: Vec<_> = line.split(' ').collect();
+            if let ["frame", k, n] = words[..]
+                && let (Ok(k), Ok(n)) = (k.parse(), n.parse())
+            {
+                set(&|j| j.state = Film::Rendering(k, n));
+            }
+        }
+        let done = child.wait()?.success();
+        set(&|j| j.pid = 0);
+        if let Some(mut t) = tie {
+            let _ = (t.kill(), t.wait());
+        }
+        Ok((done, err.join().unwrap_or_default()))
+    });
+    sweep(Some(key));
+    let why = said(ran, all);
+    if why.is_none() {
+        learn();
+        evict(used);
+    }
+    let mut jobs = JOBS.lock().unwrap();
+    let Some(j) = jobs.get_mut(&key).filter(|j| j.run == run) else {
+        return;
+    };
+    match why {
+        Some(why) => (j.pid, j.state) = (0, Film::Failed(why)),
+        None => drop(jobs.remove(&key)),
+    }
+}
+
+fn ask(tl: &Timeline, c: &Clip, keep: bool) -> Film {
+    static SWEPT: Once = Once::new();
+    SWEPT.call_once(|| {
+        thread::spawn(|| {
+            let _turn = TURN.lock();
+            sweep(None)
+        });
+    });
+    let (key, slot, n) = (key(tl, c), (c.src.clone(), c.line), frames(tl, c));
+    let out = films().join(format!("{key:016x}.mov"));
+    let mut jobs = JOBS.lock().unwrap();
+    if let Some(j) = jobs.get_mut(&key) {
+        j.kept |= keep;
+        return j.state.clone();
+    }
+    let all = made(tl, c, &out);
+    let made = fs::metadata(&out).ok().filter(|_| all.iter().all(|f| f.is_file()));
+    if let Some(m) = &made {
+        if m.accessed().is_ok_and(|a| a.elapsed().is_ok_and(|d| d > Duration::from_secs(60))) {
+            let now = FileTimes::new().set_accessed(SystemTime::now());
+            let _ = fs::File::open(&out).and_then(|f| f.set_times(now));
+        }
+        if all.iter().all(|f| known(&f.to_string_lossy())) {
+            return Film::Ready(out);
+        }
+    }
+    let tool = match (plugin(), &made) {
+        (None, None) => return Film::Missing,
+        (tool, made) => tool.filter(|_| made.is_none()),
+    };
+    let models = || tl.clips.iter().filter(|o| o.kind == Kind::Model);
+    let used: Vec<u64> = models().map(|o| self::key(tl, o)).collect();
+    let wanted: Vec<u64> = models()
+        .filter(|o| (&o.src, o.line) == (&c.src, c.line))
+        .map(|o| self::key(tl, o))
+        .collect();
+    jobs.retain(|k, j| {
+        let stale = j.slot == slot && !j.kept && !wanted.contains(k);
+        if stale {
+            end(j.pid);
+        }
+        !stale
+    });
+    let (run, job) = (RUNS.fetch_add(1, Relaxed), if tool.is_some() { job(tl, c) } else { Value::Null });
+    let state = Film::Rendering(if tool.is_some() { 0 } else { n }, n);
+    jobs.insert(
+        key,
+        Job {
+            run,
+            pid: 0,
+            slot,
+            kept: keep,
+            state: state.clone(),
+        },
+    );
+    thread::spawn(move || render(tool, key, run, job, &all, &used));
+    state
+}
+
+pub fn film(tl: &Timeline, c: &Clip) -> Film {
+    ask(tl, c, false)
+}
+
+pub fn wait(tl: &Timeline, (from, to): (f64, f64), mut seen: impl FnMut(usize, usize)) -> Result<()> {
+    let halts = HALTS.load(Relaxed);
+    let shown = |c: &&Clip| c.kind == Kind::Model && c.video && c.scale.max() > 0. && c.start <= to && from < c.end;
+    let (clips, mut slow): (Vec<&Clip>, Vec<bool>) = (tl.clips.iter().filter(shown).collect(), vec![]);
+    loop {
+        let states: Vec<Film> = clips.iter().map(|c| ask(tl, c, true)).collect();
+        for (c, state) in clips.iter().zip(&states) {
+            match state {
+                Film::Missing => bail!(NEEDS),
+                Film::Failed(why) => bail!("line {}: {why}", c.line),
+                _ => {}
+            }
+        }
+        if slow.is_empty() {
+            slow = states.iter().map(|s| matches!(s, Film::Rendering(k, n) if k < n)).collect();
+        }
+        let late = || clips.iter().zip(&states).zip(&slow).filter(|x| *x.1).map(|x| x.0);
+        let done = late().map(|(c, state)| match state {
+            Film::Rendering(k, _) => *k.min(&frames(tl, c)),
+            _ => frames(tl, c),
+        });
+        seen(done.sum(), late().map(|(c, _)| frames(tl, c)).sum());
+        if states.iter().all(|s| matches!(s, Film::Ready(_))) {
+            return Ok(());
+        }
+        if HALTS.load(Relaxed) != halts {
+            bail!("stopped while the 3D models were being drawn");
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+pub fn halt() {
+    HALTS.fetch_add(1, Relaxed);
+    JOBS.lock().unwrap().retain(|_, j| {
+        end(j.pid);
+        !matches!(j.state, Film::Rendering(..))
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        export::{Opts, render},
+        preview::{Preview, thumb},
+        tests::{TIDY, clip, scratch, script, timeline},
+    };
+    use std::{os::unix::fs::PermissionsExt, time::Instant};
+
+    static ONE: Mutex<()> = Mutex::new(());
+    static PLUGIN: LazyLock<()> = LazyLock::new(|| {
+        let dir = home().join("Library/Application Support/Origami/plugins");
+        let _ = (fs::remove_dir_all(films()), fs::create_dir_all(&dir));
+        fs::write(dir.join("new"), include_str!("../tests/fake-3d.sh")).unwrap();
+        fs::set_permissions(dir.join("new"), fs::Permissions::from_mode(0o755)).unwrap();
+        fs::rename(dir.join("new"), dir.join("origami-3d")).unwrap();
+    });
+
+    fn shot(dir: &Path, model: &str) -> Timeline {
+        let src = format!("settings({{ fps: 30, size: [64, 36] }})\nstack(color('#0000ff'), {model}).for(0.1)");
+        script(dir, &src)
+    }
+
+    fn settled(tl: &Timeline) -> Film {
+        let from = Instant::now();
+        loop {
+            match film(tl, tl.clips.iter().find(|c| c.kind == Kind::Model).unwrap()) {
+                Film::Rendering(..) if from.elapsed() < Duration::from_secs(30) => thread::sleep(Duration::from_millis(20)),
+                state => return state,
+            }
+        }
+    }
+
+    fn lines(file: &Path) -> Vec<String> {
+        fs::read_to_string(file).unwrap_or_default().lines().map(String::from).collect()
+    }
+
+    fn seen(tl: &Timeline, c: &Clip, p: [f64; 3]) -> (f64, f64, f64) {
+        let (m, zoom) = view(tl, c, (0., 0.), (1920., 1080.), None);
+        let q = m.map(|r| r[0] * p[0] + r[1] * p[1] + r[2] * p[2] + r[3]);
+        (zoom * q[0] / q[2] + 960., zoom * q[1] / q[2] + 540., q[2])
+    }
+
+    fn near(a: (f64, f64, f64), b: (f64, f64, f64)) -> bool {
+        (a.0 - b.0).abs() < 1e-6 && (a.1 - b.1).abs() < 1e-6 && (a.2 - b.2).abs() < 1e-6
+    }
+
+    // With no camera a model with a unit of 1 that is one metre wide at depth 0 spans exactly the frame
+    // width around the middle, its up is up on screen and its front faces the viewer, so the picture is not
+    // mirrored. Unit and scale size it, and with no unit its longest side, which the plugin makes 1, spans
+    // half the frame. Pos puts its origin, twice as far from the camera it is half as big, a positive Y
+    // rotation brings its right side toward the viewer and a camera moved right slides it left.
+    #[test]
+    fn a_metre_spans_the_frame() {
+        let model = Clip {
+            size: 1.,
+            ..clip("model", r#","depth":0"#)
+        };
+        let (rest, zoom) = (timeline(30, (1920, 1080), 1., vec![]), 1920. / 0.72);
+        assert!(near(seen(&rest, &model, [-0.5, 0., 0.]), (0., 540., zoom)));
+        assert!(near(seen(&rest, &model, [0.5, 0., 0.]), (1920., 540., zoom)));
+        assert!(near(seen(&rest, &model, [0., 0.25, 0.]), (960., 60., zoom)));
+        assert!(near(seen(&rest, &model, [0., 0., 0.5]), (960., 540., zoom - 960.)));
+        let m = view(&rest, &model, (0., 0.), (1920., 1080.), None).0;
+        let det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+            + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+        assert!((det - 1920f64.powi(3)).abs() < 1.);
+        let half = Clip {
+            size: 0.5,
+            ..model.clone()
+        };
+        assert!(near(seen(&rest, &half, [0.5, 0., 0.]), (1440., 540., zoom)));
+        let fit = Clip { size: 0., ..model.clone() };
+        assert!(near(seen(&rest, &fit, [-0.5, 0., 0.]), (480., 540., zoom)));
+        assert!(near(seen(&rest, &fit, [0.5, 0.5, 0.]), (1440., 60., zoom)));
+        assert_eq!((&job(&rest, &fit)["fit"], &job(&rest, &model)["fit"]), (&json!(true), &Value::Null));
+        let grown = Clip {
+            scale: Val::Fixed(2.),
+            ..half
+        };
+        assert!(near(seen(&rest, &grown, [0.5, 0., 0.]), (1920., 540., zoom)));
+        let put = Clip {
+            pos: (Some(Val::Fixed(0.25)), Some(Val::Fixed(0.75))),
+            ..model.clone()
+        };
+        assert!(near(seen(&rest, &put, [0., 0., 0.]), (480., 810., zoom)));
+        let far = Clip {
+            depth: Some(Val::Fixed(zoom / 1920.)),
+            ..model.clone()
+        };
+        assert!(near(seen(&rest, &far, [0.5, 0., 0.]), (1440., 540., 2. * zoom)));
+        let swung = Clip {
+            yaw: Val::Fixed(90.),
+            ..model.clone()
+        };
+        assert!(near(seen(&rest, &swung, [0.5, 0., 0.]), (960., 540., zoom - 960.)));
+        let cam = Clip {
+            size: 50.,
+            pos: (Some(Val::Fixed(0.6)), Some(Val::Fixed(0.5))),
+            ..clip("camera", r#","depth":-1.3888888888888888"#)
+        };
+        let moved = timeline(30, (1920, 1080), 1., vec![cam]);
+        assert!(near(seen(&moved, &model, [0., 0., 0.]), (768., 540., zoom)));
+    }
+
+    // A model is handed to the plugin once, with a view and a time for every frame, and is drawn from the
+    // film that comes back, keeping the film's transparency, with no dark edge where a smaller preview
+    // shrinks it. The preview never waits for the render or for the film to open, showing the model a
+    // little later, unless it is told to wait. The same shot is not rendered again, not even at another
+    // opacity; a changed pose or a changed file is. An export waits for a film that is not there yet and
+    // counts its frames as progress, never stepping back.
+    #[test]
+    fn films_render_once_and_keep_their_alpha() {
+        let (_one, _tidy, _plugin) = (ONE.lock(), TIDY.read(), *PLUGIN);
+        let dir = scratch("model-film");
+        ["case.glb", "sky.exr"].iter().for_each(|f| fs::write(dir.join(f), "x").unwrap());
+        let model = |more: &str| {
+            shot(
+                &dir,
+                &format!("model('case.glb', {{ light: 'sky.exr', animation: 'Run' }}).trim(1).speed(2){more}"),
+            )
+        };
+        let (tl, runs) = (model(""), || lines(&dir.join("case.glb.runs")).len());
+        let px = |tl: &Timeline, x: usize| {
+            let mut pv = Preview::default();
+            pv.wait = true;
+            let px = pv.frame(tl, 0., (64, 36));
+            (px[(18 * 64 + x) * 4] / 16, px[(18 * 64 + x) * 4 + 2] / 16)
+        };
+        let from = Instant::now();
+        assert_eq!(film(&tl, &tl.clips[1]), Film::Rendering(0, 4));
+        assert!(px(&tl, 8) == (15, 0) && from.elapsed() < Duration::from_secs(2));
+        let Film::Ready(file) = settled(&tl) else { panic!() };
+        let job: Value = serde_json::from_str(&fs::read_to_string(dir.join("case.glb.job")).unwrap()).unwrap();
+        let (views, times) = (job["views"].as_array().unwrap(), job["times"].as_array().unwrap());
+        assert!(file.starts_with(films()) && job["out"] == *file.to_string_lossy() && job["ffmpeg"].is_string());
+        assert_eq!((views.len(), times.len(), views[0].as_array().unwrap().len()), (4, 4, 12));
+        assert_eq!(
+            (&job["size"], &job["fps"], &job["from"]),
+            (&json!([64, 36]), &json!(30), &Value::Null)
+        );
+        assert!(job["depth"] == *deep(&file).to_string_lossy() && job.get("lights").is_none());
+        assert!((job["zoom"].as_f64().unwrap() - 64. / 0.72).abs() < 1e-9 && (times[3].as_f64().unwrap() - 1.2).abs() < 1e-9);
+        assert_eq!((&job["light"], &job["animation"]), (&json!(tl.clips[1].light), &json!("Run")));
+        assert_eq!((px(&tl, 8), px(&tl, 56), runs()), ((0, 15), (15, 0), 1));
+        let mut small = Preview::default();
+        small.wait = true;
+        let row = small.frame(&tl, 0., (32, 18))[9 * 32 * 4..][..32 * 4].to_vec();
+        assert!(row.chunks(4).all(|p| p[0] as u32 + p[2] as u32 > 235), "{row:?}");
+        let (mut pv, from) = (Preview::default(), Instant::now());
+        let mut red = || pv.frame(&tl, 0., (64, 36))[(18 * 64 + 8) * 4 + 2] > 200;
+        assert!(!red());
+        while !red() && from.elapsed() < Duration::from_secs(10) {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(red());
+        let faint = model(".opacity(0.5)");
+        assert_eq!((settled(&faint), px(&faint, 8), runs()), (Film::Ready(file.clone()), (8, 8), 1));
+        let turned = model(".rotateY(30)");
+        assert!(matches!(settled(&turned), Film::Ready(f) if f != file) && runs() == 2);
+        fs::write(dir.join("case.glb"), "new").unwrap();
+        let (out, lit) = (dir.join("out.mp4"), model(".rotateX(10)"));
+        let mut steps = vec![];
+        render(&lit, &out.to_string_lossy(), &Opts::default(), |p| steps.push(p)).unwrap();
+        let share = 32. / 35.;
+        assert!(
+            steps[0] == 0. && steps.contains(&share) && steps.is_sorted() && steps.last() >= Some(&share),
+            "{steps:?}"
+        );
+        let px = thumb(&out.to_string_lossy(), 0., 64, 36, false).unwrap();
+        assert!(px[(18 * 64 + 8) * 4 + 2] > 200 && px[(18 * 64 + 56) * 4] > 200 && runs() == 3);
+        assert!(matches!(settled(&tl), Film::Ready(f) if f != file) && runs() == 4);
+    }
+
+    // A model is sorted among the clips in 3D by how far each of its pixels is, not by where it is written:
+    // a clip written after it but farther away is covered by it, and a nearer one covers it. With the
+    // shutter open the plugin is told where the model is as the shutter opens and as it closes, and how
+    // much of the model's own animation passes in between, and the film is rendered again.
+    #[test]
+    fn models_are_sorted_by_depth() {
+        let (_one, _tidy, _plugin) = (ONE.lock(), TIDY.read(), *PLUGIN);
+        let dir = scratch("model-deep");
+        fs::write(dir.join("case.glb"), "x").unwrap();
+        let shot = |depth: f64, more: &str| {
+            let model = "model('case.glb').speed(2).rotateY(keys([0, 0], [0.1, 90]))";
+            let src = format!(
+                "settings({{ fps: 30, size: [64, 36]{more} }})
+stack(color('#0000ff'), {model}, rect(64, 36, {{ color: '#00ff00' }}).depth({depth})).for(0.1)"
+            );
+            script(&dir, &src)
+        };
+        let px = |tl: &Timeline| {
+            let mut pv = Preview::default();
+            pv.wait = true;
+            assert!(matches!(settled(tl), Film::Ready(_)));
+            let px = pv.frame(tl, 0., (64, 36));
+            [8, 56].map(|x| (px[(18 * 64 + x) * 4 + 1] > 200, px[(18 * 64 + x) * 4 + 2] > 200))
+        };
+        assert_eq!(px(&shot(0.2, "")), [(false, true), (true, false)]);
+        assert_eq!(px(&shot(-0.2, "")), [(true, false), (true, false)]);
+        assert_eq!(px(&shot(0.2, ", shutter: 180")), [(false, true), (true, false)]);
+        let job: Value = serde_json::from_str(&fs::read_to_string(dir.join("case.glb.job")).unwrap()).unwrap();
+        let (from, to) = (job["from"].as_array().unwrap(), job["to"].as_array().unwrap());
+        assert!(from.len() == 4 && to.len() == 4 && from[1] != to[1] && from[1] != job["views"][1]);
+        assert!((job["span"].as_f64().unwrap() - 0.5 / 30. * 2.).abs() < 1e-12);
+        assert_eq!(lines(&dir.join("case.glb.runs")).len(), 2);
+    }
+
+    // A light in the timeline is handed to the plugin with where it is for every frame, and a model that
+    // casts shadows gets a shadow film per light that casts them, kept beside its film and gone with it.
+    // The model's shadow then falls on the clips around it. Changing the light renders the model again.
+    // A light that is on for part of the model's time is given a power for every frame, a spot's inner cone
+    // is passed on, and a model that takes no shadows is not to shade itself.
+    #[test]
+    fn lights_reach_the_plugin_and_come_back_as_shadows() {
+        let (_one, _tidy, _plugin) = (ONE.lock(), TIDY.read(), *PLUGIN);
+        let dir = scratch("model-light");
+        fs::write(dir.join("case.glb"), "x").unwrap();
+        let shot = |model: &str, light: &str| {
+            let src = format!(
+                "settings({{ fps: 30, size: [64, 36] }})
+stack(color('#0000ff'), rect(64, 36, {{ color: '#ffffff' }}).depth(0.5), model('case.glb'){model}, {light}).for(0.1)"
+            );
+            script(&dir, &src)
+        };
+        let sun = "light({ color: '#ff0000', power: 2, shadow: true }).rotateY(30)";
+        let tl = shot(".casts()", &format!("{sun}, light({{ kind: 'point' }})"));
+        let Film::Ready(file) = settled(&tl) else { panic!() };
+        let job: Value = serde_json::from_str(&fs::read_to_string(dir.join("case.glb.job")).unwrap()).unwrap();
+        let lamps = job["lights"].as_array().unwrap();
+        assert_eq!(
+            (lamps.len(), &lamps[0]["kind"], &lamps[0]["color"], &lamps[0]["power"]),
+            (2, &json!("parallel"), &json!([1., 0., 0.]), &json!(2.))
+        );
+        assert_eq!((lamps[0]["views"].as_array().unwrap().len(), &lamps[0]["size"]), (4, &json!(SIDE)));
+        assert_eq!(
+            (&lamps[0]["shade"], &lamps[1]["shade"]),
+            (&json!(shade(&file, 0).to_string_lossy()), &Value::Null)
+        );
+        assert!(lamps[0]["span"].as_f64() > Some(0.) && lamps[0]["near"].as_f64() < lamps[0]["far"].as_f64() && shade(&file, 0).is_file());
+        let mut pv = Preview::default();
+        pv.wait = true;
+        let px = pv.frame(&tl, 0., (64, 36));
+        let at = |x: usize| px[(18 * 64 + x) * 4..][..3].to_vec();
+        assert_eq!((at(40), at(50)), (vec![0, 0, 0], vec![255, 255, 255]));
+        assert!(matches!(settled(&shot("", sun)), Film::Ready(f) if f != file && !shade(&f, 0).exists()));
+        assert_eq!(lines(&dir.join("case.glb.runs")).len(), 2);
+        assert!(lamps[0].get("powers").is_none() && lamps[0].get("self").is_none() && lamps[0].get("inner").is_none());
+        let brief = shot(
+            ".casts().accepts(false)",
+            "light({ kind: 'spot', inner: 20, shadow: true }).for(0.05)",
+        );
+        assert!(matches!(settled(&brief), Film::Ready(_)));
+        let job: Value = serde_json::from_str(&fs::read_to_string(dir.join("case.glb.job")).unwrap()).unwrap();
+        let lamp = &job["lights"][0];
+        assert_eq!(
+            (&lamp["powers"], &lamp["self"], &lamp["inner"]),
+            (&json!([1., 1., 0., 0.]), &json!(false), &json!(20.))
+        );
+        sweep(None);
+        assert!(shade(&file, 0).is_file());
+        fs::remove_file(&file).unwrap();
+        sweep(None);
+        assert!(!shade(&file, 0).exists() && !deep(&file).exists());
+    }
+
+    // A model the plugin cannot draw says so in the plugin's own words, on its line when exporting, and
+    // is not tried again. A render that a changed shot has made out of date is stopped, with everything
+    // it started, before the new one begins, and so is every render when the app quits. A stopped render
+    // leaves nothing half made in the cache.
+    #[test]
+    fn failed_and_stale_renders_stop() {
+        let (_one, _tidy, _plugin) = (ONE.lock(), TIDY.read(), *PLUGIN);
+        let dir = scratch("model-stop");
+        ["fail.glb", "slow.glb"].iter().for_each(|f| fs::write(dir.join(f), "x").unwrap());
+        let bad = shot(&dir, "model('fail.glb')");
+        assert_eq!(settled(&bad), Film::Failed("this model has no meshes".into()));
+        let said = render(&bad, &dir.join("out.mp4").to_string_lossy(), &Opts::default(), |_| {});
+        assert_eq!(said.unwrap_err().to_string(), "line 2: this model has no meshes");
+        assert_eq!(lines(&dir.join("fail.glb.runs")).len(), 1);
+        let slow = |turn: u32| shot(&dir, &format!("model('slow.glb').rotateY({turn})"));
+        let (pids, alive) = (
+            || lines(&dir.join("slow.glb.pids")),
+            |pid: &str| {
+                origami_lang::output(Command::new("/bin/kill").args(["-0", pid]))
+                    .unwrap()
+                    .status
+                    .success()
+            },
+        );
+        let begun = |n: usize| {
+            let from = Instant::now();
+            while pids().len() < n && from.elapsed() < Duration::from_secs(10) {
+                thread::sleep(Duration::from_millis(20));
+            }
+            pids().len() == n
+        };
+        assert!(matches!(film(&slow(0), &slow(0).clips[1]), Film::Rendering(0, 4)) && begun(1));
+        let next = slow(40);
+        assert!(matches!(film(&next, &next.clips[1]), Film::Rendering(..)) && begun(2));
+        assert!(!alive(&pids()[0]) && alive(&pids()[1]));
+        halt();
+        thread::sleep(Duration::from_millis(200));
+        assert!(!alive(&pids()[1]) && JOBS.lock().unwrap().values().all(|j| j.state != Film::Rendering(0, 4)));
+        drop(TURN.lock());
+        let whole = |p: PathBuf| p.extension().is_some_and(|e| e == "mov" || e == "mkv");
+        assert!(fs::read_dir(films()).unwrap().flatten().all(|e| whole(e.path())));
+    }
+
+    // What a render that is no longer running left half made is removed: a part film, a folder of frames,
+    // a depth film with no film beside it and the job itself. A whole film with its depth film, another
+    // file and the leftovers of a render still running in another Origami are kept, and a render's own
+    // leftovers go when it ends.
+    #[test]
+    fn leftovers_are_swept() {
+        let (_one, _plugin) = (ONE.lock(), *PLUGIN);
+        let (dead, live) = ("00000000000000aa", format!("00000000000000bb.{}.json", process::id()));
+        let at = |name: &str| films().join(name);
+        fs::create_dir_all(at(&format!("{dead}.mov.frames"))).unwrap();
+        let names = [
+            &format!("{dead}.mov"),
+            &format!("{dead}.mov.part"),
+            &format!("{dead}.mov.frames/1.png"),
+            &format!("{dead}.999999999.json"),
+            &live,
+            "00000000000000bb.mov.part",
+            "notes.txt",
+            &format!("{dead}.depth.mkv"),
+            "00000000000000cc.depth.mkv",
+        ];
+        names.iter().for_each(|n| fs::write(at(n), "x").unwrap());
+        let left = || names.iter().map(|n| at(n).exists()).collect::<Vec<_>>();
+        sweep(None);
+        assert_eq!(left(), [true, false, false, false, true, true, true, true, false]);
+        sweep(Some(0xbb));
+        assert_eq!(left(), [true, false, false, false, false, false, true, true, false]);
+        [names[0], "notes.txt", names[7]].iter().for_each(|n| drop(fs::remove_file(at(n))));
+    }
+
+    // Over the size limit the films used longest ago go first, until what is left fits, and a film the
+    // timeline uses is never one of them.
+    #[test]
+    fn old_films_make_room() {
+        let film = |age: u64, size: u64, used: bool| {
+            let at = SystemTime::UNIX_EPOCH + Duration::from_secs(age);
+            (at, size, used, PathBuf::from(age.to_string()))
+        };
+        let all = vec![
+            film(3, 40, false),
+            film(1, 40, false),
+            film(0, 40, true),
+            film(2, 40, false),
+            film(4, 40, false),
+        ];
+        let gone = |room: u64| spare(all.clone(), room);
+        assert_eq!(gone(200), Vec::<PathBuf>::new());
+        assert_eq!(gone(199), ["1"].map(PathBuf::from));
+        assert_eq!(gone(100), ["1", "2", "3"].map(PathBuf::from));
+        assert_eq!(gone(0), ["1", "2", "3", "4"].map(PathBuf::from));
+    }
+}
