@@ -31,7 +31,7 @@ impl Eye {
     }
 }
 
-fn mul(a: &Mat, b: &Mat) -> Mat {
+pub fn mul(a: &Mat, b: &Mat) -> Mat {
     let cell = |r: usize, c: usize| (0..3).map(|k| a[r][k] * b[k][c]).sum::<f64>() + if c == 3 { a[r][3] } else { 0. };
     [0, 1, 2].map(|r| [0, 1, 2, 3].map(|c| cell(r, c)))
 }
@@ -56,7 +56,7 @@ fn flip(m: &Flat) -> Option<Flat> {
     (det != 0. && det.is_finite()).then(|| [0, 1, 2].map(|r| [0, 1, 2].map(|c| co(c, r) / det)))
 }
 
-fn inverse(m: &Mat) -> Mat {
+pub fn inverse(m: &Mat) -> Mat {
     let Some(r) = flip(&[0, 1, 2].map(|i| [m[i][0], m[i][1], m[i][2]])) else {
         return shift(0., 0., 0.);
     };
@@ -211,7 +211,6 @@ pub fn plane(world: &Mat, e: &Eye, (pw, ph): (usize, usize), (sw, sh): (f64, f64
         }
         _ => [0, pw, 0, ph],
     };
-    (span[0] < span[1] && span[2] < span[3]).then_some(())?;
     Some((flip(&fore)?, span))
 }
 

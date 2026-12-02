@@ -24,12 +24,26 @@ pub fn newer(tag: &str, have: &str) -> bool {
     parts(tag) > parts(have)
 }
 
+pub fn plain(v: &str) -> bool {
+    v.len() <= 16 && v.chars().all(|c| c.is_ascii_digit() || c == '.')
+}
+
+pub fn ours(url: &str) -> bool {
+    let word = |p: &str| !matches!(p, "." | "..") && p.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c));
+    url.strip_prefix(HOME).is_some_and(|path| path.split('/').all(word))
+}
+
+pub fn curl(secs: &str, most: &str, from: &str) -> Command {
+    let mut cmd = Command::new("/usr/bin/curl");
+    cmd.args(["-q", "--proto", "=https", "--proto-redir", "=https", "-fsL"]);
+    cmd.args(["--max-time", secs, "--max-filesize", most, from]);
+    cmd
+}
+
 pub fn read(feed: &[u8]) -> Option<Option<Update>> {
     let found: serde_json::Value = serde_json::from_slice(feed).ok()?;
     let (tag, url) = (found["version"].as_str()?.trim_start_matches('v'), found["url"].as_str()?);
-    let word = |p: &str| !matches!(p, "." | "..") && p.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c));
-    let plain = |v: &str| v.len() <= 16 && v.chars().all(|c| c.is_ascii_digit() || c == '.');
-    if !url.strip_prefix(HOME)?.split('/').all(word) || !plain(tag) {
+    if !ours(url) || !plain(tag) {
         return None;
     }
     let least = found["minimum"].as_str().map(|m| m.trim_start_matches('v')).filter(|m| plain(m));
@@ -41,21 +55,7 @@ pub fn latest() -> Option<Option<Update>> {
     if env::var_os("ORIGAMI_NO_UPDATE_CHECK").is_some() {
         return None;
     }
-    let out = origami_lang::output(Command::new("/usr/bin/curl").args([
-        "-q",
-        "--proto",
-        "=https",
-        "--proto-redir",
-        "=https",
-        "-fsL",
-        "--max-time",
-        "5",
-        "--max-filesize",
-        "65536",
-        FEED,
-    ]))
-    .ok()?;
-    read(&out.stdout)
+    read(&origami_lang::output(&mut curl("5", "65536", FEED)).ok()?.stdout)
 }
 
 #[cfg(test)]

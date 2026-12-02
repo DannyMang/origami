@@ -165,6 +165,113 @@ stack(
 - A clip other than a camera rides the path by its middle and does not turn.
 - The path's points must stay still.
 
+## model
+
+`model("case.glb")` shows a 3D object from a glTF (`.glb`, `.gltf`), FBX (`.fbx`) or OBJ (`.obj`) file. It is a real 3D layer: it is sorted by distance among the clips in 3D, pixel by pixel, and takes the camera's depth of field and motion blur.
+
+```js
+stack(
+  color("#f4f1ea"),
+  model("case.glb", { light: "studio.exr" }).rotateY(keys([0, 0], [3, 360])),
+  camera({ lens: 35 }).pos(keys([0, 0.3], [3, 0.7, "smooth"]), 0.5),
+).for(3)
+```
+
+Whatever size the file was made at, a model starts out half the frame wide, in the middle of the frame, and turns about its own middle. `scale(2)` makes it fill the frame's width.
+
+| Option | Meaning | Default |
+|---|---|---|
+| `unit` | keeps the model's real size instead: how many frame widths one metre of the model is. At `1`, a model one metre wide at depth 0 fills the frame's width | not set: the model is fitted |
+| `light` | an HDR or EXR picture that lights the model from all around | a neutral studio light |
+| `animation` | the name of the animation in the file to play, as in `{ animation: "Run" }` | the first animation in the file |
+
+- Models are drawn by the 3D plugin, which is not part of Origami: get it in Settings, under Plugins. Without it the model does not show, and `origami render` and `origami frame` stop with `model() needs the 3D plugin: get it in Settings, under Plugins`. Origami needs no other app for it.
+- A Blender scene is not read: `model("case.blend")` stops with `model() reads .glb, .gltf, .fbx and .obj files: export this one from Blender as glTF`. In Blender that is File, Export, glTF 2.0.
+- Without `unit`, the model's longest side is half the frame's width at depth 0 and `pos` puts its middle. With `unit`, the model keeps the size it was made at, `pos` puts the origin of the file, and it turns about that origin. Use `unit` when several models must keep their sizes next to each other.
+- `pos` is the middle of the frame when left out. `depth`, `scale`, `rotate`, `rotateX`, `rotateY` and `parent` move and turn the model like any clip, and the camera looks at it the same way. A model is at depth 0 unless it is given a depth.
+- A file can hold several animations. The first one plays unless `animation` names another; a name the file does not have stops the model with the names it does have.
+- A model lasts as long as it is told to, like an image. Its own animation plays from its start and holds on its last pose: `.trim(1)` starts one second in, `.trim(1, 4)` plays seconds 1 to 4, and `speed` plays it faster or slower.
+- Every pixel of a model has its own distance from the camera. A clip with a depth can pass behind one part of the model and in front of another, and where it cuts through the model the two meet along the true line. Clips without a depth keep their place in the stack against the model, as against any clip in 3D.
+- With an `aperture` on the camera, each part of the model is as soft as a flat clip at the same distance would be, and the blur spreads past the model's edge. Within one model, a blurred part in front spreads over a sharp part behind it, and a sharp part in front keeps a clean edge against a blurred part behind it.
+- With `settings({ shutter: 180 })` the model is blurred by its own movement, the camera's and its own animation. The plugin draws that blur into the film, from as many moments within each frame as the movement needs, up to 63.
+- Skinned characters and morph targets move. Glass and other see-through materials bend what is behind them, but only the model's own parts: a clip behind the model shows through unbent. Iridescent materials, like soap film or oil on water, show their colours.
+- The plugin renders the whole clip into a film in the background, and Origami keeps it. Until the film is ready the preview shows a square outline as wide as the model will be: half the frame, or one metre with `unit`. `origami render` and `origami frame` wait for it, and an export's progress counts the model's frames first.
+- The same shot is never rendered twice. Changing the camera, the model's place or turn, its length, its file or the `shutter` renders the whole clip again; changing its opacity, blend, colour or effects, the camera's `aperture` or `focus`, or the clips around it does not.
+- Each film is kept with a second film of the model's distances, in `~/Library/Caches/Origami/3d`, up to 2 GB for both together. Past that, the films used longest ago are removed, never one the open script uses, and are rendered again if they are needed. Clearing the media cache in Settings removes them all.
+
+Limits:
+
+- At each pixel a model has one distance, that of its nearest surface. Seen through the model's own glass, a clip is sorted against the glass, not against the part behind it.
+- A model's picture holds only what the camera sees. Where a blurred part in front has a soft edge, what shows through it is the part right beside that edge, not what is hidden behind it, and a blurred part behind does not spread out from under a sharp part in front.
+- A model's motion blur is drawn by the plugin, around the middle of each frame. Clips around it are sorted against where the model is at that middle moment, so a clip that passes through a fast model has a harder edge there than between two flat clips.
+- Files packed with Draco, Meshopt or KTX2 are not read: export them without compression.
+- In the `free`, `top`, `front` and `side` views a model shows as its outline only.
+
+## light
+
+`light()` in the stack lights the [models](#model) and throws shadows, like a light layer in After Effects. It is posed like a camera: `pos`, `depth`, `rotate`, `rotateX`, `rotateY`, `parent`, `aim` and keys all work, and it shines the way a camera at the same place would look.
+
+```js
+stack(
+  color("#f4f1ea"),
+  rect(1400, 1400, { color: "#d8ccb4" }).centered().pos(0.5, 0.8).rotateX(-80),
+  model("case.glb").casts(),
+  text("case", { size: 120 }).centered().pos(0.3, 0.4).depth(-0.2).casts(),
+  light({ kind: "spot", cone: 60, shadow: true, diffusion: 4 }).pos(0.2, 0.1).depth(-1.2).aim(0.5, 0.5, 0),
+).for(3)
+```
+
+| Option | Meaning | Default |
+|---|---|---|
+| `kind` | `"parallel"` shines one way from everywhere, like the sun. `"spot"` shines a cone from where it is. `"point"` shines all around from where it is | `"parallel"` |
+| `color` | the colour of the light | `"#ffffff"` |
+| `power` | how bright. At `1`, a parallel light square on to a white matte surface is about as bright as the studio light's main lamp | `1` |
+| `cone` | how wide a spot's cone is, in degrees | `45` |
+| `inner` | the part of a spot's cone that is fully bright, in degrees. The light fades from there to the edge of `cone` | not set: a narrow soft edge |
+| `shadow` | whether the light throws shadows | `false` |
+| `darkness` | how dark its shadows are, from `0` to `1` | `1` |
+| `diffusion` | how soft the edge of its shadows is, in pixels at the timeline's size | `0` |
+
+- A light starts in the middle of the frame at depth `-1`, shining straight into the picture. `rotateX(-45)` tips it to shine downward, `rotateY(30)` swings it to shine toward the right. For a parallel light only its direction matters.
+- A spot and a point light are as bright as `power` says at the distance of the model's middle, and fall off with the square of the distance.
+- A light shades models only. Clips that are flat pictures keep their own colours whatever the light, but shadows fall on them.
+- With a light in the stack, a model's built-in studio light is dimmed to a soft fill. A `light` picture given to the model stays as it is.
+- A light counts for a model when the two overlap in time, and lights it for the whole clip. Up to 8 lights are used, as in After Effects.
+- Changing a light renders the models again, since their shading and shadow films change with it.
+
+## Shadows
+
+Shadows are off until a light is told to throw them and a clip is told to cast them, as in After Effects.
+
+- `light({ shadow: true })` makes a light throw shadows. A point light cannot.
+- `.casts()` makes a clip or a model cast shadows. `.casts("only")` hides the clip and keeps its shadow. `.casts(false)` turns it off again. A clip that casts is in 3D, at depth 0 unless it has a depth.
+- Every clip with a depth and every model takes shadows. `.accepts(false)` stops that. `.accepts("only")` draws nothing of the clip but the shadows on it, a shadow catcher over whatever is behind.
+
+Shadows go every way: a model on itself, a model on clips, clips on a model and clips on clips. A clip's shadow has the shape of what is drawn, so text casts letters and a picture with transparency casts its outline, lighter where the clip is see-through.
+
+- On flat clips a shadow at full `darkness` is black. On a model a shadow takes away that light only, so the fill light and the other lights stay.
+- A model's shadow on itself is drawn with the model, by the plugin. `.accepts(false)` on the model turns it off along with the shadows of other clips on it.
+- See-through and glass parts of a model cast no shadow.
+- A model's shadows come from a shadow film the plugin renders for each light, 1024 pixels square, kept with the model's film. With `unit`, a model whose animation carries it far outside the box it rests in can leave that film, and loses its shadow there.
+- The picture a model lights with, given as its `light` option, casts no shadows.
+- With motion blur, a model's shadow is the one from the middle of each frame.
+
+## Cameras and lights from a model file
+
+A glTF or FBX file can hold cameras and lights. `m.camera()` and `m.light()` take them out as ordinary camera and light clips that ride the model: wherever the model is put, turned or scaled, they stay where the file has them, and move as the file moves them.
+
+```js
+const room = model("room.glb").casts().for(4)
+stack(color("#000000"), room, room.camera("Camera"), room.light("Sun", { shadow: true }), room.light("Spot")).for(4)
+```
+
+- `m.camera()` takes the first camera in the file and `m.camera("Top")` the one of that name. It has the file's field of view as its lens. A name the file does not have stops the script with the names it has.
+- `m.light()` and `m.light("Key")` do the same for lights, with the file's kind, colour, power, cone and inner cone. Its second argument takes the options of `light`, to turn on `shadow` or change anything the file says: `m.light("Key", { shadow: true, power: 2 })`.
+- They are read from the file each time the script runs, so a camera moved in the file moves here too. After Effects copies them once.
+- The camera and lights follow the animation that plays: the first in the file, or the one named in the model's `animation`. `trim` and `speed` on the model shift them with it.
+- Cameras that look without perspective are left out.
+- This needs the 3D plugin, like the model itself.
+
 ## Following an After Effects tutorial
 
 After Effects counts in pixels from the top left of the composition, and places a layer by its anchor point, which starts in its middle. To carry a 3D layer over, divide its position by the composition's width and height, its z by the width, and add `.centered()`:
@@ -189,7 +296,7 @@ stack(
 
 ## Limits
 
-- Clips are flat. There are no lights, shadows or extruded text.
+- Clips are flat. A [light](#light) shades models only, and there is no extruded text. A [model](#model) is the one thing with real depth.
 - A clip with a depth shows its outline in the preview when selected, but cannot be dragged there. Change its numbers in the script or the Motion tab.
 - Text animated with `each` or `shown` is drawn at the frame's size before it is placed in 3D, so it is cut off where it would leave the frame flat, and gets soft when the camera is close.
 - A merged stack is one flat picture. Give the merged stack a depth to place it; depths inside it are flattened.

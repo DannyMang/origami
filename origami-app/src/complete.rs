@@ -40,6 +40,11 @@ pub const DEFS: &[Def] = &[
     global("sound", "path", "Loads an audio file."),
     global("image", "path", "Loads a still image."),
     global(
+        "model",
+        "path, { light, unit, animation }",
+        "Loads a 3D model from a .glb, .gltf, .fbx or .obj file, sized to half the frame. light is an HDR or EXR image to light it with; unit is how many frame widths one metre is, and keeps the model's own size and origin; animation names which of the file's animations plays. Needs the 3D plugin.",
+    ),
+    global(
         "text",
         "words, { size, color, font, background, align }",
         "Draws text, centered. background is a colour behind the words; align is \"left\", \"center\" or \"right\".",
@@ -79,6 +84,11 @@ pub const DEFS: &[Def] = &[
         "camera",
         "{ lens, aperture, focus }",
         "Looks at the clips that have a depth. lens in mm; an aperture, in pixels as in After Effects, blurs what is away from focus, a distance in frame widths.",
+    ),
+    global(
+        "light",
+        "{ kind, color, power, cone, shadow, darkness, diffusion }",
+        "Lights the models and throws shadows; posed like a camera. kind is \"parallel\", \"spot\" or \"point\"; cone in degrees, for a spot; shadow: true makes it cast shadows, darkness 0 to 1 deep and softened by diffusion.",
     ),
     global(
         "empty",
@@ -146,7 +156,27 @@ pub const DEFS: &[Def] = &[
     method(
         "aim",
         "x, y, depth",
-        "Points a camera at a place, x and y as shares of the frame and depth in frame widths, wherever the camera moves.",
+        "Points a camera or a light at a place, x and y as shares of the frame and depth in frame widths, wherever the camera moves.",
+    ),
+    method(
+        "casts",
+        "on",
+        "Makes the clip cast shadows from lights that have shadow: true. \"only\" hides the clip and keeps its shadow; false turns it off.",
+    ),
+    method(
+        "accepts",
+        "on",
+        "Whether shadows fall on the clip. false stops them; \"only\" draws nothing but the shadows, a shadow catcher.",
+    ),
+    method(
+        "camera",
+        "name",
+        "On a model: the camera the file holds, by name or the first, as a camera clip that rides the model.",
+    ),
+    method(
+        "light",
+        "name, options",
+        "On a model: a light the file holds, by name or the first, as a light clip that rides the model. options are those of light().",
     ),
     method(
         "merge",
@@ -321,7 +351,7 @@ pub fn kind(lines: &[String], name: &str) -> Option<&'static str> {
     let made = |n: &str| match n {
         "video" => Some("Video"),
         "sound" => Some("Audio"),
-        "image" | "color" | "rect" | "line" | "path" | "star" | "camera" | "empty" => Some("Shape"),
+        "image" | "model" | "color" | "rect" | "line" | "path" | "star" | "camera" | "light" | "empty" => Some("Shape"),
         "text" | "caption" | "captions" => Some("Text"),
         "cat" | "stack" => Some("Group"),
         _ => None,
@@ -342,7 +372,7 @@ pub fn kind(lines: &[String], name: &str) -> Option<&'static str> {
 }
 
 pub fn fits(method: &str, kind: Option<&str>) -> bool {
-    let at = |name: &str| DEFS.iter().position(|d| d.name == name).unwrap_or(0);
+    let at = |name: &str| DEFS.iter().rposition(|d| d.name == name).unwrap_or(0);
     match kind {
         Some("Video" | "Audio" | "Shape") if ["shown", "each"].contains(&method) => false,
         Some(k) if method == "merge" && k != "Group" => false,
@@ -428,7 +458,7 @@ pub fn offers(lines: &[String], (row, col): (usize, usize), dir: &Path) -> (usiz
         let call = String::from_iter(word(&call.chars().collect::<Vec<_>>()));
         let look = call == "look";
         let look = look || call == "inputLut";
-        if !look && !["video", "sound", "image", "captions", "font"].contains(&call.as_str()) {
+        if !look && !["video", "sound", "image", "model", "captions", "font"].contains(&call.as_str()) {
             return (0, vec![]);
         }
         let start = head.iter().rposition(|c| *c == '/').filter(|s| *s > q).unwrap_or(q) + 1;
@@ -612,7 +642,7 @@ mod tests {
         assert_eq!(at("const t = caption(\"a\")\nt.for(1).e"), ["each", "exposure"]);
         assert_eq!(at("let m = sound(\"a\")\nm.o"), [] as [&str; 0]);
         assert_eq!(at("x.opacity(k"), ["keys"]);
-        assert_eq!(at("x.opacity(m"), ["mul"]);
+        assert_eq!(at("x.opacity(m"), ["model", "mul"]);
         assert_eq!(at("x.d"), ["depth", "duotone", "displace"]);
         assert_eq!((at("stack(a).me"), at("pa")), (vec!["merge".to_string()], vec!["path".to_string()]));
         assert!(at("rect(4, 4).me").is_empty() && at("let m = sound(\"a\")\nm.l") == ["loop"]);
@@ -631,7 +661,7 @@ mod tests {
         );
         assert_eq!(
             (at("re"), at("li"), at("x.li")),
-            (vec!["rect".to_string()], vec!["line".to_string()], vec![])
+            (vec!["rect".to_string()], vec!["line".to_string(), "light".to_string()], vec!["light".to_string()])
         );
         assert_eq!(at("text(\"a\", { align: \""), ["left", "center", "right"]);
         assert_eq!(at("text(\"a\", { align: \"ri"), ["right"]);

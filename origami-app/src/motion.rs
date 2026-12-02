@@ -39,8 +39,10 @@ pub const ATTRS: [(&str, &str, f64, f64, f64, usize); 13] = [
 ];
 pub const STILL: [&str; 4] = ["size", "width", "height", "radius"];
 pub const FOLLOWS: [&str; 9] = ["x", "y", "scale", "rotate", "opacity", "depth", "rotateX", "rotateY", "shown"];
-const MAKERS: [(&str, Kind); 10] = [
+const MAKERS: [(&str, Kind); 12] = [
+    ("light", Kind::Light),
     ("star", Kind::Star),
+    ("model", Kind::Model),
     ("camera", Kind::Camera),
     ("video", Kind::Video),
     ("image", Kind::Image),
@@ -559,7 +561,7 @@ impl Origami {
         let (wide, frame) = (from.and_then(|from| spread(text, from, c.kind)), self.frame(c) as usize);
         let (text, from) = wide.as_ref().map_or((text, from), |w| (w.0.as_str(), Some(0)));
         let fits = |a: &&(&str, &str, f64, f64, f64, usize)| match (c.kind, a.0) {
-            (Kind::Sound, _) | (Kind::Camera, "scale" | "opacity") => false,
+            (Kind::Sound, _) | (Kind::Camera | Kind::Light, "scale" | "opacity") => false,
             (_, "rotateX" | "rotateY") => c.depth.is_some(),
             (Kind::Text, "shown" | "size") | (Kind::Rect, "width" | "height" | "radius") | (Kind::Line, "width") => true,
             (_, name) => !STILL.contains(&name) && name != "shown",

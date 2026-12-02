@@ -182,10 +182,10 @@ pub fn wave(bars: Vec<f32>, ink: u32) -> Div {
 
 pub fn tint(kind: Kind) -> u32 {
     match kind {
-        Kind::Video | Kind::Image | Kind::Group => BLUE,
+        Kind::Video | Kind::Image | Kind::Group | Kind::Model => BLUE,
         Kind::Sound => GREEN,
         Kind::Text => PURPLE,
-        Kind::Color | Kind::Camera => DIM,
+        Kind::Color | Kind::Camera | Kind::Light => DIM,
         Kind::Rect | Kind::Line | Kind::Path | Kind::Star => ORANGE,
     }
 }
@@ -456,11 +456,11 @@ impl Origami {
         let linked: Vec<Clip> = tl.clips.iter().filter(heard).map(sound).collect();
         for c in linked.iter().chain(&tl.clips) {
             let free = |(v, l): &(bool, Vec<&Clip>)| {
-                *v == (c.video || c.kind == Kind::Camera) && l.iter().all(|o| o.end <= c.start + 1e-9 || c.end <= o.start + 1e-9)
+                *v == (c.video || matches!(c.kind, Kind::Camera | Kind::Light)) && l.iter().all(|o| o.end <= c.start + 1e-9 || c.end <= o.start + 1e-9)
             };
             match lanes.iter().position(free) {
                 Some(i) => lanes[i].1.push(c),
-                None => lanes.push((c.video || c.kind == Kind::Camera, vec![c])),
+                None => lanes.push((c.video || matches!(c.kind, Kind::Camera | Kind::Light), vec![c])),
             }
         }
         let (mut rows, audio): (Vec<_>, Vec<_>) = lanes.into_iter().partition(|l| l.0);
@@ -995,13 +995,14 @@ impl Origami {
             Mode::Normal if self.mouse => "-- MOUSE --".into(),
             Mode::Normal => "-- NORMAL --".into(),
         };
-        let (color, info) = match (&self.take, focus) {
-            (Some(take), _) => (RED, take.about()),
+        let (color, info) = match (&self.take, focus, self.filmed()) {
+            (Some(take), ..) => (RED, take.about()),
             _ if !hint.is_empty() && self.note.is_empty() => (TEXT, hint.into()),
             _ if !self.err.is_empty() => (RED, self.err.clone()),
             _ if !self.note.is_empty() => (TEXT, self.note.clone()),
+            (.., Some(film)) => film,
             _ if !self.tl.note.is_empty() => (TEXT, self.tl.note.clone()),
-            (_, Some(c)) => (MUTED, format!("{}  line {}", self.code(c, c.start, c.end), c.line)),
+            (_, Some(c), _) => (MUTED, format!("{}  line {}", self.code(c, c.start, c.end), c.line)),
             _ => (MUTED, String::new()),
         };
         let keys = format!("{}{}", self.count, self.pending.map(String::from).unwrap_or_default());

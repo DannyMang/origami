@@ -3,8 +3,8 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use hyper::http::request::Parts;
 use hyper_util::{rt::TokioIo, service::TowerToHyperService};
 use image::{ExtendedColorType, codecs::jpeg::JpegEncoder};
-use origami_engine::Preview;
-use origami_lang::Timeline;
+use origami_engine::{Film, Preview, film};
+use origami_lang::{Kind, Timeline};
 use rmcp::{
     ServerHandler,
     handler::server::{common::Extension, wrapper::Parameters},
@@ -257,12 +257,19 @@ impl Agent {
         let n = (8. * WIDE / w).ceil().clamp(1., 8.) / 8.;
         let (w, h) = ((w * n) as usize, (h * n) as usize);
         let px = self.0.lock().unwrap().frame(&tl, t, (w, h));
+        let models = tl.clips.iter().filter(|c| c.kind == Kind::Model && c.start <= t && t < c.end);
+        let drawn = match models.map(|c| film(&tl, c)).find(|f| !matches!(f, Film::Ready(_))) {
+            None => "",
+            Some(Film::Missing) => ", a 3D model is not drawn: the 3D plugin is not installed",
+            Some(Film::Failed(_)) => ", a 3D model could not be drawn and shows as an outline",
+            Some(_) => ", a 3D model is still being drawn and shows as an outline: ask again in a moment",
+        };
         let (rgb, mut jpeg): (Vec<u8>, _) = (px.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0]]).collect(), vec![]);
         let made = JpegEncoder::new_with_quality(&mut jpeg, 80).encode(&rgb, w as u32, h as u32, ExtendedColorType::Rgb8);
         made.map_err(|e| e.to_string())?;
         Ok(CallToolResult::success(vec![
             ContentBlock::image(STANDARD.encode(jpeg), "image/jpeg"),
-            ContentBlock::text(format!("{t} s of {} s, {w}x{h}", tl.duration)),
+            ContentBlock::text(format!("{t} s of {} s, {w}x{h}{drawn}", tl.duration)),
         ]))
     }
 }
@@ -312,6 +319,7 @@ pub fn serve(port: u16) {
                 .with_sse_keep_alive(None)
                 .enforce_origin_validation();
             let (preview, open) = (Arc::<Mutex<Preview>>::default(), Arc::new(()));
+            preview.lock().unwrap().wait = true;
             let service = StreamableHttpService::new(move || Ok(Agent(preview.clone())), Arc::new(NeverSessionManager::default()), config);
             loop {
                 let Ok((stream, _)) = door.accept().await else {

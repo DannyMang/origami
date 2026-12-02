@@ -19,6 +19,8 @@ pub enum Kind {
     Star,
     Group,
     Camera,
+    Model,
+    Light,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -238,6 +240,26 @@ pub struct Clip {
     pub aim: Option<[Val; 3]>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mid: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub light: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub animation: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub lamp: String,
+    #[serde(default)]
+    pub power: f64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shadow: bool,
+    #[serde(default)]
+    pub darkness: f64,
+    #[serde(default)]
+    pub diffusion: f64,
+    #[serde(default)]
+    pub inner: f64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub casts: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub accepts: String,
 }
 
 impl Clip {

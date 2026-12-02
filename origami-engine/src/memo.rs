@@ -16,12 +16,23 @@ type Memo = LruCache<String, String>;
 
 static MEMO: LazyLock<Mutex<(Memo, bool)>> = LazyLock::new(|| Mutex::new((read(&load(&file()).unwrap_or_default()), false)));
 
-fn file() -> PathBuf {
-    let home = match cfg!(test) {
+pub fn home() -> PathBuf {
+    match cfg!(test) {
         true => env::temp_dir().join("origami-home-test"),
         false => env::home_dir().filter(|h| h.is_absolute()).unwrap_or_else(|| "/var/empty".into()),
-    };
-    home.join("Library/Caches/Origami/media.json")
+    }
+}
+
+fn file() -> PathBuf {
+    home().join("Library/Caches/Origami/media.json")
+}
+
+pub fn films() -> PathBuf {
+    home().join("Library/Caches/Origami/3d")
+}
+
+fn made() -> impl Iterator<Item = PathBuf> {
+    fs::read_dir(films()).into_iter().flatten().flatten().map(|e| e.path())
 }
 
 fn read(text: &str) -> Memo {
@@ -74,12 +85,14 @@ pub fn memo(key: Option<String>, make: impl FnOnce() -> (String, bool)) -> Strin
 }
 
 pub fn remembered() -> u64 {
-    fs::metadata(file()).map_or(0, |m| m.len())
+    let films: u64 = made().filter_map(|f| f.metadata().ok()).map(|m| m.len()).sum();
+    fs::metadata(file()).map_or(0, |m| m.len()) + films
 }
 
 pub fn forget() {
     MEMO.lock().unwrap().0.clear();
     let _ = fs::remove_file(file());
+    made().for_each(|f| drop(fs::remove_file(f)));
 }
 
 fn store() {

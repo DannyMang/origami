@@ -36,6 +36,17 @@ HEIC, AVIF, JPEG XL and WebP pictures, and JPEGs with a rotation tag, are read b
 
 SVG pictures are not supported: export them as PNG first. An animated GIF goes in `video`, not `image`. Camera RAW files have not been tried.
 
+## 3D objects
+
+These work in [`model`](space.html#model), with the 3D plugin from Settings, under Plugins:
+
+- glTF binary (`.glb`)
+- glTF (`.gltf`), with its `.bin` and texture files beside it
+- FBX (`.fbx`), binary or text, with meshes, materials, textures, animation, skins and blend shapes
+- OBJ (`.obj`), with its `.mtl` and texture files beside it
+
+glTF keeps materials best; FBX and OBJ materials are matched to it as well as they allow. Blender scenes (`.blend`) and USD files are not supported: export them as `.glb` first. Files packed with Draco, Meshopt or KTX2 are not read either.
+
 ## Sound
 
 These work in `sound`, and as the sound of a video: MP3, AAC, ALAC, FLAC, WAV, AIFF, AC-3, E-AC-3, Opus, Vorbis and WMA.

@@ -2,6 +2,24 @@
 
 What changed in each version of Origami. The launch screen shows the version you are running under the name, and clicking it opens that version's release on GitHub; when a newer one is out, that line turns blue and underlined, and clicking it opens the download page.
 
+## Unreleased
+
+### Dec 2
+
+- `model` also reads FBX (`.fbx`) and OBJ (`.obj`) files.
+- `light()` is a new clip, posed like a camera: a parallel, spot or point light that shades models. See [light](space.html#light).
+- Shadows, as in After Effects: `light({ shadow: true })` throws them, `.casts()` makes a clip or model cast them and `.accepts(false)` or `.accepts("only")` changes how a clip takes them. They fall from models on themselves and on clips, from clips on models, and from clips on clips, in the shape of what is drawn. See [Shadows](space.html#shadows).
+- `m.camera()` and `m.light()` take the cameras and lights out of a model file as clips that ride the model and follow the file's animation. See [Cameras and lights from a model file](space.html#cameras-and-lights-from-a-model-file).
+- A `model` is now a real 3D layer. It is sorted by distance among the clips in 3D pixel by pixel, so a clip can pass behind one part of it and in front of another and cut through it along the true line. It takes the camera's depth of field, as soft as a flat clip at the same distance, and motion blur from `shutter`. The plugin now writes a second film with the model's distances beside each film, so models are rendered once more after updating.
+- Models with skinned characters and morph targets move, glass bends the parts of the model behind it, and iridescent materials show their colours.
+- `model("fox.glb", { animation: "Run" })` plays the animation of that name. Without it the first animation in the file plays.
+- Depth of field inside one model follows its depth: a blurred part in front spreads over a sharp part behind it, and a sharp part in front no longer bleeds into a blurred part behind it.
+- Blender scenes are no longer read, so Origami needs no other app installed: `model("case.blend")` stops with `model() reads .glb and .gltf files: export this one from Blender as glTF`. The `engine` option is gone with it.
+
+### Dec 1
+
+- 3D objects: `model("case.glb")` shows a glTF file (`.glb`, `.gltf`), placed and turned like any clip and seen through the camera. A model starts out half the frame wide whatever size its file was made at; `unit` keeps its real size instead. Models are drawn by a separate 3D plugin from Settings, under Plugins, and are rendered again whenever the camera or their own motion changes. See [3D](space.html#model).
+
 ## 0.2.0 (Dec 1, 2026)
 
 ### Nov 27

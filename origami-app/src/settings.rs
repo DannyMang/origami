@@ -2,9 +2,10 @@ use crate::{
     Origami, agent, crash,
     feel::{ENTER, Hit, Moved, SLIDE, calm, chip, enter, group, knob, mix},
     keys::named,
-    menu,
+    menu, plug,
     prefs::{COMMANDS, Prefs, TAKEN, caps, chord, chorded, file},
     pulse,
+    release::newer,
     scene::LINE,
     ship::{CODECS, GRADES, SIZES, button, home},
     view::{BAR, BG, BLUE, BORDER, DIM, FONT, GREEN, INK, MUTED, ORANGE, PANEL, RED, TEXT, card},
@@ -16,7 +17,7 @@ use gpui::{
 use origami_engine::{Preview, forget, inputs, outputs, remembered};
 use std::{fs, path::PathBuf, time::Instant};
 
-const PANES: [(&str, &str); 9] = [
+const PANES: [(&str, &str); 10] = [
     ("General", "Updates, new projects and the settings file."),
     ("Editor", "How the code pane reads and responds to keys."),
     ("Timeline", "Dragging, scrolling and what the clips show."),
@@ -25,10 +26,13 @@ const PANES: [(&str, &str); 9] = [
     ("Export", "What the Export dialog starts with. Each project then remembers its own."),
     ("Files", "What happens when a script changes outside Origami, and saved versions."),
     ("Agent", "Agents on this Mac can read the open project and its frames."),
+    ("Plugins", "Extra tools Origami downloads from origami.video when you ask."),
     ("Keyboard", "Click a shortcut, then press the new keys."),
 ];
 const AGENT: usize = 7;
-const KEYBOARD: usize = 8;
+pub const PLUGINS: usize = 8;
+const KEYBOARD: usize = 9;
+const LOST: &str = "This cannot be undone.";
 const QUALITIES: [(usize, &str); 4] = [(0, "Auto"), (1, "Full"), (2, "Half"), (3, "Quarter")];
 
 #[derive(Default)]
@@ -103,6 +107,7 @@ fn restore(p: &mut Prefs, pane: usize) {
         5 => (p.codec, p.grade, p.height, p.audio, p.ffmpeg) = (d.codec, d.grade, d.height, d.audio, d.ffmpeg),
         6 => (p.reload, p.merge, p.history) = (d.reload, d.merge, d.history),
         AGENT => p.port = d.port,
+        PLUGINS => {}
         _ => p.keys.clear(),
     }
 }
@@ -235,6 +240,7 @@ impl Origami {
             Some(_) => None,
             None => {
                 self.player = None;
+                self.stock(false, cx);
                 Some(Page {
                     held: weigh(),
                     ..Default::default()
@@ -278,7 +284,7 @@ impl Origami {
         }
         if let Some(page) = &mut self.desk {
             page.ticks = page.ticks.wrapping_add(1);
-            if page.pane == AGENT && page.ticks % 32 == 0 {
+            if (page.pane == AGENT || self.plug.busy) && page.ticks % 32 == 0 {
                 cx.notify();
             }
         }
@@ -359,8 +365,8 @@ impl Origami {
         .detach();
     }
 
-    fn confirm(&mut self, ask: &str, window: &mut Window, cx: &mut Context<Self>, then: fn(&mut Self, &mut Context<Self>)) {
-        let answer = window.prompt(PromptLevel::Warning, ask, Some("This cannot be undone."), &["Remove", "Cancel"], cx);
+    fn confirm(&mut self, (ask, cost): (&str, &str), window: &mut Window, cx: &mut Context<Self>, then: fn(&mut Self, &mut Context<Self>)) {
+        let answer = window.prompt(PromptLevel::Warning, ask, Some(cost), &["Remove", "Cancel"], cx);
         cx.spawn(async move |this, cx| {
             if answer.await == Ok(0) {
                 let _ = this.update(cx, |this, cx| {
@@ -476,6 +482,35 @@ impl Origami {
                 knob("share", on, moved).on_mouse_down(MouseButton::Left, flip),
             )
         });
+        let plug = &self.plug;
+        let update = plug
+            .have
+            .as_ref()
+            .zip(plug.feed.as_ref())
+            .is_some_and(|(have, feed)| newer(&feed.0, have));
+        let got = fs::metadata(plug::part()).map_or(0, |m| m.len());
+        let (tone, state) = match &plug.have {
+            _ if plug.busy && got > 0 => (MUTED, format!("Downloading\u{2026} {}", size(got))),
+            _ if plug.busy => (MUTED, "Downloading\u{2026}".into()),
+            _ if !plug.said.is_empty() => (ORANGE, plug.said.into()),
+            Some(v) if v.is_empty() => (MUTED, "Installed".into()),
+            Some(v) => (MUTED, format!("Installed \u{b7} v{v}")),
+            None => (MUTED, "Not installed".into()),
+        };
+        let get = (!plug.busy && (update || plug.have.is_none()))
+            .then(|| act(if update { "Update" } else { "Download" }, |this, _, cx| this.fetch(cx)).debug_selector(|| "get".into()));
+        let rid = (!plug.busy && plug.have.is_some()).then(|| {
+            act("Remove\u{2026}", |this, window, cx| {
+                let ask = (
+                    "Remove the 3D objects plugin?",
+                    "model() clips stop drawing until it is downloaded again.",
+                );
+                this.confirm(ask, window, cx, Self::unplug)
+            })
+            .text_color(rgb(RED))
+            .debug_selector(|| "drop".into())
+        });
+        let tools = div().flex().flex_none().items_center().gap(px(8.));
         let mut rows = vec![(
             0,
             "Check for updates on launch",
@@ -522,7 +557,12 @@ impl Origami {
                         cx.reveal_path(&file());
                     }),
                     act("Reset all settings\u{2026}", |this, window, cx| {
-                        this.confirm("Put every setting and shortcut back to its default?", window, cx, Self::defaults)
+                        this.confirm(
+                            ("Put every setting and shortcut back to its default?", LOST),
+                            window,
+                            cx,
+                            Self::defaults,
+                        )
                     })
                     .text_color(rgb(RED)),
                 ),
@@ -633,7 +673,7 @@ impl Origami {
             (
                 3,
                 "Media cache",
-                "Clip details Origami has already read. Safe to clear.",
+                "Clip details Origami has already read and 3D models it has already drawn. Safe to clear.",
                 pair(
                     note(size(page.held.0)),
                     act("Clear", |this, _, _| {
@@ -733,10 +773,16 @@ impl Origami {
                         n => format!("{} in {n} projects", size(page.held.1)),
                     }),
                     act("Clear all\u{2026}", |this, window, cx| {
-                        this.confirm("Remove every project's saved versions?", window, cx, Self::clear)
+                        this.confirm(("Remove every project's saved versions?", LOST), window, cx, Self::clear)
                     })
                     .text_color(rgb(RED)),
                 ),
+            ),
+            (
+                PLUGINS,
+                "3D objects",
+                "Adds model() clips from .glb, .gltf, .fbx and .obj files.",
+                tools.child(note(state).text_color(rgb(tone))).children(get).children(rid),
             ),
         ]);
         rows
@@ -996,7 +1042,7 @@ impl Origami {
                     .child(div().text_size(px(22.)).font_weight(FontWeight::BOLD).child(title))
                     .child(div().text_color(rgb(MUTED)).child(about)),
             )
-            .children((!searching).then_some(undo));
+            .children((!searching && pane != PLUGINS).then_some(undo));
         let nav = |(i, name): (usize, &(&'static str, &str))| {
             let on = !searching && pane == i;
             let count = (i == KEYBOARD).then(|| div().text_size(px(12.)).text_color(rgb(DIM)).child(COMMANDS.len().to_string()));
@@ -1029,8 +1075,16 @@ impl Origami {
                 .children(count)
                 .on_mouse_down(
                     MouseButton::Left,
-                    turn(cx, move |page| {
-                        (page.pane, page.query, page.open, page.port, page.clash, page.hearing) = (i, String::new(), "", None, None, None)
+                    cx.listener(move |this, _, _, cx| {
+                        if let Some(page) = &mut this.desk {
+                            (page.pane, page.query, page.open, page.port, page.clash, page.hearing) =
+                                (i, String::new(), "", None, None, None)
+                        }
+                        if i == PLUGINS {
+                            this.stock(true, cx);
+                        }
+                        cx.stop_propagation();
+                        cx.notify();
                     }),
                 );
             let lit = |d: Stateful<Div>, t: f32| d.bg(rgba(BAR << 8 | (t * 128.) as u32)).text_color(rgb(mix(MUTED, TEXT, t)));
