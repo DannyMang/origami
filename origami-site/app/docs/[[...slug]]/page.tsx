@@ -1,0 +1,56 @@
+import type { Metadata } from "next";
+import { notFound } from "next/navigation";
+import { links } from "@/components/links";
+import { pages } from "../pages";
+import { Spy } from "../spy";
+import "../docs.css";
+
+type Props = PageProps<"/docs/[[...slug]]">;
+
+const description = "Origami is a video editor for the Mac where the edit is a short JavaScript file.";
+
+const find = async (params: Props["params"]) => {
+  const { slug = [] } = await params;
+  const site = pages();
+  return { site, page: site.find((p) => p.slug.join() === slug.join()) ?? notFound() };
+};
+
+export const generateStaticParams = () => pages().map(({ slug }) => ({ slug }));
+
+export async function generateMetadata({ params }: Props): Promise<Metadata> {
+  const { page } = await find(params);
+  const title = `${page.name} · Origami Docs`;
+  return {
+    title,
+    description,
+    openGraph: { title, description, type: "website", url: `https://origami.video${page.href}` },
+  };
+}
+
+export default async function Docs({ params }: Props) {
+  const { site, page } = await find(params);
+  const toc = page.links.join("");
+  const nav = site.map((p) =>
+    p === page
+      ? `<a href="${p.href}" aria-current="page">${p.title}</a><div>${toc}</div>`
+      : `<a href="${p.href}">${p.title}</a>`,
+  );
+  return (
+    <div className="docs">
+      <header>
+        <b>
+          <a href="/">origami</a>
+        </b>
+        <span>DOCS</span>
+        <a href={links.github}>Source</a>
+        <a href={links.dmg}>Download for Mac</a>
+      </header>
+      <div className="wrap">
+        <nav dangerouslySetInnerHTML={{ __html: nav.join("") }} />
+        <aside dangerouslySetInnerHTML={{ __html: `<b>On this page</b>${toc}` }} />
+        <main dangerouslySetInnerHTML={{ __html: page.body }} />
+      </div>
+      <Spy />
+    </div>
+  );
+}
