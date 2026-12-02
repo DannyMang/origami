@@ -1,5 +1,5 @@
 use crate::Origami;
-use std::collections::HashSet;
+use std::{collections::HashSet, ops::RangeInclusive};
 
 pub struct Region {
     pub start: usize,
@@ -76,6 +76,22 @@ impl Origami {
 
     pub fn regions(&self) -> Vec<Region> {
         self.spans(|_| true)
+    }
+
+    pub fn block(&self, regions: &[Region], line: u32) -> Option<RangeInclusive<usize>> {
+        let lead = |r: usize| self.lines.get(r).is_some_and(|l| l.trim_start().starts_with('.'));
+        let mut head = (line as usize).checked_sub(1).filter(|r| *r < self.lines.len())?;
+        while head > 0 && lead(head) {
+            head -= 1;
+        }
+        let mut end = head;
+        loop {
+            end = regions.iter().find(|g| g.start == end && !g.run).map_or(end, |g| g.end);
+            if !lead(end + 1) {
+                return Some(head..=end);
+            }
+            end += 1;
+        }
     }
 
     fn shut(&self) -> Vec<Region> {
@@ -161,6 +177,33 @@ mod tests {
                 (50_000, 99_999, false)
             );
             assert!(start.elapsed().as_secs() < 2);
+        });
+    }
+
+    // A clip's code runs from the call that makes it down through the calls chained onto it and any
+    // brackets they open, so a clip used further down marks only the lines of that use.
+    #[gpui::test]
+    fn clips_mark_their_whole_call(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| crate::fresh(cx.focus_handle(), vec![]));
+        view.update(cx, |o, _| {
+            o.lines = [
+                "const a = text(\"hi\").for(3)",
+                "  .pos(null, 0.5)",
+                "  .each(\"char\", i => ({",
+                "    opacity: 1,",
+                "  }))",
+                "",
+                "cat(",
+                "  a",
+                "    .trim(0, 1),",
+                "  b,",
+                ")",
+            ]
+            .map(String::from)
+            .to_vec();
+            let regions = o.regions();
+            let rows = [1, 3, 9, 10, 0, 12].map(|n| o.block(&regions, n));
+            assert_eq!(rows, [Some(0..=4), Some(0..=4), Some(7..=8), Some(9..=9), None, None]);
         });
     }
 }
