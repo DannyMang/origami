@@ -21,11 +21,16 @@ use std::{
     hash::Hash,
     io::{BufReader, Read},
     num::NonZeroUsize,
+    os::{
+        fd::{AsRawFd, OwnedFd},
+        unix::net::UnixStream,
+    },
     path::Path,
     process::{Child, Stdio},
     ptr,
     sync::{
         Arc, LazyLock, Mutex,
+        atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, Sender, TryRecvError},
     },
     thread,
@@ -51,11 +56,13 @@ type Info = (
 );
 
 const AGAIN: u32 = 300;
+static PIPE: i32 = 4 << 20;
 static KNOWN: LazyLock<Mutex<HashMap<String, (Info, u32)>>> = LazyLock::new(Mutex::default);
 static LANDS: LazyLock<Mutex<HashMap<(String, u64), (f64, u32)>>> = LazyLock::new(Mutex::default);
 static TURNS: LazyLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = LazyLock::new(Mutex::default);
 unsafe extern "C" {
     fn sysctlbyname(name: *const c_char, old: *mut c_void, size: *mut usize, new: *const c_void, len: usize) -> i32;
+    fn setsockopt(socket: i32, level: i32, name: i32, value: *const c_void, len: u32) -> i32;
 }
 
 #[link(name = "VideoToolbox", kind = "framework")]
@@ -393,13 +400,14 @@ fn rate(src: &str, fps: f64) -> (f64, f64, f64) {
 
 struct Decoder {
     child: Option<Child>,
+    out: Option<UnixStream>,
     next: i64,
     feed: Option<(Receiver<Vec<u8>>, Sender<Vec<u8>>, bool)>,
 }
 
 impl Decoder {
     fn feed(&mut self, len: usize, n: i64, back: bool) {
-        let Some((pid, mut out)) = self.child.as_mut().and_then(|c| Some((c.id(), c.stdout.take()?))) else {
+        let Some((pid, mut out)) = self.child.as_ref().map(Child::id).zip(self.out.take()) else {
             return;
         };
         let ((send, feed), (give, take)) = (mpsc::sync_channel(if back { 2 } else { 0 }), mpsc::channel());
@@ -457,6 +465,7 @@ pub struct Preview {
     pub rough: bool,
     pub wait: bool,
     pub look: Option<Look>,
+    pub halt: Arc<AtomicBool>,
 }
 
 impl Default for Preview {
@@ -484,6 +493,7 @@ impl Default for Preview {
             rough: false,
             wait: false,
             look: None,
+            halt: Arc::default(),
         }
     }
 }
@@ -637,6 +647,10 @@ impl Preview {
                         (seek as f64 * d / n + start, fill)
                     }
                 };
+                let (ours, theirs) = UnixStream::pair().ok()?;
+                for (end, side) in [(&ours, 0x1002), (&theirs, 0x1001)] {
+                    unsafe { setsockopt(end.as_raw_fd(), 0xffff, side, (&raw const PIPE).cast(), 4) };
+                }
                 let args = ["-ss", &at.to_string(), "-i", &key.0];
                 let (grid, pix) = match far(&key.0) {
                     true => (format!("scale={}:{}:flags=neighbor", key.1, key.2), "gray16le"),
@@ -661,7 +675,7 @@ impl Preview {
                         .args(args)
                         .args(out)
                         .stdin(Stdio::null())
-                        .stdout(Stdio::piped())
+                        .stdout(OwnedFd::from(theirs))
                         .stderr(Stdio::null()),
                 )
                 .ok()?;
@@ -677,6 +691,7 @@ impl Preview {
                     key.clone(),
                     Decoder {
                         child: Some(child),
+                        out: Some(ours),
                         next: from,
                         feed: None,
                     },
@@ -1106,17 +1121,21 @@ impl Preview {
             });
             lit.collect()
         };
-        let (all, mid): (Vec<_>, _) = (
+        let (all, mid, halt): (Vec<_>, _, _) = (
             all.iter().map(|(found, e, lamps)| (sheets(found), e, lamps)).collect(),
             (size.0 / 2., size.1 / 2.),
+            self.halt.clone(),
         );
         spread(out, pw * 4, |from, rows| {
             let (top, n) = (from / (pw * 4), all.len());
+            if halt.load(Ordering::Relaxed) {
+                return;
+            }
             if n == 1 {
                 return cast(rows, (top, pw), &all[0].0, (all[0].2, mid), all[0].1, (0, 1, taps), lean);
             }
             let (mut sum, mut own) = (vec![0u16; rows.len()], vec![0; rows.len()]);
-            for (i, (sheets, e, lamps)) in all.iter().enumerate() {
+            for (i, (sheets, e, lamps)) in all.iter().enumerate().take_while(|_| !halt.load(Ordering::Relaxed)) {
                 own.copy_from_slice(rows);
                 cast(&mut own, (top, pw), sheets, (lamps, mid), e, (i, n, taps), lean);
                 sum.iter_mut().zip(&own).for_each(|(s, p)| *s += *p as u16);
@@ -1294,12 +1313,8 @@ impl Preview {
             near(tl, t);
         }
         self.gather(tl, t, (pw, ph));
-        let mut out = [if self.look.is_some() { 30 } else { 0 }; 3]
-            .into_iter()
-            .chain([255])
-            .cycle()
-            .take(pw * ph * 4)
-            .collect::<Vec<u8>>();
+        let ink = if self.look.is_some() { 30 } else { 0 };
+        let mut out = [ink, ink, ink, 255].repeat(pw * ph);
         (self.rough, self.back) = (false, !self.fast && t < self.at && self.at - t < 5. / tl.fps as f64);
         let films = |c: &Clip| match c.kind {
             Kind::Video => 1,

@@ -52,7 +52,11 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     rc::Rc,
-    sync::{Arc, Mutex, mpsc},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -158,6 +162,9 @@ struct Origami {
     shown: Option<(i64, usize, (usize, usize))>,
     rough: bool,
     rest: Option<Instant>,
+    sought: Option<Instant>,
+    fine: Option<(i64, usize, (usize, usize))>,
+    halt: Arc<AtomicBool>,
     busy: bool,
     pace: f64,
     lag: i32,
@@ -253,6 +260,7 @@ impl Origami {
     fn seek(&mut self, t: f64) {
         self.t = (t.max(0.).min(self.end()) * self.fps()).round() / self.fps();
         self.sel = self.sel.filter(|_| self.motion || self.web);
+        self.sought = (!self.scrubbing).then(Instant::now);
         match self.scrubbing {
             _ if self.player.is_none() => {}
             true => self.player = Some((Instant::now(), self.t, None)),
@@ -411,10 +419,11 @@ impl Origami {
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) -> bool {
-        let (wide, still) = (
+        let (wide, idle) = (
             f32::from(self.sheet().size.width) * self.dense,
             self.player.is_none() && !self.scrubbing,
         );
+        let still = idle && self.sought.is_none_or(|m| m.elapsed() > Duration::from_millis(200));
         let deep = !still && self.tl.clips.iter().any(|c| c.depth.is_some());
         let lean = (wide as f64).min(1920.).min(self.tl.size.0 as f64) * self.pace;
         let (w, h) = Preview::size(&self.tl, if deep { lean } else { wide as f64 }, still);
@@ -431,22 +440,32 @@ impl Origami {
                 .spawn(async move { preview.lock().unwrap().prime(&tl, t, size) })
                 .detach();
         }
+        if self.fine.is_some_and(|f| f != want) {
+            self.halt.store(true, Ordering::Relaxed);
+        }
         if self.busy || self.shown == Some(want) && !(self.rough && still) || self.tl.duration <= 0. || wide <= 0. {
             return false;
         }
-        self.busy = true;
-        let (scrub, hop) = (self.tl.proxy && self.scrubbing, self.tl.proxy && still && self.shown != Some(want));
+        (self.busy, self.fine) = (true, still.then_some(want));
+        let (scrub, hop) = (self.tl.proxy && self.scrubbing, self.tl.proxy && idle && self.shown != Some(want));
         let (preview, tl, t, look) = (self.preview.clone(), self.tl.clone(), want.0 as f64 / self.fps(), self.look);
+        let halt = self.halt.clone();
         let began = Instant::now();
         let draw = cx.background_executor().spawn(async move {
             let mut preview = preview.lock().unwrap();
-            (preview.look, preview.live) = (look, !still);
+            (preview.look, preview.live, preview.halt) = (look, !still, halt);
             preview.fast = scrub || hop && !preview.ready(&tl, t, (w, h));
             (preview.frame(&tl, t, (w, h)), preview.rough)
         });
         cx.spawn(async move |this, cx| {
             let (px, rough) = draw.await;
             this.update(cx, |this, cx| {
+                this.fine = None;
+                if this.halt.swap(false, Ordering::Relaxed) {
+                    this.busy = false;
+                    this.refresh(cx);
+                    return;
+                }
                 if let Some(old) = this.image.replace(bitmap(px, w, h)) {
                     cx.drop_image(old, None);
                 }
@@ -698,6 +717,9 @@ fn fresh(focus: FocusHandle, recent: Vec<PathBuf>) -> Origami {
         shown: None,
         rough: false,
         rest: None,
+        sought: None,
+        fine: None,
+        halt: Arc::default(),
         busy: false,
         pace: 1.,
         lag: 0,

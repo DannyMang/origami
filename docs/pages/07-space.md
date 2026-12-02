@@ -141,7 +141,7 @@ A camera that eases to a stop at every key reads as stop, snap, stop. Three thin
 - `settings({ shutter: 180 })` blurs each frame along the move, which hides the jump from one frame to the next.
 - `settings({ fps: 60 })` halves each jump.
 
-While it plays or is scrubbed, a scene with clips in 3D is previewed smaller and with fewer blur samples, as small as it takes to keep up, and is drawn again in full when it stops. A preview quality set in `settings` is kept as it is.
+While it plays, is scrubbed or is stepped frame by frame, a scene with clips in 3D is previewed smaller and with fewer blur samples, as small as it takes to keep up, and is drawn again in full a moment after it stops. A preview quality set in `settings` is kept as it is.
 
 ## follow
 

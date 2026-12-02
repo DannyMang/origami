@@ -1,16 +1,17 @@
 # Origami docs
 
-Each Markdown file in `pages/` becomes one static page in `dist/`.
+Each Markdown file in `pages/` becomes one page under `/docs` of the Next.js site in `../origami-site`, which renders them with `app/docs/pages.ts`.
 
-## Build
+## Work on them
 
 ```
 cargo build --release --manifest-path ../origami-engine/Cargo.toml
+cd ../origami-site
 bun install
-bun run build
+bun dev
 ```
 
-Open `dist/index.html`. Needs ffmpeg.
+Open http://localhost:3000/docs and refresh after an edit. Needs ffmpeg.
 
 ## Deploy
 
@@ -20,13 +21,13 @@ The site at https://origami.video is static and hosted on Cloudflare. The landin
 bun run deploy
 ```
 
-The deploy builds the docs into `dist/`, builds the landing page into `../origami-site/out`, copies `dist/` there as `docs/` beside `../latest.json` and `_redirects`, and uploads `../origami-site/out`. `_redirects` sends the addresses the docs had before they moved under `/docs/` to the new ones.
+The deploy builds the landing page and the docs into `../origami-site/out`, copies `../latest.json` and `_redirects` there, and uploads `../origami-site/out`. `_redirects` sends the addresses the docs had before they moved under `/docs/` to the new ones.
 
 The site is where people download Origami and where the app checks for a newer version, by reading `latest.json`. The deploy uploads `../dist/Origami.dmg` to the R2 bucket `origami-downloads`, because the dmg is larger than the 25 MiB a static file here may be; `worker.ts` serves any address that is not a file of the site from that bucket. The deploy stops if `../dist/Origami.dmg` is missing, so run `../bundle.sh` or `../release.sh` first.
 
 ## Add a page
 
-Add `pages/NN-name.md`. It builds to `dist/name.html`; the first file in filename order is `dist/index.html`. `#` is the page title in the left nav, `##` is a link in the "On this page" list on the right.
+Add `pages/NN-name.md`. It is served at `/docs/name`; the first file in filename order is `/docs`. `#` is the page title in the left nav, `##` is a link in the "On this page" list on the right.
 
 ## Add a code block
 
@@ -44,12 +45,12 @@ An `origami` fence is shown as code, rendered with the CLI, and its video is pla
     video("clips/intro.mp4").trim(0, 2)
     ```
 
-Renders are cached in `dist/video/` by a hash of the script, everything in `media/` and the CLI binary. A failed render fails the build.
+Renders are cached in `../origami-site/public/docs/video/` by a hash of the script, everything in `media/` and the CLI binary. A failed render fails the build.
 
 An example runs on the Mac that builds the site and can read any file there, and whatever it shows ends up in the published video. Review changes to `pages/` like code before building and deploying.
 
 ## Add a video
 
-Image syntax with a video path under `media/`, relative to `docs/`. The file is copied into `dist/`; any other path fails the build.
+Image syntax with a video path under `media/`, relative to `docs/`. The file is copied into `../origami-site/public/docs/`; any other path fails the build.
 
     ![caption](media/clips/intro.mp4)
