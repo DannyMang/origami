@@ -6,6 +6,7 @@ What changed in each version of Origami. The launch screen shows the version you
 
 ### Dec 2
 
+- Comments for agents: click the speech bubble beside the ✎, then a spot in the picture, and type a note pinned to that moment. The bubble beside the gear lists them; click one to go to its frame, check it off or delete it. A coding agent reads them with `get_comments`, each with its frame and the spot ringed, and checks them off with `resolve_comment`. See [Comments](editor.html#comments).
 - `model` also reads FBX (`.fbx`) and OBJ (`.obj`) files.
 - `light()` is a new clip, posed like a camera: a parallel, spot or point light that shades models. See [light](space.html#light).
 - Shadows, as in After Effects: `light({ shadow: true })` throws them, `.casts()` makes a clip or model cast them and `.accepts(false)` or `.accepts("only")` changes how a clip takes them. They fall from models on themselves and on clips, from clips on models, and from clips on clips, in the shape of what is drawn. See [Shadows](space.html#shadows).
