@@ -19,7 +19,6 @@ pub fn corners(out: bool) -> Div {
         if left == out { d.border_l_1() } else { d.border_r_1() }
     };
     div()
-        .relative()
         .size(px(13.))
         .child(piece(true, true))
         .child(piece(true, false))

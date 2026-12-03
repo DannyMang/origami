@@ -285,14 +285,8 @@ impl Origami {
 
     pub fn picked(&self) -> String {
         let Some((a, b)) = self.chosen() else { return String::new() };
-        let (i, j) = (self.byte(a), self.byte(b));
-        if a.0 == b.0 {
-            return self.lines[a.0][i..j].into();
-        }
-        let mut out = vec![self.lines[a.0][i..].to_string()];
-        out.extend(self.lines[a.0 + 1..b.0].iter().cloned());
-        out.push(self.lines[b.0][..j].into());
-        out.join("\n")
+        let all = self.lines[a.0..=b.0].join("\n");
+        all[self.byte(a)..all.len() - self.lines[b.0].len() + self.byte(b)].into()
     }
 
     pub fn cut(&mut self) {

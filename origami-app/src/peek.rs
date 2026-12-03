@@ -56,10 +56,8 @@ impl Origami {
                 duration: clip.end,
                 preview: self.tl.preview.clone(),
                 proxy: self.tl.proxy,
-                shutter: 0.,
-                note: String::new(),
                 clips: vec![clip],
-                files: vec![],
+                ..Default::default()
             };
             return self.peek = Some(Peek::new(row, tl));
         }

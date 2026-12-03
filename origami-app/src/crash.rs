@@ -61,9 +61,7 @@ pub fn mind(kept: &mut Option<(PathBuf, String)>, now: Option<(PathBuf, String)>
     match (&now, &*kept) {
         _ if *kept == now => return,
         (Some((script, text)), _) => stash(script, text),
-        (None, Some((script, _))) => {
-            let _ = fs::remove_file(spare(script));
-        }
+        (None, Some((script, _))) => drop(fs::remove_file(spare(script))),
         _ => {}
     }
     *kept = now;
@@ -77,9 +75,7 @@ impl Origami {
         }
         match self.dirty {
             true => stash(&self.script, &self.text()),
-            false => {
-                let _ = fs::remove_file(spare(&self.script));
-            }
+            false => drop(fs::remove_file(spare(&self.script))),
         }
         if let Some(s) = &self.shelf {
             s.drain(true, Duration::from_millis(240));

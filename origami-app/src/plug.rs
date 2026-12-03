@@ -63,17 +63,14 @@ fn version(tool: &Path) -> String {
 
 fn seat(part: &Path, sum: &str, got: bool) -> Result<(), &'static str> {
     let said = crash::reply(Command::new("/usr/bin/shasum").args(["-a", "256"]).arg(part));
-    let done = match (got, said.split(' ').next() == Some(sum)) {
+    match (got, said.split(' ').next() == Some(sum)) {
         (false, _) => Err(REACH),
         (_, false) => Err(DAMAGED),
         _ => fs::set_permissions(part, fs::Permissions::from_mode(0o755))
             .and_then(|_| fs::rename(part, place()))
             .map_err(|_| SAVE),
-    };
-    if done.is_err() {
-        let _ = fs::remove_file(part);
     }
-    done
+    .inspect_err(|_| drop(fs::remove_file(part)))
 }
 
 fn get() -> Result<(), &'static str> {

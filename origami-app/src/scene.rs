@@ -67,7 +67,7 @@ fn slider(part: f32, wide: f32, ink: u32) -> Div {
         .h(px(2.))
         .rounded(px(1.))
         .bg(rgb(ink));
-    div().relative().w(px(wide)).h(px(12.)).flex_none().child(line).child(knob)
+    div().w(px(wide)).h(px(12.)).flex_none().child(line).child(knob)
 }
 
 pub fn field(text: String) -> Div {
@@ -117,7 +117,7 @@ fn sheet(left: f32, bottom: f32) -> Div {
         .occlude()
 }
 
-fn option(label: String) -> Div {
+pub fn option(label: String) -> Div {
     div()
         .h(px(20.))
         .px_2()
@@ -242,16 +242,13 @@ impl Origami {
             )
     }
 
-    fn attr(&self, at: (u32, &'static str), label: &'static str, lit: (bool, bool), control: Div, gem: Div, cx: &mut Context<Self>) -> Div {
+    fn attr(&self, at: (u32, &'static str), label: &'static str, linked: bool, control: Div, gem: Div, cx: &mut Context<Self>) -> Div {
         let aim = self
             .cord
             .filter(|c| c.to != at)
             .map(|c| (c.over == Some(at), self.bound(c.to, at).is_ok()));
-        let (lit, linked, tied) = (
-            lit.0 || self.cord.is_some_and(|c| c.to == at),
-            lit.1,
-            lit.1 || aim.is_some_and(|a| a.1),
-        );
+        let lit = self.key.is_some_and(|k| (k.0, k.1) == at) || self.cord.is_some_and(|c| c.to == at);
+        let tied = linked || aim.is_some_and(|a| a.1);
         let pull = move |this: &mut Self, e: &MouseDownEvent, _: &mut Window| {
             this.cord = Some(Cord {
                 to: at,
@@ -267,7 +264,6 @@ impl Origami {
             .border_color(rgb(if tied { BLUE } else { DIM }))
             .when(linked, |d| d.bg(rgb(BLUE)));
         div()
-            .relative()
             .h(px(ATTR))
             .flex_none()
             .flex()
@@ -324,13 +320,8 @@ impl Origami {
                 let shut = this.shut == "chip" && this.tie == Some((z, name));
                 (this.menu, this.tie) = (if shut { "" } else { "chip" }, Some((z, name)));
             };
-            let chip = div()
-                .h(px(15.))
-                .px(px(6.))
-                .flex()
-                .items_center()
+            let chip = field(label)
                 .rounded(px(8.))
-                .border_1()
                 .border_color(rgb(BLUE))
                 .bg(rgba(BLUE << 8 | 0x26))
                 .text_size(px(10.))
@@ -338,8 +329,7 @@ impl Origami {
                 .min_w_0()
                 .overflow_hidden()
                 .cursor_pointer()
-                .on_mouse_down(MouseButton::Left, Self::tap(cx, menu))
-                .child(label);
+                .on_mouse_down(MouseButton::Left, Self::tap(cx, menu));
             div().gap_1().child(chip).children(l.wire.map(|(mul, n)| {
                 let (sign, gain) = match (mul, n < 0.) {
                     (true, _) => ("\u{d7}", 0.01),
@@ -374,11 +364,7 @@ impl Origami {
                     .cursor_pointer()
                     .on_mouse_down(MouseButton::Left, Self::tap(cx, move |this, _, _| this.pin(name))),
             };
-            let lit = (
-                self.key.is_some_and(|k| (k.0, k.1) == (z, name)),
-                matches!(row.form, Form::Linked(_)),
-            );
-            self.attr((z, name), a.1, lit, control, key, cx)
+            self.attr((z, name), a.1, matches!(row.form, Form::Linked(_)), control, key, cx)
         };
         let mut out: Vec<Div> = rows.iter().map(|r| number(r, cx)).collect();
         let swatch = |name: &'static str, cx: &mut Context<Self>| {
@@ -407,7 +393,7 @@ impl Origami {
                     })),
                 _ => code(set.clone()),
             };
-            self.attr((z, "-"), name, (false, false), control, gem(false, BORDER), cx)
+            self.attr((z, "-"), name, false, control, gem(false, BORDER), cx)
         };
         if let Kind::Rect | Kind::Line = c.kind {
             out.push(swatch("color", cx));
@@ -420,7 +406,7 @@ impl Origami {
                     .on_mouse_down(MouseButton::Left, Self::tap(cx, move |this, _, _| this.fonting(row))),
             );
             out.push(swatch("color", cx));
-            out.push(self.attr((z, "-"), "font", (false, false), font, gem(false, BORDER), cx));
+            out.push(self.attr((z, "-"), "font", false, font, gem(false, BORDER), cx));
             out.push(swatch("background", cx));
         }
         out
@@ -435,7 +421,6 @@ impl Origami {
             });
             let lit = row.is_some_and(|r| self.key.is_some_and(|k| (k.0, k.1) == (z, r.name)));
             let out = div()
-                .relative()
                 .h(px(ATTR))
                 .flex_none()
                 .border_b_1()
@@ -527,7 +512,6 @@ impl Origami {
             .iter()
             .map(|(m, &t)| label(t, m.to_string()).ml(px(4.)).text_color(rgb(ORANGE)));
         let ruler = div()
-            .relative()
             .flex_1()
             .overflow_hidden()
             .text_size(px(11.))
@@ -595,7 +579,6 @@ impl Origami {
             cells.push(self.layer(c, cx));
             lanes.push(
                 div()
-                    .relative()
                     .h(px(LAYER))
                     .flex_none()
                     .border_b_1()
@@ -612,7 +595,6 @@ impl Origami {
         }
         let column = |rows: Vec<Div>| div().mt(px(skip - self.lift)).flex().flex_col().children(rows);
         let time = div()
-            .relative()
             .flex_1()
             .min_w_0()
             .overflow_hidden()
