@@ -517,10 +517,16 @@ impl Origami {
             } else {
                 format!("A{}", i - videos + 1)
             };
-            let clips: Vec<Div> = clips
+            let mut clips: Vec<(u32, &Clip)> = clips
                 .into_iter()
                 .filter(|c| c.end > pan && c.start < pan + d)
-                .map(|c| self.clip(c, focus.is_some_and(|f| f.z == c.z), per, cx))
+                .zip(0u32..)
+                .map(|(c, i)| (i.reverse_bits(), c))
+                .collect();
+            clips.sort_by_key(|c| c.0);
+            let clips = clips
+                .into_iter()
+                .map(|(_, c)| self.clip(c, focus.is_some_and(|f| f.z == c.z), per, cx))
                 .collect();
             lane(name, video, clips)
         });
@@ -1657,6 +1663,27 @@ mod tests {
             (o.tl, o.rev) = (std::sync::Arc::new(tl), o.rev + 1);
             assert_eq!(check(o), 2);
         });
+    }
+
+    // Pressing anywhere along a lane crowded with clips picks up the clip drawn at that spot.
+    #[gpui::test]
+    fn crowded_lanes_pick_the_pressed_clip(cx: &mut gpui::TestAppContext) {
+        use gpui::{Modifiers, MouseButton, point, px, size};
+        let clips: Vec<String> = (0..64).map(|i| format!("text(\"{i}\").for(1)")).collect();
+        let (view, cx) = crate::tests::window(cx, "crowd", &format!("cat({})\n", clips.join(", ")));
+        cx.simulate_resize(size(px(1512.), px(900.)));
+        cx.run_until_parked();
+        for k in [0, 5, 31, 62, 63] {
+            let x = view.update_in(cx, |o, window, _| px(o.lead() + ((k as f64 + 0.5) / o.per_px(window)) as f32));
+            let picked = (0..40).find_map(|row| {
+                let at = point(x, px(890. - row as f32 * 6.));
+                cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+                let held = view.update(cx, |o, _| o.drag.as_ref().map(|d| d.1.z));
+                cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+                held
+            });
+            assert_eq!(picked, Some(k));
+        }
     }
 
     // The code pane should build a frame quickly, at the start and scrolled sideways, for a huge
