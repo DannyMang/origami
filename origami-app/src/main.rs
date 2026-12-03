@@ -303,6 +303,9 @@ impl Origami {
         let disk: Vec<String> = read.as_deref().unwrap_or_default().lines().map(String::from).collect();
         let mine: Vec<String> = self.mine().cloned().collect();
         let (differs, read) = (disk != mine, read.ok());
+        if differs || self.fresh {
+            (self.drag, self.slip, self.turning) = (None, None, None);
+        }
         if let (true, Some(text), Some(shelf)) = (self.dirty && differs, &read, &self.shelf) {
             shelf.put(text.clone(), Some("changed on disk".into()));
         }

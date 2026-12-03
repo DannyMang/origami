@@ -81,7 +81,7 @@ fn sweep(key: Option<u64>) {
         (u64::from_str_radix(key, 16).is_ok() && rest.starts_with('.') && !whole).then(|| (key.to_string(), rest.to_string()))
     };
     let live = |rest: &str| {
-        let pid = rest.strip_suffix(".json").and_then(|r| r[1..].parse::<i32>().ok());
+        let pid = rest.strip_suffix(".json").and_then(|r| r.get(1..)?.parse::<i32>().ok());
         pid.is_some_and(|pid| pid > 0 && unsafe { kill(pid, 0) } == 0)
     };
     let busy = |key: &str| all.iter().filter_map(split).any(|(k, rest)| k == key && live(&rest));
@@ -846,6 +846,17 @@ stack(color('#0000ff'), rect(64, 36, {{ color: '#ffffff' }}).depth(0.5), model('
         sweep(Some(0xbb));
         assert_eq!(left(), [true, false, false, false, false, false, true, true, false]);
         [names[0], "notes.txt", names[7]].iter().for_each(|n| drop(fs::remove_file(at(n))));
+    }
+
+    // A file in the film folder named like a render's job but with no process number is swept like any
+    // other leftover instead of stopping Origami.
+    #[test]
+    fn jobs_without_a_number_are_swept() {
+        let (_one, _plugin) = (ONE.lock(), *PLUGIN);
+        let odd = films().join("00000000000000dd.json");
+        fs::write(&odd, "x").unwrap();
+        sweep(None);
+        assert!(!odd.exists());
     }
 
     // Over the size limit the films used longest ago go first, until what is left fits, and a film the

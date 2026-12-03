@@ -1004,7 +1004,7 @@ fn finish(out: &str, kept: Vec<Vec<f32>>, files: Vec<(u32, PathBuf)>, measure: M
         bail!(
             "line {}: {} would be drawn {w:.0}x{h:.0} pixels, over 16384 on a side: lower its size or scale",
             c.line,
-            c.label
+            c.label.chars().take(40).collect::<String>()
         );
     }
     for f in tl.clips.iter_mut().flat_map(|c| &mut c.fx) {
@@ -2191,6 +2191,22 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
             let e = fails(&dir, src);
             assert!(e.starts_with(want), "{src}: {e}");
         }
+    }
+
+    // A dash or gap too short to see is raised to half a pixel with a note, so a path is never cut into
+    // more dashes than the memory holds.
+    #[test]
+    fn tiny_dashes_are_raised() {
+        let tl = run(&scratch("tiny-dash"), "path([[0, 0], [1, 1]], { width: 2, dash: [1e-9, 8] })").unwrap();
+        assert_eq!(tl.clips[0].dash, [0.5, 8., 0.].map(Val::Fixed));
+        assert_eq!(tl.note, "line 1: dash 1e-9 is raised to 0.5, the least it takes");
+    }
+
+    // A long text that is too wide is named by its first words only, so the reason stays in view.
+    #[test]
+    fn long_labels_are_cut_in_errors() {
+        let e = fails(&scratch("long-label"), "text('word '.repeat(400), { size: 1e9 })");
+        assert!(e.starts_with("line 1: word word") && e.chars().count() < 200, "{e}");
     }
 
     // A matte holds its whole clip, so a merged group used as a matte keeps its own scale and a matte

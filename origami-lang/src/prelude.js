@@ -430,7 +430,7 @@
       must(o.dash == null || o.width && Array.isArray(o.dash) && o.dash.length === 2 && o.dash.every(v => v > 0), 'dash is written { width: 4, dash: [12, 8] }, a dash and a gap above 0')
       return {
         kind: 'path', src: '', video: true, audio: false, color: paint(o.color ?? '#ffffff'), label: 'path', points: p.map(q => q.map(v => anim('path', v))), curve: !!o.curve,
-        size: fin('width', o.width ?? 0, 0), closed: !!o.closed, dash: o.dash && [...o.dash, anim('dashOffset', o.dashOffset ?? 0)],
+        size: fin('width', o.width ?? 0, 0), closed: !!o.closed, dash: o.dash && [...o.dash.map(v => fin('dash', v, 0.5)), anim('dashOffset', o.dashOffset ?? 0)],
       }
     }),
     star: shape('star', 3, 'star(5, 80, 35, { color: "#ffffff" })', ([n, outer, inner]) => {

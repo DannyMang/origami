@@ -94,6 +94,12 @@ fn real(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or(path.into())
 }
 
+fn shrunk(size: (u32, u32)) -> (usize, usize) {
+    let (w, h) = (size.0 as f64, size.1 as f64);
+    let n = (8. * WIDE / w).ceil().clamp(1., 8.) / 8.;
+    (((w * n) as usize).max(1), ((h * n) as usize).max(1))
+}
+
 fn host() -> String {
     format!("127.0.0.1:{}", PORT.load(Relaxed))
 }
@@ -248,9 +254,7 @@ impl Agent {
         if !(0.0..tl.duration.max(f64::MIN_POSITIVE)).contains(&t) {
             return Err(format!("{t} is outside the video, which is {} s long", tl.duration));
         }
-        let (w, h) = (tl.size.0 as f64, tl.size.1 as f64);
-        let n = (8. * WIDE / w).ceil().clamp(1., 8.) / 8.;
-        let (w, h) = ((w * n) as usize, (h * n) as usize);
+        let (w, h) = shrunk(tl.size);
         let px = self.0.lock().unwrap().frame(&tl, t, (w, h));
         let models = tl.clips.iter().filter(|c| c.kind == Kind::Model && c.start <= t && t < c.end);
         let drawn = match models.map(|c| film(&tl, c)).find(|f| !matches!(f, Film::Ready(_))) {
@@ -339,7 +343,7 @@ pub fn serve(port: u16) {
 
 #[cfg(test)]
 mod tests {
-    use super::{callers, host, mark, serve};
+    use super::{callers, host, mark, serve, shrunk};
     use crate::{Origami, tests::window};
     use gpui::{Entity, TestAppContext, VisualTestContext};
     use serde_json::{Value, json};
@@ -379,6 +383,16 @@ mod tests {
         let out = job.join().unwrap();
         let (body, code) = out.rsplit_once('\n').unwrap();
         (serde_json::from_str::<Value>(body).unwrap_or_default(), code.to_string())
+    }
+
+    // A frame for an agent is at most about 960 wide and never less than one pixel high, so a very wide and
+    // flat video still gives a picture instead of stopping Origami.
+    #[test]
+    fn frames_keep_a_pixel() {
+        assert_eq!(
+            [shrunk((1920, 1080)), shrunk((320, 180)), shrunk((16384, 2))],
+            [(960, 540), (320, 180), (2048, 1)]
+        );
     }
 
     // Every tool should answer over real HTTP from the open project and leave its caller's name, cut to 32

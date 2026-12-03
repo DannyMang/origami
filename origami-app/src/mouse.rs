@@ -894,6 +894,49 @@ mod tests {
         });
     }
 
+    // A clip held on the timeline while another program saves the script, or while another script opens,
+    // is let go, so moving the mouse on never writes the script as it was at the press over the newer one.
+    #[gpui::test]
+    fn drags_let_go_when_the_script_changes(cx: &mut gpui::TestAppContext) {
+        let dir = crate::tests::scratch("drag-reload");
+        let (path, other) = (dir.join("edit.js"), dir.join("other.js"));
+        let (theirs, kept) = ("stack(\n  text(\"b\").for(2).at(1),\n)\n", "stack(text(\"other\").for(3))\n");
+        fs::write(&path, "stack(\n  text(\"a\").for(2),\n  text(\"b\").for(2).at(1),\n)\n").unwrap();
+        fs::write(&other, kept).unwrap();
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut app = crate::fresh(cx.focus_handle(), vec![]);
+            app.open(path.clone(), cx);
+            app
+        });
+        let settle = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            view.update(cx, |o, cx| o.watch(cx));
+            cx.run_until_parked();
+        };
+        let hold = |cx: &mut gpui::VisualTestContext| {
+            view.update_in(cx, |o, window, _| {
+                let c = o.tl.clips.last().unwrap().clone();
+                let x = px(o.lead() + (((c.start + c.end) / 2. - o.pan) / o.per_px(window)) as f32);
+                o.grab(&c, x, window);
+                assert!(o.drag.is_some());
+                x
+            })
+        };
+        settle(cx);
+        let x = hold(cx);
+        fs::write(&path, theirs).unwrap();
+        settle(cx);
+        view.update_in(cx, |o, window, _| o.drag_to(x + px(200.), window));
+        settle(cx);
+        assert_eq!(fs::read_to_string(&path).unwrap(), theirs);
+        let x = hold(cx);
+        view.update(cx, |o, cx| o.open(other.clone(), cx));
+        settle(cx);
+        view.update_in(cx, |o, window, _| o.drag_to(x + px(200.), window));
+        settle(cx);
+        assert_eq!(fs::read_to_string(&other).unwrap(), kept);
+    }
+
     // Play shows at once and holds the playhead while the player is built in the background, and pausing,
     // seeking or editing the script meanwhile leaves nothing playing or a player for the new spot and script.
     #[gpui::test]

@@ -90,7 +90,7 @@ impl Origami {
             self.blink(cx);
             return cx.notify();
         }
-        if k == "escape" && self.menu == "clip" {
+        if k == "escape" && !["", "font"].contains(&self.menu) {
             self.menu = "";
             return cx.notify();
         }
@@ -164,6 +164,7 @@ impl Origami {
                 self.edit(to, key.modifiers.shift);
             }
             (true, _) => return cx.propagate(),
+            (_, "escape") if self.cursor.is_some() && !self.rifts.is_empty() => (self.cursor, self.anchor) = (None, None),
             _ if self.cursor.is_some() => {
                 self.draft(|this| this.edit(&k, key.modifiers.shift));
                 self.suggest(&k);
@@ -386,6 +387,35 @@ mod tests {
             [stamp(59.996), stamp(0.), stamp(61.5), stamp(3599.999)],
             ["1:00.00", "0:00.00", "1:01.50", "60:00.00"]
         );
+    }
+
+    // Escape closes whichever popup menu is open, the microphone list or the add menu as well as a clip's.
+    #[gpui::test]
+    fn escape_closes_any_menu(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = crate::tests::window(cx, "menus", "stack(color('#203040').for(1))");
+        for menu in ["clip", "mic", "+", "\u{22ef}", "follow", "chip"] {
+            view.update_in(cx, |o, window, cx| {
+                o.menu = menu;
+                let keystroke = Keystroke::parse("escape").unwrap();
+                o.key(&KeyDownEvent { keystroke, is_held: false }, window, cx);
+                assert_eq!(o.menu, "", "{menu}");
+            });
+        }
+    }
+
+    // Escape takes the caret out of the code while a change from disk still waits for an answer, so the
+    // keyboard is not left with a caret that no key can move.
+    #[gpui::test]
+    fn escape_leaves_the_code_during_a_conflict(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = crate::tests::window(cx, "rift-escape", "stack(color('#203040').for(1))");
+        view.update_in(cx, |o, window, cx| {
+            let line = |s: &str| vec![s.to_string()];
+            (o.rifts, o.cursor) = (crate::merge::merge(&line("a"), &line("b"), &line("c")).1, Some((0, 0)));
+            assert!(!o.rifts.is_empty());
+            let keystroke = Keystroke::parse("escape").unwrap();
+            o.key(&KeyDownEvent { keystroke, is_held: false }, window, cx);
+            assert_eq!(o.cursor, None);
+        });
     }
 
     // Exporting while an export runs should say so instead of starting a second render, and halting
