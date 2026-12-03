@@ -240,7 +240,11 @@ impl Origami {
         let mut tl = self.tl.clone();
         if let Some((Grab::Move, c, _, dt)) = &self.drag
             && self.lines != self.base
-            && let Some(by) = tl.clips.iter().find(|o| o.z == c.z).map(|o| c.start + dt - o.start)
+            && let Some(by) = tl
+                .clips
+                .iter()
+                .find(|o| o.z == c.z && o.line == c.line)
+                .map(|o| c.start + dt - o.start)
             && by != 0.
         {
             for o in Arc::make_mut(&mut tl).clips.iter_mut().filter(|o| o.z == c.z) {
@@ -473,6 +477,21 @@ mod tests {
             });
             assert!((now - held).abs() < 1e-3 && (now != was) == moves, "{label} {was} {now} {held}");
         }
+    }
+
+    // A clip dragged out past the end of the group that holds it leaves the timeline, and no other clip is
+    // drawn under the pointer in its place.
+    #[gpui::test]
+    fn dragged_out_clips_leave_alone(cx: &mut TestAppContext) {
+        let src = "const a = text(\"a\").for(1)\nstack(stack(a).for(2), text(\"b\").for(5))\n";
+        let (view, cx) = window(cx, "ahead-out", src);
+        view.update_in(cx, |o, window, _| {
+            let (c, x) = (o.tl.clips[0].clone(), o.lead() + (0.5 / o.per_px(window)) as f32);
+            o.grab(&c, px(x), window);
+            o.drag_to(px(x + (3. / o.per_px(window)) as f32), window);
+            o.tl = Arc::new(origami_lang::eval(&o.script, false, origami_engine::footprint).unwrap());
+            assert_eq!(o.ahead().clips, o.tl.clips);
+        });
     }
 
     // Thumbnails and waveforms wait while a project is loading, so its first picture is drawn first, and
