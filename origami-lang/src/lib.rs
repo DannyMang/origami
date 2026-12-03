@@ -2193,6 +2193,15 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
         }
     }
 
+    // A dash or gap too short to see is raised to half a pixel with a note, so a path is never cut into
+    // more dashes than the memory holds.
+    #[test]
+    fn tiny_dashes_are_raised() {
+        let tl = run(&scratch("tiny-dash"), "path([[0, 0], [1, 1]], { width: 2, dash: [1e-9, 8] })").unwrap();
+        assert_eq!(tl.clips[0].dash, [0.5, 8., 0.].map(Val::Fixed));
+        assert_eq!(tl.note, "line 1: dash 1e-9 is raised to 0.5, the least it takes");
+    }
+
     // A long text that is too wide is named by its first words only, so the reason stays in view.
     #[test]
     fn long_labels_are_cut_in_errors() {
