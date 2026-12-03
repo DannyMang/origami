@@ -70,8 +70,6 @@ fn hit(
     Origami::touch(cx, move |this, _, _, _| {
         this.ship.iter_mut().for_each(&f);
         this.moved = slid.map(|(name, from)| (name, from, Instant::now())).or(this.moved);
-        cx.stop_propagation();
-        cx.notify();
     })
 }
 

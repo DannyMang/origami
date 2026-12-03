@@ -119,8 +119,6 @@ fn set(cx: &Context<Origami>, f: impl Fn(&mut Prefs) + 'static) -> impl Fn(&Mous
             page.open = "";
         }
         this.tuned(cx);
-        cx.stop_propagation();
-        cx.notify();
     })
 }
 
