@@ -195,11 +195,6 @@ impl Agent {
         mark(&by, "read the project");
         let seen = seen(project)?;
         let selected = seen.tl.clips.iter().find(|c| Some(c.z) == seen.sel);
-        let issues: Vec<_> = seen
-            .issues
-            .iter()
-            .map(|(row, text)| json!({ "line": row + 1, "text": text }))
-            .collect();
         let state = json!({
             "script": seen.script,
             "fps": seen.tl.fps,
@@ -208,7 +203,7 @@ impl Agent {
             "playhead": seen.t,
             "selected": selected.map(|c| json!({ "line": c.line, "kind": c.kind, "label": c.label })),
             "error": Some(&seen.err).filter(|e| !e.1.is_empty()).map(|(line, text)| json!({ "line": line, "text": text })),
-            "issues": issues,
+            "issues": seen.issues.iter().map(|(row, text)| json!({ "line": row + 1, "text": text })).collect::<Vec<_>>(),
             "unsaved": seen.unsaved,
             "conflicts": seen.rifts,
         });

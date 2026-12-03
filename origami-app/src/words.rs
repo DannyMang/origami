@@ -176,14 +176,10 @@ impl Origami {
                 w.now.remove(w.at);
             }
             "delete" if w.at < n => drop(w.now.remove(w.at)),
-            "left" | "up" | "home" => {
-                w.at = if cmd || w.all || name != "left" {
-                    0
-                } else {
-                    w.at.saturating_sub(1)
-                }
-            }
-            "right" | "down" | "end" => w.at = if cmd || w.all || name != "right" { n } else { (w.at + 1).min(n) },
+            "left" if !cmd && !w.all => w.at = w.at.saturating_sub(1),
+            "left" | "up" | "home" => w.at = 0,
+            "right" if !cmd && !w.all => w.at = (w.at + 1).min(n),
+            "right" | "down" | "end" => w.at = n,
             _ => {}
         }
         w.all = cmd && name == "a" && n > 0;

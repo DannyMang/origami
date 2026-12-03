@@ -53,23 +53,12 @@ impl Origami {
         let Some(mut q) = self.finding.take() else { return };
         match k {
             "escape" => return,
-            "enter" | "down" => self.finding = Some(q),
-            "up" => self.finding = Some(q),
-            "backspace" => {
-                q.pop();
-                self.finding = Some(q);
-            }
-            k => {
-                q.push_str(if k == "space" {
-                    " "
-                } else if k.chars().count() == 1 {
-                    k
-                } else {
-                    ""
-                });
-                self.finding = Some(q);
-            }
+            "backspace" => drop(q.pop()),
+            "space" => q.push(' '),
+            k if k.chars().count() == 1 => q.push_str(k),
+            _ => {}
         }
+        self.finding = Some(q);
         self.aim();
         self.hunt(match k {
             "enter" | "down" => Some(!shift),
