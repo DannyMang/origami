@@ -29,9 +29,10 @@ rm -rf dist
 mkdir -p "$bin" "$app/Contents/Resources"
 cp "${CARGO_TARGET_DIR:-origami-app/target}/release/origami-app" "$bin/"
 cp "${CARGO_TARGET_DIR:-origami-engine/target}/release/origami" "$bin/"
-cp ffmpeg/ffmpeg ffmpeg/ffprobe "$bin/"
+cp ffmpeg/ffmpeg "$bin/"
+ln -s ffmpeg "$bin/ffprobe"
 [ "$(strings -a "$bin"/* | grep -cF "$HOME/")" = 0 ] || { echo "binaries contain $HOME" >&2; exit 1; }
-[ -z "$(otool -L "$bin/ffmpeg" "$bin/ffprobe" | grep '^	' | grep -vE '^	(/usr/lib|/System/Library)/')" ] || { echo "ffmpeg links outside macOS" >&2; exit 1; }
+[ -z "$(otool -L "$bin/ffmpeg" | grep '^	' | grep -vE '^	(/usr/lib|/System/Library)/')" ] || { echo "ffmpeg links outside macOS" >&2; exit 1; }
 cp LICENSE THIRD-PARTY.md THIRD-PARTY-LICENSES.txt Origami.icns "$app/Contents/Resources/"
 
 cat > "$app/Contents/Info.plist" <<EOF
@@ -85,7 +86,7 @@ plutil -lint "$app/Contents/Info.plist"
 
 sign=(codesign --force --options runtime --sign "${SIGN_ID:--}")
 [ -z "${SIGN_ID:-}" ] || sign+=(--timestamp)
-for tool in origami ffmpeg ffprobe; do
+for tool in origami ffmpeg; do
   "${sign[@]}" --identifier "$BUNDLE_ID.$tool" "$bin/$tool"
 done
 "${sign[@]}" --entitlements origami.entitlements "$app"
