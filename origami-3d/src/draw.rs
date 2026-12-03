@@ -62,10 +62,7 @@ struct Cast {
     sky: BindGroup,
     depth: TextureView,
     from: BindGroup,
-    wide: u32,
-    lens: Mat,
-    texel: f32,
-    own: bool,
+    shade: Shade,
 }
 
 pub struct Draw {
@@ -265,7 +262,7 @@ impl Draw {
         zoom: f32,
         blurred: bool,
         gauged: bool,
-        shades: &[Option<Shade>],
+        shades: Vec<Option<Shade>>,
     ) -> Result<Draw> {
         let instance = Instance::new(InstanceDescriptor::new_without_display_handle());
         let options = RequestAdapterOptions {
@@ -597,7 +594,7 @@ impl Draw {
         };
         let mut films = vec![film(true, SEEN, 4, size), film(gauged, TextureFormat::R16Uint, 2, size)];
         let mut casts = Vec::new();
-        for (lamp, shade) in shades.iter().enumerate().filter_map(|(lamp, shade)| Some((lamp, shade.as_ref()?))) {
+        for (lamp, shade) in shades.into_iter().enumerate().filter_map(|(lamp, shade)| Some((lamp, shade?))) {
             let depth = maps.create_view(&TextureViewDescriptor {
                 dimension: Some(TextureViewDimension::D2),
                 base_array_layer: casts.len() as u32,
@@ -612,10 +609,7 @@ impl Draw {
                 sky: sky(&shade.lens, shade.wide, &none),
                 depth,
                 from,
-                wide: shade.wide,
-                lens: shade.lens,
-                texel: shade.texel,
-                own: shade.own,
+                shade,
             });
         }
         let sky = sky(&mat::lens(zoom, size), size.0, &maps);
@@ -712,7 +706,7 @@ impl Draw {
         let mut glows = vec![lamps.len() as f32, 0., 0., 0.];
         for (i, lamp) in lamps.iter().enumerate() {
             let to = mat::mul(cam, &mat::back(&lamp.seen));
-            let cast = self.casts.iter().enumerate().find(|(_, c)| c.lamp == i && c.own);
+            let cast = self.casts.iter().enumerate().find(|(_, c)| c.lamp == i && c.shade.own);
             let long = (to[8] * to[8] + to[9] * to[9] + to[10] * to[10]).sqrt();
             glows.extend([
                 to[12],
@@ -727,9 +721,9 @@ impl Draw {
             glows.extend(lamp.glow);
             let layer = cast.map_or(0., |(layer, _)| layer as f32 + 1.);
             glows.extend([0., lamp.cone.cos(), lamp.soft.cos().max(lamp.cone.cos() + 1e-4), 0., layer]);
-            let (texel, part) = cast.map_or((0., 0.), |(_, c)| (c.texel, c.wide as f32 / self.widest as f32));
+            let (texel, part) = cast.map_or((0., 0.), |(_, c)| (c.shade.texel, c.shade.wide as f32 / self.widest as f32));
             glows.extend([texel, part, 1. / self.widest as f32, 0.]);
-            glows.extend(cast.map_or(mat::SAME, |(_, c)| mat::mul(&c.lens, &mat::mul(&lamp.seen, &mat::back(cam)))));
+            glows.extend(cast.map_or(mat::SAME, |(_, c)| mat::mul(&c.shade.lens, &mat::mul(&lamp.seen, &mat::back(cam)))));
         }
         self.queue.write_buffer(&self.lamps, 0, &bytes(&glows));
         for placed in scene.pose(t) {
@@ -775,7 +769,7 @@ impl Draw {
                 depth_stencil_attachment: depths(&cast.depth, true),
                 ..Default::default()
             });
-            pass.set_viewport(0., 0., cast.wide as f32, cast.wide as f32, 0., 1.);
+            pass.set_viewport(0., 0., cast.shade.wide as f32, cast.shade.wide as f32, 0., 1.);
             self.each(&mut pass, items, 0..items.len(), &self.cores, 2, &cast.sky, base);
             base += items.len();
         }
