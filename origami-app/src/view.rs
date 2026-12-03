@@ -1193,13 +1193,7 @@ impl Render for Origami {
         self.settle(window);
         let tl = self.tl.clone();
         let focus = self.focused().cloned();
-        let dir = self
-            .script
-            .parent()
-            .and_then(|p| p.file_name())
-            .unwrap_or_default()
-            .to_string_lossy()
-            .to_string();
+        let dir = place(&self.script).1;
         let help = div().absolute().inset_0().p_4().flex().items_center().justify_center().child(
             card()
                 .id("help")

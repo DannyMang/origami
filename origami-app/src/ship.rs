@@ -330,12 +330,7 @@ impl Origami {
         };
         let audio = if o.audio { 256e3 } else { 0. };
         let mb = (bits(&o) * (w * h) as f64 * tl.fps as f64 + audio) * (to - from) / 8e6;
-        let name = self
-            .script
-            .parent()
-            .and_then(|p| p.file_name())
-            .unwrap_or_default()
-            .to_string_lossy();
+        let name = place(&self.script).1;
         let file = place(&s.path).0;
         let head = format!(
             "{name} \u{b7} {} \u{b7} timeline {}\u{d7}{} \u{b7} {} fps",
