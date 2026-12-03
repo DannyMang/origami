@@ -80,6 +80,10 @@ impl Origami {
             self.strike(key, cx);
             return cx.notify();
         }
+        if self.writing.is_some() {
+            self.jot(key, cx);
+            return cx.notify();
+        }
         let k = named(key);
         let plain = !(key.modifiers.platform || key.modifiers.shift || key.modifiers.alt || save);
         let shown = matches!(self.prefs.plain(&k), "escape" | "f" | "space" | "left" | "right");
@@ -97,7 +101,9 @@ impl Origami {
         if self.narrow(&k, key.modifiers.platform, window) {
             return cx.notify();
         }
-        if k == "escape" && (mem::take(&mut self.pen) | self.trace.take().is_some() | self.ghost.take().is_some()) {
+        if k == "escape"
+            && (mem::take(&mut self.pen) | mem::take(&mut self.commenting) | self.trace.take().is_some() | self.ghost.take().is_some())
+        {
             return cx.notify();
         }
         if k == "enter" && self.trace.as_ref().is_some_and(|p| p.len() > 1) {
