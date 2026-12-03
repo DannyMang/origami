@@ -1198,7 +1198,7 @@ impl Render for Origami {
             self.drag_to(x, window);
         }
         self.settle(window);
-        let tl = self.tl.clone();
+        let tl = self.ahead();
         let focus = self.focused().cloned();
         let dir = self
             .script
