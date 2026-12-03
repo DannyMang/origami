@@ -193,7 +193,7 @@ fn graph(tl: &Timeline, video: bool, from: f64, dir: &Path, (k, (w, h)): (f64, (
                 let lead = ["-loop", "1", "-t", &len.to_string(), "-protocol_whitelist", "file"];
                 ins.extend(own(&[&lead, literal(&c.src), &["-i", &c.src]].concat()))
             }
-            (None, Kind::Video | Kind::Sound) => {
+            (None, Kind::Video | Kind::Sound) if video && c.video || c.audio && c.gain > 0. => {
                 let (at, slack) = (c.src_in + skip * c.speed, lead(&c.src));
                 let lead = slack.min(at);
                 if slack > 0. {
