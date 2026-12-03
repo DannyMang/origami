@@ -431,7 +431,6 @@ impl Origami {
             page.devices = if id == "mic" { inputs() } else { outputs() };
         };
         field(name(now))
-            .relative()
             .w(px(240.))
             .justify_between()
             .cursor_pointer()

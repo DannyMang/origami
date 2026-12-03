@@ -67,7 +67,7 @@ fn slider(part: f32, wide: f32, ink: u32) -> Div {
         .h(px(2.))
         .rounded(px(1.))
         .bg(rgb(ink));
-    div().relative().w(px(wide)).h(px(12.)).flex_none().child(line).child(knob)
+    div().w(px(wide)).h(px(12.)).flex_none().child(line).child(knob)
 }
 
 pub fn field(text: String) -> Div {
@@ -267,7 +267,6 @@ impl Origami {
             .border_color(rgb(if tied { BLUE } else { DIM }))
             .when(linked, |d| d.bg(rgb(BLUE)));
         div()
-            .relative()
             .h(px(ATTR))
             .flex_none()
             .flex()
@@ -435,7 +434,6 @@ impl Origami {
             });
             let lit = row.is_some_and(|r| self.key.is_some_and(|k| (k.0, k.1) == (z, r.name)));
             let out = div()
-                .relative()
                 .h(px(ATTR))
                 .flex_none()
                 .border_b_1()
@@ -527,7 +525,6 @@ impl Origami {
             .iter()
             .map(|(m, &t)| label(t, m.to_string()).ml(px(4.)).text_color(rgb(ORANGE)));
         let ruler = div()
-            .relative()
             .flex_1()
             .overflow_hidden()
             .text_size(px(11.))
@@ -595,7 +592,6 @@ impl Origami {
             cells.push(self.layer(c, cx));
             lanes.push(
                 div()
-                    .relative()
                     .h(px(LAYER))
                     .flex_none()
                     .border_b_1()
@@ -612,7 +608,6 @@ impl Origami {
         }
         let column = |rows: Vec<Div>| div().mt(px(skip - self.lift)).flex().flex_col().children(rows);
         let time = div()
-            .relative()
             .flex_1()
             .min_w_0()
             .overflow_hidden()

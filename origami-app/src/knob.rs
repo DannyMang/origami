@@ -304,7 +304,6 @@ fn show(v: f64, lo: f64, hi: f64) -> String {
 
 pub fn groove(done: f32, fill: Rgba) -> Div {
     div()
-        .relative()
         .h(px(4.))
         .rounded(px(2.))
         .bg(rgb(BORDER))
@@ -520,7 +519,6 @@ impl Origami {
             }
         };
         let board = div()
-            .relative()
             .size(px(PAD))
             .mb(px(10.))
             .border_1()

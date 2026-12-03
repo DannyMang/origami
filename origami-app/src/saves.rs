@@ -462,7 +462,6 @@ impl Origami {
             .child(div().text_color(rgb(DIM)).child("\u{2318}Y"));
         div()
             .group("dial")
-            .relative()
             .size(px(26.))
             .flex_none()
             .flex()
@@ -673,7 +672,6 @@ impl Origami {
             };
             marks.extend(tokens(&code).map(|(r, h)| (r.start + skip..r.end + skip, h)));
             div()
-                .relative()
                 .h(px(self.row()))
                 .flex_none()
                 .flex()

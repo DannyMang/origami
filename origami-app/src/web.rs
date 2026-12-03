@@ -174,7 +174,6 @@ impl Origami {
             };
             let rows = listed[i].iter().map(|(name, text, lit)| {
                 div()
-                    .relative()
                     .h(px(ROW))
                     .px(px(12.))
                     .flex()
@@ -229,7 +228,6 @@ impl Origami {
         });
         let nodes: Vec<Div> = nodes.collect();
         div()
-            .relative()
             .size_full()
             .overflow_hidden()
             .text_size(px(11.))

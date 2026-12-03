@@ -350,7 +350,6 @@ impl Origami {
 
     fn menu(&self, label: &'static str, items: Vec<Div>, cx: &mut Context<Self>) -> Div {
         self.tool(label, cx, move |t, _, _| t.menu = if t.shut == label { "" } else { label })
-            .relative()
             .children((self.menu == label).then(|| deferred(enter(Self::list(items).right_0(), label, ENTER, true))))
     }
 
@@ -508,7 +507,7 @@ impl Origami {
                 .flex()
                 .pr_3()
                 .child(label(name))
-                .child(div().relative().flex_1().overflow_hidden().children(clips))
+                .child(div().flex_1().overflow_hidden().children(clips))
         };
         let voice = live.map(|clip| lane(format!("A{}", rows.len() - videos + 1), false, vec![clip]));
         let rows = rows.into_iter().enumerate().map(|(i, (video, clips))| {
@@ -571,7 +570,6 @@ impl Origami {
             .child(label(String::new()))
             .child(
                 div()
-                    .relative()
                     .flex_1()
                     .overflow_hidden()
                     .children(ticks.map(|t| mark(t, format!("{}:{:02}", t as u64 / 60, t as u64 % 60))))
@@ -602,7 +600,6 @@ impl Origami {
             _ => self.strips(tl, focus, per, cx),
         };
         div()
-            .relative()
             .flex_none()
             .flex()
             .flex_col()
@@ -612,7 +609,6 @@ impl Origami {
             .child(self.tools(tl, wide, cx))
             .child(
                 div()
-                    .relative()
                     .flex()
                     .flex_col()
                     .h(px(self.dock))
@@ -686,7 +682,6 @@ impl Origami {
                 }))
                 .child(format!("{:>3}", i + 1));
             div()
-                .relative()
                 .h(px(self.row()))
                 .flex()
                 .items_center()
@@ -822,7 +817,6 @@ impl Origami {
         };
         div()
             .w(px(self.side))
-            .relative()
             .flex_none()
             .flex()
             .flex_col()
@@ -1091,7 +1085,6 @@ impl Origami {
         let recent: Vec<Div> = recent.collect();
         self.listen(div(), cx)
             .size_full()
-            .relative()
             .flex()
             .flex_col()
             .items_center()
@@ -1252,7 +1245,6 @@ impl Render for Origami {
             }
         };
         let stage = div()
-            .relative()
             .flex_1()
             .min_h_0()
             .on_mouse_down(
@@ -1287,7 +1279,6 @@ impl Render for Origami {
         let root = self
             .listen(div(), cx)
             .size_full()
-            .relative()
             .flex()
             .flex_col()
             .bg(rgb(if self.full { 0 } else { BG }))
