@@ -67,10 +67,8 @@ fn hit(
     slid: Option<(&'static str, usize)>,
     f: impl Fn(&mut Ship) + 'static,
 ) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
-    cx.listener(move |this, _, _, cx| {
-        if let Some(s) = &mut this.ship {
-            f(s);
-        }
+    Origami::touch(cx, move |this, _, _, _| {
+        this.ship.iter_mut().for_each(&f);
         this.moved = slid.map(|(name, from)| (name, from, Instant::now())).or(this.moved);
         cx.stop_propagation();
         cx.notify();
