@@ -1,5 +1,6 @@
 mod audio;
 mod cast;
+mod cli;
 mod export;
 mod fx;
 mod grade;
@@ -17,6 +18,7 @@ mod text;
 mod timing;
 
 pub use audio::{Player, output, outputs};
+pub use cli::cli;
 pub use export::{Codec, Opts, guard, halt, render, shell, sized};
 pub use memo::{forget, remembered};
 pub use mic::{Mic, inputs};

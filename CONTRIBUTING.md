@@ -58,13 +58,13 @@ The later crates depend on the earlier ones by relative path.
 | `memo.rs` | What ffmpeg said about each media file, kept between launches in `~/Library/Caches/Origami/media.json` |
 | `mic.rs` | `Mic`: records an input device to a WAV file through cpal |
 | `lib.rs` | The names the crate exports and helpers shared by its tests |
-| `main.rs` | `origami render`, `origami frame` and `origami ir` commands |
+| `cli.rs` | `origami render`, `origami frame` and `origami ir` commands; `main.rs` only calls it |
 
 ### origami-app/src
 
 | File | Contents |
 | --- | --- |
-| `main.rs` | The `Origami` state struct, the 60 Hz `tick`, script loading, preview frame requests |
+| `main.rs` | The `Origami` state struct, the 60 Hz `tick`, script loading, preview frame requests. Started under the name `origami`, it runs the engine's command-line tool instead of the app: in the bundle `origami` is a link to `origami-app` |
 | `view.rs` | All rendering: preview stage, timeline, code pane, status bar, launch screen |
 | `mouse.rs` | Scrub, clip drag and trim, zoom, pane resize, opening a script |
 | `menu.rs` | Menu bar, its actions and key bindings, New/Open/Open Recent, files opened from Finder, quitting |

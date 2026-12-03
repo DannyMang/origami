@@ -23,12 +23,11 @@ while IFS= read -r built; do
   sources+=("ffmpeg/$source.tar.xz")
 done < ffmpeg/configure.txt
 cargo build --release --manifest-path origami-app/Cargo.toml
-cargo build --release --manifest-path origami-engine/Cargo.toml
 
 rm -rf dist
 mkdir -p "$bin" "$app/Contents/Resources"
 cp "${CARGO_TARGET_DIR:-origami-app/target}/release/origami-app" "$bin/"
-cp "${CARGO_TARGET_DIR:-origami-engine/target}/release/origami" "$bin/"
+ln -s origami-app "$bin/origami"
 cp ffmpeg/ffmpeg "$bin/"
 ln -s ffmpeg "$bin/ffprobe"
 [ "$(strings -a "$bin"/* | grep -cF "$HOME/")" = 0 ] || { echo "binaries contain $HOME" >&2; exit 1; }
@@ -86,9 +85,7 @@ plutil -lint "$app/Contents/Info.plist"
 
 sign=(codesign --force --options runtime --sign "${SIGN_ID:--}")
 [ -z "${SIGN_ID:-}" ] || sign+=(--timestamp)
-for tool in origami ffmpeg; do
-  "${sign[@]}" --identifier "$BUNDLE_ID.$tool" "$bin/$tool"
-done
+"${sign[@]}" --identifier "$BUNDLE_ID.ffmpeg" "$bin/ffmpeg"
 "${sign[@]}" --entitlements origami.entitlements "$app"
 codesign --verify --deep --strict "$app"
 

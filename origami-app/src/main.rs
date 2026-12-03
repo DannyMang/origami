@@ -772,7 +772,18 @@ unsafe extern "C" {
     fn MTLCreateSystemDefaultDevice() -> *mut c_void;
 }
 
+fn tool(name: &Path) -> bool {
+    name.file_name().is_some_and(|n| n == "origami")
+}
+
 fn main() {
+    if env::args_os().next().is_some_and(|a| tool(a.as_ref())) {
+        if let Err(e) = origami_engine::cli() {
+            eprintln!("Error: {e:?}");
+            std::process::exit(1);
+        }
+        return;
+    }
     crash::guard();
     let prefs = prefs::Prefs::load();
     if !prefs.ffmpeg.is_empty() {
@@ -920,5 +931,17 @@ pub mod tests {
             (app.script, app.lines, app.tl) = (path, src.lines().map(String::from).collect(), Arc::new(tl));
             app
         })
+    }
+
+    // The program is the command-line tool only when it is started under the name origami, in any folder.
+    #[test]
+    fn named() {
+        assert!(crate::tool(Path::new("origami")));
+        assert!(crate::tool(Path::new("/Applications/Origami.app/Contents/MacOS/origami")));
+        assert!(!crate::tool(Path::new("origami-app")));
+        assert!(!crate::tool(Path::new("/Applications/Origami.app/Contents/MacOS/origami-app")));
+        assert!(!crate::tool(Path::new("/origami/origami-app")));
+        assert!(!crate::tool(Path::new("Origami")));
+        assert!(!crate::tool(Path::new("")));
     }
 }
