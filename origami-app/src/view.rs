@@ -454,13 +454,21 @@ impl Origami {
             ..c.clone()
         };
         let linked: Vec<Clip> = tl.clips.iter().filter(heard).map(sound).collect();
+        let mut ends = vec![];
         for c in linked.iter().chain(&tl.clips) {
-            let free = |(v, l): &(bool, Vec<&Clip>)| {
-                *v == (c.video || matches!(c.kind, Kind::Camera | Kind::Light)) && l.iter().all(|o| o.end <= c.start + 1e-9 || c.end <= o.start + 1e-9)
+            let free = |((v, l), end): (&(bool, Vec<&Clip>), &f64)| {
+                *v == (c.video || matches!(c.kind, Kind::Camera | Kind::Light))
+                    && (*end <= c.start + 1e-9 || l.iter().all(|o| o.end <= c.start + 1e-9 || c.end <= o.start + 1e-9))
             };
-            match lanes.iter().position(free) {
-                Some(i) => lanes[i].1.push(c),
-                None => lanes.push((c.video || matches!(c.kind, Kind::Camera | Kind::Light), vec![c])),
+            match lanes.iter().zip(&ends).position(free) {
+                Some(i) => {
+                    lanes[i].1.push(c);
+                    ends[i] = c.end.max(ends[i]);
+                }
+                None => {
+                    lanes.push((c.video || matches!(c.kind, Kind::Camera | Kind::Light), vec![c]));
+                    ends.push(c.end);
+                }
             }
         }
         let (mut rows, audio): (Vec<_>, Vec<_>) = lanes.into_iter().partition(|l| l.0);
