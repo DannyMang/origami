@@ -662,11 +662,18 @@ impl Origami {
         let scans = self.scans();
         let (regions, hidden, issues, found) = &*scans;
         let lit = self.lit();
+        let playing: Vec<_> = self
+            .under()
+            .into_iter()
+            .flat_map(|c| [c.home, c.line].map(|n| Some((self.block(regions, n)?, tint(c.kind)))))
+            .flatten()
+            .collect();
         let seen = (self.left / self.glyph()) as usize;
         let seen = seen.saturating_sub(64)..seen + (self.side / self.glyph()) as usize + 64;
         let row = |(i, s): (usize, &String)| {
             let (from, text) = shown(s, seen.clone());
             let on = i + 1 == active;
+            let mark = playing.iter().find(|p| p.0.contains(&i)).map(|p| p.1);
             let region = regions.iter().find(|r| r.start == i);
             let shut = region.is_some() && self.folded.contains(s);
             let arrow = div()
@@ -816,6 +823,7 @@ impl Origami {
                         .flex()
                         .items_center()
                         .bg(rgb(if on { PANEL } else { BG }))
+                        .children(mark.map(|t| div().absolute().top_0().bottom_0().left(px(4.)).w(px(3.)).bg(rgb(t))))
                         .children(self.prefs.numbers.then_some(number))
                         .child(arrow),
                 )
