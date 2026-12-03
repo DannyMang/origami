@@ -155,15 +155,6 @@ pub fn image(c: &Clip, size: (f64, f64), k: f64, i: usize) -> (Vec<u8>, usize, u
     } else {
         None
     };
-    if let Some(cover) = cover {
-        let mut px = vec![0; tw * th * 4];
-        spread(&mut px, tw * 4, |from, rows| {
-            for (p, v) in rows.chunks_exact_mut(4).zip(&cover[from / 4..]) {
-                p.copy_from_slice(&[b, g, r, (a as f64 * *v as f64).round() as u8]);
-            }
-        });
-        return (px, tw, th);
-    }
     let far = |x: f64, y: f64| match c.kind {
         Kind::Line => {
             let t = ((x * ex + y * ey) / (ex * ex + ey * ey).max(1e-9)).clamp(-1., 1.);
@@ -174,7 +165,10 @@ pub fn image(c: &Clip, size: (f64, f64), k: f64, i: usize) -> (Vec<u8>, usize, u
             px.max(0.).hypot(py.max(0.)) + px.max(py).min(0.) - round
         }
     };
-    let cover = |i: usize| (0.5 - far((i % tw) as f64 + 0.5 - hw, (i / tw) as f64 + 0.5 - hh)).clamp(0., 1.);
+    let cover = |i: usize| match &cover {
+        Some(cover) => cover[i] as f64,
+        None => (0.5 - far((i % tw) as f64 + 0.5 - hw, (i / tw) as f64 + 0.5 - hh)).clamp(0., 1.),
+    };
     let mut px = vec![0; tw * th * 4];
     spread(&mut px, tw * 4, |from, rows| {
         for (i, p) in (from / 4..).zip(rows.chunks_exact_mut(4)) {
