@@ -1,5 +1,5 @@
 use crate::mat::{self, Mat};
-use anyhow::{Result, bail};
+use anyhow::{Error, Result, anyhow, bail};
 use gltf::animation::Interpolation;
 use std::path::Path;
 
@@ -97,6 +97,11 @@ pub fn load(src: &str, animation: Option<&str>, drawn: bool) -> Result<Scene> {
         Some("fbx" | "obj") => crate::fbx::load(src, animation, drawn),
         _ => bail!("{src} is not a .glb, .gltf, .fbx or .obj model"),
     }
+}
+
+pub fn lost(name: &str, wanted: &str, names: &[&str]) -> Error {
+    let has = if names.is_empty() { "none".into() } else { names.join(", ") };
+    anyhow!("{name} has no animation called {wanted}: it has {has}")
 }
 
 pub fn plain() -> Vec<f32> {

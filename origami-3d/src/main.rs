@@ -157,25 +157,21 @@ fn model(job: &Job) -> Result<()> {
         .lights()
         .iter()
         .map(|l| {
-            let lens = if l.kind == "spot" {
-                mat::lens(l.zoom, (l.size, l.size))
+            let (lens, zoom, texel) = if l.kind == "spot" {
+                (mat::lens(l.zoom, (l.size, l.size)), l.zoom, 1. / l.zoom)
             } else {
-                mat::flat(l.span, l.near, l.far)
+                (mat::flat(l.span, l.near, l.far), 0., l.span / l.size as f32 / (l.far - l.near))
             };
             l.shade.as_ref().map(|_| draw::Shade {
                 wide: l.size,
                 lens,
-                zoom: if l.kind == "spot" { l.zoom } else { 0. },
-                texel: if l.kind == "spot" {
-                    1. / l.zoom
-                } else {
-                    l.span / l.size as f32 / (l.far - l.near)
-                },
+                zoom,
+                texel,
                 own: l.own != Some(false),
             })
         })
         .collect();
-    let draw = draw::Draw::new(&scene, &light, job.size, job.zoom, job.from.is_some(), job.depth.is_some(), &casts)?;
+    let draw = draw::Draw::new(&scene, &light, job.size, job.zoom, job.from.is_some(), job.depth.is_some(), casts)?;
     let colour = [
         &["-vf", "scale=out_color_matrix=bt709"][..],
         &["-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le"],

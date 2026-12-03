@@ -129,7 +129,7 @@ pub fn raster(c: &Clip, k: f64) -> (Vec<u8>, usize, usize) {
     let (glyphs, w, h) = glyphs(c, k, true);
     let mut px = flat(&c.background, w * h);
     if c.background.is_empty() {
-        px.chunks_exact_mut(4).for_each(|p| p.copy_from_slice(&[0; 4]));
+        px.fill(0);
     }
     for g in glyphs.into_iter().filter(|g| g.w > 0) {
         for (i, s) in g.px.chunks_exact(4).enumerate() {
