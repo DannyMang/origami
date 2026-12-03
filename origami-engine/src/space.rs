@@ -158,10 +158,10 @@ pub fn corners(tl: &Timeline, c: &Clip, t: f64, size: (f64, f64), k: f64, look: 
 
 pub fn frustum(tl: &Timeline, t: f64, (w, h): (f64, f64), look: Look) -> Vec<[(f64, f64); 2]> {
     let (cam, e) = (eye(tl, t, 0., (w, h), None), eye(tl, t, 0., (w, h), Some(look)));
-    let (world, at) = (inverse(&cam.view), |x: f64, y: f64, z: f64| (x, y, z));
+    let world = inverse(&cam.view);
     let seen = |(x, y, z): (f64, f64, f64)| spot(&e, &mul(&world, &shift(x, y, z)), (0., 0.), (w, h));
-    let frame = [(-1., -1.), (1., -1.), (1., 1.), (-1., 1.)].map(|(x, y)| at(x * w / 2., y * h / 2., cam.zoom));
-    let sides = (0..4).flat_map(|i| [(at(0., 0., 0.), frame[i]), (frame[i], frame[(i + 1) % 4])]);
+    let frame = [(-1., -1.), (1., -1.), (1., 1.), (-1., 1.)].map(|(x, y)| (x * w / 2., y * h / 2., cam.zoom));
+    let sides = (0..4).flat_map(|i| [((0., 0., 0.), frame[i]), (frame[i], frame[(i + 1) % 4])]);
     sides.filter_map(|(a, b)| Some([seen(a)?, seen(b)?])).collect()
 }
 
