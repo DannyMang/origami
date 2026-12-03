@@ -489,7 +489,7 @@ impl Draw {
             ];
             group(&device, &around, all)
         };
-        let skins = look::skins(&device, &queue, scene, &skin)?;
+        let skins = look::skins(&device, &queue, scene, &skin);
 
         let piece = |p: &scene::Part| Piece {
             points: buffer(&bytes(&p.points), BufferUsages::VERTEX),
@@ -696,9 +696,9 @@ impl Draw {
         self.each(&mut pass, list, range, &self.pipes, 14, &self.sky, 0);
     }
 
-    fn fill(&self, encoder: &mut CommandEncoder, onto: &TextureView, fresh: bool, pipe: &RenderPipeline, from: &BindGroup) {
+    fn fill(&self, encoder: &mut CommandEncoder, onto: &TextureView, pipe: &RenderPipeline, from: &BindGroup) {
         let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
-            color_attachments: &[target(onto, None, fresh, true)],
+            color_attachments: &[target(onto, None, true, true)],
             ..Default::default()
         });
         pass.set_pipeline(pipe);
@@ -788,7 +788,7 @@ impl Draw {
             drop(pass);
             self.paint(&mut encoder, &list, 0..solid, &self.back[0].0);
             for level in self.back.windows(2) {
-                self.fill(&mut encoder, &level[1].0, true, &self.small, &level[0].1);
+                self.fill(&mut encoder, &level[1].0, &self.small, &level[0].1);
             }
             self.paint(&mut encoder, &list, solid..list.len(), &self.flat);
         } else {
@@ -842,7 +842,7 @@ impl Draw {
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let shown: Vec<_> = self.films.iter().map(|f| f.sheet.create_view(&Default::default())).collect();
         let from = if self.blurred { &self.summed } else { &self.drawn };
-        self.fill(&mut encoder, &shown[0], true, &self.last, from);
+        self.fill(&mut encoder, &shown[0], &self.last, from);
         if self.gauged {
             let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
                 color_attachments: &[target(&shown[1], None, true, true)],
@@ -854,7 +854,7 @@ impl Draw {
             pass.draw(0..3, 0..1);
         }
         for (cast, onto) in self.casts.iter().zip(&shown[2..]) {
-            self.fill(&mut encoder, onto, true, &self.shadow, &cast.from);
+            self.fill(&mut encoder, onto, &self.shadow, &cast.from);
         }
         let films = self.films.iter().enumerate().filter(|(i, _)| *i != 1 || self.gauged).map(|f| f.1);
         let row = |film: &Film| (film.size.0 as usize * film.wide).next_multiple_of(STEP);
