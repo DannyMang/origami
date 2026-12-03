@@ -2,7 +2,7 @@ use crate::{
     Origami,
     knob::{TRACK, rail},
     motion::{ATTRS, EASES, Form, Key, Pull, Row, bend, curve, handle, secs},
-    scene::{FOOT, LEAD, lozenge, tick, track},
+    scene::{FOOT, LEAD, lozenge, option, tick, track},
     view::{BAR, BLUE, DIM, GREEN, MUTED, ORANGE, PANEL, PURPLE, RED, RULER, TEXT, card},
 };
 use gpui::{
@@ -206,18 +206,11 @@ impl Origami {
                 "bezier" => k.ease.starts_with("bezier("),
                 e => k.ease.trim_matches(['"', '\'']) == e,
             };
-            div()
+            option(e.into())
                 .w(relative(0.5))
                 .h(px(22.))
-                .px_2()
-                .flex()
-                .items_center()
-                .rounded(px(3.))
-                .cursor_pointer()
-                .hover(|s| s.bg(rgb(BAR)))
                 .when(on, |d| d.bg(rgba(BLUE << 8 | 0x40)))
                 .on_mouse_down(MouseButton::Left, Self::tap(cx, move |this, _, _| this.ease(e)))
-                .child(e)
         });
         let eases: Vec<Div> = eases.collect();
         Some(

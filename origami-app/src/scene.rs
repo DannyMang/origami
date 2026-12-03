@@ -117,7 +117,7 @@ fn sheet(left: f32, bottom: f32) -> Div {
         .occlude()
 }
 
-fn option(label: String) -> Div {
+pub fn option(label: String) -> Div {
     div()
         .h(px(20.))
         .px_2()
@@ -323,11 +323,7 @@ impl Origami {
                 let shut = this.shut == "chip" && this.tie == Some((z, name));
                 (this.menu, this.tie) = (if shut { "" } else { "chip" }, Some((z, name)));
             };
-            let chip = div()
-                .h(px(15.))
-                .px(px(6.))
-                .flex()
-                .items_center()
+            let chip = field(label)
                 .rounded(px(8.))
                 .border_1()
                 .border_color(rgb(BLUE))
@@ -337,8 +333,7 @@ impl Origami {
                 .min_w_0()
                 .overflow_hidden()
                 .cursor_pointer()
-                .on_mouse_down(MouseButton::Left, Self::tap(cx, menu))
-                .child(label);
+                .on_mouse_down(MouseButton::Left, Self::tap(cx, menu));
             div().gap_1().child(chip).children(l.wire.map(|(mul, n)| {
                 let (sign, gain) = match (mul, n < 0.) {
                     (true, _) => ("\u{d7}", 0.01),
