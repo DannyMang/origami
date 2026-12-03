@@ -971,6 +971,22 @@ mod tests {
         assert_eq!(origami_lang::output(ffmpeg().args(args)).unwrap().stdout.len(), 64 * 36 * 900);
     }
 
+    // A montage of hundreds of cuts that each have sound exports with its sound, though ffmpeg then
+    // holds more files open than the 256 an app is given at first.
+    #[test]
+    fn many_sounding_cuts_export() {
+        let _tidy = TIDY.read();
+        let dir = scratch("loud-cuts");
+        film(&dir.join("a.mp4"), "testsrc=s=64x36:r=30:d=4", &["-f", "lavfi", "-i", "sine=d=4"]);
+        let src =
+            "settings({ size: [64, 36] })\ncat(Array.from({ length: 300 }, (_, i) => video('a.mp4').trim(i % 30 / 10, i % 30 / 10 + 0.1)))";
+        let out = dir.join("cuts.mp4").to_string_lossy().to_string();
+        render(&script(&dir, src), &out, &Opts::default(), |_| {}).unwrap();
+        let args = ["-v", "error", "-i", &out, "-f", "s16le", "-ac", "1", "-ar", "8000", "-"];
+        let pcm = origami_lang::output(ffmpeg().args(args)).unwrap().stdout;
+        assert!(pcm.len() > 8000 * 2 * 29 && pcm.chunks_exact(2).filter(|s| s[1] as i8 > 8).count() > 8000);
+    }
+
     // A sound at its own speed is heard where it sits on the timeline, in the export and in playback,
     // to the millisecond instead of a fiftieth of a second early.
     #[test]
