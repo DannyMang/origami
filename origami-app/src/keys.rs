@@ -90,7 +90,7 @@ impl Origami {
             self.blink(cx);
             return cx.notify();
         }
-        if k == "escape" && self.menu == "clip" {
+        if k == "escape" && !["", "font"].contains(&self.menu) {
             self.menu = "";
             return cx.notify();
         }
@@ -386,6 +386,20 @@ mod tests {
             [stamp(59.996), stamp(0.), stamp(61.5), stamp(3599.999)],
             ["1:00.00", "0:00.00", "1:01.50", "60:00.00"]
         );
+    }
+
+    // Escape closes whichever popup menu is open, the microphone list or the add menu as well as a clip's.
+    #[gpui::test]
+    fn escape_closes_any_menu(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = crate::tests::window(cx, "menus", "stack(color('#203040').for(1))");
+        for menu in ["clip", "mic", "+", "\u{22ef}", "follow", "chip"] {
+            view.update_in(cx, |o, window, cx| {
+                o.menu = menu;
+                let keystroke = Keystroke::parse("escape").unwrap();
+                o.key(&KeyDownEvent { keystroke, is_held: false }, window, cx);
+                assert_eq!(o.menu, "", "{menu}");
+            });
+        }
     }
 
     // Exporting while an export runs should say so instead of starting a second render, and halting
