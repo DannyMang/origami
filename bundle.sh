@@ -92,7 +92,7 @@ codesign --verify --deep --strict "$app"
 mkdir dist/dmg
 ditto "$app" dist/dmg/Origami.app
 ln -s /Applications dist/dmg/Applications
-hdiutil create -volname Origami -srcfolder dist/dmg -format UDZO dist/Origami.dmg
+hdiutil create -volname Origami -srcfolder dist/dmg -format ULMO dist/Origami.dmg
 rm -rf dist/dmg
 cp "${sources[@]}" dist/
 
