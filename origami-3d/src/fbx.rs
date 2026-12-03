@@ -1,7 +1,7 @@
 use crate::{
     fbxmat::Shelf,
     mat::Mat,
-    scene::{Eye, Lamp, Node, Part, Scene, Track, corners},
+    scene::{Eye, Lamp, Node, Part, Scene, Track, corners, lost},
 };
 use anyhow::{Result, anyhow};
 use gltf::animation::Interpolation::Linear;
@@ -184,13 +184,7 @@ pub fn load(src: &str, animation: Option<&str>, drawn: bool) -> Result<Scene> {
         Some(wanted) => stacks
             .iter()
             .find(|s| &*s.element.name == wanted)
-            .ok_or_else(|| {
-                let names: Vec<&str> = stacks.iter().map(|s| &*s.element.name).collect();
-                anyhow!(
-                    "{name} has no animation called {wanted}: it has {}",
-                    if names.is_empty() { "none".into() } else { names.join(", ") }
-                )
-            })
+            .ok_or_else(|| lost(&name, wanted, &stacks.iter().map(|s| &*s.element.name).collect::<Vec<_>>()))
             .map(Some)?,
         None => stacks.iter().next(),
     };
