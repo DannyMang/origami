@@ -86,6 +86,7 @@ impl Mips {
         while let Some((low, was, lw, lh)) = all.last()
             && deep
             && (*lw).max(*lh) > 1
+            && (*lw).min(*lh) > 0
         {
             let (same, (small, nw, nh)) = (even(&px, w, all.len() - 1, was, (*lw, *lh)), halve(low, (*lw, *lh)));
             all.push((Arc::new(small), same, nw, nh));
@@ -480,5 +481,15 @@ mod tests {
         assert_eq!(mips.flat((62., 32.), (4., 4.)).map(|c| c[3]), Some(0));
         assert_eq!(mips.flat((32., 32.), (4., 4.)), None);
         assert_eq!(mips.flat((2., 32.), (4., 4.)), None);
+    }
+
+    // A text of one space is a picture with no width: turned in 3D it draws nothing instead of stopping
+    // Origami with a division by zero.
+    #[test]
+    fn empty_pictures_turn_in_3d() {
+        let dir = crate::tests::scratch("empty-3d");
+        let src = "settings({ size: [64, 36] })\nstack(color('#203040'), text(' ').rotateY(20)).for(1)";
+        let px = crate::Preview::default().frame(&crate::tests::script(&dir, src), 0., (64, 36));
+        assert_eq!(px[..4], [0x40, 0x30, 0x20, 255]);
     }
 }
