@@ -2027,6 +2027,17 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
         assert_eq!(tl(&(src + "text('x').for(c11999 / 1000)")).duration, 11.999);
     }
 
+    // Hundreds of clips that hang on one moving empty and follow its opacity evaluate about as fast as
+    // loose clips, because the leader's motion is worked out once and not again for every clip using it.
+    #[test]
+    fn many_clips_share_a_leader() {
+        let t = tl(
+            "const rig = empty().for(10).pos(keys([0, 0], [10, 1]), 0.5).opacity(keys([0, 0], [10, 1]))\nstack(rig, ...Array.from({ length: 400 }, () => text('c').for(10).parent(rig).opacity(rig.opacity)))",
+        );
+        let last = &t.clips[399];
+        assert_eq!((t.clips.len(), last.rig[0].x.at(150), last.opacity.at(150)), (400, 0.5, 0.5));
+    }
+
     // Every cue of a captions file shows at its times, also after a byte order mark, Windows line ends
     // or extra blank lines, with spaces or a position after the times, or no spaces around the arrow.
     #[test]
