@@ -457,12 +457,6 @@ impl Draw {
             device.create_texture(&all)
         };
         let (maps, none) = (layers(widest, shades.iter().flatten().count()), layers(1, 1));
-        let piled = |maps: &Texture| {
-            maps.create_view(&TextureViewDescriptor {
-                dimension: Some(TextureViewDimension::D2Array),
-                ..Default::default()
-            })
-        };
         let nearer = device.create_sampler(&SamplerDescriptor {
             mag_filter: FilterMode::Linear,
             min_filter: FilterMode::Linear,
@@ -475,7 +469,10 @@ impl Draw {
                 &bytes(&[&lens[..], light.waves.as_flattened(), &blur].concat()),
                 BufferUsages::UNIFORM,
             );
-            let pile = piled(maps);
+            let pile = maps.create_view(&TextureViewDescriptor {
+                dimension: Some(TextureViewDimension::D2Array),
+                ..Default::default()
+            });
             let all = vec![
                 whole(&shot, 224),
                 BindingResource::TextureView(&dome),
@@ -863,11 +860,7 @@ impl Draw {
                         rows_per_image: None,
                     },
                 },
-                Extent3d {
-                    width: film.size.0,
-                    height: film.size.1,
-                    depth_or_array_layers: 1,
-                },
+                film.sheet.size(),
             );
         }
         self.queue.submit([encoder.finish()]);
