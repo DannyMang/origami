@@ -49,7 +49,7 @@ pub fn stroke(pts: &[(f64, f64)], (tw, th): (usize, usize), half: f64, shown: f6
         Some([on, off, slid]) => {
             let (step, first) = (on + off, ((slid - on) / (on + off)).floor() as i64);
             let run = |n: i64| (n as f64 * step - slid, n as f64 * step - slid + on);
-            (first..).map(run).take_while(|r| r.0 < end).collect()
+            (first..i64::MAX).map(run).take_while(|r| r.0 < end).collect()
         }
         None => vec![(0., end)],
     };
@@ -182,6 +182,14 @@ pub fn image(c: &Clip, size: (f64, f64), k: f64, i: usize) -> (Vec<u8>, usize, u
 mod tests {
     use super::*;
     use crate::tests::clip;
+
+    // A dash offset too large to count dashes from draws no dashes instead of counting them without end.
+    #[test]
+    fn huge_dash_offsets_end() {
+        let line = [(0., 2.), (100., 2.)];
+        assert!(stroke(&line, (100, 4), 1., 1., Some([12., 8., 1e300])).iter().all(|v| *v == 0.));
+        assert!(stroke(&line, (100, 4), 1., 1., Some([12., 8., 30.])).iter().any(|v| *v == 1.));
+    }
 
     // A rectangle should fill its whole box, with the corners cut away when a radius is set, and
     // should shrink correctly when drawn for the smaller preview.
