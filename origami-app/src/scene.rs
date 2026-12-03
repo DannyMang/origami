@@ -242,16 +242,13 @@ impl Origami {
             )
     }
 
-    fn attr(&self, at: (u32, &'static str), label: &'static str, lit: (bool, bool), control: Div, gem: Div, cx: &mut Context<Self>) -> Div {
+    fn attr(&self, at: (u32, &'static str), label: &'static str, linked: bool, control: Div, gem: Div, cx: &mut Context<Self>) -> Div {
         let aim = self
             .cord
             .filter(|c| c.to != at)
             .map(|c| (c.over == Some(at), self.bound(c.to, at).is_ok()));
-        let (lit, linked, tied) = (
-            lit.0 || self.cord.is_some_and(|c| c.to == at),
-            lit.1,
-            lit.1 || aim.is_some_and(|a| a.1),
-        );
+        let lit = self.key.is_some_and(|k| (k.0, k.1) == at) || self.cord.is_some_and(|c| c.to == at);
+        let tied = linked || aim.is_some_and(|a| a.1);
         let pull = move |this: &mut Self, e: &MouseDownEvent, _: &mut Window| {
             this.cord = Some(Cord {
                 to: at,
@@ -325,7 +322,6 @@ impl Origami {
             };
             let chip = field(label)
                 .rounded(px(8.))
-                .border_1()
                 .border_color(rgb(BLUE))
                 .bg(rgba(BLUE << 8 | 0x26))
                 .text_size(px(10.))
@@ -368,11 +364,7 @@ impl Origami {
                     .cursor_pointer()
                     .on_mouse_down(MouseButton::Left, Self::tap(cx, move |this, _, _| this.pin(name))),
             };
-            let lit = (
-                self.key.is_some_and(|k| (k.0, k.1) == (z, name)),
-                matches!(row.form, Form::Linked(_)),
-            );
-            self.attr((z, name), a.1, lit, control, key, cx)
+            self.attr((z, name), a.1, matches!(row.form, Form::Linked(_)), control, key, cx)
         };
         let mut out: Vec<Div> = rows.iter().map(|r| number(r, cx)).collect();
         let swatch = |name: &'static str, cx: &mut Context<Self>| {
@@ -401,7 +393,7 @@ impl Origami {
                     })),
                 _ => code(set.clone()),
             };
-            self.attr((z, "-"), name, (false, false), control, gem(false, BORDER), cx)
+            self.attr((z, "-"), name, false, control, gem(false, BORDER), cx)
         };
         if let Kind::Rect | Kind::Line = c.kind {
             out.push(swatch("color", cx));
@@ -414,7 +406,7 @@ impl Origami {
                     .on_mouse_down(MouseButton::Left, Self::tap(cx, move |this, _, _| this.fonting(row))),
             );
             out.push(swatch("color", cx));
-            out.push(self.attr((z, "-"), "font", (false, false), font, gem(false, BORDER), cx));
+            out.push(self.attr((z, "-"), "font", false, font, gem(false, BORDER), cx));
             out.push(swatch("background", cx));
         }
         out

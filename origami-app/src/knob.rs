@@ -473,16 +473,11 @@ impl Origami {
         let marks: Vec<Div> = match curve {
             true => {
                 let args = &self.lines[row][name..];
-                let ink = match ["\"red\"", "\"green\"", "\"blue\""]
+                let ink = ["\"red\"", "\"green\"", "\"blue\""]
                     .iter()
                     .position(|c| call == "curve" && args.contains(c))
-                {
-                    Some(i) => [RED, GREEN, BLUE][i],
-                    None => TEXT,
-                };
-                let back = ["hueVsSat", "hueVsHue", "hueVsLuma", "lumaVsSat", "satVsSat"]
-                    .iter()
-                    .position(|c| *c == call);
+                    .map_or(TEXT, |i| [RED, GREEN, BLUE][i]);
+                let back = CURVES[1..].iter().position(|c| *c == call);
                 let back = back.map(|i| {
                     div()
                         .absolute()
