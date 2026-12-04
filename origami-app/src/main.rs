@@ -836,7 +836,10 @@ fn main() {
         let room = size(px(wide.max(680.)), px(tall.max(330.)));
         let spot = prefs.spot.filter(|_| prefs.layout).map(|(x, y)| point(px(x), px(y)));
         let spot = spot.filter(|at| cx.displays().iter().any(|d| d.bounds().contains(at)));
-        let frame = spot.map_or_else(|| Bounds::centered(None, room, cx), |at| Bounds::new(at, room));
+        let fit = cx
+            .primary_display()
+            .map_or(room, |d| room.min(&d.bounds().size.map(|side| side - px(1.))));
+        let frame = spot.map_or_else(|| Bounds::centered(None, fit, cx), |at| Bounds::new(at, room));
         let options = WindowOptions {
             titlebar: Some(TitlebarOptions {
                 title: Some("origami".into()),
