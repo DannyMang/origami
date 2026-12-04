@@ -613,10 +613,11 @@ impl Preview {
             })
             .collect();
         self.soon
-            .retain(|k, _| next.iter().any(|(src, tw, th, _)| *k == key(src, *tw, *th)));
+            .retain(|k, read| !read.is_finished() || next.iter().any(|(src, tw, th, _)| *k == key(src, *tw, *th)));
         for (src, tw, th, native) in next {
             let (key, file) = (key(src, tw, th), src.to_string());
-            if !self.soon.contains_key(&key) && !self.stills.keys().any(|k| k.starts_with(&key)) {
+            let busy = self.soon.values().filter(|read| !read.is_finished()).count();
+            if busy < self.most && !self.soon.contains_key(&key) && !self.stills.keys().any(|k| k.starts_with(&key)) {
                 self.renew(src);
                 self.soon
                     .insert(key, thread::spawn(move || still(&file, tw, th, native).map(Arc::new)));
@@ -1993,8 +1994,9 @@ mod tests {
     }
 
     // While the preview plays forward, the pictures about to come on screen are read before their frame,
-    // as many as a sixteenth of the preview's memory holds, each frame shows what a fresh preview shows,
-    // a picture whose file changed after it was read is read again, and a jump back drops the rest.
+    // as many as a sixteenth of the preview's memory holds and no more at once than it keeps decoders, each
+    // frame shows what a fresh preview shows, a picture whose file changed after it was read is read again,
+    // and a jump back drops the rest.
     #[test]
     fn coming_pictures_are_read_ahead() {
         let dir = scratch("ahead");
@@ -2018,18 +2020,23 @@ mod tests {
         let fresh = |i: usize| Preview::default().frame(&tl, i as f64 / 30., (40, 20));
         let mut pv = Preview {
             room: 16 * (4 * 3200 + 1),
+            most: 3,
             ..Default::default()
+        };
+        let rest = |pv: &Preview| {
+            while !pv.soon.values().all(JoinHandle::is_finished) {
+                thread::yield_now();
+            }
         };
         pv.frame(&tl, 0., (40, 20));
         assert!(pv.soon.is_empty());
         pv.frame(&tl, 1. / 30., (40, 20));
-        assert_eq!(pv.soon.len(), 4);
-        while !pv.soon.values().all(JoinHandle::is_finished) {
-            thread::yield_now();
-        }
+        assert_eq!(pv.soon.len(), 3);
+        rest(&pv);
         paint(3, "blue");
         for i in 2..6 {
             assert_eq!(pv.frame(&tl, i as f64 / 30., (40, 20)), fresh(i));
+            rest(&pv);
             assert_eq!(pv.soon.len(), 4);
         }
         pv.frame(&tl, 0., (40, 20));
