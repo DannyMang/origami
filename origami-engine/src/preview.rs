@@ -1226,6 +1226,7 @@ impl Preview {
     fn draw(&mut self, out: &mut [u8], tl: &Timeline, t: f64, (pw, ph): (usize, usize), k: f64, into: u32) {
         let drawn = |c: &&Clip| c.into == into && c.scale.max() > 0. && (c.kind != Kind::Text || c.size > 0.);
         let (all, mut deep): (Vec<&Clip>, _) = (tl.clips.iter().filter(|c| c.video && live(c, t)).filter(drawn).collect(), 0);
+        let mut mask: (Vec<&Clip>, Vec<u8>) = Default::default();
         for (j, c) in all.iter().enumerate() {
             if j < deep || self.look.is_some() && c.depth.is_none() {
                 continue;
@@ -1238,9 +1239,24 @@ impl Preview {
                 }
                 continue;
             };
-            let (mut own, mut cut) = (vec![0; out.len()], vec![0; out.len()]);
+            let mut own = vec![0; out.len()];
             self.one(&mut own, c, tl, t, (pw, ph), k);
-            self.draw(&mut cut, tl, t, (pw, ph), k, *id);
+            let cast: Vec<&Clip> = tl.clips.iter().filter(|m| m.into == *id).collect();
+            let like = |a: &Clip, b: &Clip| {
+                a.kind != Kind::Group
+                    && a.matte.is_none()
+                    && Clip {
+                        id: b.id,
+                        into: b.into,
+                        z: b.z,
+                        ..a.clone()
+                    } == *b
+            };
+            if cast.len() != mask.0.len() || !cast.iter().zip(&mask.0).all(|(a, b)| like(a, b)) {
+                mask = (cast, vec![0; out.len()]);
+                self.draw(&mut mask.1, tl, t, (pw, ph), k, *id);
+            }
+            let cut = &mask.1;
             let (mul, luma, flip) = (c.blend == "multiply", how.starts_with("luma"), how.ends_with("Inverted"));
             spread(out, 4, |from, part| {
                 let pairs = own[from..].chunks_exact(4).zip(cut[from..].chunks_exact(4));
@@ -2367,6 +2383,50 @@ mod tests {
         let left = [true, false, true, false];
         assert_eq!(["alpha", "luma"].map(shown), [left; 2]);
         assert_eq!(["alphaInverted", "lumaInverted"].map(shown), [left.map(|v| !v); 2]);
+    }
+
+    // Clips cut by mattes that draw the same thing are each shown only inside it, and a matte that is a
+    // group holding something else still cuts its own clip by what that group holds.
+    #[test]
+    fn like_mattes_cut_each_clip() {
+        let part = |into: u32, x: f64, y: f64, h: u32| Clip {
+            w: 32,
+            h,
+            color: "#ffffff".into(),
+            into,
+            pos: (Some(Val::Fixed(x)), Some(Val::Fixed(y))),
+            ..clip("rect", "")
+        };
+        let cut = |color: &str, h: u32, matte: u32| Clip {
+            w: 64,
+            h,
+            color: color.into(),
+            pos: (None, Some(Val::Fixed(0.))),
+            matte: Some((matte, "alpha".into())),
+            ..clip("rect", "")
+        };
+        let group = |id: u32, into: u32| Clip {
+            kind: Kind::Group,
+            id,
+            into,
+            ..clip("rect", "")
+        };
+        let clips = vec![
+            cut("#ff0000", 36, 5),
+            part(5, 0., 0., 36),
+            cut("#00ff00", 18, 6),
+            part(6, 0., 0., 36),
+            cut("#0000ff", 36, 7),
+            group(20, 7),
+            part(20, 0.5, 0., 18),
+            cut("#ffff00", 36, 8),
+            group(21, 8),
+            part(21, 0.5, 0.5, 18),
+        ];
+        let px = Preview::default().frame(&timeline(30, (64, 36), 1., clips), 0.5, (64, 36));
+        let seen = [(10, 5), (10, 30), (50, 5), (50, 30)].map(|(x, y)| [2, 1, 0].map(|c| px[(y * 64 + x) * 4 + c] > 128));
+        let (t, f) = (true, false);
+        assert_eq!(seen, [[f, t, f], [t, f, f], [f, f, t], [t, t, f]]);
     }
 
     // An export should keep two frames for one video layer, and for three overlapping slowed layers
