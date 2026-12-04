@@ -2,10 +2,54 @@
 
 What changed in each version of Origami. The launch screen shows the version you are running under the name, and clicking it opens that version's release on GitHub; when a newer one is out, that line turns blue and underlined, and clicking it opens the download page.
 
-## Unreleased
+## 0.3.0 (not yet released)
+
+### Dec 3
+
+- The download is about 13.7 MB instead of 42.3 MB, and the app takes about 41 MB in Applications instead of 90 MB. ffmpeg and ffprobe are now one program, built with only the encoders, output formats and filters Origami uses; it still reads every format it read before. The `origami` command-line tool is no longer a second program but a link to the app, and the disk image is packed more tightly.
+- The app works as the `origami` command-line tool under any name when its first word is `ir`, `render` or `frame`, so a link or an alias with another name still works: `/Applications/Origami.app/Contents/MacOS/origami-app render edit.js out.mp4`. See [Command line](basics.html#command-line).
+- The JavaScript `Temporal` API is gone from scripts, which made the download smaller. `Date` and everything else in the language work as before.
+- `speed` takes 0.001 to 1000 and `volume` takes -1000 to 1000; anything outside is an error on the clip's line. Before, a clip slowed below about a millionth of its speed stalled the export until it gave up after 30 seconds, and a volume in the billions hung it or failed inside ffmpeg. A speed between 0 and 0.001 and a volume beyond 1000, which did work, are now refused too.
+- A script that makes more than 100,000 clips stops at once with "the script makes over 100000 clips: loop or repeat less" on its line, and a value animated over more than 10 million frames with "a value that moves for over 10 million frames is too long". Before, loops inside loops making a million clips ran for about 20 seconds and 1.5 GB before the time or memory limit stopped them. A `model` that lasts more than 250,000 frames is refused on its line the same way; a day-long one used to fill 1.5 GB in about two seconds.
+- A function of time on a parent, or on a clip that others follow, is now worked out once and shared by every clip that hangs on it or follows it. A function that gives a different answer each time it is called, such as one using `Math.random()`, used to give each child its own jitter and now gives them all the same.
+- Escape while dragging a clip on the timeline puts it back where it was. Any other key, or a click of the other mouse button, ends the drag where it is, as one undo step, before the key does its work. Before, a key pressed mid-drag, such as delete or cmd+z, was written over by the next mouse move.
+- Fonts take far less memory: Origami reads a font only for the letters a script uses. One Chinese, Japanese or Korean character in a title used to cost about 397 MB and now costs about 36 MB, and a script with a text in each of 372 installed fonts went from 2.65 GB to 248 MB. The letters are drawn exactly as before.
+- A coding agent looking at frames no longer makes Origami hold gigabytes: on a 1080p project, asking for frames at random times for a minute left Origami and its ffmpeg helpers at about 2.2 GB, now about 244 MB. A frame the agent asks for takes as long as before (60 ms against 58 to 71 at the middle).
+- While another app is in front and nothing plays, Origami stops the ffmpeg decoders it keeps waiting for the next frame, about 700 MB on a 1080p project, and starts them again when you come back. Closing the small player that a triple-click opens frees its frames and decoders too.
+- Projects with hundreds of files work when Origami or the `origami` tool is started from a terminal. A program started there may only hold 256 files open at first, so a timeline of 300 clips drew black frames or stopped an export with "Too many open files"; Origami now raises that limit for itself and for ffmpeg, and an export opens a file only when its picture or sound is used.
+- Scripts written in a few shapes that grew slow with size now evaluate much faster, with the same timeline as before. Measured on a test Mac: 300 clips with one parent, 852 ms to 64 ms; 300 clips following one clip, 631 ms to 90 ms; 20 clips on a curved path, 17.6 s to 16 ms; a sequence built up in a loop with `reel = cat(reel, shot)` 100 deep, 753 ms to 9 ms; `each("char")` on a text of 1,500 letters, 642 ms to 83 ms; motion held back with `delay` on 200 titles, 267 ms to 122 ms. An ordinary script of 300 clips takes what it did (39 ms, now 38 ms).
+- Pressing pause no longer holds the window up for about 40 ms while the sound stops, and play starts the sound from a background thread.
+- A clip dragged on the timeline is drawn under the pointer in the same frame as the mouse move, instead of after the script has been saved, read back and worked out again. In the real app the clip trailed the pointer by 19 to 25 ms and now by 7 to 11 ms; the picture still follows 20 to 38 ms behind.
+- A window with 2,000 clips on the timeline draws each frame in about 9 ms instead of about 30 ms, and with 300 clips in 3.5 ms instead of 6.8 ms, so typing and scrolling in a very large project keep up.
+- A run of pictures that each show for a frame or two plays more smoothly: while the preview plays, the pictures coming up in the next half second are read ahead of the playhead. On one such stretch of a test project the preview showed 27 of 72 frames in time before and 69 of 72 after, on a test Mac that was not busy; on a Mac that is busy with other work it helps less.
+- Several clips cut by the same matte, such as six layers clipped to one rounded screen, draw that matte once instead of once each.
+- A dashed path with many points or a very wide line draws in a fraction of the time: a dashed curve through 3,000 points took over a minute and now takes 0.15 seconds. The picture is the same.
+- A `dash` or gap under half a pixel is raised to half a pixel, and the status bar says so. Before, `dash: [1e-9, 1e-9]` cut the path into billions of dashes and used 2 GB within a second. A `dashOffset` too large to count from draws no dashes, where it used to fill the memory.
+- An export no longer stalls for ever at the point where the picture ends and a sound runs on. It happened now and then, more often the faster the frames were drawn.
+- A `star` that does not move exports. Before, any export holding one stopped with "Invalid file index 0 in filtergraph"; the preview was right.
+- A clip larger than ffmpeg can take as one picture, such as 16384 by 16384 pixels, stops the export with an error on its line before ffmpeg starts, instead of failing inside ffmpeg with "Picture size is invalid".
+- A text, shape or image placed absurdly far below or above the frame, such as `.pos(0.5, 1e21)`, draws nothing. Before, it closed the preview with an internal error.
+- A clip in 3D whose picture has no width, such as `text(" ").rotateY(20)`, draws nothing. Before, it stopped the preview, `origami frame` and the export with a division by zero.
+- Escape after the type tool removes only the new text. Before, when another program had saved the script while you typed, Escape undid that program's change and wrote the old script over its file.
+- A clip, a Motion value or a colour slider held with the mouse while another program saves the script, or while an agent opens another script, is let go. Before, the next mouse move wrote the script as it was at the press over the newer file, or over the other script. Undo still leads back to the script as it was before such a drag.
+- Dragging a clip's left edge past its right edge stops 0.04 seconds before it. Before, `trim(0, 0.2)` on a one-second file could become `trim(0.96, 1)`, a sliver from the end of the file.
+- The first window opens inside the screen on displays narrower than 1512 points, which includes 13-inch MacBooks. Before, its left edge, with the close button, could be off screen, and on some non-Retina screens everything was drawn at half size in a corner.
+- A number that is part of a sum, such as `trim(14/10, 14/10 + 0.1)`, gets no slider and no false "the file is only … long" warning.
+- The caret stays inside the code when a reload or an undo leaves the script shorter than where it stood.
+- Escape closes the microphone, +, ⋯, follow and chip menus, as it already closed a clip's menu, and takes the caret out of the code while a change from disk waits for an answer.
+- Help › Copy Agent Setup Command says "no agent can connect" when another program, such as a second Origami, holds the port, instead of copying a command that reaches the other one. Settings, under Agent, picks another port.
+- `get_frame` on a very wide and flat video, such as 16384 by 2 pixels, gives a picture instead of stopping the preview.
+- Errors that name a clip use its first 40 letters on one line, so a long or many-lined text no longer buries the reason. `delay(5, 0.3)` and `settings({ shutter: [] })` now give their error with its line.
+- Playing when the sound device refuses the stream, such as one unplugged a moment before, no longer leaves a stopped ffmpeg behind for each try.
+
+- PNG pictures in the preview are decoded once instead of twice, so runs of single-frame pictures play more smoothly still: on an 8 GB M3 MacBook that was busy with other work, the same stretch showed 59 to 68 of 72 frames in time where it showed 35 to 64 before. It is not yet fully smooth there.
+- Blurs draw faster, with the same pixels: a frame with four blurred clips took 16.1 ms and now takes 10.9 ms on a test Mac.
+- Shapes much larger than the picture, such as long speed lines and big backdrops, draw and export several times faster and take far less memory, because only the part that can reach the frame is drawn and kept. A script with 170 animated lines went from 195–209 ms to 33–36 ms a frame on an 8 GB MacBook, and from 1.8 GB to about 0.3 GB at its peak.
+- A merged group whose clips all stand still is drawn once and reused while it stays on screen, so switching groups on and off with opacity is cheap.
 
 ### Dec 2
 
+- The code of every clip under the playhead is marked with a thin bar in the clip's colour beside its lines, both where the clip is made and where it is used, so you can see which lines are on screen now.
 - Comments for agents: click the speech bubble beside the ✎, then a spot in the picture, and type a note pinned to that moment. The bubble beside the gear lists them; click one to go to its frame, check it off or delete it. A coding agent reads them with `get_comments`, each with its frame and the spot ringed, and checks them off with `resolve_comment`. See [Comments](editor.html#comments).
 - `model` also reads FBX (`.fbx`) and OBJ (`.obj`) files.
 - `light()` is a new clip, posed like a camera: a parallel, spot or point light that shades models. See [light](space.html#light).

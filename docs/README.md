@@ -21,7 +21,7 @@ The site at https://origami.video is static and hosted on Cloudflare. The landin
 bun run deploy
 ```
 
-The deploy builds the landing page and the docs into `../origami-site/out`, copies `../latest.json` and `_redirects` there, and uploads `../origami-site/out`. `_redirects` sends the addresses the docs had before they moved under `/docs/` to the new ones.
+The deploy builds the landing page and the docs into `../origami-site/out`, copies `../latest.json` and `_redirects` there, and uploads `../origami-site/out`. The version shown on the landing page and the download page is read from `../latest.json` when the site is built, so it always matches the feed that is uploaded with it. `_redirects` sends the addresses the docs had before they moved under `/docs/` to the new ones.
 
 The site is where people download Origami and where the app checks for a newer version, by reading `latest.json`. The deploy uploads `../dist/Origami.dmg` to the R2 bucket `origami-downloads`, because the dmg is larger than the 25 MiB a static file here may be; `worker.ts` serves any address that is not a file of the site from that bucket. The deploy stops if `../dist/Origami.dmg` is missing, so run `../bundle.sh` or `../release.sh` first.
 

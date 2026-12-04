@@ -16,32 +16,49 @@ pub fn blit(
     (cx, cy): (f64, f64),
     a: f64,
     mul: bool,
+    part: [usize; 4],
 ) {
     if !(k > 0. && a > 0.) || out.is_empty() {
         return;
     }
     let ((sin, cos), (hw, hh)) = (deg.to_radians().sin_cos(), (sw as f64 / 2., sh as f64 / 2.));
+    let (mw, mh) = (part[2] as f64 / 2., part[3] as f64 / 2.);
     let (rx, ry) = (
-        k * (hw * cos.abs() + hh * sin.abs()) + 1.,
-        k * (hw * sin.abs() + hh * cos.abs()) + 1.,
+        k * (mw * cos.abs() + mh * sin.abs()) + 1.,
+        k * (mw * sin.abs() + mh * cos.abs()) + 1.,
     );
+    let (mx, my) = spin((part[0] as f64 + mw - hw, part[1] as f64 + mh - hh), k, deg);
     let span = |c: f64, r: f64, n: usize| ((c - r).clamp(0., n as f64) as usize, (c + r).ceil().clamp(0., n as f64) as usize);
-    let ((x0, x1), (y0, y1)) = (span(cx, rx, pw), span(cy, ry, ph));
+    let ((x0, x1), (y0, y1)) = (span(cx + mx, rx, pw), span(cy + my, ry, ph));
     let uv = |dx: f64, dy: f64| ((dx * cos + dy * sin) / k + hw - 0.5, (dy * cos - dx * sin) / k + hh - 0.5);
-    let cols: Vec<f64> = match sin == 0. {
+    let cols: Vec<f64> = match sin == 0. && cos > 0. {
         true => (x0..x1).map(|x| uv(x as f64 + 0.5 - cx, 0.).0).collect(),
         false => vec![],
+    };
+    let inked = |v: f64| {
+        let rows = [0, 1].map(|o| v.floor() as i64 + o - part[1] as i64);
+        let rows = rows.into_iter().filter(|r| (0..part[3] as i64).contains(r));
+        let rows = rows.map(|r| src[r as usize * part[2] * 4..][..part[2] * 4].chunks_exact(4));
+        let first = rows.clone().filter_map(|mut r| r.position(|p| p[3] > 0)).min()?;
+        let last = rows.filter_map(|mut r| r.rposition(|p| p[3] > 0)).max()?;
+        let at = |u: usize| x0 + cols.partition_point(|c| *c < (part[0] + u) as f64 - 1.);
+        Some((at(first), at(last + 2)))
     };
     let paint = |from: usize, rows: &mut [u8]| {
         for (y, row) in (y0 + from / (pw * 4)..).zip(rows.chunks_exact_mut(pw * 4)) {
             let dy = y as f64 + 0.5 - cy;
             let flat = uv(0., dy).1;
-            for (x, d) in (x0..x1).zip(row[x0 * 4..].chunks_exact_mut(4)) {
+            let (lo, hi) = if cols.is_empty() {
+                (x0, x1)
+            } else {
+                inked(flat).unwrap_or((x0, x0))
+            };
+            for (x, d) in (lo..hi).zip(row[lo * 4..].chunks_exact_mut(4)) {
                 let (u, v) = match cols.get(x - x0) {
                     Some(&u) => (u, flat),
                     None => uv(x as f64 + 0.5 - cx, dy),
                 };
-                let sum = fx::taps(src, (sw, sh), u, v);
+                let sum = fx::taps(src, part, u, v);
                 if sum[3] == 0. {
                     continue;
                 }
@@ -130,6 +147,33 @@ mod tests {
         assert_eq!([at(&tiny, 0, 0), at(&tiny, 3, 2)], [30, 220]);
     }
 
+    // A layer with clear margins, whole or cut down to a part, lands exactly as it does when every pixel under it is worked out.
+    #[test]
+    fn clear_margins_change_nothing() {
+        let mut src = vec![0; 9 * 7 * 4];
+        for (x, y) in [(3, 2), (4, 2), (6, 4), (2, 5)] {
+            src[(y * 9 + x) * 4..][..4].copy_from_slice(&[10, 200, 90, 250 - 40 * x as u8]);
+        }
+        let rows = src.chunks_exact(36).skip(2).take(4);
+        let cut = rows.flat_map(|row| &row[8..28]).copied().collect::<Vec<_>>();
+        for (cx, cy, k) in [(8., 8., 1.), (8.3, 7.6, 1.), (8.5, 8.25, 1.7), (7.9, 8.1, 0.6), (1., 15., 1.)] {
+            let mut slow = [50, 60, 70, 200].repeat(256);
+            for (i, d) in slow.chunks_exact_mut(4).enumerate() {
+                let (dx, dy) = ((i % 16) as f64 + 0.5 - cx, (i / 16) as f64 + 0.5 - cy);
+                let sum = fx::taps(&src, [0, 0, 9, 7], dx / k + 4.5 - 0.5, dy / k + 3.5 - 0.5);
+                for n in 0..3 {
+                    d[n] = (sum[n] * 0.8 + d[n] as f64 * (1. - sum[3] * 0.8)) as u8;
+                }
+                d[3] = (d[3] as f64 + (255. - d[3] as f64) * sum[3] * 0.8) as u8;
+            }
+            for (px, part) in [(&src, [0, 0, 9, 7]), (&cut, [2, 2, 5, 4])] {
+                let mut out = [50, 60, 70, 200].repeat(256);
+                blit(&mut out, (16, 16), px, (9, 7), k, 0., (cx, cy), 0.8, false, part);
+                assert!(out == slow && (cx == 1. || out != [50, 60, 70, 200].repeat(256)));
+            }
+        }
+    }
+
     // A layer drawn on whole pixels shows its own pixels, blends its half-clear ones, leaves the picture
     // under its clear ones as it was, and multiplies into the picture when blended so.
     #[test]
@@ -137,7 +181,7 @@ mod tests {
         let src = [[10, 20, 30, 255], [0, 0, 0, 0], [200, 100, 50, 128], [40, 80, 120, 255]].concat();
         let drawn = |mul: bool| {
             let mut out = [90, 90, 90, 255].repeat(16);
-            blit(&mut out, (4, 4), &src, (2, 2), 1., 0., (2., 2.), 1., mul);
+            blit(&mut out, (4, 4), &src, (2, 2), 1., 0., (2., 2.), 1., mul, [0, 0, 2, 2]);
             [(0, 0), (1, 1), (2, 1), (1, 2), (2, 2)].map(|(x, y)| out[(y * 4 + x) * 4..][..4].to_vec())
         };
         assert_eq!(

@@ -97,6 +97,8 @@ Colours are hex: `"#rgb"`, `"#rrggbb"`, and with transparency `"#rgba"` or `"#rr
 
 Draws a rectangle, width and height in pixels, centered. Options: color, radius.
 
+A shape is centered only until it is given a [pos](methods.html#pos), which places its top-left corner like any clip's: `rect(400, 120).pos(0.5, 0.5)` starts at the middle of the frame and reaches right and down from there. Add `.centered()` to place its middle instead. The same goes for `star`, `text` and `image`.
+
 ```origami
 settings({ size: [640, 360] })
 stack(
@@ -154,7 +156,7 @@ The [pen tool](editor.html#pen-tool) draws a path by clicking in the picture.
 
 ## star
 
-Draws a star, centered: the number of points, then the outer and inner radius in pixels. Options: color.
+Draws a star, centered: the number of points, then the outer and inner radius in pixels. Options: color. With a `pos`, the star's box is placed by its top-left corner, as for [rect](#rect): `star(5, 110, 46).pos(0.5, 0.5).centered()` puts its middle there.
 
 ```origami
 settings({ size: [640, 360] })

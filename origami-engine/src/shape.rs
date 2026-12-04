@@ -22,17 +22,17 @@ pub fn outline(c: &Clip, i: usize) -> Vec<(f64, f64)> {
     (0..if open { n as usize * 12 - 11 } else { n as usize * 12 }).map(smooth).collect()
 }
 
-fn fill(pts: &[(f64, f64)], (tw, th): (usize, usize)) -> Vec<f32> {
-    let mut cover = vec![0f32; tw * th];
-    for row in 0..th * 4 {
+fn fill(pts: &[(f64, f64)], [ox, oy, cw, ch]: [usize; 4]) -> Vec<f32> {
+    let mut cover = vec![0f32; cw * ch];
+    for row in oy * 4..(oy + ch) * 4 {
         let y = (row as f64 + 0.5) / 4.;
         let sides = pts.iter().zip(pts.iter().cycle().skip(1)).filter(|(a, b)| (a.1 <= y) != (b.1 <= y));
         let mut xs: Vec<f64> = sides.map(|(a, b)| a.0 + (y - a.1) / (b.1 - a.1) * (b.0 - a.0)).collect();
         xs.sort_by(f64::total_cmp);
         for span in xs.chunks_exact(2) {
-            for x in span[0].max(0.) as usize..span[1].ceil().min(tw as f64) as usize {
+            for x in span[0].max(ox as f64) as usize..span[1].ceil().min((ox + cw) as f64) as usize {
                 let part = (span[1].min(x as f64 + 1.) - span[0].max(x as f64)).clamp(0., 1.);
-                cover[row / 4 * tw + x] += part as f32 / 4.;
+                cover[(row / 4 - oy) * cw + x - ox] += part as f32 / 4.;
             }
         }
     }
@@ -139,11 +139,17 @@ pub fn extent(c: &Clip, (w, h): (f64, f64), k: f64) -> (usize, usize) {
 
 pub fn image(c: &Clip, size: (f64, f64), k: f64, i: usize) -> (Vec<u8>, usize, usize) {
     match c.kind {
-        Kind::Text => return text::raster(c, k),
-        Kind::Color => return (text::flat(&c.src, (size.0 * size.1) as usize), size.0 as usize, size.1 as usize),
-        _ => {}
+        Kind::Text => text::raster(c, k),
+        Kind::Color => (text::flat(&c.src, (size.0 * size.1) as usize), size.0 as usize, size.1 as usize),
+        _ => {
+            let (tw, th) = extent(c, size, k);
+            (cut(c, size, k, i, [0, 0, tw, th]), tw, th)
+        }
     }
-    let ((tw, th), s, [r, g, b, a]) = (extent(c, size, k), c.scale.max() * k, rgba(&c.color));
+}
+
+pub fn cut(c: &Clip, size: (f64, f64), k: f64, i: usize, part: [usize; 4]) -> Vec<u8> {
+    let ((tw, th), s, [r, g, b, a], [ox, oy, cw, ch]) = (extent(c, size, k), c.scale.max() * k, rgba(&c.color), part);
     let ((hw, hh), half, [x1, y1, x2, y2]) = ((tw as f64 / 2., th as f64 / 2.), c.size * s / 2., c.ends);
     let (round, (ex, ey)) = (
         (c.radius * s).min(hw).min(hh),
@@ -161,8 +167,8 @@ pub fn image(c: &Clip, size: (f64, f64), k: f64, i: usize) -> (Vec<u8>, usize, u
         pts.extend((c.size > 0. && c.closed).then(|| pts[0]));
         let dash = (c.dash.len() == 3).then(|| [0, 1, 2].map(|n| c.dash[n].at(i) * s));
         Some(match c.size > 0. {
-            true => stroke(&pts, (tw, th), half, c.shown.at(i), dash),
-            false => fill(&pts, (tw, th)),
+            true => (stroke(&pts, (tw, th), half, c.shown.at(i), dash), [0, 0, tw, th]),
+            false => (fill(&pts, part), part),
         })
     } else if c.kind == Kind::Star {
         let (n, turn) = (c.size as usize * 2, std::f64::consts::PI / c.size);
@@ -173,7 +179,7 @@ pub fn image(c: &Clip, size: (f64, f64), k: f64, i: usize) -> (Vec<u8>, usize, u
             );
             (hw + far * sin, hh - far * cos)
         };
-        Some(fill(&(0..n).map(tip).collect::<Vec<_>>(), (tw, th)))
+        Some((fill(&(0..n).map(tip).collect::<Vec<_>>(), part), part))
     } else {
         None
     };
@@ -187,17 +193,21 @@ pub fn image(c: &Clip, size: (f64, f64), k: f64, i: usize) -> (Vec<u8>, usize, u
             px.max(0.).hypot(py.max(0.)) + px.max(py).min(0.) - round
         }
     };
-    let cover = |i: usize| match &cover {
-        Some(cover) => cover[i] as f64,
-        None => (0.5 - far((i % tw) as f64 + 0.5 - hw, (i / tw) as f64 + 0.5 - hh)).clamp(0., 1.),
+    let cover = |i: usize| match (&cover, ox + i % cw, oy + i / cw) {
+        (Some((cover, [left, top, wide, _])), x, y) => cover[(y - top) * wide + x - left] as f64,
+        (None, x, y) => (0.5 - far(x as f64 + 0.5 - hw, y as f64 + 0.5 - hh)).clamp(0., 1.),
     };
-    let mut px = vec![0; tw * th * 4];
-    spread(&mut px, tw * 4, |from, rows| {
+    let mut px = vec![0; cw * ch * 4];
+    let paint = |from: usize, rows: &mut [u8]| {
         for (i, p) in (from / 4..).zip(rows.chunks_exact_mut(4)) {
             p.copy_from_slice(&[b, g, r, (a as f64 * cover(i)).round() as u8]);
         }
-    });
-    (px, tw, th)
+    };
+    match cw * ch < 1 << 16 {
+        true => paint(0, &mut px),
+        false => spread(&mut px, cw * 4, paint),
+    }
+    px
 }
 
 #[cfg(test)]
@@ -219,6 +229,29 @@ mod tests {
         let line = [(0., 2.), (100., 2.)];
         assert!(stroke(&line, (100, 4), 1., 1., Some([12., 8., 1e300])).iter().all(|v| *v == 0.));
         assert!(stroke(&line, (100, 4), 1., 1., Some([12., 8., 30.])).iter().any(|v| *v == 1.));
+    }
+
+    // Any part of a shape drawn on its own is the same as that part of the whole shape.
+    #[test]
+    fn parts_match_the_whole() {
+        let bent = clip("path", r#","points":[[0.1,0.2],[0.8,0.3],[0.4,0.9]],"dash":[9,5,2]"#);
+        let shapes = [
+            clip("rect", r#","radius":8"#),
+            clip("line", r#","ends":[0.2,0.8,0.7,0.3]"#),
+            Clip {
+                h: 40,
+                radius: 4.,
+                ..clip("star", "")
+            },
+            Clip { size: 0., ..bent.clone() },
+            bent,
+        ];
+        for c in shapes {
+            let (px, w, h) = image(&c, (200., 100.), 1., 0);
+            let rows = px.chunks_exact(w * 4).skip(2).take(h - 5);
+            let part = rows.flat_map(|row| &row[12..(w - 4) * 4]).copied().collect::<Vec<_>>();
+            assert!(px.iter().any(|v| *v > 0) && cut(&c, (200., 100.), 1., 0, [3, 2, w - 7, h - 5]) == part);
+        }
     }
 
     // A rectangle should fill its whole box, with the corners cut away when a radius is set, and

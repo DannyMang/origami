@@ -28,11 +28,11 @@ fn fractal(x: f64, y: f64, seed: i64, layers: i64, gain: f64, ratio: f64) -> f64
 }
 
 #[inline]
-pub fn taps(px: &[u8], (w, h): (usize, usize), u: f64, v: f64) -> [f64; 4] {
+pub fn taps(px: &[u8], [left, top, w, h]: [usize; 4], u: f64, v: f64) -> [f64; 4] {
     let ((ux, vy), mut sum) = ((u.floor(), v.floor()), [0.; 4]);
     let (fx, fy) = (u - ux, v - vy);
     let mut tap = |ox: i64, oy: i64, m: f64| {
-        let (sx, sy) = (ux as i64 + ox, vy as i64 + oy);
+        let (sx, sy) = (ux as i64 + ox - left as i64, vy as i64 + oy - top as i64);
         if sx < 0 || sy < 0 || sx >= w as i64 || sy >= h as i64 {
             return;
         }
@@ -60,7 +60,7 @@ pub fn taps(px: &[u8], (w, h): (usize, usize), u: f64, v: f64) -> [f64; 4] {
 }
 
 fn sample(px: &[u8], size: (usize, usize), u: f64, v: f64) -> [u8; 4] {
-    let sum = taps(px, size, u, v);
+    let sum = taps(px, [0, 0, size.0, size.1], u, v);
     match sum[3] > 0. {
         true => [sum[0] / sum[3], sum[1] / sum[3], sum[2] / sum[3], sum[3] * 255.].map(|v| v as u8),
         false => [0; 4],
@@ -95,14 +95,18 @@ fn lens(px: &[u8], (w, h): (usize, usize), fov: f64) -> Vec<u8> {
 
 fn down(mut rows: Vec<&mut [f32]>, r: usize, n: f32) {
     let (h, m) = (rows.len(), rows.first().map_or(0, |row| row.len()));
-    let (mut sum, mut ring) = (vec![0.; m], vec![0.; (r + 1).min(h) * m]);
+    let (mut sum, mut ring, none) = (vec![0.; m], vec![0.; (r + 1).min(h) * m], vec![0.; m]);
+    let slot = |y: usize| y % (r + 1) * m..y % (r + 1) * m + m;
     for y in 0..h + r {
-        for i in 0..m {
-            let add = if y < h { rows[y][i] } else { 0. };
-            sum[i] += add - if y > 2 * r { ring[(y - 2 * r - 1) % (r + 1) * m + i] } else { 0. };
-            if y >= r {
-                ring[(y - r) % (r + 1) * m + i] = rows[y - r][i];
-                rows[y - r][i] = sum[i] / n;
+        let add = if y < h { &*rows[y] } else { &none };
+        let old = if y > 2 * r { &ring[slot(y - 2 * r - 1)] } else { &none };
+        for ((s, a), o) in sum.iter_mut().zip(add).zip(old) {
+            *s += a - o;
+        }
+        if y >= r {
+            ring[slot(y - r)].copy_from_slice(rows[y - r]);
+            for (d, s) in rows[y - r].iter_mut().zip(&sum) {
+                *d = s / n;
             }
         }
     }
@@ -127,9 +131,13 @@ fn blur(px: &[u8], w: usize, r: usize) -> Vec<u8> {
                 let mut sum = [0.; 4];
                 src.copy_from_slice(row);
                 for x in 0..w + r {
+                    let add = if x < w { &src[x * 4..][..4] } else { &[0.; 4] };
+                    let old = if x > 2 * r { &src[(x - 2 * r - 1) * 4..][..4] } else { &[0.; 4] };
                     for c in 0..4 {
-                        sum[c] += if x < w { src[x * 4 + c] } else { 0. } - if x > 2 * r { src[(x - 2 * r - 1) * 4 + c] } else { 0. };
-                        if x >= r {
+                        sum[c] += add[c] - old[c];
+                    }
+                    if x >= r {
+                        for c in 0..4 {
                             row[(x - r) * 4 + c] = sum[c] / n;
                         }
                     }

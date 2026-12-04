@@ -10,7 +10,7 @@ Help › Copy Agent Setup Command copies this line. Run it once in a terminal:
 claude mcp add --transport http origami http://127.0.0.1:47600/mcp
 ```
 
-Any agent that speaks MCP over HTTP can use the same address. Origami has to be open: the address answers only while it is.
+Any agent that speaks MCP over HTTP can use the same address. Origami has to be open: the address answers only while it is. When another program already uses the port, such as a second Origami, the menu item says "no agent can connect" instead of copying the line: pick another port in Settings, under Agent, and open Origami again.
 
 ## What the agent can ask
 
@@ -21,7 +21,7 @@ Any agent that speaks MCP over HTTP can use the same address. Origami has to be 
 | `open_project` | Opens a script your account owns in Origami. Origami asks you first when you have unsaved changes |
 | `get_project` | Script path, frame rate, size, duration, playhead, selected clip, the script error and warnings |
 | `get_timeline` | Every clip with its times and the script line it comes from |
-| `get_frame` | A picture of the video at the playhead or at a time it names |
+| `get_frame` | A picture of the video at the playhead or at a time it names, at most about 960 pixels wide |
 | `get_comments` | Your [comments](editor.html#comments) with their times, spots, words and the clips on screen then, and each open one's frame with the spot ringed |
 | `resolve_comment` | Checks a comment off once the agent has made the change |
 

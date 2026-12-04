@@ -154,7 +154,8 @@ The Timeline tab shows every clip as a bar: pictures in the lanes above, sound b
 
 - Drag the ruler to move the playhead, or double-click empty space.
 - Click a clip to select it. The code scrolls to its line. Clicking a line of code moves the playhead to the clip on that line.
-- Drag a clip to move it. This writes `.shift(...)`. It snaps to the edges of other clips, the start and the playhead.
+- Drag a clip to move it. This writes `.shift(...)`. It snaps to the edges of other clips, the start and the playhead. Esc while you drag puts the clip back; any other key ends the drag where it is, as one undo step, and then does its work.
+- A thin bar in the clip's colour marks the code of every clip under the playhead, where it is made and where it is used.
 - Drag an edge to trim it. This writes `.trim(...)` on a video or sound and `.for(...)` on anything else. A clip is never shorter than 0.04 seconds.
 - Scroll to zoom, and scroll sideways to move along. When there are more lanes than fit, scrolling moves through the lanes and cmd+scroll zooms.
 - The ↩, ↪ and ✕ buttons in the timeline bar undo, redo and delete the selected clip.
@@ -293,6 +294,7 @@ Origami › Settings… (cmd+,), or the gear at the top right of the window, ope
 | Export | The format, quality, resolution and audio choice the Export dialog starts with, and which ffmpeg to use |
 | Files | Reload when the script changes on disk, merge disk changes into unsaved code, history size, clear every project's saved versions |
 | Agent | Up to 8 agents that called in the last minute, the port, and the setup command |
+| Plugins | Download, update or remove the 3D objects plugin that draws [models](space.html#model) |
 | Keyboard | The key for each command |
 
 - **Shortcuts.** In Keyboard, click a shortcut and press the new keys; esc cancels. Commands that work while you type in the code (save, find, fold, text size, new, open, export, history, settings, duplicate) need cmd in the shortcut; play, step, full screen, split, delete and the type tool take one key without it. If another command has the keys, Origami asks before taking them from it: Use here instead takes them, and Use here, then set… takes them and goes straight on to recording new keys for the command that lost them. Keys Origami keeps for itself, such as cmd+q and cmd+c, are refused. A blue dot marks a changed shortcut, with Reset beside it. These pages show the keys Origami starts with; the help sheet (`:help`) adds a line naming every shortcut you changed.
