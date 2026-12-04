@@ -2058,6 +2058,19 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
         assert_eq!((t.clips.len(), t.duration, t.clips[483].start), (484, 124., 123.));
     }
 
+    // Clips that hang on a curved path and follow its place evaluate quickly, because the middle of the
+    // path is worked out once and not again for every frame of every clip.
+    #[test]
+    fn clips_on_a_path_stay_fast() {
+        let t = tl("const trail = path([[0.1, 0.1], [0.3, 0.5], [0.5, 0.2], [0.7, 0.6], [0.9, 0.3], [0.8, 0.8], [0.4, 0.9], [0.2, 0.7]], { width: 4, curve: true }).for(90)
+stack(trail, text('a').for(90).pos(trail.pos.x, trail.pos.y).parent(trail), text('b').for(90).pos(trail.pos).parent(trail))");
+        assert_eq!(
+            (t.clips.len(), &t.clips[1].pos, &t.clips[1].rig),
+            (3, &t.clips[2].pos, &t.clips[2].rig)
+        );
+        assert!(matches!(t.clips[2].pos.0, Some(Val::Fixed(x)) if x > 0.4 && x < 0.6));
+    }
+
     // Hundreds of clips that hang on one moving empty and follow its opacity evaluate about as fast as
     // loose clips, because the leader's motion is worked out once and not again for every clip using it.
     #[test]

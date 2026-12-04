@@ -576,7 +576,11 @@
     const s = Q.find(c => c.id === d.id) ?? { start: 0, end: own(d) ?? D }, n = s.end - s.start, seen = [], runs = {}
     const get = (v, j) => num(v, j / S.fps, n, s.start + j / S.fps)
     const i = ['x', 'y'].indexOf(k), v = i < 0 ? d[k] : d.pos?.[i]
-    let all
+    let all, centre
+    const middle = () => {
+      const across = d.kind === 'path' ? trace(d, 12).map(q => q[i]) : [0.5]
+      return d.kind === 'line' ? (d.ends[i] + d.ends[i + 2]) / 2 : (Math.min(...across) + Math.max(...across)) / 2
+    }
     const half = j => {
       if (['empty', 'camera', 'model', 'light'].includes(d.kind)) return 0
       if (!M.has(d)) {
@@ -590,8 +594,7 @@
     const look = j => {
       const own = v?.[calm] ? (all ??= v[run](frames(n), n, s.start))[j] : v != null ? get(v, j) : null
       if (i < 0) return own ?? 0
-      const across = d.kind === 'path' ? trace(d, 12).map(q => q[i]) : [0.5]
-      const centre = d.kind === 'line' ? (d.ends[i] + d.ends[i + 2]) / 2 : (Math.min(...across) + Math.max(...across)) / 2
+      centre ??= middle()
       return own == null ? mid ? centre : centre - half(j) : !mid === !d.mid ? own : mid ? own + half(j) : own - half(j)
     }
     const seek = T => {
