@@ -16,17 +16,20 @@ pub fn blit(
     (cx, cy): (f64, f64),
     a: f64,
     mul: bool,
+    part: [usize; 4],
 ) {
     if !(k > 0. && a > 0.) || out.is_empty() {
         return;
     }
     let ((sin, cos), (hw, hh)) = (deg.to_radians().sin_cos(), (sw as f64 / 2., sh as f64 / 2.));
+    let (mw, mh) = (part[2] as f64 / 2., part[3] as f64 / 2.);
     let (rx, ry) = (
-        k * (hw * cos.abs() + hh * sin.abs()) + 1.,
-        k * (hw * sin.abs() + hh * cos.abs()) + 1.,
+        k * (mw * cos.abs() + mh * sin.abs()) + 1.,
+        k * (mw * sin.abs() + mh * cos.abs()) + 1.,
     );
+    let (mx, my) = spin((part[0] as f64 + mw - hw, part[1] as f64 + mh - hh), k, deg);
     let span = |c: f64, r: f64, n: usize| ((c - r).clamp(0., n as f64) as usize, (c + r).ceil().clamp(0., n as f64) as usize);
-    let ((x0, x1), (y0, y1)) = (span(cx, rx, pw), span(cy, ry, ph));
+    let ((x0, x1), (y0, y1)) = (span(cx + mx, rx, pw), span(cy + my, ry, ph));
     let uv = |dx: f64, dy: f64| ((dx * cos + dy * sin) / k + hw - 0.5, (dy * cos - dx * sin) / k + hh - 0.5);
     let cols: Vec<f64> = match sin == 0. {
         true => (x0..x1).map(|x| uv(x as f64 + 0.5 - cx, 0.).0).collect(),
@@ -41,7 +44,7 @@ pub fn blit(
                     Some(&u) => (u, flat),
                     None => uv(x as f64 + 0.5 - cx, dy),
                 };
-                let sum = fx::taps(src, (sw, sh), u, v);
+                let sum = fx::taps(src, part, u, v);
                 if sum[3] == 0. {
                     continue;
                 }
@@ -137,7 +140,7 @@ mod tests {
         let src = [[10, 20, 30, 255], [0, 0, 0, 0], [200, 100, 50, 128], [40, 80, 120, 255]].concat();
         let drawn = |mul: bool| {
             let mut out = [90, 90, 90, 255].repeat(16);
-            blit(&mut out, (4, 4), &src, (2, 2), 1., 0., (2., 2.), 1., mul);
+            blit(&mut out, (4, 4), &src, (2, 2), 1., 0., (2., 2.), 1., mul, [0, 0, 2, 2]);
             [(0, 0), (1, 1), (2, 1), (1, 2), (2, 2)].map(|(x, y)| out[(y * 4 + x) * 4..][..4].to_vec())
         };
         assert_eq!(

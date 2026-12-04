@@ -28,11 +28,11 @@ fn fractal(x: f64, y: f64, seed: i64, layers: i64, gain: f64, ratio: f64) -> f64
 }
 
 #[inline]
-pub fn taps(px: &[u8], (w, h): (usize, usize), u: f64, v: f64) -> [f64; 4] {
+pub fn taps(px: &[u8], [left, top, w, h]: [usize; 4], u: f64, v: f64) -> [f64; 4] {
     let ((ux, vy), mut sum) = ((u.floor(), v.floor()), [0.; 4]);
     let (fx, fy) = (u - ux, v - vy);
     let mut tap = |ox: i64, oy: i64, m: f64| {
-        let (sx, sy) = (ux as i64 + ox, vy as i64 + oy);
+        let (sx, sy) = (ux as i64 + ox - left as i64, vy as i64 + oy - top as i64);
         if sx < 0 || sy < 0 || sx >= w as i64 || sy >= h as i64 {
             return;
         }
@@ -60,7 +60,7 @@ pub fn taps(px: &[u8], (w, h): (usize, usize), u: f64, v: f64) -> [f64; 4] {
 }
 
 fn sample(px: &[u8], size: (usize, usize), u: f64, v: f64) -> [u8; 4] {
-    let sum = taps(px, size, u, v);
+    let sum = taps(px, [0, 0, size.0, size.1], u, v);
     match sum[3] > 0. {
         true => [sum[0] / sum[3], sum[1] / sum[3], sum[2] / sum[3], sum[3] * 255.].map(|v| v as u8),
         false => [0; 4],

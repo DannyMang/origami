@@ -52,6 +52,25 @@ pub fn place(c: &Clip, (w, h): (f64, f64), k: f64) -> (f64, f64, f64, f64) {
     }
 }
 
+pub fn part(c: &Clip, (tw, th, x, y): (f64, f64, f64, f64), (pw, ph): (usize, usize)) -> [usize; 4] {
+    let whole = !matches!(c.kind, Kind::Rect | Kind::Line | Kind::Path | Kind::Star)
+        || c.depth.is_some()
+        || !c.fx.is_empty()
+        || c.grade.as_ref().is_some_and(|g| g.vignette.is_some())
+        || c.rotate != Val::Fixed(0.)
+        || ![Some(&c.scale), c.pos.0.as_ref(), c.pos.1.as_ref()]
+            .iter()
+            .flatten()
+            .all(|v| matches!(v, Val::Fixed(_)));
+    let cut = |x: f64, tw: f64, pw: usize| {
+        let from = if whole { 0. } else { (-2. - x).max(0.).min(tw) };
+        let to = if whole { tw } else { (pw as f64 + 2. - x).max(from).min(tw) };
+        (from as usize, to as usize - from as usize)
+    };
+    let ((left, wide), (top, high)) = (cut(x, tw, pw), cut(y, th, ph));
+    [left, top, wide, high]
+}
+
 pub fn footprint(all: &[Clip], size: (f64, f64)) -> Vec<(f64, f64)> {
     text::learn(all);
     let placed = all.iter().map(|c| place(c, size, 1.));
