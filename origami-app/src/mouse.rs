@@ -7,7 +7,7 @@ use crate::{
     view::{HEAD, RULER},
 };
 use gpui::{Context, Pixels, ScrollWheelEvent, Window, px};
-use origami_lang::{Clip, Kind};
+use origami_lang::{Clip, Kind, Timeline};
 use std::{
     fs, mem,
     path::{Path, PathBuf},
@@ -236,6 +236,24 @@ impl Origami {
         self.drag = Some((grab, c, t0, dt));
     }
 
+    pub fn ahead(&self) -> Arc<Timeline> {
+        let mut tl = self.tl.clone();
+        if let Some((Grab::Move, c, _, dt)) = &self.drag
+            && self.lines != self.base
+            && let Some(by) = tl
+                .clips
+                .iter()
+                .find(|o| o.z == c.z && o.line == c.line)
+                .map(|o| c.start + dt - o.start)
+            && by != 0.
+        {
+            for o in Arc::make_mut(&mut tl).clips.iter_mut().filter(|o| o.z == c.z) {
+                (o.start, o.end) = (o.start + by, o.end + by);
+            }
+        }
+        tl
+    }
+
     pub fn resize(&mut self, wide: bool, x: Pixels, y: Pixels, window: &Window) {
         let (w, h) = (f32::from(window.viewport_size().width), f32::from(window.viewport_size().height));
         match wide {
@@ -424,6 +442,56 @@ mod tests {
             o.store();
         });
         assert_eq!(fs::read_to_string(&gone).unwrap(), "text(\"b\")\n");
+    }
+
+    // A clip dragged along the timeline is drawn under the pointer at once, before the script is
+    // evaluated again, at the place the evaluated script then gives it, and a refused drag draws it unmoved.
+    #[gpui::test]
+    fn dragged_clips_follow_at_once(cx: &mut TestAppContext) {
+        let src = "const a = text(\"a\").for(2)\nconst b = text(\"b\").for(2).shift(1)\nconst c = text(\"c\").for(1).at(6)\n\
+                   stack(cat(a, b), stack(c, color(\"#000\").for(1)).merge(), text(\"d\").for(1), text(\"e\").for(1))\n";
+        let (view, cx) = window(cx, "ahead", src);
+        for (label, by, moves) in [("a", 24., true), ("b", -9., true), ("c", 30., true), ("d", 12., false)] {
+            let (z, was, ahead, held) = view.update_in(cx, |o, window, _| {
+                let c =
+                    o.tl.clips
+                        .iter()
+                        .find(|c| c.label == label && c.kind == Kind::Text)
+                        .unwrap()
+                        .clone();
+                let x = o.lead() + ((c.start + c.end) / 2. / o.per_px(window)) as f32;
+                o.grab(&c, px(x), window);
+                o.drag_to(px(x + by), window);
+                let (z, dt) = (c.z as usize, o.drag.as_ref().unwrap().3);
+                assert!(dt != 0. && (o.lines != o.base) == moves, "{label} {dt} {}", o.note);
+                (z, c.start, o.ahead().clips[z].start, if moves { c.start + dt } else { c.start })
+            });
+            assert_eq!(ahead, held, "{label}");
+            let now = view.update(cx, |o, _| {
+                o.tl = Arc::new(origami_lang::eval(&o.script, false, origami_engine::footprint).unwrap());
+                let (shown, real) = (o.ahead().clips[z].clone(), o.tl.clips[z].clone());
+                assert!((shown.end - shown.start - real.end + real.start).abs() < 1e-9 && (shown.start - real.start).abs() < 1e-3);
+                o.release();
+                assert_eq!(o.ahead().clips[z].start, real.start);
+                real.start
+            });
+            assert!((now - held).abs() < 1e-3 && (now != was) == moves, "{label} {was} {now} {held}");
+        }
+    }
+
+    // A clip dragged out past the end of the group that holds it leaves the timeline, and no other clip is
+    // drawn under the pointer in its place.
+    #[gpui::test]
+    fn dragged_out_clips_leave_alone(cx: &mut TestAppContext) {
+        let src = "const a = text(\"a\").for(1)\nstack(stack(a).for(2), text(\"b\").for(5))\n";
+        let (view, cx) = window(cx, "ahead-out", src);
+        view.update_in(cx, |o, window, _| {
+            let (c, x) = (o.tl.clips[0].clone(), o.lead() + (0.5 / o.per_px(window)) as f32);
+            o.grab(&c, px(x), window);
+            o.drag_to(px(x + (3. / o.per_px(window)) as f32), window);
+            o.tl = Arc::new(origami_lang::eval(&o.script, false, origami_engine::footprint).unwrap());
+            assert_eq!(o.ahead().clips, o.tl.clips);
+        });
     }
 
     // Thumbnails and waveforms wait while a project is loading, so its first picture is drawn first, and

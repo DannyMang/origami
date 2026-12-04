@@ -31,7 +31,7 @@ pub fn films() -> PathBuf {
     home().join("Library/Caches/Origami/3d")
 }
 
-fn made() -> impl Iterator<Item = PathBuf> {
+pub fn made() -> impl Iterator<Item = PathBuf> {
     fs::read_dir(films()).into_iter().flatten().flatten().map(|e| e.path())
 }
 

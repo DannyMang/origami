@@ -30,11 +30,11 @@ flags=(
   --disable-doc
   --disable-debug
   --disable-encoders
-  --enable-encoder=h264_videotoolbox,hevc_videotoolbox,prores_videotoolbox,aac,prores_ks,ffv1,pfm,rawvideo,wrapped_avframe,png,mjpeg,bmp,tiff,gif,targa,ppm,pcm_u8,pcm_s16le,pcm_s16be,pcm_s24le,pcm_f32le,mpeg4,mpeg1video,mpeg2video,ac3
+  --enable-encoder=h264_videotoolbox,hevc_videotoolbox,prores_videotoolbox,aac,prores_ks,ffv1,pfm,rawvideo,wrapped_avframe,png,mjpeg,bmp,tiff,gif,targa,ppm,pcm_u8,pcm_s16le,pcm_s16be,pcm_s24le,pcm_f32le,mpeg4,mpeg1video,mpeg2video,ac3,jpeg2000,exr,dpx,pgm,pbm,pam,phm,qoi,sgi,hdr,xwd,pcx,sunrast,xbm,apng,jpegls,ljpeg,fits,wbmp
   --disable-muxers
-  --enable-muxer=mp4,mov,matroska,null,rawvideo,image2,image2pipe,gif,avi,flv,wav,pcm_u8,pcm_s16le,pcm_f32le,mpegts,mpeg1system
+  --enable-muxer=mp4,mov,matroska,null,rawvideo,image2,image2pipe,gif,avi,flv,wav,pcm_u8,pcm_s16le,pcm_f32le,mpegts,mpeg1system,ipod,tgp,tg2,f4v,psp,ismv,matroska_audio,nut,asf,mxf,h264,hevc,apng
   --disable-filters
-  --enable-filter=scale,format,aformat,aresample,trim,atrim,setpts,asetpts,fps,showinfo,hwdownload,premultiply,unpremultiply,color,drawbox,overlay,tpad,pad,fade,lut3d,split,alphaextract,alphamerge,atempo,volume,afade,adelay,amix,apad,anullsrc,anullsink,null,anull,transpose,hflip,vflip,rotate,crop,sine,testsrc,testsrc2,aevalsrc,geq
+  --enable-filter=scale,format,aformat,aresample,trim,atrim,setpts,asetpts,fps,showinfo,hwdownload,premultiply,unpremultiply,premultiply_dynamic,color,drawbox,overlay,tpad,pad,fade,lut3d,split,alphaextract,alphamerge,atempo,volume,afade,adelay,amix,apad,anullsrc,anullsink,null,anull,transpose,hflip,vflip,rotate,crop,sine,testsrc,testsrc2,aevalsrc,geq,hstack
   --disable-indevs
   --enable-indev=lavfi
   --disable-outdevs

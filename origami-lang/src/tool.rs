@@ -27,6 +27,19 @@ const STILL: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 20 });
 
 unsafe extern "C" {
     fn kill(pid: i32, sig: i32) -> i32;
+    fn getrlimit(what: i32, limit: *mut [u64; 2]) -> i32;
+    fn setrlimit(what: i32, limit: *const [u64; 2]) -> i32;
+}
+
+const OPEN_FILES: i32 = 8;
+const ROOM: u64 = 10240;
+
+fn widen() {
+    let mut limit = [0; 2];
+    if unsafe { getrlimit(OPEN_FILES, &mut limit) } == 0 && limit[0] < ROOM {
+        limit[0] = limit[1].min(ROOM);
+        unsafe { setrlimit(OPEN_FILES, &limit) };
+    }
 }
 
 pub fn stop(pid: u32) {
@@ -211,6 +224,8 @@ pub fn start(cmd: &mut Command) -> io::Result<Child> {
     if absent(cmd.get_program()).is_some() {
         cmd.get_args().try_for_each(|a| playable(Path::new(a)))?;
     }
+    static WIDE: Once = Once::new();
+    WIDE.call_once(widen);
     let _one = SPAWN.lock().unwrap_or_else(PoisonError::into_inner);
     let made = cmd.spawn();
     made.map_err(|e| {
@@ -266,6 +281,15 @@ mod tests {
         atomic::{AtomicBool, Ordering::Relaxed},
         mpsc,
     };
+
+    // A program Origami starts may hold thousands of open files instead of the 256 an app opened from
+    // Finder is given, so ffmpeg can open every sounding cut of a long montage.
+    #[test]
+    fn started_programs_get_room_for_files() {
+        let said = output(Command::new("/bin/sh").args(["-c", "ulimit -n"])).unwrap().stdout;
+        let most = String::from_utf8_lossy(&said).trim().parse::<u64>();
+        assert!(most.as_ref().map_or(true, |n| *n >= ROOM), "{most:?}");
+    }
 
     // The plugin beside the program wins over the one Settings installs, which is used when it is the only
     // one, and a folder of that name or nothing at all counts as no plugin.
