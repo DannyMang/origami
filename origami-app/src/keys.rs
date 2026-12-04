@@ -1,4 +1,4 @@
-use crate::{Mode, Origami, clip::set, knob::close};
+use crate::{Mode, Origami, knob::close};
 use gpui::{ClipboardItem, Context, KeyDownEvent, Keystroke, Window};
 use origami_engine::{Opts, shell};
 use origami_lang::Clip;
@@ -35,9 +35,14 @@ pub fn rewrite(lines: &mut [String], line: u32, op: &str, arg: impl Fn(&str) -> 
     if let Some(a) = s.find(&key).map(|a| a + key.len()) {
         let Some(b) = close(s.as_bytes(), a - 1) else { return };
         let new = arg(&s[a..b]);
-        s.replace_range(a..b, &new);
-    } else if let Some(a) = s.rfind(')') {
-        s.insert_str(a + 1, &format!("{key}{})", arg("")));
+        match new.is_empty() {
+            true => s.replace_range(a - key.len()..=b, ""),
+            false => s.replace_range(a..b, &new),
+        }
+    } else if let (Some(a), new) = (s.rfind(')'), arg(""))
+        && !new.is_empty()
+    {
+        s.insert_str(a + 1, &format!("{key}{new})"));
     }
 }
 
@@ -324,9 +329,9 @@ impl Origami {
     }
 
     pub fn shift(&mut self, dt: f64) {
-        let Some((c, ..)) = self.usage("move") else { return };
-        let moved = |old: &str| format!("{:.4}", old.trim().parse::<f64>().unwrap_or(0.) + dt);
-        self.change(|this| set(&mut this.lines, c.line, "shift", moved));
+        self.note.clear();
+        let Some(c) = self.focused().cloned() else { return };
+        self.change(|this| this.retime(&c, "move", &[("shift", format!("{dt:.4}"))]));
     }
 
     fn editor(&self) {

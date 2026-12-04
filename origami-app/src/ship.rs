@@ -109,6 +109,7 @@ pub fn button(label: &str, main: bool) -> Stateful<Div> {
 pub fn frame(title: &str, head: String, body: Div, foot: Div, shut: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static) -> Div {
     let panel = div()
         .w(px(600.))
+        .max_h_full()
         .flex()
         .flex_col()
         .bg(rgb(PANEL))
@@ -119,6 +120,7 @@ pub fn frame(title: &str, head: String, body: Div, foot: Div, shut: impl Fn(&Mou
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(
             div()
+                .flex_none()
                 .flex()
                 .flex_col()
                 .gap(px(4.))
@@ -135,9 +137,18 @@ pub fn frame(title: &str, head: String, body: Div, foot: Div, shut: impl Fn(&Mou
                 )
                 .child(div().text_size(px(12.)).text_color(rgb(MUTED)).child(head)),
         )
-        .child(body.flex().flex_col().gap(px(18.)).px(px(24.)).py(px(20.)))
         .child(
-            foot.flex()
+            body.id("choices")
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .gap(px(18.))
+                .px(px(24.))
+                .py(px(20.)),
+        )
+        .child(
+            foot.flex_none()
+                .flex()
                 .items_center()
                 .gap(px(10.))
                 .px(px(24.))
@@ -453,9 +464,14 @@ impl Origami {
                     .child(format!("\u{2248} {mb:.0} MB \u{b7} {w}\u{d7}{h} \u{b7} {}", stamp(to - from)))
                     .child(hint("Remembered for this project")),
             )
-            .child(button("Cancel", false).on_mouse_down(MouseButton::Left, cx.listener(shut)))
+            .child(
+                button("Cancel", false)
+                    .debug_selector(|| "export-no".into())
+                    .on_mouse_down(MouseButton::Left, cx.listener(shut)),
+            )
             .child(
                 button("Export", true)
+                    .debug_selector(|| "export-go".into())
                     .child(div().text_size(px(11.)).child("\u{21b5}"))
                     .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.go(window, cx))),
             );
@@ -665,5 +681,26 @@ pub mod tests {
             assert_eq!(shown(cx, row.clone()), want, "{row}");
         }
         fs::remove_file(&kept).unwrap();
+    }
+
+    // In a window too short for the export dialog, 420 or 681 points tall, its Cancel and Export buttons
+    // stay inside the window and the choices above them scroll, while a taller window shows it all.
+    #[gpui::test]
+    fn buttons_stay_in_a_short_window(cx: &mut gpui::TestAppContext) {
+        let _one = ONE.lock();
+        let (view, cx) = crate::tests::window(cx, "short", "color('#ff0000').for(1)");
+        view.update(cx, |o, _| o.ask());
+        let mut tall = vec![];
+        for h in [420., 681., 900.] {
+            cx.simulate_resize(gpui::size(px(900.), px(h)));
+            view.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+            for name in ["export-no", "export-go"] {
+                let at = cx.debug_bounds(name).unwrap();
+                assert!(at.top() > px(96.) && at.bottom() < px(h), "{name} at {at:?} in a window {h} tall");
+                tall.push(at.bottom());
+            }
+        }
+        assert!(tall[0] < tall[2] && tall[2] < tall[4] && tall[4] < px(800.), "{tall:?}");
     }
 }
