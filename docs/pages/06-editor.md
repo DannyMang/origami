@@ -64,9 +64,9 @@ Double-click the shape's name in the script to outline it on the picture until E
 
 ## Comments
 
-Leave notes on the picture for a coding agent to act on. Click the speech bubble beside the ✎ under the preview, then click the spot in the picture you mean: Origami pauses and pins a comment there at the playhead. Type it, then Enter keeps it and Esc drops it.
+Leave notes on the picture for a coding agent to act on. Click the speech bubble beside the ✎ under the preview, or press `c`, and over the picture the pointer becomes a blue teardrop whose sharp corner is the spot. Click the spot you mean: Origami pauses and pins a comment there at the playhead, drawn as the same teardrop. Type it, then Enter keeps it and Esc drops it.
 
-The speech bubble beside the gear shows how many comments are not done yet and lists them all, each with its time. Click one to go to its frame, where its pin and words show on the picture while paused. The circle checks a comment off, or opens it again, and the cross deletes it. An agent that made the change checks it off itself: see [Agents](using-an-agent.html#comments).
+The speech bubble beside the gear shows how many comments are not done yet and lists them all, each with its time. Click one to go to its frame, where its pin and words show on the picture while paused. The circle checks a comment off, or opens it again, and the cross deletes it. A checked-off comment leaves the picture: click it in the list to see it there again, until your next click. An agent that made the change checks it off itself: see [Agents](using-an-agent.html#comments).
 
 Comments are kept for each script on your Mac, not in the script.
 
@@ -153,26 +153,27 @@ When the left pane is too narrow for the whole timeline bar, the bar leaves out 
 The Timeline tab shows every clip as a bar: pictures in the lanes above, sound below. A video with sound has a bar in both.
 
 - Drag the ruler to move the playhead, or double-click empty space.
-- Click a clip to select it. The code scrolls to its line. Clicking a line of code moves the playhead to the clip on that line.
+- Click a clip to select it. The code scrolls to it, sideways too when its line is long, and outlines the clip's own code, such as `song.at(3.6)` inside a longer `stack(...)` line. Clicking a line of code moves the playhead to the clip on that line.
 - Drag a clip to move it. This writes `.shift(...)`. It snaps to the edges of other clips, the start and the playhead. Esc while you drag puts the clip back; any other key ends the drag where it is, as one undo step, and then does its work.
 - A thin bar in the clip's colour marks the code of every clip under the playhead, where it is made and where it is used.
 - Drag an edge to trim it. This writes `.trim(...)` on a video or sound and `.for(...)` on anything else. A clip is never shorter than 0.04 seconds.
-- Scroll to zoom, and scroll sideways to move along. When there are more lanes than fit, scrolling moves through the lanes and cmd+scroll zooms.
+- Scroll to zoom, and scroll sideways to move along, up to a fifth of the view past the end. When there are more lanes than fit, scrolling moves through the lanes and cmd+scroll zooms.
 - The ↩, ↪ and ✕ buttons in the timeline bar undo, redo and delete the selected clip.
 - The + menu adds `text("text")` or `caption("caption")` at the playhead for 3 seconds, with the caret in the words so you can type over them.
+- Drag video, sound, picture or `.srt` files from Finder onto the timeline to add them where you let go. While you hold them over it, a blue line shows the time, and a dashed outline of each file, as long as the file, sits in the lane it will land in: the first lane of its kind with room for it, or a new lane lit blue. The line turns red when none of the files can go on the timeline. Each file becomes a line such as `const drums = sound("drums.mp3")` below the script's other files and `drums.at(4.2)` in its `stack`, named after the file without clashing with a name the script already uses. A picture stays for the New text clip length from Settings. Files in the script's folder are written relative to it, others by their full path. cmd+z removes the whole drop.
 
 Right-click a clip (a two-finger click) for a menu. The keys work on the selected clip while you are not typing in the code.
 
 | Item | Key | What it does |
 |---|---|---|
-| Split at playhead | s | cuts a video or sound in two at the playhead |
+| Split at playhead | s | cuts a clip in two at the playhead: a video or sound by trimming each part, text, a picture, a colour or a shape by giving each part its own `.for` |
 | Cut | cmd+x | copies the clip's code and removes it |
 | Copy | cmd+c | copies the clip's code |
 | Paste at playhead | cmd+v | adds the copied clip to the script's `stack`, starting at the playhead |
 | Duplicate | cmd+d | adds a copy right after the clip |
 | Delete | delete | removes the clip from the script |
 
-Every one of these rewrites the script and saves it, and cmd+z undoes it. When a change cannot be written safely, such as a line that holds more than the clip, or the last clip left, the script is left alone and the status bar says to edit the script instead.
+Every one of these rewrites the script and saves it, and cmd+z undoes it, as do moving and trimming a clip by dragging it. They work on a clip that shares its line with others, such as `stack(intro, song.at(3.6))`, by rewriting only that clip's own call. Moving and trimming also work on a clip whose call runs over several lines or has a comment after it, and on a clip made once inside a helper call, a list or a matte: the `.shift`, `.trim` or `.for` is written at that clip's own call. When a change cannot be written safely, the script is left alone and the status bar says why. A clip that one call makes several times, such as one made in a loop, cannot be moved or trimmed alone: the note names the line and how many clips it makes, and asks you to write the clip out on its own. The menu items say the line holds more than the clip when its call is broken across lines inside its parentheses or sits inside another clip's call, as a matte does. A video or sound held with `.for` cannot be split, and the last clip left cannot be removed.
 
 ## Playback
 
@@ -222,6 +223,7 @@ The left end of the status bar shows the mode. Origami starts in `-- MOUSE --`, 
 | `/` | search clip names. Enter jumps to the next clip whose name holds the text, then `n` and `N` go to the next and previous |
 | `za` `zM` `zR` | fold at the clip's line, fold all, unfold all |
 | `t` | the [type tool](#type-tool) |
+| `c` | a [comment](#comments) |
 | `.` | run the last command again |
 | `:` | type a [command](#commands) |
 
@@ -288,7 +290,7 @@ Origami › Settings… (cmd+,), or the gear at the top right of the window, ope
 |---|---|
 | General | Check for updates on launch, share usage and crash reports, the folder and frame rate new projects start with, remember the window size, position and layout |
 | Editor | Vim mode, font size, tab width, line numbers, autocomplete, fold long blocks on open |
-| Timeline | Snapping, loop playback, whether the scroll wheel zooms or pans, thumbnails, waveforms, how long new text stays on screen |
+| Timeline | Snapping, loop playback, whether the scroll wheel zooms or pans, thumbnails, waveforms, how long new text and dropped pictures stay on screen |
 | Preview | Default quality, proxy files while scrubbing, frame cache memory, clear the media cache |
 | Audio | Output device, microphone |
 | Export | The format, quality, resolution and audio choice the Export dialog starts with, and which ffmpeg to use |
@@ -297,7 +299,7 @@ Origami › Settings… (cmd+,), or the gear at the top right of the window, ope
 | Plugins | Download, update or remove the 3D objects plugin that draws [models](space.html#model) |
 | Keyboard | The key for each command |
 
-- **Shortcuts.** In Keyboard, click a shortcut and press the new keys; esc cancels. Commands that work while you type in the code (save, find, fold, text size, new, open, export, history, settings, duplicate) need cmd in the shortcut; play, step, full screen, split, delete and the type tool take one key without it. If another command has the keys, Origami asks before taking them from it: Use here instead takes them, and Use here, then set… takes them and goes straight on to recording new keys for the command that lost them. Keys Origami keeps for itself, such as cmd+q and cmd+c, are refused. A blue dot marks a changed shortcut, with Reset beside it. These pages show the keys Origami starts with; the help sheet (`:help`) adds a line naming every shortcut you changed.
+- **Shortcuts.** In Keyboard, click a shortcut and press the new keys; esc cancels. Commands that work while you type in the code (save, find, fold, text size, new, open, export, history, settings, duplicate) need cmd in the shortcut; play, step, full screen, split, delete and the type and comment tools take one key without it. If another command has the keys, Origami asks before taking them from it: Use here instead takes them, and Use here, then set… takes them and goes straight on to recording new keys for the command that lost them. Keys Origami keeps for itself, such as cmd+q and cmd+c, are refused. A blue dot marks a changed shortcut, with Reset beside it. These pages show the keys Origami starts with; the help sheet (`:help`) adds a line naming every shortcut you changed.
 - **Per script.** A script's own `settings({ fps, preview, proxy })` wins over the defaults here. Preview quality from Settings is used when the script says `"auto"` or nothing, and proxies are used only when both allow them.
 - **Next launch.** A different ffmpeg and a different agent port take effect the next time Origami opens. The ffmpeg you pick needs `ffprobe` in the same folder, or Origami looks for ffprobe as before.
 - **Reloading off.** When a script changes on disk, the code stays as it is and a bar above it asks whether to keep yours or use the file's.
@@ -321,7 +323,7 @@ Every command is also in the menu bar, with its shortcut.
 - Check for Updates… says whether a newer version is out, with a Download button, or "Could not check for updates" when it cannot reach origami.video. Origami also checks when it opens. When the version you run is no longer supported, an alert says so each time it opens, with Download and Later; Origami keeps working either way. Starting it with `ORIGAMI_NO_UPDATE_CHECK=1` set skips the check.
 - Share Usage and Crash Reports turns anonymous usage and crash reports on or off; a tick shows they are on. The launch screen asks once, Yes or No thanks, and nothing is sent before a yes. Starting Origami with `ORIGAMI_NO_TELEMETRY=1` set turns them off and hides the question and the menu item.
 
-Export… (also ⋯ › export) opens the export dialog. It picks where to save, the resolution (the timeline's size, 4K, 1080p or 720p), the format (H.264, HEVC, or ProRes 422 saved as .mov), the quality (High, Standard or Small), the range (the whole timeline or the selected clip) and whether to include audio. ProRes has one quality. The dialog shows the size it expects the file to be. Enter exports, Esc cancels, and the choices are remembered for the script, except the range, which always opens on the whole timeline so that a clip selected later is never exported alone by surprise. They are kept in `~/Library/Application Support/Origami/export`, so they never travel with a shared project. The export is written to a hidden file beside the destination and moved into place when it finishes, so a failed or cancelled export leaves any file that was already there untouched, and the hidden file is removed even if Origami is force-quit or crashes mid-export. If the file already exists, Origami asks first: Replace writes over it, Keep Both saves the new export next to it as `name 2.mp4`, and Cancel goes back to the dialog. 4K draws text and shapes at full size, so names and captions stay sharp; video is scaled up from the clips. A size that would draw any clip over 16384 pixels on a side is refused with the clip's line; pick a smaller size or make the clip smaller. `:export name.mp4` still exports straight away at the timeline's size, asking the same question first when that file already exists, and `:export --dry-run` asks it before replacing an `export.sh`. The ffmpeg command in `export.sh`, like the one `origami render --dry-run` prints, reads the pictures of plain text and shapes from a folder named `origami-` and two numbers in the Mac's temporary folder (`$TMPDIR`), written when the command was made. Origami leaves that folder alone so the command still works later; delete it once you have run the command. A timeline with no such pictures leaves no folder.
+Export… (also ⋯ › export) opens the export dialog. It picks where to save, the resolution (the timeline's size, 4K, 1080p or 720p), the format (H.264, HEVC, or ProRes 422 saved as .mov), the quality (High, Standard or Small), the range (the whole timeline or the selected clip) and whether to include audio. ProRes has one quality. The dialog shows the size it expects the file to be. In a short window the choices scroll and the buttons stay in view. Enter exports, Esc cancels, and the choices are remembered for the script, except the range, which always opens on the whole timeline so that a clip selected later is never exported alone by surprise. They are kept in `~/Library/Application Support/Origami/export`, so they never travel with a shared project. The export is written to a hidden file beside the destination and moved into place when it finishes, so a failed or cancelled export leaves any file that was already there untouched, and the hidden file is removed even if Origami is force-quit or crashes mid-export. If the file already exists, Origami asks first: Replace writes over it, Keep Both saves the new export next to it as `name 2.mp4`, and Cancel goes back to the dialog. 4K draws text and shapes at full size, so names and captions stay sharp; video is scaled up from the clips. A size that would draw any clip over 16384 pixels on a side is refused with the clip's line; pick a smaller size or make the clip smaller. `:export name.mp4` still exports straight away at the timeline's size, asking the same question first when that file already exists, and `:export --dry-run` asks it before replacing an `export.sh`. The ffmpeg command in `export.sh`, like the one `origami render --dry-run` prints, reads the pictures of plain text and shapes from a folder named `origami-` and two numbers in the Mac's temporary folder (`$TMPDIR`), written when the command was made. Origami leaves that folder alone so the command still works later; delete it once you have run the command. A timeline with no such pictures leaves no folder.
 
 - While the script has an error, Export… and `:export` first show the error and ask whether to export the last version that worked.
 - One export runs at a time. Its progress shows in the status bar, and quitting while it runs asks first.

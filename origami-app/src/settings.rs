@@ -629,7 +629,7 @@ impl Origami {
             (
                 2,
                 "New text clip length",
-                "How long text from the type tool and the + menu stays on screen.",
+                "How long text from the type tool and the + menu, and pictures dropped on the timeline, stay on screen.",
                 stepper(format!("{} s", p.text), cx, |p, by| {
                     p.text = (p.text + by as f64 / 2.).clamp(0.5, 60.)
                 }),

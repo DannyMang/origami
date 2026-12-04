@@ -13,9 +13,10 @@ use crate::{
     words::mark,
 };
 use gpui::{
-    App, Bounds, ClipboardItem, Context, Div, FontWeight, HighlightStyle, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, Path, PathBuilder, Pixels, Render, ScrollWheelEvent, Stateful, Styled,
-    StyledImage, StyledText, Window, canvas, deferred, div, img, point, prelude::*, px, relative, rgb, rgba,
+    App, Bounds, ClipboardItem, Context, Div, DragMoveEvent, ExternalPaths, FontWeight, HighlightStyle, IntoElement, KeyDownEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, Path, PathBuilder, Pixels, Render,
+    ScrollWheelEvent, Stateful, Styled, StyledImage, StyledText, Window, canvas, deferred, div, img, point, prelude::*, px, relative, rgb,
+    rgba,
 };
 use origami_engine::Look;
 use origami_lang::{Clip, Kind, Timeline};
@@ -65,8 +66,8 @@ click a key for its time, value and ease, drag it to move it, delete removes it 
 drag a property's dot onto another clip's property to make it follow, or click the dot to pick one; click the chip to break it     Graph tab: what follows what
 Program: click text, a shape or a placed clip to select it, drag it to move it; with keys on its position the drag sets a key at the playhead
 T beside the speed, or the t key, then a click in the picture adds text there at the playhead: type the words, cmd+s applies them
-the speech bubble beside the pen, then a click in the picture, pins a comment for a coding agent: type it, enter keeps it, esc drops it
-the speech bubble beside the gear lists the comments: click one to go to its frame, the circle checks it off, the cross deletes it
+the speech bubble beside the pen, or the c key, then a click in the picture, pins a comment for a coding agent: type it, enter keeps it, esc drops it
+the speech bubble beside the gear lists the comments: click one to go to its frame, the circle checks it off and takes it off the picture until clicked here, the cross deletes it
 fold code with the gutter arrows, cmd+opt+[ and cmd+opt+], or za zM zR in vim keys     cmd+,  settings
 vim keys, once Vim mode is on in settings: esc enters them, i goes back
 h l  frame        H L  second       w b  clip boundary    0 $ gg G  start, end
@@ -190,6 +191,27 @@ pub fn tint(kind: Kind) -> u32 {
         Kind::Color | Kind::Camera | Kind::Light => DIM,
         Kind::Rect | Kind::Line | Kind::Path | Kind::Star => ORANGE,
     }
+}
+
+fn pack<'a>(clips: impl Iterator<Item = (&'a Clip, bool)>) -> Vec<(bool, Vec<(&'a Clip, bool)>)> {
+    let (mut lanes, mut ends): (Vec<(bool, Vec<(&Clip, bool)>)>, Vec<f64>) = (vec![], vec![]);
+    for (c, ghost) in clips {
+        let video = c.video || matches!(c.kind, Kind::Camera | Kind::Light);
+        let free = |((v, l), end): (&(bool, Vec<(&Clip, bool)>), &f64)| {
+            *v == video && (*end <= c.start + 1e-9 || l.iter().all(|(o, _)| o.end <= c.start + 1e-9 || c.end <= o.start + 1e-9))
+        };
+        match lanes.iter().zip(&ends).position(free) {
+            Some(i) => {
+                lanes[i].1.push((c, ghost));
+                ends[i] = c.end.max(ends[i]);
+            }
+            None => {
+                lanes.push((video, vec![(c, ghost)]));
+                ends.push(c.end);
+            }
+        }
+    }
+    lanes
 }
 
 pub fn card() -> Div {
@@ -449,31 +471,31 @@ impl Origami {
     fn strips(&mut self, tl: &Timeline, focus: Option<&Clip>, per: f64, cx: &mut Context<Self>) -> Vec<Div> {
         let (d, pan) = (self.span(), self.pan);
         let x = |t: f64| relative(((t - pan) / d) as f32);
-        let mut lanes: Vec<(bool, Vec<&Clip>)> = vec![];
+        let ghosts = match self.landing.filter(|_| cx.has_active_drag()) {
+            Some((t, true)) => self
+                .arrivals
+                .1
+                .iter()
+                .map(|c| Clip {
+                    start: c.start + t,
+                    end: c.end + t,
+                    ..c.clone()
+                })
+                .collect(),
+            _ => vec![],
+        };
         let heard = |c: &&Clip| c.kind == Kind::Video && c.audio && c.gain > 0.;
         let sound = |c: &Clip| Clip {
             kind: Kind::Sound,
             video: false,
             ..c.clone()
         };
-        let linked: Vec<Clip> = tl.clips.iter().filter(heard).map(sound).collect();
-        let mut ends = vec![];
-        for c in linked.iter().chain(&tl.clips) {
-            let free = |((v, l), end): (&(bool, Vec<&Clip>), &f64)| {
-                *v == (c.video || matches!(c.kind, Kind::Camera | Kind::Light))
-                    && (*end <= c.start + 1e-9 || l.iter().all(|o| o.end <= c.start + 1e-9 || c.end <= o.start + 1e-9))
-            };
-            match lanes.iter().zip(&ends).position(free) {
-                Some(i) => {
-                    lanes[i].1.push(c);
-                    ends[i] = c.end.max(ends[i]);
-                }
-                None => {
-                    lanes.push((c.video || matches!(c.kind, Kind::Camera | Kind::Light), vec![c]));
-                    ends.push(c.end);
-                }
-            }
-        }
+        let (linked, echoes): (Vec<Clip>, Vec<Clip>) = (
+            tl.clips.iter().filter(heard).map(sound).collect(),
+            ghosts.iter().filter(heard).map(sound).collect(),
+        );
+        let real = linked.iter().chain(&tl.clips).map(|c| (c, false));
+        let lanes = pack(real.chain(echoes.iter().chain(&ghosts).map(|c| (c, true))));
         let (mut rows, audio): (Vec<_>, Vec<_>) = lanes.into_iter().partition(|l| l.0);
         let videos = rows.len();
         rows.reverse();
@@ -512,34 +534,39 @@ impl Origami {
                 .text_color(rgb(DIM))
                 .child(s)
         };
-        let lane = |name: String, video: bool, clips: Vec<Div>| {
+        let lane = |name: String, video: bool, clips: Vec<Div>, new: bool| {
             div()
                 .h(px(tall(video) * fit))
                 .flex_none()
                 .flex()
                 .pr_3()
-                .child(label(name))
+                .when(new, |l| l.bg(rgba(BLUE << 8 | 0x12)))
+                .child(label(name).when(new, |l| l.text_color(rgb(BLUE))))
                 .child(div().flex_1().overflow_hidden().children(clips))
         };
-        let voice = live.map(|clip| lane(format!("A{}", rows.len() - videos + 1), false, vec![clip]));
+        let voice = live.map(|clip| lane(format!("A{}", rows.len() - videos + 1), false, vec![clip], false));
         let rows = rows.into_iter().enumerate().map(|(i, (video, clips))| {
             let name = if video {
                 format!("V{}", videos - i)
             } else {
                 format!("A{}", i - videos + 1)
             };
-            let mut clips: Vec<(u32, &Clip)> = clips
+            let new = clips.iter().all(|(_, g)| *g);
+            let mut clips: Vec<(u32, (&Clip, bool))> = clips
                 .into_iter()
-                .filter(|c| c.end > pan && c.start < pan + d)
+                .filter(|(c, _)| c.end > pan && c.start < pan + d)
                 .zip(0u32..)
                 .map(|(c, i)| (i.reverse_bits(), c))
                 .collect();
             clips.sort_by_key(|c| c.0);
             let clips = clips
                 .into_iter()
-                .map(|(_, c)| self.clip(c, focus.is_some_and(|f| f.z == c.z), per, cx))
+                .map(|(_, (c, g))| match g {
+                    true => self.phantom(c),
+                    false => self.clip(c, focus.is_some_and(|f| f.z == c.z), per, cx),
+                })
                 .collect();
-            lane(name, video, clips)
+            lane(name, video, clips, new)
         });
         let rows: Vec<Div> = rows.chain(voice).collect();
         let ink = if self.take.is_some() { RED } else { TEXT };
@@ -605,7 +632,16 @@ impl Origami {
             .right_3()
             .overflow_hidden()
             .children(select)
-            .child(div().absolute().top_0().bottom_0().left(x(self.t)).w(px(1.)).bg(rgb(ink)));
+            .child(div().absolute().top_0().bottom_0().left(x(self.t)).w(px(1.)).bg(rgb(ink)))
+            .children(self.landing.filter(|_| cx.has_active_drag()).map(|(t, fit)| {
+                let (tone, said) = match fit {
+                    true => (BLUE, stamp(t)),
+                    false => (RED, "not a video, sound, picture or .srt".into()),
+                };
+                let chip = div().absolute().top(px(3.)).left(px(6.)).px_1().rounded(px(3.)).bg(rgb(tone));
+                let chip = chip.text_size(px(11.)).text_color(rgb(INK)).whitespace_nowrap().child(said);
+                div().absolute().top_0().bottom_0().left(x(t)).w(px(2.)).bg(rgb(tone)).child(chip)
+            }));
         let flag = div().absolute().top_0().left(px(self.lead())).right_3().children(head);
         let rows = div().mt(px(-self.climb.0)).flex().flex_col().children(rows);
         vec![ruler, div().flex_1().overflow_hidden().child(rows), line, flag]
@@ -644,6 +680,18 @@ impl Origami {
                             }
                         }),
                     )
+                    .on_drag_move(cx.listener(|this, e: &DragMoveEvent<ExternalPaths>, window, cx| {
+                        let over = e.bounds.contains(&e.event.position) && !this.motion && !this.web;
+                        let t = over.then(|| this.at(e.event.position.x, window).max(0.));
+                        let paths = e.drag(cx).paths().to_vec();
+                        this.approach(&paths, t, cx);
+                    }))
+                    .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                        if let Some((t, ..)) = this.landing.take() {
+                            this.land(paths.paths(), t);
+                            cx.notify();
+                        }
+                    }))
                     .children(body),
             )
             .child(self.grip(false, cx))
@@ -663,6 +711,7 @@ impl Origami {
     fn script(&self, focus: Option<&Clip>, rows: usize, cx: &mut Context<Self>) -> Div {
         let (dial, ledger) = (self.dial(cx), self.ledger(rows, cx));
         let active = focus.map_or(0, |c| c.line as usize);
+        let outline = focus.filter(|c| self.sel == Some(c.z)).map_or(vec![], |c| self.outline(c));
         let caret = self.cursor;
         let span = self.chosen();
         let state = match (self.dirty, self.rifts.len()) {
@@ -767,6 +816,18 @@ impl Origami {
                                 .bg(rgba(ORANGE << 8 | 0x48))
                         }),
                 )
+                .children(outline.iter().filter(|(r, _)| *r == i).map(|(_, cols)| {
+                    div()
+                        .absolute()
+                        .top(px(1.))
+                        .bottom(px(1.))
+                        .left(px(self.inset() + cols.start as f32 * self.glyph() - 2.))
+                        .w(px((cols.end - cols.start) as f32 * self.glyph() + 4.))
+                        .rounded(px(3.))
+                        .border_1()
+                        .border_color(rgba(BLUE << 8 | 0xa0))
+                        .bg(rgba(BLUE << 8 | 0x18))
+                }))
                 .children(span.filter(|(a, b)| a.0 <= i && i <= b.0).map(|(a, b)| {
                     let from = if i == a.0 { a.1 } else { 0 };
                     let to = if i == b.0 { b.1 } else { s.chars().count() + 1 };
@@ -1208,6 +1269,7 @@ impl Render for Origami {
             self.prefs.window = (f32::from(seen.width), f32::from(seen.height));
             self.prefs.spot = Some((f32::from(at.x), f32::from(at.y)));
         }
+        self.veil(window);
         if self.desk.is_some() {
             return self.settings(cx);
         }
@@ -1288,12 +1350,11 @@ impl Render for Origami {
                     cx.notify();
                 }),
             )
-            .when((self.pen || self.commenting || self.trace.is_some()) && !self.full, |d| {
-                d.cursor_crosshair()
-            })
+            .when((self.pen || self.trace.is_some()) && !self.full, |d| d.cursor_crosshair())
             .overflow_hidden()
             .child(canvas(seen, show).size_full())
             .children(self.pins())
+            .children(self.marker(window, cx))
             .children(self.wait().map(|said| {
                 let note = div().absolute().inset_0().flex().items_center().justify_center();
                 note.text_color(rgb(DIM)).child(said)
@@ -1320,6 +1381,7 @@ impl Render for Origami {
                 this.note.clear();
                 this.seal(false);
                 this.file();
+                this.recalled = None;
                 cx.notify();
             }))
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, window, cx| {
@@ -1328,6 +1390,10 @@ impl Render for Origami {
                 }
                 if this.full {
                     this.stir = Instant::now();
+                    cx.notify();
+                }
+                this.outside = false;
+                if this.commenting {
                     cx.notify();
                 }
                 if this.hover.is_some() && this.over(e.position, window).is_none() {
@@ -1727,5 +1793,43 @@ mod tests {
                 assert!([a, b, c].iter().all(|&t| t < most), "{left} {a} {b} {c}");
             }
         });
+    }
+
+    // A file held over the timeline sits in the first lane of its kind that is free for its whole
+    // length, behind the clips already there, and gets a lane of its own when none is.
+    #[test]
+    fn held_files_take_the_first_free_lane() {
+        let path = std::env::temp_dir().join("origami-pack-test.js");
+        std::fs::write(&path, "color('#000').for(1)").unwrap();
+        let base = origami_lang::eval(&path, false, origami_engine::footprint).unwrap().clips[0].clone();
+        let at = |video: bool, start: f64, end: f64| origami_lang::Clip {
+            kind: if video {
+                origami_lang::Kind::Video
+            } else {
+                origami_lang::Kind::Sound
+            },
+            video,
+            start,
+            end,
+            ..base.clone()
+        };
+        let (bed, shot, late, over, film) = (
+            at(false, 0., 3.),
+            at(true, 0., 3.),
+            at(false, 3.5, 5.),
+            at(false, 1., 3.),
+            at(true, 1., 2.),
+        );
+        let lanes = super::pack([(&bed, false), (&shot, false), (&late, true), (&over, true), (&film, true)].into_iter());
+        let shape: Vec<(bool, Vec<bool>)> = lanes.iter().map(|(v, l)| (*v, l.iter().map(|(_, g)| *g).collect())).collect();
+        assert_eq!(
+            shape,
+            [
+                (false, vec![false, true]),
+                (true, vec![false]),
+                (false, vec![true]),
+                (true, vec![true])
+            ]
+        );
     }
 }

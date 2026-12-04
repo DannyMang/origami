@@ -4,7 +4,7 @@ use crate::{
     keys::secs,
     knob::close,
 };
-use origami_lang::Clip;
+use origami_lang::{Clip, Kind};
 use std::ops::Range;
 
 fn turn(op: &str, old: &str, new: &str) -> String {
@@ -116,24 +116,37 @@ fn once(code: &[u8]) -> bool {
     !["=>", "?", "&&", "||"].iter().any(|k| code.contains(k)) && !code.split(|c: char| !c.is_alphanumeric()).any(|w| loops.contains(&w))
 }
 
+fn kind(c: &Clip) -> String {
+    format!("{:?}", c.kind).to_lowercase()
+}
+
 impl Origami {
-    fn seat(&self, c: &Clip, text: &str, verb: &str) -> Result<usize, String> {
-        let code = blank(text);
-        let (here, home) = (span(&code, c.line), span(&code, c.home));
-        let name = |o: &Clip| format!("{:?}", o.kind).to_lowercase();
+    fn item(&self, c: &Clip, text: &str, code: &[u8]) -> Option<(usize, usize)> {
         let twins: Vec<&Clip> = self.tl.clips.iter().filter(|o| o.line == c.line).collect();
-        let args = items(text, &code, &here);
+        let args = items(text, code, &span(code, c.line));
         let fits = |(o, (a, end)): (&&Clip, &(usize, usize))| {
             let head = text[*a..*end].split('(').next().unwrap_or_default();
-            head == o.label || head == name(o)
+            head == o.label || head == kind(o) || head == "caption" && o.kind == Kind::Text
         };
-        if let Some(n) = twins.iter().position(|o| o.z == c.z)
-            && args.len() == twins.len()
-            && twins.iter().zip(&args).all(fits)
-        {
-            return Ok(args[n].1);
+        let n = twins.iter().position(|o| o.z == c.z)?;
+        (args.len() == twins.len() && twins.iter().zip(&args).all(fits)).then(|| args[n])
+    }
+
+    pub fn among(&self, c: &Clip) -> Option<(usize, Range<usize>)> {
+        let text = self.lines.join("\n");
+        let code = blank(&text);
+        let (a, root) = self.item(c, &text, &code).filter(|_| self.sure() == usize::MAX)?;
+        let (from, b) = (text[..a].rfind('\n').map_or(0, |i| i + 1), links(&code, root).1);
+        (!text[a..b].contains('\n')).then(|| (text[..a].matches('\n').count(), a - from..b - from))
+    }
+
+    fn own(&self, c: &Clip, text: &str, verb: &str) -> Result<usize, String> {
+        let code = blank(text);
+        if let Some((_, root)) = self.item(c, text, &code) {
+            return Ok(root);
         }
-        let name = name(c);
+        let (here, home) = (span(&code, c.line), span(&code, c.home));
+        let name = kind(c);
         let kin: Vec<&Clip> = self.tl.clips.iter().filter(|o| o.home == c.home && o.kind == c.kind).collect();
         let mut ids: Vec<u32> = kin.iter().map(|o| o.id).collect();
         ids.sort();
@@ -173,7 +186,7 @@ impl Origami {
         if edits.is_empty() {
             return;
         }
-        if let Some((c, ..)) = self.used(c.clone(), verb) {
+        if let Some((c, (_, None), _)) = self.used(c.clone(), verb) {
             return edits
                 .iter()
                 .for_each(|(op, new)| set(&mut self.lines, c.line, op, |old| turn(op, old, new)));
@@ -182,7 +195,7 @@ impl Origami {
             return;
         }
         let mut text = self.lines.join("\n");
-        let root = match self.seat(c, &text, verb) {
+        let root = match self.own(c, &text, verb) {
             Ok(root) => root,
             Err(why) => return self.note = why,
         };
@@ -239,7 +252,8 @@ mod tests {
     }
 
     // Clips that share a script line, sit alone inside stack( ), are followed by a comment or have a call
-    // spread over several lines move and trim from the timeline, each changing only its own clip.
+    // spread over several lines move and trim from the timeline and shift from the keys, each changing only
+    // its own clip.
     #[gpui::test]
     fn shared_lines_move_and_trim(cx: &mut TestAppContext) {
         film(&env::temp_dir().join("origami-site-test.wav"), "sine=d=2", &[]);
@@ -271,6 +285,7 @@ mod tests {
             "text(\"b\").for(1.50).at(1).shift(0.5000)",
             (0.5, 0.),
         );
+        got(cx, &flat, Grab::Right, 1, 0.5, b, "text(\"b\").for(2.50).at(1)", (0., 0.5));
         got(
             cx,
             &flat,
@@ -304,6 +319,12 @@ mod tests {
         let out = drag(cx, "shared", &flat, Grab::Move, 1, 0.5);
         let back = drag(cx, "shared", &out.0, Grab::Move, 1, -0.5);
         assert_eq!(back.0, flat);
+        let (view, cx) = window(cx, "shared", &flat);
+        view.update(cx, |o, _| {
+            o.sel = Some(1);
+            o.shift(0.5);
+            assert_eq!(o.lines.join("\n"), out.0);
+        });
     }
 
     // A clip made once inside a helper call, a list or a matte moves by a shift written at its own call,

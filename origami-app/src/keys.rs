@@ -234,6 +234,7 @@ impl Origami {
                     "backspace" | "delete" => self.delete(),
                     "s" | "S" => self.split(),
                     "t" => self.pen(),
+                    "c" => self.comment(),
                     "left" => self.seek(self.t - 1. / f),
                     "right" => self.seek(self.t + 1. / f),
                     ":" => self.mode = Mode::Command(String::new()),
@@ -288,6 +289,7 @@ impl Origami {
             "space" => self.toggle(),
             "x" => self.delete(),
             "t" => self.pen(),
+            "c" => self.comment(),
             "i" => (self.mouse, self.mode) = (true, Mode::Normal),
             "v" => self.mode = if self.mode == Mode::Normal { Mode::Visual(t) } else { Mode::Normal },
             "y" => {

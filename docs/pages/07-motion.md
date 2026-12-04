@@ -44,6 +44,8 @@ text("spin", { size: 96 }).for(3).rotate(t => t * 120)
 
 `delay(value, seconds)` starts keys or a function later: `delay(keys([0, 0], [0.5, 1]), 1)`.
 
+A function of time should give the same number whenever it is asked about the same moment. Origami works these functions out on every core at once, not frame after frame in order. One that counts its calls or uses `Math.random()` still works: Origami asks about some moments twice, and when the two numbers differ it works the whole script out on one core, in order, which takes longer.
+
 ## shown
 
 Text and captions only. Shows the first share of the letters, from 0 to 1. Keys make a typewriter.
