@@ -1008,6 +1008,36 @@ mod tests {
         });
     }
 
+    // A drag cut short by another program's save stays in the history, so two undos lead back to the script as it was before the drag.
+    #[gpui::test]
+    fn cut_drags_can_be_undone(cx: &mut gpui::TestAppContext) {
+        let path = crate::tests::scratch("drag-undo").join("edit.js");
+        let src = "stack(\n  text(\"a\").for(2),\n  text(\"b\").for(2).at(1),\n)\n";
+        fs::write(&path, src).unwrap();
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut app = crate::fresh(cx.focus_handle(), vec![]);
+            app.open(path.clone(), cx);
+            app
+        });
+        let settle = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            view.update(cx, |o, cx| o.watch(cx));
+            cx.run_until_parked();
+        };
+        settle(cx);
+        view.update_in(cx, |o, window, _| {
+            let c = o.tl.clips.last().unwrap().clone();
+            let x = px(o.lead() + (((c.start + c.end) / 2. - o.pan) / o.per_px(window)) as f32);
+            o.grab(&c, x, window);
+            o.drag_to(x + px(200.), window);
+        });
+        settle(cx);
+        fs::write(&path, src.replace("\"a\"", "\"c\"")).unwrap();
+        settle(cx);
+        view.update(cx, |o, _| (o.undo(), o.undo()));
+        assert_eq!(view.update(cx, |o, _| (o.text(), o.past.len())), (src.into(), 0));
+    }
+
     // A clip held on the timeline while another program saves the script, or while another script opens,
     // is let go, so moving the mouse on never writes the script as it was at the press over the newer one.
     #[gpui::test]

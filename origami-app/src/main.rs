@@ -304,6 +304,9 @@ impl Origami {
         let mine: Vec<String> = self.mine().cloned().collect();
         let (differs, read) = (disk != mine, read.ok());
         if differs || self.fresh {
+            if (self.drag.is_some() || self.slip.is_some()) && !self.fresh && self.lines != self.base {
+                self.past.push(mem::take(&mut self.base));
+            }
             (self.drag, self.slip, self.turning) = (None, None, None);
         }
         if let (true, Some(text), Some(shelf)) = (self.dirty && differs, &read, &self.shelf) {
