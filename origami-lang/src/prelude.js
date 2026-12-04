@@ -610,6 +610,7 @@
     const root = r.$
     place(root, 0, len(root) ?? 5, P)
     Q = new Map(P.map(c => [c.id, c]).reverse())
+    R.clear()
     P = P.filter(c => c.video || c.gain > 0)
     const late = P.find(c => !(c.start >= -DAY && c.end <= DAY))
     if (late) throw new Error(`line ${late.line}: ${late.label} would end more than 24 hours in`)
