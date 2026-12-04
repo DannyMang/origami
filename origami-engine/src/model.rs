@@ -32,6 +32,7 @@ use std::{
 
 const ROOM: u64 = 2 << 30;
 const MOST: usize = 8;
+const LONG: usize = 250_000;
 pub const SIDE: usize = 1024;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -413,6 +414,12 @@ fn ask(tl: &Timeline, c: &Clip, keep: bool) -> Film {
             sweep(None)
         });
     });
+    if frames(tl, c) > LONG {
+        return Film::Failed(format!(
+            "a model is drawn for up to {LONG} frames and this one lasts {}: shorten it or lower the fps",
+            frames(tl, c)
+        ));
+    }
     let (key, slot, n) = (key(tl, c), (c.src.clone(), c.line), frames(tl, c));
     let out = films().join(format!("{key:016x}.mov"));
     let mut jobs = JOBS.lock().unwrap();
@@ -554,6 +561,18 @@ mod tests {
 
     fn near(a: (f64, f64, f64), b: (f64, f64, f64)) -> bool {
         (a.0 - b.0).abs() < 1e-6 && (a.1 - b.1).abs() < 1e-6 && (a.2 - b.2).abs() < 1e-6
+    }
+
+    // A model that lasts a whole day is refused with the frames it would take, before its millions of camera views are worked out and held in memory.
+    #[test]
+    fn day_long_models_are_refused() {
+        let long = Clip {
+            end: 86400.,
+            ..clip("model", "")
+        };
+        let tl = timeline(30, (64, 36), 86400., vec![long]);
+        let said = "a model is drawn for up to 250000 frames and this one lasts 2592001: shorten it or lower the fps";
+        assert_eq!(film(&tl, &tl.clips[0]), Film::Failed(said.into()));
     }
 
     // With no camera a model with a unit of 1 that is one metre wide at depth 0 spans exactly the frame
