@@ -191,7 +191,7 @@ impl Origami {
         let lines = &mut self.lines;
         match grab {
             Grab::Move => set(lines, c.line, "shift", moved),
-            Grab::Left if media => set(lines, c.line, "trim", |_| trim(a + d, b)),
+            Grab::Left if media => set(lines, c.line, "trim", |_| trim((a + d).min(b - 0.04), b)),
             Grab::Right if media => set(lines, c.line, "trim", |_| trim(a, b + d)),
             Grab::Right => set(lines, c.line, "for", |_| last(len + dt)),
             Grab::Left => {
@@ -853,6 +853,21 @@ mod tests {
             });
             assert_eq!(line, format!("{src}.trim(0.000, 0.040)"));
         }
+    }
+
+    // Dragging a clip's left edge to the right past its right edge stops one shortest trim before that edge
+    // and never moves where the clip ends in its file.
+    #[gpui::test]
+    fn left_edge_stops_at_the_right(cx: &mut gpui::TestAppContext) {
+        let tone = env::temp_dir().join("origami-edge-test.wav");
+        film(&tone, "sine=d=1", &[]);
+        let (view, cx) = window(cx, "edge", "sound(\"origami-edge-test.wav\").trim(0, 0.2)");
+        let line = view.update(cx, |o, _| {
+            let c = o.tl.clips[0].clone();
+            o.reshape(&Grab::Left, &c, 0.5);
+            o.lines[0].clone()
+        });
+        assert_eq!(line, "sound(\"origami-edge-test.wav\").trim(0.160, 0.200)");
     }
 
     // A named clip used inside a stack on another line should still trim and move from the
