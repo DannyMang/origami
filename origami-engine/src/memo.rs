@@ -1,7 +1,7 @@
 use lru::LruCache;
 use origami_lang::{load, save};
 use std::{
-    env, fs,
+    fs,
     os::unix::fs::{DirBuilderExt, MetadataExt},
     path::{Path, PathBuf},
     process::Command,
@@ -17,10 +17,12 @@ type Memo = LruCache<String, String>;
 static MEMO: LazyLock<Mutex<(Memo, bool)>> = LazyLock::new(|| Mutex::new((read(&load(&file()).unwrap_or_default()), false)));
 
 pub fn home() -> PathBuf {
-    match cfg!(test) {
-        true => env::temp_dir().join("origami-home-test"),
-        false => env::home_dir().filter(|h| h.is_absolute()).unwrap_or_else(|| "/var/empty".into()),
-    }
+    #[cfg(test)]
+    return crate::tests::MINE.join("home");
+    #[cfg(not(test))]
+    std::env::home_dir()
+        .filter(|h| h.is_absolute())
+        .unwrap_or_else(|| "/var/empty".into())
 }
 
 fn file() -> PathBuf {

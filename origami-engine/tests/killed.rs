@@ -1,7 +1,7 @@
 use std::{
     env, fs,
     os::unix::{fs::PermissionsExt, process::CommandExt},
-    process::{Command, Stdio},
+    process::{self, Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -10,7 +10,7 @@ use std::{
 // to run ffmpeg promptly, fails and says so instead of finishing with that cut a frame off.
 #[test]
 fn busy_renders_fail() {
-    let dir = env::temp_dir().join("origami-engine-busy");
+    let dir = env::temp_dir().join(format!("origami-engine-busy-{}", process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(dir.join("tools")).unwrap();
     let real = origami_lang::ffmpeg().get_program().to_string_lossy().into_owned();
@@ -57,6 +57,7 @@ fn busy_renders_fail() {
         .filter(|e| ["out.mp4", "still.png"].iter().any(|n| e.file_name().to_string_lossy().contains(n)));
     let loud = |s: &str| s.contains("took too long") || s.contains("made no progress");
     assert!(said.iter().all(|(ok, s)| !ok && loud(s)) && left.count() == 0, "{said:?}");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 // An `origami render` that is force quit, or ended together with every program it started, as ctrl-C
@@ -64,7 +65,7 @@ fn busy_renders_fail() {
 // temporary folder.
 #[test]
 fn killed_renders_leave_nothing() {
-    let dir = env::temp_dir().join("origami-engine-killed");
+    let dir = env::temp_dir().join(format!("origami-engine-killed-{}", process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("edit.js"), "stack(color('#203040').for(900), text('hi').for(900))").unwrap();
@@ -93,4 +94,5 @@ fn killed_renders_leave_nothing() {
         assert!(sent.unwrap().success() && !child.wait().unwrap().success());
         assert_eq!((before, wait((false, false))), ((true, true), (false, false)), "{sign}");
     }
+    let _ = fs::remove_dir_all(&dir);
 }
