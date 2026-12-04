@@ -1,5 +1,7 @@
 use crate::{
-    Origami, pulse,
+    Origami,
+    merge::merge,
+    pulse,
     tune::blank,
     view::{BLUE, INK, TEXT},
 };
@@ -17,7 +19,7 @@ pub struct Words {
     now: Vec<char>,
     at: usize,
     all: bool,
-    new: bool,
+    new: Option<[Vec<String>; 2]>,
     busy: bool,
     was: Arc<Timeline>,
 }
@@ -100,7 +102,7 @@ impl Origami {
             now: said.chars().collect(),
             at: said.chars().count(),
             all: new,
-            new,
+            new: new.then(|| [self.past.last().cloned().unwrap_or_default(), self.lines.clone()]),
             busy: false,
             was: self.tl.clone(),
         });
@@ -215,10 +217,10 @@ impl Origami {
         };
         let steps = self.past.len();
         self.change(|this| this.lines[row] = line);
-        if w.new && self.past.len() > steps {
+        if w.new.is_some() && self.past.len() > steps {
             self.past.pop();
         }
-        if !w.new {
+        if w.new.is_none() {
             pulse::beat("text edited on picture");
         }
         self.note.clear();
@@ -228,9 +230,13 @@ impl Origami {
         let Some(w) = self.words.take() else { return };
         (self.tl, self.rev) = (w.was, self.rev + 1);
         self.note.clear();
-        if w.new {
+        if let Some([before, after]) = w.new {
             self.sel = None;
-            self.undo();
+            match merge(&after, &before, &self.lines) {
+                _ if self.lines == after => self.undo(),
+                (lines, rifts) if rifts.is_empty() => self.change(|this| this.lines = lines),
+                _ => self.note = format!("line {} changed while you typed, the new text was kept", w.row + 1),
+            }
         }
     }
 
@@ -518,5 +524,33 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    // Escape after the type tool added a text removes that text and keeps a change another program saved to the script meanwhile, on screen and on disk.
+    #[gpui::test]
+    fn escape_keeps_a_change_from_disk(cx: &mut TestAppContext) {
+        let path = crate::tests::scratch("words-disk").join("edit.js");
+        fs::write(&path, "stack(\n  color(\"#203040\").for(4),\n  rect(40, 20),\n  rect(20, 20),\n)\n").unwrap();
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut app = crate::fresh(cx.focus_handle(), vec![]);
+            app.open(path.clone(), cx);
+            window.focus(&app.focus);
+            app
+        });
+        cx.run_until_parked();
+        view.update(cx, |o, cx| o.print(o.sheet().center(), cx));
+        cx.run_until_parked();
+        let theirs = fs::read_to_string(&path).unwrap().replace("#203040", "#405060");
+        assert!(theirs.contains("text(\"text\")"));
+        fs::write(&path, &theirs).unwrap();
+        view.update(cx, |o, cx| o.watch(cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        let want = "stack(\n  color(\"#405060\").for(4),\n  rect(40, 20),\n  rect(20, 20),\n)\n";
+        assert_eq!(
+            (view.update(cx, |o, _| o.text()), fs::read_to_string(&path).unwrap()),
+            (want.into(), want.into())
+        );
     }
 }
