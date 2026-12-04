@@ -395,6 +395,7 @@
     }),
     delay: line(n => (v, s) => {
       at = n
+      must(typeof v === 'function', 'delay is written delay(t => t * 90, 0.3), a function of time and the seconds it waits')
       fin('delay', s)
       return (t, d, T) => v(t - s, d, T - s)
     }),
@@ -405,7 +406,7 @@
       if (o.size?.some(v => v % 2)) note ??= lined(`size [${o.size.join(', ')}] is rounded to [${o.size.map(even).join(', ')}], video files need even numbers`)
       must([undefined, 'auto', 'full', 'half', 'quarter'].includes(o.preview), 'preview is "auto", "full", "half" or "quarter"')
       must([undefined, true, false].includes(o.proxy), 'proxy is true or false')
-      must(o.shutter === undefined || o.shutter >= 0 && o.shutter <= 720, 'shutter takes degrees from 0 to 720, like 180')
+      must(o.shutter === undefined || typeof o.shutter === 'number' && o.shutter >= 0 && o.shutter <= 720, 'shutter takes degrees from 0 to 720, like 180')
       for (const k in S) if (o[k] !== undefined) S[k] = o[k]
     }),
     video: file('video', m => ({ video: m.video, audio: m.audio, out: m.dur, total: m.dur })),

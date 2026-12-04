@@ -2019,6 +2019,20 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
         );
     }
 
+    // A delay of something that is not a function of time and a shutter that is not a number are refused on their line.
+    #[test]
+    fn odd_delays_and_shutters_name_their_line() {
+        let dir = scratch("odd-delay");
+        assert_eq!(
+            fails(&dir, "text('a').rotate(delay(5, 0.3))"),
+            "line 1: delay is written delay(t => t * 90, 0.3), a function of time and the seconds it waits"
+        );
+        assert_eq!(
+            fails(&dir, "text('a')\nsettings({ shutter: [] })"),
+            "line 2: shutter takes degrees from 0 to 720, like 180"
+        );
+    }
+
     // A long generated script with more than ten thousand names defined at its top level evaluates like a
     // short one instead of stopping with a stack error.
     #[test]
