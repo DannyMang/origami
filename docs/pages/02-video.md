@@ -5,7 +5,7 @@
 Loads a video file.
 
 ```origami
-video("clips/intro.mp4")
+video("clips/surf.mp4")
 ```
 
 Playlist files (`.m3u8`, `.m3u` and ffmpeg concat lists) are not supported, in `video`, `sound` or `image`: use a video or sound file.
@@ -27,7 +27,7 @@ Loads a still image.
 
 ```origami
 settings({ size: [640, 360] })
-image("logo.png").for(3)
+image("valley.jpg").for(3)
 ```
 
 PNG, JPEG, HEIC (iPhone photos), AVIF, JPEG XL, WebP, TIFF and more work: see [Supported formats](supported-formats.html). SVG does not: export it as PNG first.
@@ -66,7 +66,7 @@ Draws smaller text near the bottom.
 
 ```origami
 stack(
-  video("clips/funny.mp4").trim(0, 4),
+  video("clips/waterfall.mp4").trim(0, 4),
   caption("we made it").at(1).for(2),
 )
 ```
@@ -77,7 +77,7 @@ Loads every caption from an .srt file. The file can be up to 16 MB and 262,144 l
 
 ```origami
 stack(
-  video("clips/funny.mp4").trim(0, 3),
+  video("clips/waterfall.mp4").trim(0, 3),
   captions("subs.srt"),
 )
 ```

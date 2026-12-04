@@ -5,8 +5,8 @@
 Plays clips one after another.
 
 ```origami
-const intro = video("clips/intro.mp4").trim(0, 2)
-const middle = video("clips/funny.mp4").trim(0, 2)
+const intro = video("clips/surf.mp4").trim(0, 2)
+const middle = video("clips/waterfall.mp4").trim(0, 2)
 const outro = text("the end").for(1)
 cat(intro, middle, outro)
 ```
@@ -19,7 +19,7 @@ cat(intro, middle, outro)
 Plays clips at the same time. Later clips draw on top.
 
 ```origami
-const footage = video("clips/funny.mp4").trim(0, 4)
+const footage = video("clips/waterfall.mp4").trim(0, 4)
 const music = sound("music/track.mp3").trim(0, 4)
 stack(footage, text("title"), music)
 ```
@@ -63,7 +63,7 @@ Shows a clip only through another clip, called its matte. A matte works like a s
 settings({ size: [640, 360] })
 stack(
   color("#203040").for(3),
-  video("clips/funny.mp4").trim(0, 3).matte(text("WILD", { size: 200 })),
+  video("clips/waterfall.mp4").trim(0, 3).matte(text("WILD", { size: 200 })),
 )
 ```
 
@@ -93,7 +93,7 @@ Sets how a clip mixes with what is under it, called its blend mode. `"normal"`, 
 
 ```origami
 stack(
-  video("clips/funny.mp4").trim(0, 3),
+  video("clips/waterfall.mp4").trim(0, 3),
   color("#ff9040").for(3).blend("multiply"),
 )
 ```
