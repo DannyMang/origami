@@ -2,6 +2,7 @@ use crate::{_exit, HEAVY, LIMIT, SERVING, heft, list};
 use boa_engine::{Context, JsArgs, JsResult, JsValue, object::builtins::JsArray};
 use std::{
     cell::RefCell,
+    os::unix::process::parent_id,
     process, ptr, slice,
     sync::atomic::{
         AtomicU64,
@@ -77,7 +78,7 @@ impl Kin {
         let free = |base, by| cell(base, 1 + u).compare_exchange(0, by, Relaxed, Relaxed).is_ok();
         match (self.shared.filter(|_| u < UNITS), self.me) {
             (Some((base, _)), Some(k)) => {
-                if heft(process::id()) > HEAVY {
+                if heft(process::id()) > HEAVY || parent_id() == 1 {
                     unsafe { _exit(1) }
                 }
                 3 - free(base, k + 1) as i32
