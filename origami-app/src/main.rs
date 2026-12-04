@@ -343,6 +343,7 @@ impl Origami {
                 }
             }
         }
+        self.hem();
         if std::mem::take(&mut self.fresh) && self.prefs.fold {
             self.fold_all(true);
         }
