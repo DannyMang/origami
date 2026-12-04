@@ -1688,9 +1688,9 @@ mod tests {
             let mut took = |o: &mut crate::Origami, line: &str, n: usize| {
                 o.lines = vec![line.repeat(n)];
                 o.scans();
-                let at = std::time::Instant::now();
+                let at = crate::tests::spent();
                 o.script(None, 40, cx);
-                at.elapsed().as_secs_f32()
+                crate::tests::spent() - at
             };
             for left in [0., 100_000.] {
                 o.left = left * o.glyph();

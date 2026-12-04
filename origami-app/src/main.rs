@@ -917,6 +917,16 @@ pub mod tests {
         sync::Arc,
     };
 
+    unsafe extern "C" {
+        fn clock_gettime(clock: i32, at: *mut [i64; 2]) -> i32;
+    }
+
+    pub fn spent() -> f32 {
+        let mut at = [0; 2];
+        unsafe { clock_gettime(16, &mut at) };
+        at[0] as f32 + at[1] as f32 / 1e9
+    }
+
     pub fn scratch(name: &str) -> PathBuf {
         let dir = env::temp_dir().join(format!("origami-{name}-test"));
         let _ = fs::remove_dir_all(&dir);
