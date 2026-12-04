@@ -479,6 +479,7 @@
     return [id, how]
   }
   const place = (d, t, fill, out, into = 0, stop = Infinity) => {
+    if (out.length > 1e5) throw new Error(lined('the script makes over 100000 clips: loop or repeat less', d.line))
     if (!d.kids) {
       const n = own(d) ?? fill
       for (let i = 0; i < d.loop && t + i * n < stop - 1e-9; i++) {
@@ -538,7 +539,9 @@
   const frames = d => Math.max(1, Math.ceil(d * S.fps - 1e-6))
   const sample = (c, v) => {
     if (typeof v !== 'function') return v
-    const d = c.end - c.start, n = frames(d), s = v[run] ? v[run](n, d, c.start) : []
+    const d = c.end - c.start, n = frames(d)
+    if (n > 1e7) throw new Error(lined('a value that moves for over 10 million frames is too long: shorten the clip or lower the fps', v.line))
+    const s = v[run] ? v[run](n, d, c.start) : []
     for (let i = s.length; i < n; i++) s.push(v(i / S.fps, d, c.start + i / S.fps))
     const kept = __keep(s)
     if (kept === undefined) throw new Error(lined('a function of time must return a number', v.line))

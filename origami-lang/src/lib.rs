@@ -2228,6 +2228,20 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
         assert!(e.starts_with("line 1: word word") && e.chars().count() < 200, "{e}");
     }
 
+    // Loops inside loops that would make a million clips, and a value that moves through a whole day at 240 frames a second, are refused at once on their line.
+    #[test]
+    fn too_many_clips_or_frames_name_their_line() {
+        let dir = scratch("too-many");
+        assert_eq!(
+            fails(&dir, "stack(\n  stack(rect(4, 4).for(1e-9).loop(1000)).loop(1000))"),
+            "line 2: the script makes over 100000 clips: loop or repeat less"
+        );
+        assert_eq!(
+            fails(&dir, "settings({ fps: 240 })\ntext('a').for(86400).opacity(t => t)"),
+            "line 2: a value that moves for over 10 million frames is too long: shorten the clip or lower the fps"
+        );
+    }
+
     // A long text of many lines is named on one line by its first letters in the other errors that name a clip.
     #[test]
     fn long_labels_stay_on_one_line() {
