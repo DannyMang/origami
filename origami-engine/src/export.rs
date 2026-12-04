@@ -7,15 +7,18 @@ use crate::{
     shape, text,
 };
 use anyhow::{Result, bail};
-use origami_lang::{Kind, Timeline, Val, ffmpeg, literal, lost, picture, start, stop};
+use origami_lang::{Clip, Kind, Timeline, Val, ffmpeg, literal, lost, picture, start, stop};
 use std::{
     env,
     fs::{self, DirBuilder},
     io::{self, BufRead, BufReader, ErrorKind, Read, Write},
     iter,
-    os::unix::{
-        fs::{DirBuilderExt, MetadataExt},
-        process::CommandExt,
+    os::{
+        fd::AsFd,
+        unix::{
+            fs::{DirBuilderExt, MetadataExt},
+            process::CommandExt,
+        },
     },
     path::{Path, PathBuf},
     process::{self, Child, Command, Stdio},
@@ -158,15 +161,59 @@ fn inputs(a: &[String]) -> usize {
     a.iter().filter(|a| *a == "-i").count()
 }
 
-fn graph(tl: &Timeline, video: bool, from: f64, dir: &Path, (k, (w, h)): (f64, (usize, usize))) -> (Vec<String>, String) {
+fn ticks(c: &Clip, fps: f64) -> (i64, i64) {
+    (((c.start - 1e-6) * fps).ceil() as i64, ((c.end - 1e-6) * fps).ceil() as i64)
+}
+
+fn parts(tl: &Timeline) -> Vec<(i64, i64)> {
+    let whole = |c: &&Clip| c.video && (c.kind == Kind::Video || c.fade != (0., 0.));
+    let run = |c: &Clip| {
+        (
+            ticks(c, tl.fps as f64),
+            if c.kind == Kind::Video { c.w as u64 * c.h as u64 } else { 0 },
+        )
+    };
+    let mut runs: Vec<_> = tl.clips.iter().filter(whole).map(run).filter(|(t, _)| t.0 < t.1).collect();
+    runs.sort();
+    let (mut cuts, mut from, mut reach, mut load) = (vec![], 0, 0, 0);
+    for ((on, off), px) in runs {
+        if on >= reach && load >= 1 << 23 {
+            cuts.push((from, on));
+            (from, load) = (on, 0);
+        }
+        (reach, load) = (reach.max(off), load + px);
+    }
+    cuts.push((from, i64::MAX));
+    cuts
+}
+
+fn graph(
+    tl: &Timeline,
+    video: bool,
+    part: Option<(i64, i64)>,
+    from: f64,
+    dir: &Path,
+    (k, (w, h)): (f64, (usize, usize)),
+) -> (Vec<String>, String) {
     let size = (w as f64, h as f64);
     let (mut ins, mut f, mut mix, mut b0) = (vec![], vec![], String::new(), 0);
     if video {
-        f.push(format!("color=black:s={w}x{h}:r={}:d={}[b0]", tl.fps, tl.duration));
+        let cut = part.map_or(String::new(), |(a, b)| format!(",trim=start_frame={a}:end_frame={b}"));
+        f.push(format!("color=black:s={w}x{h}:r={}:d={}{cut}[b0]", tl.fps, tl.duration));
     }
     learn(tl, from);
-    for (i, c) in tl.clips.iter().enumerate().filter(|(_, c)| c.end > from) {
-        let skip = (from - c.start).max(0.);
+    let seen = |c: &Clip| {
+        part.is_none_or(|(a, b)| {
+            let (on, off) = ticks(c, tl.fps as f64);
+            on.max(a) < off.min(b)
+        })
+    };
+    for (i, c) in tl.clips.iter().enumerate().filter(|(_, c)| c.end > from && seen(c)) {
+        let skip = match part {
+            Some(_) if c.kind == Kind::Video || c.fade != (0., 0.) => 0.,
+            Some(_) => (from - c.start - 0.1).max(0.),
+            None => (from - c.start).max(0.),
+        };
         let (len, on) = (
             c.end - c.start - skip,
             format!("enable='gte(t+1e-6,{})*lt(t+1e-6,{})'", c.start, c.end),
@@ -193,7 +240,7 @@ fn graph(tl: &Timeline, video: bool, from: f64, dir: &Path, (k, (w, h)): (f64, (
                 let lead = ["-loop", "1", "-t", &len.to_string(), "-protocol_whitelist", "file"];
                 ins.extend(own(&[&lead, literal(&c.src), &["-i", &c.src]].concat()))
             }
-            (None, Kind::Video | Kind::Sound) if video && c.video || c.audio && c.gain > 0. => {
+            (None, Kind::Video | Kind::Sound) if video && c.video || part.is_none() && c.audio && c.gain > 0. => {
                 let (at, slack) = (c.src_in + skip * c.speed, lead(&c.src));
                 let lead = slack.min(at);
                 if slack > 0. {
@@ -241,7 +288,8 @@ fn graph(tl: &Timeline, video: bool, from: f64, dir: &Path, (k, (w, h)): (f64, (
                         }
                         _ => (String::new(), 1.),
                     };
-                    let mut s = format!("[{n}:v]{cut}{pad}setpts=(PTS-STARTPTS)/{pace}+{}/TB+1e-6,scale={tw}:{th}", c.start);
+                    let at = c.start + skip;
+                    let mut s = format!("[{n}:v]{cut}{pad}setpts=(PTS-STARTPTS)/{pace}+{at}/TB+1e-6,scale={tw}:{th}");
                     if lut.is_some() || mask.is_some() {
                         s += ",format=bgra";
                     }
@@ -269,7 +317,7 @@ fn graph(tl: &Timeline, video: bool, from: f64, dir: &Path, (k, (w, h)): (f64, (
             });
             b0 += 1;
         }
-        if c.audio && c.gain > 0. {
+        if part.is_none() && c.audio && c.gain > 0. {
             let mut s = format!(
                 "[{n}:a]{}asetpts=PTS-STARTPTS,{},volume={},aresample=48000,aformat=channel_layouts=stereo",
                 cut.replace("trim", "atrim"),
@@ -290,13 +338,15 @@ fn graph(tl: &Timeline, video: bool, from: f64, dir: &Path, (k, (w, h)): (f64, (
         }
     }
     let n = mix.matches('[').count();
-    f.push(match n {
-        0 => format!("anullsrc=r=48000:cl=stereo,atrim=0:{}[a]", tl.duration - from),
-        _ => format!(
-            "{mix}amix=inputs={n}:normalize=0:duration=longest,apad=whole_dur={0},atrim=0:{0}[a]",
-            tl.duration - from
-        ),
-    });
+    if part.is_none() {
+        f.push(match n {
+            0 => format!("anullsrc=r=48000:cl=stereo,atrim=0:{}[a]", tl.duration - from),
+            _ => format!(
+                "{mix}amix=inputs={n}:normalize=0:duration=longest,apad=whole_dur={0},atrim=0:{0}[a]",
+                tl.duration - from
+            ),
+        });
+    }
     if video {
         f.push(format!("[b{b0}]null[v]"));
     }
@@ -305,7 +355,7 @@ fn graph(tl: &Timeline, video: bool, from: f64, dir: &Path, (k, (w, h)): (f64, (
 
 fn command(tl: &Timeline, out: &str, o: &Opts) -> Vec<String> {
     let dir = room();
-    let line = args(tl, out, o, &dir);
+    let line = args(tl, out, o, &dir, false);
     let _ = fs::remove_dir(dir);
     line
 }
@@ -315,14 +365,41 @@ pub fn shell(tl: &Timeline, out: &str, o: &Opts) -> String {
     format!("ffmpeg{}", command(tl, out, o).into_iter().map(quote).collect::<String>())
 }
 
-fn args(tl: &Timeline, out: &str, o: &Opts, dir: &Path) -> Vec<String> {
-    let ((k, (w, h)), (from, to), pipe) = (sized(tl, o), span(tl, o), piped(tl, o));
-    let (codec, tag, fmt) = match o.codec {
+fn coding(o: &Opts, (w, h): (usize, usize)) -> (&'static str, &'static str, &'static str) {
+    match o.codec {
         Codec::ProRes => ("prores_videotoolbox", "apcn", "p210le"),
         Codec::H264 if w <= 4096 && h <= 4096 => ("h264_videotoolbox", "avc1", "yuv420p"),
         _ => ("hevc_videotoolbox", "hvc1", "yuv420p"),
-    };
-    let (mut a, mut f) = graph(tl, !pipe, from, dir, (k, (w, h)));
+    }
+}
+
+fn piece(tl: &Timeline, o: &Opts, dir: &Path, part: (i64, i64)) -> Vec<String> {
+    let (mut a, f) = graph(tl, true, Some(part), part.0 as f64 / tl.fps as f64, dir, sized(tl, o));
+    let tail = ["-filter_complex", &f, "-map", "[v]", "-fps_mode", "passthrough", "-f", "rawvideo"];
+    a.extend(own(&[&tail[..], &["-pix_fmt", coding(o, sized(tl, o).1).2, "-"]].concat()));
+    a
+}
+
+fn args(tl: &Timeline, out: &str, o: &Opts, dir: &Path, cut: bool) -> Vec<String> {
+    let ((k, (w, h)), (from, to), pipe) = (sized(tl, o), span(tl, o), piped(tl, o));
+    let (codec, tag, fmt) = coding(o, (w, h));
+    let (mut a, mut f) = graph(tl, !pipe && !cut, None, from, dir, (k, (w, h)));
+    if cut {
+        f += &format!(";[{}:v]null[v]", inputs(&a));
+        let (size, fps) = (format!("{w}x{h}"), tl.fps.to_string());
+        a.extend(own(&[
+            "-f",
+            "rawvideo",
+            "-pixel_format",
+            fmt,
+            "-video_size",
+            &size,
+            "-framerate",
+            &fps,
+            "-i",
+            "-",
+        ]));
+    }
     if pipe {
         f += &format!(";[{}:v]scale=out_color_matrix=bt709:out_range=tv,format={fmt}[v]", inputs(&a));
         a.extend(raw(
@@ -365,7 +442,7 @@ fn args(tl: &Timeline, out: &str, o: &Opts, dir: &Path) -> Vec<String> {
 }
 
 pub fn audio_args(tl: &Timeline, t: f64, rate: u32, speed: f64) -> Vec<String> {
-    let (mut a, f) = graph(tl, false, t, &env::temp_dir(), (1., (tl.size.0 as usize, tl.size.1 as usize)));
+    let (mut a, f) = graph(tl, false, None, t, &env::temp_dir(), (1., (tl.size.0 as usize, tl.size.1 as usize)));
     let f = format!("{f};[a]{}[o]", tempo(speed));
     let tail = [
         "-filter_complex",
@@ -435,17 +512,19 @@ pub fn render(tl: &Timeline, out: &str, o: &Opts, mut progress: impl FnMut(f64))
         Path::new(out).file_name().unwrap_or_default().to_string_lossy()
     ));
     let part = &*part.to_string_lossy();
+    let cuts = if pipe { vec![] } else { parts(tl) };
+    let (mut said, say) = io::pipe()?;
     let mut child = start(
         ffmpeg()
             .args(["-v", "error", "-nostats", "-progress", "pipe:1"])
-            .args(args(tl, part, o, &dir))
-            .stdin(if pipe { Stdio::piped() } else { Stdio::null() })
+            .args(args(tl, part, o, &dir, cuts.len() > 1))
+            .stdin(if pipe || cuts.len() > 1 { Stdio::piped() } else { Stdio::null() })
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped()),
+            .stderr(say.try_clone()?),
     )
     .inspect_err(|_| drop(fs::remove_dir_all(&dir)))?;
-    let (pipe, pid, stuck) = (child.stdin.take(), child.id(), &AtomicBool::new(false));
-    let (mut said, dir) = (child.stderr.take().unwrap(), dir.as_path());
+    let (mut pipe, pid, stuck) = (child.stdin.take(), child.id(), &AtomicBool::new(false));
+    let dir = dir.as_path();
     LIVE.lock().unwrap().push((pid, part.into(), dir.into()));
     let err = thread::scope(|s| {
         let err = s.spawn(move || {
@@ -465,6 +544,21 @@ pub fn render(tl: &Timeline, out: &str, o: &Opts, mut progress: impl FnMut(f64))
                 let _ = (t.kill(), t.wait());
             }
         });
+        if let Some(pipe) = pipe.take_if(|_| cuts.len() > 1) {
+            s.spawn(move || {
+                let fed = cuts.iter().try_for_each(|&cut| {
+                    let (out, err) = (pipe.as_fd().try_clone_to_owned().ok()?, say.try_clone().ok()?);
+                    let mut one = ffmpeg();
+                    one.args(["-v", "error"]).args(piece(tl, o, dir, cut)).stdin(Stdio::null());
+                    start(one.stdout(out).stderr(err)).ok()?.wait().ok()?.success().then_some(())
+                });
+                if fed.is_none() {
+                    stop(pid);
+                }
+            });
+        } else {
+            drop(say);
+        }
         if let Some(mut pipe) = pipe {
             let (send, take) = mpsc::sync_channel::<Vec<u8>>(1);
             s.spawn(move || take.iter().try_for_each(|px| pipe.write_all(&px).ok()));
@@ -999,6 +1093,38 @@ mod tests {
         render(&script(&dir, src), &out, &Opts::default(), |_| {}).unwrap();
         let args = ["-v", "error", "-i", &out, "-f", "rawvideo", "-pix_fmt", "gray", "-"];
         assert_eq!(origami_lang::output(ffmpeg().args(args)).unwrap().stdout.len(), 64 * 36 * 900);
+    }
+
+    // A long cut list is decoded a few films at a time and still exports the pictures and sound of one ffmpeg decoding them all.
+    #[test]
+    fn long_cut_lists_export_in_pieces() {
+        let _tidy = TIDY.read();
+        let dir = scratch("pieces");
+        film(
+            &dir.join("a.mp4"),
+            "testsrc2=s=1920x1080:r=30:d=2",
+            &["-f", "lavfi", "-i", "sine=d=2"],
+        );
+        let src = "const cuts = Array.from({ length: 14 }, (_, i) => video('a.mp4').trim(i / 10, i / 10 + 0.2).fade(i % 5 ? 0 : 0.1))
+            stack(cat(cuts), text('whole').for(2.8), text('faded').pos(0.2, 0.2).at(0.25).for(0.9).fade(0.2), rect(90, 50).pos(0.6, 0.6).at(1.31).for(0.8))";
+        let (tl, o) = (script(&dir, src), Opts::default());
+        let (cuts, whole) = (parts(&tl), command(&tl, &dir.join("whole.mp4").to_string_lossy(), &o));
+        let most = cuts.iter().map(|&cut| inputs(&piece(&tl, &o, &dir, cut))).max();
+        assert!(cuts.len() == 3 && most <= Some(inputs(&whole) / 2), "{cuts:?} {most:?}");
+        render(&tl, &dir.join("pieces.mp4").to_string_lossy(), &o, |_| {}).unwrap();
+        assert!(origami_lang::status(ffmpeg().args(["-v", "error"]).args(&whole)).unwrap().success());
+        let layers = whole.iter().find(|a| a.ends_with(".bgra")).unwrap();
+        fs::remove_dir_all(Path::new(layers).parent().unwrap()).unwrap();
+        let read = |name: &str, kind: &[&str]| {
+            let file = dir.join(name).to_string_lossy().to_string();
+            origami_lang::output(ffmpeg().args(["-v", "error", "-i", &file]).args(kind).arg("-"))
+                .unwrap()
+                .stdout
+        };
+        for kind in [&["-s", "480x270", "-f", "rawvideo", "-pix_fmt", "gray"][..], &["-f", "s16le"]] {
+            let (pieces, whole) = (read("pieces.mp4", kind), read("whole.mp4", kind));
+            assert!(pieces.len() > 84 * 270 && pieces == whole, "{kind:?}");
+        }
     }
 
     // A montage of hundreds of cuts that each have sound exports with its sound, though ffmpeg then

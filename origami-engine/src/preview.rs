@@ -706,6 +706,8 @@ impl Preview {
                 let out = [
                     "-vf",
                     &format!("{pick},{grid}"),
+                    "-thread_queue_size",
+                    "1",
                     "-fps_mode",
                     "passthrough",
                     "-f",
@@ -1885,6 +1887,33 @@ mod tests {
         assert!(
             thumb(&twin, 0., 64, 36, false).is_some_and(|px| Some(px) == thumb(&dir.join("low.mp4").to_string_lossy(), 0., 64, 36, false))
         );
+    }
+
+    // A decoder waiting to be read holds fewer than 27 finished pictures more than one drawing a tiny picture.
+    #[test]
+    fn waiting_decoders_hold_few_pictures() {
+        let file = scratch("waiting").join("a.mp4");
+        film(&file, "testsrc2=s=1920x1080:r=30:d=2", &[]);
+        let layer = |scale: f64| Clip {
+            src: file.to_string_lossy().into(),
+            w: 1920,
+            h: 1080,
+            end: 2.,
+            scale: Val::Fixed(scale),
+            ..clip("video", "")
+        };
+        let tl = timeline(30, (1920, 1080), 2., vec![layer(1.), layer(0.05)]);
+        let mut pv = Preview::default();
+        pv.frame(&tl, 0., (1920, 1080));
+        thread::sleep(std::time::Duration::from_secs(2));
+        let held = |d: &Decoder| {
+            let id = d.child.as_ref().unwrap().id().to_string();
+            let rss = output(Command::new("ps").args(["-o", "rss=", "-p", &id])).unwrap().stdout;
+            String::from_utf8_lossy(&rss).trim().parse::<usize>().unwrap() * 1024
+        };
+        let (big, small) = (held(&pv.decoders[0].1), held(&pv.decoders[1].1));
+        let (big, small) = (big.max(small), big.min(small));
+        assert!(big - small < 27 * 1920 * 1080 * 4, "{} MB more", (big - small) >> 20);
     }
 
     // Playing forwards should read each video's next frame from ffmpeg while the current one is drawn, so
