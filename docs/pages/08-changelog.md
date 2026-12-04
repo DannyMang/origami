@@ -4,6 +4,21 @@ What changed in each version of Origami. The launch screen shows the version you
 
 ## 0.3.0 (not yet released)
 
+### Dec 4
+
+- Split, cut, copy, duplicate, delete, move and trim work on a clip that shares its line with others, such as a file dropped into a `stack` written on one line, and rewrite only that clip's own call. Before, each of them said the line holds more than the clip. Moving and trimming go further: they also work on a clip whose call runs over several lines or has a comment after it, and on one made once inside a helper call, a list or a matte. Split, cut, copy, duplicate and delete still ask you to edit the script for those.
+- A clip that one call makes several times, such as one made in a loop, stays put when dragged, and the status bar now names the line and how many clips it makes: "rect is one of 2 clips that line 5 makes".
+- A clip dragged away and back leaves the script as it was written, with no `.shift(0.0000)` left behind, and a drag that ends where it began adds no undo step. A shift written as a formula keeps it: dragging a clip with `.shift(k * 2)` half a second back writes `.shift((k * 2) - 0.5000)`.
+- Dragging a matte written inside another clip's line moves the matte, not the clip it cuts.
+- The play clock moves smoothly between the pieces of sound the sound device asks for. It used to move once per piece, every 10.7 ms, so a 60 fps project was shown one frame twice and then skipped the next: 546 to 619 of 708 frames reached the screen on a test MacBook. Its largest step there is now 1.5 ms. It never runs ahead of the sound handed to the device and never steps back. How many frames now reach the screen has not been measured in a window yet.
+- A script whose values are functions of time is worked out on every core at once. Re-evaluating a project of 151 clips at 60 fps, which calls such functions 32,903 times, took 506 ms and now takes 156 ms on an 8 GB M3 MacBook; in the app, 496 to 592 ms became 158 to 172 ms. A script without functions of time takes what it did. A function that gives a different number when asked about the same moment twice, such as one that counts its calls or uses `Math.random()`, is noticed and worked out on one core as before. See [Functions of time](motion.html#functions-of-time).
+- Exporting a long list of cuts takes far less memory, because the export decodes a few films at a time instead of starting every cut's decoder at once. Peaks on a test Mac: 30 cuts of 1080p, 2.6 GB to 0.6 GB; 60 cuts, 5.1 GB to 0.65 GB; 30 cuts of 4K, 9.0 GB to 0.76 GB. The picture and sound of the exported file are the same, and it takes about as long (8 two-second cuts on an M3 MacBook: 2.73 s, now 2.67 s). An edit with one full-length video under all the cuts is not helped (2.9 GB, now 2.8 GB).
+- A preview decoder waiting for its next frame holds about 161 MB at 1080p instead of 211 to 220 MB.
+- Shadows in 3D draw faster, with the same pixels. On a test Mac, 20 texts that cast shadows under two lights at 1080p went from about 100 ms to 27 ms a frame; three animated models under two shadow lights take a little over half the processor time they did; five still models went from 24.5 ms to between 6.6 and 8.4 ms a frame. Models that move still play far below real time, because reading their films is the slow part.
+- The Export and New project dialogs fit a short window: the buttons stay in view and the choices scroll.
+- Help › Origami Docs and the launch screen's Docs link open the docs at origami.video/docs instead of the front page.
+- The licence texts that ship with Origami also cover the 33 libraries only the 3D plugin uses.
+
 ### Dec 3
 
 - The download is about 13.7 MB instead of 42.3 MB, and the app takes about 41 MB in Applications instead of 90 MB. ffmpeg and ffprobe are now one program, built with only the encoders, output formats and filters Origami uses; it still reads every format it read before. The `origami` command-line tool is no longer a second program but a link to the app, and the disk image is packed more tightly.
@@ -46,7 +61,6 @@ What changed in each version of Origami. The launch screen shows the version you
 - Blurs draw faster, with the same pixels: a frame with four blurred clips took 16.1 ms and now takes 10.9 ms on a test Mac.
 - Shapes much larger than the picture, such as long speed lines and big backdrops, draw and export several times faster and take far less memory, because only the part that can reach the frame is drawn and kept. A script with 170 animated lines went from 195–209 ms to 33–36 ms a frame on an 8 GB MacBook, and from 1.8 GB to about 0.3 GB at its peak.
 - A merged group whose clips all stand still is drawn once and reused while it stays on screen, so switching groups on and off with opacity is cheap.
-- Split, cut, copy, duplicate, move and trim work on a clip that shares its line with others, such as a file dropped into a `stack` written on one line. Before, only delete did, and the rest said the line holds more than the clip.
 - Split also cuts text, pictures, colours and shapes in two at the playhead.
 - The timeline scrolls a little past its end.
 - Clicking a clip on the timeline scrolls the code to that clip's own call and outlines it, even far along a long line.
