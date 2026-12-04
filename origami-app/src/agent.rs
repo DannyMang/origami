@@ -385,6 +385,12 @@ mod tests {
         (serde_json::from_str::<Value>(body).unwrap_or_default(), code.to_string())
     }
 
+    fn connect(view: &Entity<Origami>, cx: &mut VisualTestContext) -> String {
+        cx.dispatch_action(crate::menu::Connect);
+        cx.run_until_parked();
+        view.update(cx, |o, _| o.note.split(':').next().unwrap_or_default().to_string())
+    }
+
     // A frame for an agent is at most about 960 wide and never less than one pixel high, so a very wide and
     // flat video still gives a picture instead of stopping Origami.
     #[test]
@@ -397,11 +403,14 @@ mod tests {
 
     // Every tool should answer over real HTTP from the open project and leave its caller's name, cut to 32
     // letters and among the last 8 callers, for the Settings page, while a file another account owns is not
-    // opened, a request from a web page is refused and a program opening many connections gets only 16 held.
+    // opened, a request from a web page is refused, a program opening many connections gets only 16 held, and
+    // Connect copies its command only once the server listens and before that says no agent can connect.
     #[gpui::test]
     fn agent_reads_the_open_project(cx: &mut TestAppContext) {
+        cx.update(crate::menu::install);
         let (view, cx) = window(cx, "agent", "color(\"#ff0000\").for(2)\n");
         let script = view.update(cx, |o, _| o.script.canonicalize().unwrap());
+        assert_eq!(connect(&view, cx), "no agent can connect");
         serve(std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port());
         let mut call = |name: &str, args: Value| {
             let ask = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": args } });
@@ -446,6 +455,7 @@ mod tests {
         }
         let kept = callers();
         assert!(kept.len() == 8 && kept.iter().all(|c| c.0.len() == 32));
+        assert_eq!(connect(&view, cx), "copied");
         let list = post(&view, cx, json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }), "X-None: 1").0;
         assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 6);
         assert_eq!(

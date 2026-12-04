@@ -199,8 +199,13 @@ pub fn install(cx: &mut App) {
         drop(window.prompt(PromptLevel::Info, "Origami", Some(&version), &[PromptButton::ok("OK")], cx));
     });
     route(cx, |this, _: &Connect, _, cx| {
-        cx.write_to_clipboard(ClipboardItem::new_string(agent::link()));
-        this.note = "copied: paste it in a terminal to connect Claude Code".into();
+        this.note = match agent::port() {
+            Some(_) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(agent::link()));
+                "copied: paste it in a terminal to connect Claude Code".into()
+            }
+            None => "no agent can connect: the port is in use, pick another in Settings, under Agent".into(),
+        };
         cx.notify();
     });
     route(cx, |this, _: &Updates, window, cx| this.check(window, cx));
