@@ -1,7 +1,7 @@
 import { Marked } from "marked";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { cache } from "react";
 
@@ -20,8 +20,8 @@ const hash = (...parts: (string | Uint8Array)[]) =>
     .slice(0, 16);
 const escape = (s: string) =>
   s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-const player = (src: string, label = "") =>
-  `<video controls muted loop playsinline preload="metadata" src="/docs/${src}" aria-label="${escape(label)}"></video>`;
+const player = (src: string, label = "", poster = "") =>
+  `<video controls muted loop playsinline ${poster ? `preload="none" poster="/docs/${poster}"` : `preload="metadata"`} src="/docs/${src}" aria-label="${escape(label)}"></video>`;
 
 export type Page = { slug: string[]; href: string; title: string; name: string; links: string[]; body: string };
 
@@ -38,9 +38,10 @@ export const pages = cache(() => {
   const used = new Set<string>();
 
   const render = (code: string) => {
-    const name = hash(inputs, code) + ".mp4";
-    used.add(name);
-    if (existsSync(join(videos, name))) return name;
+    const name = hash(inputs, code);
+    const files = [name + ".mp4", name + ".jpg"];
+    files.forEach((f) => used.add(f));
+    if (files.every((f) => existsSync(join(videos, f)))) return name;
     const start = performance.now();
     writeFileSync(script, code);
     const run = spawnSync(cli, ["render", script, draft]);
@@ -50,7 +51,19 @@ export const pages = cache(() => {
       rmSync(draft, { force: true });
       throw new Error(`render failed:\n\n${code}\n\n${run.stderr.toString().trim()}`);
     }
-    renameSync(draft, join(videos, name));
+    const [mp4, jpg] = files.map((f) => join(videos, f));
+    const web = spawnSync("ffmpeg", [
+      ...["-v", "error", "-y", "-i", draft],
+      ...["-map", "0:v", "-map", "0:a?", "-c:v", "libx264", "-crf", "26", "-preset", "slow", "-pix_fmt", "yuv420p"],
+      ...["-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", mp4],
+      ...["-map", "0:v", "-vf", "thumbnail=300", "-frames:v", "1", "-q:v", "5", jpg],
+    ]);
+    rmSync(draft);
+    if (web.status) {
+      rmSync(mp4, { force: true });
+      rmSync(jpg, { force: true });
+      throw new Error(`encoding failed:\n\n${code}\n\n${web.stderr.toString().trim()}`);
+    }
     console.log(`rendered ${name} in ${((performance.now() - start) / 1000).toFixed(1)}s`);
     return name;
   };
@@ -71,7 +84,9 @@ export const pages = cache(() => {
       },
       code({ text, lang }) {
         const pre = `<pre><code>${escape(text)}</code></pre>\n`;
-        return lang === "origami" ? pre + player("video/" + render(text)) + "\n" : pre;
+        if (lang !== "origami") return pre;
+        const name = render(text);
+        return pre + player(`video/${name}.mp4`, "", `video/${name}.jpg`) + "\n";
       },
       image({ href, text }) {
         if (!href.startsWith("media/") || href.split("/").includes(".."))

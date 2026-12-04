@@ -80,7 +80,7 @@ const title = text("yosemite", { size: 72 }).for(4)
 const tag = text("follows", { size: 32 })
   .pos(title.pos.x, add(title.pos.y, 0.3))
   .opacity(title.opacity)
-stack(video("clips/funny.mp4").trim(0, 4), title, tag)
+stack(video("clips/waterfall.mp4").trim(0, 4), title, tag)
 ```
 
 - `title.pos`, `title.pos.x`, `title.pos.y`, `title.scale`, `title.rotate` and `title.opacity` can be followed, and in [3D](space.html) `title.depth`, `title.rotateX` and `title.rotateY`. `.pos(title.pos)` follows both axes.
