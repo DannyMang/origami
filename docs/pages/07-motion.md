@@ -85,6 +85,7 @@ stack(video("clips/funny.mp4").trim(0, 4), title, tag)
 - `add(value, number)` adds an offset. `mul(value, number)` multiplies.
 - The followed clip must be defined above, with `const`, `let` or `var`. It cannot be a group, and `each` cannot follow.
 - The value is read at the same moment on the timeline, not on each clip's own clock. A clip with no `pos` gives where it sits, centred.
+- A followed function of time is worked out once and shared by every clip that follows it, so one that uses `Math.random()` gives all its followers the same numbers. The same goes for a [parent](space.html#parent)'s.
 
 ## Motion tab
 

@@ -61,11 +61,17 @@ The preview is never drawn more than 8192 pixels on its long side, also with `"f
 
 A script is stopped, with an error, when it runs for more than 30 seconds or uses more than 2 GB of memory. While it is still reading new media files it gets up to 5 minutes.
 
-A timeline over 16 MB as text, which means tens of thousands of clips, or more than 1,048,576 animated values, is an error too. So are brackets nested more than 100 deep; brackets inside quoted text, backtick text and comments do not count.
+A script that makes more than 100,000 clips, a value animated over more than 10 million frames, a timeline over 16 MB as text, or more than 1,048,576 animated values is an error too. So are brackets nested more than 100 deep; brackets inside quoted text, backtick text and comments do not count.
 
 ## Command line
 
-The `origami` tool runs a script without the app.
+The `origami` tool runs a script without opening a window. It is inside the app, at `/Applications/Origami.app/Contents/MacOS/origami`, as a link to the app itself, so there is nothing more to install. To type just `origami`, add an alias to your shell's start-up file, such as `~/.zshrc`:
+
+```sh
+alias origami=/Applications/Origami.app/Contents/MacOS/origami
+```
+
+The app runs as the tool whenever it is started under the name `origami`, or under any name with `ir`, `render` or `frame` as its first word.
 
 ```sh
 origami render edit.js out.mp4

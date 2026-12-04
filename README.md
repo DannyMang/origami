@@ -55,7 +55,7 @@ With no script it opens the launch screen. To make an app you can keep in Applic
 
 To open a script later, use ⌘O, or Control-click it in Finder and choose Open With › Origami.
 
-The app also contains the `origami` command-line tool, which renders a script without opening a window:
+The app is also the `origami` command-line tool, which renders a script without opening a window. `origami` in the app is a link to the app itself:
 
 ```
 /Applications/Origami.app/Contents/MacOS/origami render edit.js out.mp4
@@ -65,7 +65,7 @@ The app also contains the `origami` command-line tool, which renders a script wi
 
 Read the guide and language reference at https://origami.video/docs/, where every example is rendered and the links between pages work.
 
-Their source is in [`docs/pages`](docs/pages), one Markdown file per page: [Intro](docs/pages/00-intro.md), [Get started](docs/pages/00-start.md), [Basics](docs/pages/01-basics.md), [Video](docs/pages/02-video.md), [Arranging](docs/pages/03-arranging.md), [Methods](docs/pages/04-methods.md), [Color](docs/pages/05-color.md), [Editor](docs/pages/06-editor.md), [Motion](docs/pages/07-motion.md), [Supported formats](docs/pages/07-supported-formats.md) and the [Changelog](docs/pages/08-changelog.md).
+Their source is in [`docs/pages`](docs/pages), one Markdown file per page: [Intro](docs/pages/00-intro.md), [Get started](docs/pages/00-start.md), [Basics](docs/pages/01-basics.md), [Video](docs/pages/02-video.md), [Arranging](docs/pages/03-arranging.md), [Methods](docs/pages/04-methods.md), [Color](docs/pages/05-color.md), [Editor](docs/pages/06-editor.md), [Motion](docs/pages/07-motion.md), [3D](docs/pages/07-space.md), [Agents](docs/pages/07-using-an-agent.md), [Supported formats](docs/pages/07-supported-formats.md) and the [Changelog](docs/pages/08-changelog.md).
 
 `CONTRIBUTING.md` maps the code and `docs/README.md` explains how to build the docs.
 
