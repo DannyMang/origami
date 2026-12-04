@@ -9,7 +9,7 @@ Report a bug with the [issue form](https://github.com/DannyMang/origami/issues/n
 
 ## Layout
 
-Three Rust crates sit side by side. Each has its own `Cargo.toml` and `Cargo.lock`; there is no workspace.
+Four Rust crates sit side by side. Each has its own `Cargo.toml` and `Cargo.lock`; there is no workspace.
 The later crates depend on the earlier ones by relative path.
 
 | Crate | What it does | Depends on |
@@ -17,6 +17,7 @@ The later crates depend on the earlier ones by relative path.
 | `origami-lang` | Runs the script and returns a `Timeline` | nothing local |
 | `origami-engine` | Preview frames, audio playback, ffmpeg export, the `origami` CLI | `origami-lang` |
 | `origami-app` | The desktop app (GPUI) | both |
+| `origami-3d` | The 3D plugin that draws `model` clips into films. Built by `./plugin.sh` and downloaded by the app from Settings, under Plugins; not part of the app | nothing local |
 
 `docs` holds the guide and language reference and `origami-site` the landing page (Next.js); together they are the site at https://origami.video, and `docs/README.md` explains how to build and deploy it.
 
@@ -54,6 +55,10 @@ The later crates depend on the earlier ones by relative path.
 | `grade.rs`, `lut.rs` | Colour pipeline baked to a 3D LUT, `.cube` reading and writing, vignette mask |
 | `text.rs` | Text rasterising |
 | `shape.rs` | Rasterising `rect`, `line` and `path`, and a path's outline |
+| `space.rs` | 3D: a clip's pose, the camera and its views |
+| `cast.rs` | Drawing a clip in 3D: perspective, depth sorting pixel by pixel, depth of field |
+| `model.rs` | `model` clips: starting the 3D plugin, its films, shadows from lights |
+| `shade.rs` | Lights and the shadows they throw on flat clips |
 | `fx.rs` | Effects on a layer's pixels: `lens`, `blur`, `levels`, `noise`, `fractal`, `roughen`, `displace` |
 | `memo.rs` | What ffmpeg said about each media file, kept between launches in `~/Library/Caches/Origami/media.json` |
 | `mic.rs` | `Mic`: records an input device to a WAV file through cpal |
@@ -94,6 +99,10 @@ The later crates depend on the earlier ones by relative path.
 | `voice.rs` | Voiceover: recording a take, picking the input, adding the take to the script |
 | `tune.rs` | The preview quality row, which rewrites `preview` in `settings(...)` |
 | `ship.rs` | Export dialog: where to save, resolution, format, quality, range, and starting the export |
+| `comment.rs` | Comments pinned to the picture for an agent: the tool, the list, and where they are kept |
+| `settings.rs`, `prefs.rs` | The settings page, and the stored settings and shortcuts in `settings.json` |
+| `plug.rs` | The 3D plugin: its feed at `https://origami.video/plugins/3d.json`, download, SHA-256 check and removal |
+| `feel.rs` | How controls move and respond: timings, hover and press, shared by every button, switch and menu |
 | `release.rs` | Update check: fetches `https://origami.video/latest.json` and compares versions |
 | `crash.rs` | Panic hook: saves unsaved code to `~/Library/Application Support/Origami/recovered`, under a name made from the script's path, and logs to `~/Library/Logs/Origami/origami.log`; a quit that could not ask saves it there too |
 

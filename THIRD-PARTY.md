@@ -94,7 +94,6 @@ The app's own text and the docs site are set in Paper Mono, copyright 2025 The P
 | byteorder | 1.5.1 | Unlicense OR MIT | https://github.com/BurntSushi/byteorder |
 | byteorder-lite | 0.1.0 | Unlicense OR MIT | https://github.com/image-rs/byteorder-lite |
 | bytes | 1.12.1 | MIT | https://github.com/tokio-rs/bytes |
-| calendrical_calculations | 0.2.4 | Apache-2.0 | https://github.com/unicode-org/icu4x |
 | cbindgen | 0.28.0 | MPL-2.0 | https://github.com/mozilla/cbindgen |
 | cc | 1.11.1 | MIT OR Apache-2.0 | https://github.com/rust-lang/cc-rs |
 | cc | 1.12.0 | MIT OR Apache-2.0 | https://github.com/rust-lang/cc-rs |
@@ -259,12 +258,8 @@ The app's own text and the docs site are set in Paper Mono, copyright 2025 The P
 | hyper | 1.12.0 | MIT | https://github.com/hyperium/hyper |
 | hyper-rustls | 0.27.10 | Apache-2.0 OR ISC OR MIT | https://github.com/rustls/hyper-rustls |
 | hyper-util | 0.1.21 | MIT | https://github.com/hyperium/hyper-util |
-| icu_calendar | 2.3.0 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
-| icu_calendar_data | 2.3.0 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
 | icu_collections | 2.3.0 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
 | icu_locale_core | 2.4.0 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
-| icu_locale_fallback | 2.3.0 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
-| icu_locale_fallback_data | 2.3.0 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
 | icu_normalizer | 2.3.0 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
 | icu_normalizer_data | 2.3.0 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
 | icu_properties | 2.3.0 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
@@ -287,7 +282,6 @@ The app's own text and the docs site are set in Paper Mono, copyright 2025 The P
 | itertools | 0.14.0 | MIT OR Apache-2.0 | https://github.com/rust-itertools/itertools |
 | itertools | 0.15.0 | MIT OR Apache-2.0 | https://github.com/rust-itertools/itertools |
 | itoa | 1.0.19 | MIT OR Apache-2.0 | https://github.com/dtolnay/itoa |
-| ixdtf | 0.6.7 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
 | jiff | 1.0.3 | Unlicense OR MIT | https://github.com/BurntSushi/jiff |
 | jiff-core | 1.0.2 | Unlicense OR MIT | https://github.com/BurntSushi/jiff |
 | jobserver | 0.1.35 | MIT OR Apache-2.0 | https://github.com/rust-lang/jobserver-rs |
@@ -529,7 +523,6 @@ The app's own text and the docs site are set in Paper Mono, copyright 2025 The P
 | take-until | 0.2.0 | MIT | https://github.com/hdevalke/take-until.git |
 | tap | 1.0.1 | MIT | https://github.com/myrrlyn/tap |
 | tempfile | 3.27.0 | MIT OR Apache-2.0 | https://github.com/Stebalien/tempfile |
-| temporal_rs | 0.2.6 | MIT OR Apache-2.0 | https://github.com/boa-dev/temporal |
 | termcolor | 1.4.1 | Unlicense OR MIT | https://github.com/BurntSushi/termcolor |
 | thin-vec | 0.2.21 | MIT OR Apache-2.0 | https://github.com/mozilla/thin-vec |
 | thiserror | 1.0.69 | MIT OR Apache-2.0 | https://github.com/dtolnay/thiserror |
@@ -540,7 +533,6 @@ The app's own text and the docs site are set in Paper Mono, copyright 2025 The P
 | time | 0.3.55 | MIT OR Apache-2.0 | https://github.com/time-rs/time |
 | time-core | 0.1.9 | MIT OR Apache-2.0 | https://github.com/time-rs/time |
 | time-macros | 0.2.32 | MIT OR Apache-2.0 | https://github.com/time-rs/time |
-| timezone_provider | 0.2.6 | MIT OR Apache-2.0 | https://github.com/boa-dev/temporal |
 | tiny-skia | 0.11.4 | BSD-3-Clause | https://github.com/RazrFalcon/tiny-skia |
 | tiny-skia-path | 0.11.4 | BSD-3-Clause | https://github.com/RazrFalcon/tiny-skia/tree/master/path |
 | tinystr | 0.8.5 | Unicode-3.0 | https://github.com/unicode-org/icu4x |

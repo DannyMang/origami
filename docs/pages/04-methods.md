@@ -41,7 +41,9 @@ cat(
 
 ## speed
 
-Plays faster or slower: 2 is twice as fast, 0.5 half speed. It must be above 0. On a `stack` or `cat`, each clip inside plays faster or slower on its own. A [merged group](arranging.html#merge) takes it before `merge`: `stack(a, b).speed(2).merge()`.
+Plays faster or slower: 2 is twice as fast, 0.5 half speed. On a `stack` or `cat`, each clip inside plays faster or slower on its own. A [merged group](arranging.html#merge) takes it before `merge`: `stack(a, b).speed(2).merge()`.
+
+Range: 0.001 to 1000. A speed outside it is an error on the clip's line.
 
 ```origami
 video("clips/funny.mp4").trim(0, 6).speed(2)
@@ -66,7 +68,9 @@ This is not `settings({ fps })`, which sets the frame rate of the whole video.
 
 ## volume
 
-Scales loudness.
+Scales loudness: 1 leaves it as it is, 0.5 is half, 2 is double.
+
+Range: -1000 to 1000. A volume outside it is an error on the clip's line.
 
 ```origami
 settings({ size: [640, 360] })

@@ -66,3 +66,5 @@ The check runs once for each file and again when the file changes. It reads the 
 ## Exports
 
 Exports are H.264, HEVC or ProRes video with AAC sound.
+
+The ffmpeg inside the app reads every format ffmpeg can, but is built to write only what Origami and its tools write: MP4, MOV, MKV and a few older containers, and stills such as PNG, JPEG, TIFF, BMP, OpenEXR and DPX from `origami frame`. To run the ffmpeg command from `:export --dry-run` with other encoders, use your own ffmpeg.
