@@ -3,11 +3,11 @@ use crate::{
     feel::{ENTER, enter},
     keys::stamp,
     stage::share,
-    view::{BAR, BLUE, DIM, GREEN, INK, MUTED, TEXT, card},
+    view::{BAR, BLUE, DIM, GREEN, MUTED, TEXT, card},
 };
 use gpui::{
-    App, Bounds, Context, Div, Keystroke, MouseButton, PathBuilder, Pixels, Point, Window, canvas, deferred, div, point, prelude::*, px,
-    rgb, rgba,
+    App, Bounds, Context, Div, Keystroke, MouseButton, MouseExitEvent, PathBuilder, Pixels, Point, Window, canvas, deferred, div, point,
+    prelude::*, px, rgb, rgba,
 };
 use serde::{Deserialize, Serialize};
 use std::{fs, path::Path};
@@ -54,6 +54,29 @@ fn bubble(color: u32) -> Div {
     div().size(px(14.)).child(canvas(|_, _, _| (), draw).size_full())
 }
 
+fn tear(fill: u32) -> Div {
+    let draw = move |b: Bounds<Pixels>, _, window: &mut Window, _: &mut App| {
+        let at = |x: f32, y: f32| b.origin + point(px(x), px(y));
+        let shape = |mut path: PathBuilder| {
+            path.move_to(at(3., 21.));
+            path.line_to(at(3., 12.));
+            path.arc_to(point(px(9.), px(9.)), px(0.), true, true, at(12., 21.));
+            path.close();
+            path.build()
+        };
+        if let (Ok(body), Ok(rim)) = (shape(PathBuilder::fill()), shape(PathBuilder::stroke(px(1.6)))) {
+            window.paint_path(body, rgb(fill));
+            window.paint_path(rim, rgb(0xffffff));
+        }
+    };
+    div().size(px(24.)).child(canvas(|_, _, _| (), draw).size_full())
+}
+
+unsafe extern "C" {
+    fn CGDisplayHideCursor(display: u32) -> i32;
+    fn CGDisplayShowCursor(display: u32) -> i32;
+}
+
 impl Origami {
     fn remember(&self) {
         let file = crash::kept(&self.script, "comments");
@@ -72,6 +95,38 @@ impl Origami {
         self.tool(bubble(if self.commenting { TEXT } else { MUTED }), cx, |t, _, _| t.comment())
             .debug_selector(|| "comment-tool".into())
             .when(self.commenting, |d| d.bg(rgba(BLUE << 8 | 0x40)))
+    }
+
+    pub fn veil(&mut self, window: &Window) {
+        let at = window.mouse_position();
+        let open = self.desk.is_none() && self.menu.is_empty() && window.is_window_active();
+        let aim = self.commenting && open && !self.full && !self.outside && self.sheet().contains(&at);
+        if aim != self.veiled && !cfg!(test) {
+            unsafe {
+                match aim {
+                    true => CGDisplayHideCursor(0),
+                    false => CGDisplayShowCursor(0),
+                };
+            }
+        }
+        self.veiled = aim;
+    }
+
+    pub fn marker(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
+        let me = cx.weak_entity();
+        let leave = move |_: Bounds<Pixels>, _, window: &mut Window, _: &mut App| {
+            window.on_mouse_event(move |_: &MouseExitEvent, _, _, cx| {
+                let _ = me.update(cx, |this, cx| {
+                    this.outside = true;
+                    cx.notify();
+                });
+            })
+        };
+        self.veiled.then(|| {
+            let at = window.mouse_position() - self.stage.origin;
+            let tip = tear(BLUE).absolute().left(at.x - px(3.)).top(at.y - px(21.));
+            tip.child(canvas(|_, _, _| (), leave))
+        })
     }
 
     pub fn post(&mut self, at: Point<Pixels>) {
@@ -141,37 +196,34 @@ impl Origami {
             return vec![];
         }
         let (sheet, room, frame) = (self.sheet(), self.stage, |t: f64| (t * self.fps()).round() as i64);
-        let here = self.comments.iter().filter(|c| frame(c.t) == frame(self.t)).map(|c| (c, false));
+        let due = |c: &&Comment| frame(c.t) == frame(self.t) && (!c.done || self.recalled == Some(c.id));
+        let here = self.comments.iter().filter(due).map(|c| (c, false));
         let shown = here.chain(self.writing.iter().map(|c| (c, true)));
         shown
             .flat_map(|(c, writing)| {
                 let spot = sheet.origin - room.origin + point(sheet.size.width * c.x as f32, sheet.size.height * c.y as f32);
-                let dot = div()
+                let tip = tear(if c.done { GREEN } else { BLUE })
                     .absolute()
-                    .left(spot.x - px(6.))
-                    .top(spot.y - px(6.))
-                    .size(px(12.))
-                    .rounded(px(6.))
-                    .border_2()
-                    .border_color(rgb(INK))
-                    .bg(rgb(if c.done { GREEN } else { BLUE }));
+                    .left(spot.x - px(3.))
+                    .top(spot.y - px(21.));
                 let words = card()
                     .absolute()
-                    .top(spot.y - px(11.))
                     .max_w(px(260.))
                     .px(px(8.))
                     .py(px(3.))
-                    .flex()
-                    .items_center()
                     .text_size(px(12.))
                     .text_color(rgb(if c.done { DIM } else { TEXT }))
-                    .child(c.text.clone())
-                    .when(writing, |d| d.child(div().flex_none().w(px(1.)).h(px(13.)).bg(rgb(TEXT))));
+                    .when(writing, |d| d.debug_selector(|| "comment-words".into()))
+                    .child(if writing { format!("{}\u{258f}", c.text) } else { c.text.clone() });
                 let words = match c.x < 0.6 {
-                    true => words.left(spot.x + px(12.)),
-                    false => words.right(room.size.width - spot.x + px(12.)),
+                    true => words.left(spot.x + px(24.)),
+                    false => words.right(room.size.width - spot.x + px(6.)),
                 };
-                [dot, words]
+                let words = match c.y < 0.6 {
+                    true => words.top(spot.y - px(20.)),
+                    false => words.bottom(room.size.height - spot.y - px(2.)),
+                };
+                [tip, words]
             })
             .collect()
     }
@@ -204,7 +256,7 @@ impl Origami {
                 .on_mouse_down(
                     MouseButton::Left,
                     Self::touch(cx, move |this, _, _, _| {
-                        (this.player, this.menu) = (None, "");
+                        (this.player, this.menu, this.recalled) = (None, "", Some(id));
                         this.seek(t);
                     }),
                 )
@@ -253,7 +305,7 @@ impl Origami {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{Modifiers, TestAppContext, VisualTestContext, point, px};
+    use gpui::{Modifiers, MouseExitEvent, TestAppContext, VisualTestContext, point, px};
     use std::{env, fs, sync::Arc};
 
     // The speech bubble opens the list, its first row arms a comment at the playhead and a click in the
@@ -323,5 +375,94 @@ mod tests {
         assert!(view.update(cx, |o, _| o.writing.is_none() && o.comments.is_empty()));
         spot(cx, 1.2, 0.5);
         assert!(view.update(cx, |o, _| o.writing.is_none()));
+    }
+
+    // The c key arms commenting in mouse and vim keys and again disarms it, the pointer becomes a
+    // teardrop only over the picture while armed and goes back to normal when it leaves the window or
+    // another app comes forward, and a c typed into a comment is a letter.
+    #[gpui::test]
+    fn c_key_arms_the_comment_cursor(cx: &mut TestAppContext) {
+        let (view, cx) = crate::tests::window(cx, "comment-key", "color(\"#203040\").for(4)");
+        let _ = fs::remove_file(crate::crash::kept(&env::temp_dir().join("origami-comment-key-test.js"), "comments"));
+        view.update_in(cx, |o, window, _| {
+            window.focus(&o.focus);
+            window.activate_window();
+        });
+        cx.run_until_parked();
+        let marked = |cx: &mut VisualTestContext| view.update_in(cx, |o, window, cx| (o.commenting, o.marker(window, cx).is_some()));
+        let sheet = view.update(cx, |o, _| o.sheet());
+        cx.simulate_keystrokes("c");
+        cx.simulate_mouse_move(sheet.center(), None, Modifiers::default());
+        assert_eq!(marked(cx), (true, true));
+        cx.simulate_event(MouseExitEvent::default());
+        assert_eq!(marked(cx), (true, false));
+        cx.simulate_mouse_move(sheet.center() + point(px(2.), px(2.)), None, Modifiers::default());
+        assert_eq!(marked(cx), (true, true));
+        cx.deactivate_window();
+        assert_eq!(marked(cx), (true, false));
+        view.update_in(cx, |_, window, _| window.activate_window());
+        cx.simulate_mouse_move(point(px(1.), px(1.)), None, Modifiers::default());
+        assert_eq!(marked(cx), (true, false));
+        cx.simulate_keystrokes("c");
+        cx.simulate_mouse_move(sheet.center(), None, Modifiers::default());
+        assert_eq!(marked(cx), (false, false));
+        view.update(cx, |o, _| o.mouse = false);
+        cx.simulate_keystrokes("c");
+        cx.simulate_click(sheet.center(), Modifiers::default());
+        cx.simulate_keystrokes("c u t enter");
+        assert_eq!(view.update(cx, |o, _| o.comments[0].text.clone()), "cut");
+    }
+
+    // A checked-off comment leaves the picture, comes back when its row in the list is clicked, and leaves
+    // again at the next click anywhere.
+    #[gpui::test]
+    fn done_comments_show_only_when_picked(cx: &mut TestAppContext) {
+        let (view, cx) = crate::tests::window(cx, "comment-done", "color(\"#203040\").for(4)");
+        let kept = crate::crash::kept(&env::temp_dir().join("origami-comment-done-test.js"), "comments");
+        let _ = fs::remove_file(kept);
+        view.update_in(cx, |o, window, _| window.focus(&o.focus));
+        cx.run_until_parked();
+        let sheet = view.update(cx, |o, _| o.sheet());
+        let pins = |cx: &mut VisualTestContext| view.update(cx, |o, _| (o.pins().len(), o.player.is_none()));
+        cx.simulate_keystrokes("c");
+        cx.simulate_click(sheet.center(), Modifiers::default());
+        cx.simulate_keystrokes("o k enter");
+        assert_eq!(pins(cx), (2, true));
+        view.update(cx, |o, _| o.resolve(1, Some(true)));
+        assert_eq!(pins(cx), (0, true));
+        let list = cx.debug_bounds("comments").unwrap().center();
+        cx.simulate_click(list, Modifiers::default());
+        let row = cx.debug_bounds("add-comment").unwrap();
+        cx.simulate_click(point(row.left() + px(60.), row.bottom() + px(13.)), Modifiers::default());
+        assert_eq!(pins(cx), (2, true));
+        cx.simulate_click(point(px(1.), px(1.)), Modifiers::default());
+        assert_eq!(pins(cx), (0, true));
+    }
+
+    // A long comment wraps inside its box, which grows taller instead of wider, and near the bottom of the
+    // picture it grows upward so its last line stays level with the pin.
+    #[gpui::test]
+    fn long_comments_wrap(cx: &mut TestAppContext) {
+        let (view, cx) = crate::tests::window(cx, "comment-long", "color(\"#203040\").for(4)");
+        view.update_in(cx, |o, window, _| window.focus(&o.focus));
+        cx.run_until_parked();
+        let sheet = view.update(cx, |o, _| o.sheet());
+        let at = |x: f32, y: f32| sheet.origin + point(sheet.size.width * x, sheet.size.height * y);
+        for y in [0.2, 0.9] {
+            cx.simulate_keystrokes("c");
+            cx.simulate_click(at(0.1, y), Modifiers::default());
+            cx.simulate_keystrokes("x");
+            let one = cx.debug_bounds("comment-words").unwrap();
+            cx.simulate_keystrokes(&["m o r e space b l u e"; 6].join(" space "));
+            let all = cx.debug_bounds("comment-words").unwrap();
+            assert!(all.size.height > one.size.height + px(15.) && all.size.width <= px(260.));
+            let level = if y < 0.6 {
+                all.top() == one.top()
+            } else {
+                all.bottom() == one.bottom()
+            };
+            assert!(level);
+            cx.simulate_keystrokes("escape");
+        }
     }
 }

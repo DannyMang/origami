@@ -46,11 +46,17 @@ What changed in each version of Origami. The launch screen shows the version you
 - Blurs draw faster, with the same pixels: a frame with four blurred clips took 16.1 ms and now takes 10.9 ms on a test Mac.
 - Shapes much larger than the picture, such as long speed lines and big backdrops, draw and export several times faster and take far less memory, because only the part that can reach the frame is drawn and kept. A script with 170 animated lines went from 195–209 ms to 33–36 ms a frame on an 8 GB MacBook, and from 1.8 GB to about 0.3 GB at its peak.
 - A merged group whose clips all stand still is drawn once and reused while it stays on screen, so switching groups on and off with opacity is cheap.
+- Split, cut, copy, duplicate, move and trim work on a clip that shares its line with others, such as a file dropped into a `stack` written on one line. Before, only delete did, and the rest said the line holds more than the clip.
+- Split also cuts text, pictures, colours and shapes in two at the playhead.
+- The timeline scrolls a little past its end.
+- Clicking a clip on the timeline scrolls the code to that clip's own call and outlines it, even far along a long line.
+- Sliders name what each number means: `fade` shows in and out (in & out for one number), `trim` from and to, `pos` x and y, and a one-number call such as `exposure` its own name, instead of 0 and 1.
 
 ### Dec 2
 
 - The code of every clip under the playhead is marked with a thin bar in the clip's colour beside its lines, both where the clip is made and where it is used, so you can see which lines are on screen now.
-- Comments for agents: click the speech bubble beside the ✎, then a spot in the picture, and type a note pinned to that moment. The bubble beside the gear lists them; click one to go to its frame, check it off or delete it. A coding agent reads them with `get_comments`, each with its frame and the spot ringed, and checks them off with `resolve_comment`. See [Comments](editor.html#comments).
+- Drop video, sound, picture or `.srt` files from Finder onto the timeline: each is added to the script at the time you let go, named after the file. While you hold them, a dashed outline as long as each file shows the lane it will land in. See [Timeline](editor.html#timeline).
+- Comments for agents: click the speech bubble beside the ✎ or press `c`, then a spot in the picture, where the pointer is a blue teardrop, and type a note pinned to that moment. The bubble beside the gear lists them; click one to go to its frame, check it off or delete it. Checked-off comments stay off the picture unless clicked in the list. A coding agent reads them with `get_comments`, each with its frame and the spot ringed, and checks them off with `resolve_comment`. See [Comments](editor.html#comments).
 - `model` also reads FBX (`.fbx`) and OBJ (`.obj`) files.
 - `light()` is a new clip, posed like a camera: a parallel, spot or point light that shades models. See [light](space.html#light).
 - Shadows, as in After Effects: `light({ shadow: true })` throws them, `.casts()` makes a clip or model cast them and `.accepts(false)` or `.accepts("only")` changes how a clip takes them. They fall from models on themselves and on clips, from clips on models, and from clips on clips, in the shape of what is drawn. See [Shadows](space.html#shadows).

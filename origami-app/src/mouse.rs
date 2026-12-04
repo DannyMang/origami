@@ -43,7 +43,7 @@ fn deep(zoom: f64, duration: f64, fps: f64) -> f64 {
 }
 
 fn within(pan: f64, duration: f64, span: f64) -> f64 {
-    pan.min(duration - span).max(0.)
+    pan.min(duration - span * 0.8).max(0.)
 }
 
 fn pane(want: f32, room: f32, least: f32) -> f32 {
@@ -98,7 +98,7 @@ impl Origami {
         self.rifts.clear();
         (self.past, self.future, self.cursor, self.top, self.left) = (Default::default(), Default::default(), None, 0., 0.);
         (self.folded, self.fresh, self.saves, self.ship) = (vec![], true, None, None);
-        (self.comments, self.commenting, self.writing) = (comment::read(&self.script), false, None);
+        (self.comments, self.commenting, self.writing, self.recalled) = (comment::read(&self.script), false, None, None);
         self.marks.clear();
         (self.tl, self.rev, self.shown, self.boot) = (Arc::default(), self.rev + 1, None, Some((Instant::now(), false)));
         if let Some(old) = self.image.take() {
@@ -296,7 +296,7 @@ impl Origami {
         match dt == 0. {
             true => {
                 self.sel = Some(c.z);
-                self.reveal((c.line as usize).saturating_sub(1));
+                self.show(&c);
             }
             false if self.lines != self.base => {
                 self.past.push(mem::take(&mut self.base));
@@ -583,16 +583,17 @@ mod tests {
         assert_eq!(listed(&all).lines().collect::<Vec<_>>(), ["/a/edit.js", "/d/edit.js"]);
     }
 
-    // Timeline zoom, scroll position and panel sizes should stay inside sensible limits.
+    // Timeline zoom, scroll position and panel sizes should stay inside sensible limits, the timeline
+    // scrolling a fifth of its view past the end and no further.
     #[test]
     fn limits() {
         assert_eq!((deep(0.2, 60., 30.), deep(500., 60., 30.)), (1., 64.));
         assert_eq!((deep(500., 2., 30.), deep(500., 0., 30.)), (7.5, 1.));
         assert_eq!(
             (within(-3., 60., 10.), within(99., 60., 10.), within(20., 60., 10.)),
-            (0., 50., 20.)
+            (0., 52., 20.)
         );
-        assert_eq!((within(5., 0., 0.001), within(40., 30., 30.)), (0., 0.));
+        assert_eq!((within(5., 0., 0.001), within(40., 30., 30.)), (0., 6.));
         assert_eq!(
             (pane(900., 380., 260.), pane(100., 380., 260.), pane(900., 100., 260.)),
             (380., 260., 260.)
@@ -961,6 +962,30 @@ mod tests {
         assert!(out.0.contains("  text(\"b\").for(2).shift((k * 2) - 0.5000),"), "{}", out.0);
     }
 
+    // Clicking a clip whose call sits far along a long line selects it, scrolls the code across to that
+    // call and outlines just it, and clicking one near the start of the line scrolls back.
+    #[gpui::test]
+    fn clicks_show_the_clip_in_the_code(cx: &mut gpui::TestAppContext) {
+        let words: Vec<String> = (0..40).map(|i| format!("text(\"w{i}\").for(1).at({i})")).collect();
+        let src = format!("const song = text(\"la\").for(2)\nstack({}, song.at(3))", words.join(", "));
+        let (view, cx) = window(cx, "show", &src);
+        let click = |cx: &mut gpui::VisualTestContext, label: &str| {
+            view.update(cx, |o, _| {
+                let c = o.tl.clips.iter().find(|c| c.label == label).unwrap().clone();
+                o.drag = Some((Grab::Move, c.clone(), 0., 0.));
+                o.release();
+                (o.sel == Some(c.z), o.left, o.outline(&c))
+            })
+        };
+        let line = src.lines().nth(1).unwrap();
+        let (song, first) = (line.find("song.at(3)").unwrap(), line.find("text(\"w0\")").unwrap());
+        let (picked, left, outline) = click(cx, "song");
+        assert!(picked && left > 0., "{left}");
+        assert_eq!(outline, [(1, song..song + 10)]);
+        let (picked, left, outline) = click(cx, "w0");
+        assert_eq!((picked, left, outline), (true, 0., vec![(1, first..first + 23)]));
+    }
+
     // Trimming a sound shorter than the shortest trim, such as a 20 ms click, from either end keeps the
     // trim at that shortest length from the file's start instead of stopping Origami.
     #[gpui::test]
@@ -996,7 +1021,7 @@ mod tests {
     }
 
     // A named clip used inside a stack on another line should still trim and move from the
-    // timeline, while the clip menu, which copies whole lines, still leaves its definition alone.
+    // timeline, and the clip menu works on its one use inside that line, not on its definition.
     #[gpui::test]
     fn named_clips_still_drag(cx: &mut gpui::TestAppContext) {
         let (view, cx) = window(cx, "named", "const a = text(\"a\").for(2)\nstack(text(\"b\").for(4), a)");
@@ -1005,7 +1030,8 @@ mod tests {
             o.reshape(&Grab::Right, &c, 0.5);
             o.reshape(&Grab::Move, &c, 0.5);
             assert_eq!(o.lines[0], "const a = text(\"a\").for(2.50).shift(0.5000)");
-            assert!(o.used(c, "duplicate").is_none());
+            let found = o.used(c, "duplicate").map(|(_, spot, item)| (spot, item));
+            assert_eq!(found, Some(((1..2, Some(24..25)), "a".into())));
         });
     }
 

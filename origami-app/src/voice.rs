@@ -104,7 +104,7 @@ pub fn placed(lines: &mut Vec<String>, from: usize, item: &str, groups: &[&str])
     row
 }
 
-fn voiced(lines: &mut Vec<String>, n: usize, at: f64) -> usize {
+pub fn added(lines: &mut Vec<String>, name: &str, call: &str, at: f64) -> usize {
     let media = |l: &String| {
         ["const ", "let ", "var "].iter().any(|k| l.starts_with(k)) && ["video(", "sound(", "image("].iter().any(|k| l.contains(k))
     };
@@ -118,13 +118,9 @@ fn voiced(lines: &mut Vec<String>, n: usize, at: f64) -> usize {
         end.map_or(lines.len(), |j| j + 1)
     };
     let def = lines.iter().rposition(media).map_or(0, after);
-    lines.insert(def, format!("const voice_{n} = sound(\"voice/take-{n}.wav\")"));
+    lines.insert(def, format!("const {name} = {call}"));
     let at = (at * 100.).round() / 100.;
-    let item = if at > 0. {
-        format!("voice_{n}.at({at})")
-    } else {
-        format!("voice_{n}")
-    };
+    let item = if at > 0. { format!("{name}.at({at})") } else { name.to_string() };
     placed(lines, def + 1, &item, &["stack(", "cat("])
 }
 
@@ -188,7 +184,8 @@ impl Origami {
             };
         }
         let mut row = 0;
-        self.change(|this| row = voiced(&mut this.lines, take.n, take.start.unwrap_or(take.from)));
+        let (name, call) = (format!("voice_{}", take.n), format!("sound(\"voice/take-{}.wav\")", take.n));
+        self.change(|this| row = added(&mut this.lines, &name, &call, take.start.unwrap_or(take.from)));
         self.sel = Some(self.tl.clips.len() as u32);
         self.reveal(row);
         pulse::beat("voiceover recorded");
@@ -316,7 +313,7 @@ mod tests {
 
     fn after(src: &str, at: f64) -> String {
         let mut lines: Vec<String> = src.lines().map(String::from).collect();
-        let row = voiced(&mut lines, 1, at);
+        let row = added(&mut lines, "voice_1", "sound(\"voice/take-1.wav\")", at);
         assert!(lines[row].contains("voice_1"), "{row} {lines:?}");
         lines.join("\n").replace("const voice_1 = sound(\"voice/take-1.wav\")", "DEF")
     }

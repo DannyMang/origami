@@ -64,6 +64,27 @@ fn range(call: &str, label: &str) -> Option<(f64, f64)> {
     })
 }
 
+fn said(call: &str, label: &str, both: bool) -> String {
+    match (call, label) {
+        ("fade", "0") if both => "in & out",
+        ("fade", "0") => "in",
+        ("fade", "1") => "out",
+        ("trim", "0") => "from",
+        ("trim", "1") => "to",
+        ("for", "0") => "length",
+        ("at", "0") => "start",
+        ("shift", "0") => "by",
+        ("pos", "0") => "x",
+        ("pos", "1") => "y",
+        ("rect", "0") => "width",
+        ("rect", "1") => "height",
+        ("look", "1") => "intensity",
+        (_, "0") => call,
+        _ => label,
+    }
+    .into()
+}
+
 fn paint(hue: f32, vivid: f32, light: f32) -> [u8; 3] {
     [1., 3., 5.].map(|n| {
         let k = (n + hue) % 6.;
@@ -565,11 +586,17 @@ impl Origami {
                 }),
             )
             .children(marks);
+        let both = !found.iter().any(|k| k.label == "1");
         let rows = found.iter().enumerate().map(|(i, k)| {
             let light = hsv(k.value).2;
             let (value, start, label, text) = match k.label == "#" {
                 true => (light as f64, light, "light".into(), format!("#{:06x}", k.value as u32)),
-                false => (k.value.clamp(k.lo, k.hi), part(k), k.label.clone(), show(k.value, k.lo, k.hi)),
+                false => (
+                    k.value.clamp(k.lo, k.hi),
+                    part(k),
+                    said(&call, &k.label, both),
+                    show(k.value, k.lo, k.hi),
+                ),
             };
             let wide = k.hi - k.lo;
             rail(label, start, text).on_mouse_down(
@@ -649,10 +676,29 @@ mod tests {
     }
 
     // Pointing at a value offers the right drag controls (one per number in a call, a colour and strength
-    // for colours, points for curves) that write back in the script's own form, while names, keyframes
-    // and values that follow another clip offer none.
+    // for colours, points for curves) that write back in the script's own form, named for what each
+    // number means, while names, keyframes and values that follow another clip offer none.
     #[test]
     fn finds() {
+        let named = |line: &str| {
+            let (call, _, _, found) = knobs(line, 3).unwrap();
+            let both = !found.iter().any(|k| k.label == "1");
+            found.iter().map(|k| said(&call, &k.label, both)).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            (
+                named("a.fade(1, 2)"),
+                named("a.fade(1)"),
+                named("a.trim(0, 4)"),
+                named("a.exposure(0.3)")
+            ),
+            (
+                vec!["in".into(), "out".into()],
+                vec!["in & out".into()],
+                vec!["from".into(), "to".into()],
+                vec!["exposure".into()]
+            )
+        );
         let tied = "  .pos(title.pos.x, add(title2.pos.y, -0.06)).opacity(mul(title.opacity, 2)).scale(a1.scale)";
         assert!(calls(tied).all(|c| c.3.is_empty()));
         assert_eq!(labels("  clip.temperature(-10),", 12), [("0".into(), -10.)]);
