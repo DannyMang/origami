@@ -480,8 +480,14 @@ fn ramp(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
         return Ok(JsValue::undefined());
     };
     let (t, v): (Vec<f64>, Vec<f64>) = keys.iter().map(|k| (k.0, k.1)).unzip();
+    let lag = match list(args.get_or_undefined(4)) {
+        Some(l) => (0..l.length(cx)?)
+            .map(|j| l.get(j, cx)?.to_number(cx))
+            .collect::<JsResult<Vec<f64>>>()?,
+        None => vec![],
+    };
     let at = |f: usize| {
-        let x = f as f64 / fps;
+        let x = lag.iter().fold(f as f64 / fps, |x, s| x - s);
         while i < t.len() && !(x < t[i]) {
             i += 1;
         }
@@ -1169,6 +1175,21 @@ stack(all.flatMap(k => [k, slow(k)].map(v => text('a').for(1.3).opacity(0.5).opa
         }
         assert!(matches!((&t.clips[0].rotate, &t.clips[4].rotate), (Val::Frames(_, s), Val::Fixed(_)) if s.len() == 32));
         assert!(matches!(&t.clips[6].rotate, Val::Frames(_, s) if s[0] == 3. && s[31] < 0.1));
+    }
+
+    // Keys held back with delay, worked out for the whole clip at once, give exactly the values the same
+    // keys give one frame at a time, also when one delay is wrapped in another or a delay is negative.
+    #[test]
+    fn delayed_keys_at_once_match_frame_by_frame() {
+        let t = tl("settings({ fps: 24 })
+const all = [keys([0, 0], [0.4, 1]), keys([0.5, 1], [0.2, 0.25], [-0.3, 0.1]), keys([0, 0], ['40%', 1, 'slowOut'], [2, 0.5, 'smooth'], [2.5, 1, 'smooth'])]
+const slow = k => (t, d) => k(t, d)
+const late = k => delay(delay(k, 0.07), -0.3)
+stack(all.flatMap(k => [k, slow(k)].map(v => text('a').for(1.3).opacity(delay(v, 0.11)).rotate(late(v)))))");
+        for pair in t.clips.chunks(2) {
+            assert_eq!((&pair[0].opacity, &pair[0].rotate), (&pair[1].opacity, &pair[1].rotate));
+        }
+        assert!(matches!(&t.clips[0].opacity, Val::Frames(_, s) if s[2] == 0. && s[31] == 1.));
     }
 
     // A value worked out for every frame should reach the timeline as the same number that writing
@@ -2047,6 +2068,52 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
             .map(|_| run(&dir, &(src.clone() + "text('x').for(c11999 / 1000)")))
             .find(|r| !slow(r));
         assert_eq!(got.unwrap().unwrap().duration, 11.999);
+    }
+
+    // A sequence built up in a loop, each turn wrapping the last in another cat, evaluates about as fast as
+    // one flat cat, because the length of each inner sequence is worked out once and not again at every level.
+    #[test]
+    fn sequences_built_in_a_loop_stay_fast() {
+        let t = tl(
+            "let reel = text('a').for(1)\nfor (let i = 0; i < 120; i++) reel = cat(reel, text('b').for(1))\nstack(reel, reel.at(1), reel.at(2), reel.at(3))",
+        );
+        assert_eq!((t.clips.len(), t.duration, t.clips[483].start), (484, 124., 123.));
+    }
+
+    // Clips that hang on a curved path and follow its place evaluate quickly, because the middle of the
+    // path is worked out once and not again for every frame of every clip.
+    #[test]
+    fn clips_on_a_path_stay_fast() {
+        let t = tl("const trail = path([[0.1, 0.1], [0.3, 0.5], [0.5, 0.2], [0.7, 0.6], [0.9, 0.3], [0.8, 0.8], [0.4, 0.9], [0.2, 0.7]], { width: 4, curve: true }).for(90)
+stack(trail, text('a').for(90).pos(trail.pos.x, trail.pos.y).parent(trail), text('b').for(90).pos(trail.pos).parent(trail))");
+        assert_eq!(
+            (t.clips.len(), &t.clips[1].pos, &t.clips[1].rig),
+            (3, &t.clips[2].pos, &t.clips[2].rig)
+        );
+        assert!(matches!(t.clips[2].pos.0, Some(Val::Fixed(x)) if x > 0.4 && x < 0.6));
+    }
+
+    // A text of thousands of letters splits into its letters about as fast per letter as a short one, with
+    // accents and emoji still counted as one letter each.
+    #[test]
+    fn long_texts_split_fast() {
+        let t = tl("text('aé😀 '.repeat(1500)).for(1).each('char', i => ({ x: i }))");
+        let last = &t.clips[0].parts[4499];
+        assert_eq!(
+            (t.clips[0].parts.len(), last.from, last.to, &last.x),
+            (4500, 5998, 5999, &Val::Fixed(4499.))
+        );
+    }
+
+    // Hundreds of clips that hang on one moving empty and follow its opacity evaluate about as fast as
+    // loose clips, because the leader's motion is worked out once and not again for every clip using it.
+    #[test]
+    fn many_clips_share_a_leader() {
+        let t = tl(
+            "const rig = empty().for(10).pos(keys([0, 0], [10, 1]), 0.5).opacity(keys([0, 0], [10, 1]))\nstack(rig, ...Array.from({ length: 400 }, () => text('c').for(10).parent(rig).opacity(rig.opacity)))",
+        );
+        let last = &t.clips[399];
+        assert_eq!((t.clips.len(), last.rig[0].x.at(150), last.opacity.at(150)), (400, 0.5, 0.5));
     }
 
     // Every cue of a captions file shows at its times, also after a byte order mark, Windows line ends
