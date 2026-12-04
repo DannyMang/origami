@@ -1,7 +1,7 @@
 (() => {
   const T = t => typeof t === 'number' ? t : /^\s*-/.test(t) ? -T(String(t).replace('-', '')) : String(t).split(':').reduce((a, x) => a * 60 + +x, 0)
   const S = { fps: 30, size: null, preview: 'auto', proxy: true, shutter: 0 }
-  let L = {}, code = '', at = 0, N = 0, P = [], Q = [], D = 0, W = [1, 1], note
+  let L = {}, code = '', at = 0, N = 0, P = [], Q = new Map(), D = 0, W = [1, 1], note
   const M = new Map(), R = new Map(), V = new Map(), U = new Map(), reads = ['x', 'y', 'scale', 'rotate', 'opacity', 'depth', 'rotateX', 'rotateY'], even = n => Math.round(n / 2) * 2
   const digits = /^\d+$/, hue = /^#?([\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/i, share = /^[\d.]+%$/, written = 'keys are written keys([0, 0], ["50%", 1], [-0.5, 0])', named = /(?:const|let|var)\s+(\w+)\s*=/, made = 'video sound image model text captions caption color', bare = 'keys rect line path star camera light empty add mul cat stack settings delay bezier'
   const DAY = 86400, run = Symbol(), calm = Symbol(), late = Symbol()
@@ -110,7 +110,7 @@
   const ridden = (d, { poses, bounds: [lo, hi], fps }) => {
     const long = Math.max(...hi.map((v, i) => v - lo[i])) || 1, unit = d.size || 0.5, deg = 180 / Math.PI
     const mid = ['x', 'y', 'depth'].map(k => { let f; return T => (f ??= read(d, k, true))(T) })
-    const born = () => (Q.find(q => q.id === d.id) ?? { start: 0 }).start
+    const born = () => (Q.get(d.id) ?? { start: 0 }).start
     const now = T => poses[Math.min(Math.max(Math.round((d.in + (T - born()) * d.speed) * fps), 0), poses.length - 1)]
     const off = (T, i) => (d.size ? now(T)[i * 4 + 3] : (now(T)[i * 4 + 3] - (lo[i] + hi[i]) / 2) / long) * unit
     const put = f => anim('model', (t, n, T) => f(T))
@@ -565,7 +565,7 @@
     const out = []
     for (let p = c.parent; p; p = p.parent) {
       const [x, y, z, scale, rotate, pitch, yaw] = ['x', 'y', 'depth', 'scale', 'rotate', 'rotateX', 'rotateY'].map(k => read(p, k, true))
-      const from = (Q.find(q => q.id === p.id) ?? { start: 0 }).start, held = f => sample(c, Object.assign((t, d, T) => f(T), { line: p.line, [run]: (n, d, from) => f.all(n, from) }))
+      const from = (Q.get(p.id) ?? { start: 0 }).start, held = f => sample(c, Object.assign((t, d, T) => f(T), { line: p.line, [run]: (n, d, from) => f.all(n, from) }))
       out.push({ x: held(x), y: held(y), z: held(z), at: [x(from), y(from), z(from)], scale: held(scale), rotate: held(rotate), pitch: held(pitch), yaw: held(yaw) })
     }
     return out
@@ -575,7 +575,7 @@
     return R.get(d)[[k, !mid]] ??= reader(d, k, mid)
   }
   const reader = (d, k, mid) => {
-    const s = Q.find(c => c.id === d.id) ?? { start: 0, end: own(d) ?? D }, n = s.end - s.start, seen = [], runs = {}
+    const s = Q.get(d.id) ?? { start: 0, end: own(d) ?? D }, n = s.end - s.start, seen = [], runs = {}
     const get = (v, j) => num(v, j / S.fps, n, s.start + j / S.fps)
     const i = ['x', 'y'].indexOf(k), v = i < 0 ? d[k] : d.pos?.[i]
     let all, centre
@@ -609,7 +609,7 @@
     if (!r || !r.$) throw new Error(`line ${tail()}: script must end with a clip`)
     const root = r.$
     place(root, 0, len(root) ?? 5, P)
-    Q = P
+    Q = new Map(P.map(c => [c.id, c]).reverse())
     P = P.filter(c => c.video || c.gain > 0)
     const late = P.find(c => !(c.start >= -DAY && c.end <= DAY))
     if (late) throw new Error(`line ${late.line}: ${late.label} would end more than 24 hours in`)
