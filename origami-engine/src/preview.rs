@@ -595,7 +595,7 @@ impl Preview {
                 .extend(new.into_iter().map(|(src, tw, th, .., px)| (key(src, tw, th), px)));
         }
         let (mut next, mut room) = (vec![], self.room / 16);
-        if self.at < t && t < self.at + 0.25 {
+        if self.live && self.at < t && t < self.at + 0.25 {
             next = tl
                 .clips
                 .iter()
@@ -1997,10 +1997,10 @@ mod tests {
         assert_eq!(pv.frame(&tl, 0., (80, 20)), px);
     }
 
-    // While the preview plays forward, the pictures about to come on screen are read before their frame,
-    // as many as a sixteenth of the preview's memory holds and no more at once than it keeps decoders, each
-    // frame shows what a fresh preview shows, a picture whose file changed after it was read is read again,
-    // and a jump back drops the rest.
+    // While the editor's preview plays forward, the pictures about to come on screen are read before their
+    // frame, as many as a sixteenth of the preview's memory holds and no more at once than it keeps
+    // decoders, each frame shows what a fresh preview shows, a picture whose file changed after it was read
+    // is read again, a jump back drops the rest, and an export or a single frame reads nothing ahead.
     #[test]
     fn coming_pictures_are_read_ahead() {
         let dir = scratch("ahead");
@@ -2025,6 +2025,7 @@ mod tests {
         let mut pv = Preview {
             room: 16 * (4 * 3200 + 1),
             most: 3,
+            live: true,
             ..Default::default()
         };
         let rest = |pv: &Preview| {
@@ -2045,6 +2046,9 @@ mod tests {
         }
         pv.frame(&tl, 0., (40, 20));
         assert!(pv.soon.is_empty());
+        let mut still = Preview::default();
+        (0..3).for_each(|i| drop(still.frame(&tl, i as f64 / 30., (40, 20))));
+        assert!(still.soon.is_empty());
     }
 
     // A file ffprobe could not read should be asked about again after a few hundred lookups rather
