@@ -12,12 +12,12 @@ use std::{
         mpsc::{self, Sender},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 #[derive(Default)]
 struct Meter {
-    played: AtomicU64,
+    played: Mutex<(u64, u64, Option<Instant>)>,
     fed: AtomicU64,
     eof: AtomicBool,
     live: AtomicBool,
@@ -42,6 +42,11 @@ pub fn output(name: &str) {
 pub fn outputs() -> Vec<String> {
     let all = cpal::default_host().output_devices().into_iter().flatten();
     all.filter_map(|d| d.name().ok()).collect()
+}
+
+fn glide((played, last, at): (u64, u64, Option<Instant>), now: Instant, rate: f64) -> f64 {
+    let since = at.map_or(0., |at| now.duration_since(at).as_secs_f64());
+    (played - last) as f64 + (since * rate).min(last as f64)
 }
 
 fn device() -> Option<cpal::Device> {
@@ -123,7 +128,8 @@ impl Player {
                 let n = if meter.live.load(Relaxed) { data.len().min(b.len()) } else { 0 };
                 data[..n].iter_mut().zip(b.drain(..n)).for_each(|(d, s)| *d = s);
                 data[n..].fill(0.);
-                meter.played.fetch_add(n as u64 / 2, Relaxed);
+                let mut played = meter.played.lock().unwrap();
+                *played = (played.0 + n as u64 / 2, n as u64 / 2, Some(Instant::now()));
             },
             |_| {},
             None,
@@ -137,11 +143,11 @@ impl Player {
     }
 
     pub fn time(&self) -> f64 {
-        self.t0 + self.meter.played.load(Relaxed) as f64 / self.rate * self.speed
+        self.t0 + glide(*self.meter.played.lock().unwrap(), Instant::now(), self.rate) / self.rate * self.speed
     }
 
     pub fn done(&self) -> bool {
-        self.meter.eof.load(Relaxed) && self.meter.played.load(Relaxed) >= self.meter.fed.load(Relaxed)
+        self.meter.eof.load(Relaxed) && self.meter.played.lock().unwrap().0 >= self.meter.fed.load(Relaxed)
     }
 }
 
@@ -156,12 +162,67 @@ mod tests {
     use super::*;
     use crate::tests::{film, scratch, script};
     use std::{
+        collections::HashSet,
         process::{self, Command},
-        time::Instant,
     };
 
-    // A player makes no sound and keeps its clock still until it is told to play, then plays, and letting
-    // go of it returns at once instead of waiting for ffmpeg and the sound device to close.
+    fn heard(step: u64, late: impl Fn(u64) -> f64, secs: f64, every: f64, mut see: impl FnMut(f64, f64, u64)) {
+        let (from, mut mark, mut next) = (Instant::now(), (0, 0, None), 0);
+        for i in 0..(secs / every) as u64 {
+            let now = i as f64 * every;
+            while (next * step) as f64 / 48000. + late(next) <= now {
+                let at = from + Duration::from_secs_f64((next * step) as f64 / 48000. + late(next));
+                (mark, next) = ((mark.0 + step, step, Some(at)), next + 1);
+            }
+            see(now, glide(mark, from + Duration::from_secs_f64(now), 48000.), mark.0);
+        }
+    }
+
+    // Read sixty times a second for ten seconds, the play clock points at every frame of a 24, 30 or 60 fps
+    // project in turn, whether the sound device takes 512, 1024 or 4096 samples at a time.
+    #[test]
+    fn clock_points_at_every_frame() {
+        for (step, fps) in [512, 1024, 4096].into_iter().flat_map(|s| [24., 30., 60.].map(|f| (s, f))) {
+            let mut frames = HashSet::new();
+            heard(
+                step,
+                |_| 0.,
+                10.,
+                1. / 60.,
+                |_, at, _| frames.extend([(at / 48000. * fps).round() as i64]),
+            );
+            assert!(frames.len() as f64 >= fps * 10. - 1., "{step} {fps} {}", frames.len());
+        }
+    }
+
+    // Read every millisecond for a minute while the device hands over sound up to four milliseconds late
+    // and stops two seconds before the end, the play clock never steps back, never jumps by more than the
+    // lateness, never passes the sound handed over, and is never ahead of real time nor further behind it
+    // than the lateness until the stop.
+    #[test]
+    fn clock_stays_with_the_sound() {
+        for step in [512, 1024, 4096] {
+            let stop = 58 * 48000 / step;
+            let late = |n: u64| if n < stop { (n % 5) as f64 / 1000. } else { 9. };
+            let (mut was, mut off) = (0., (0f64, 0f64));
+            heard(step, late, 60., 0.001, |now, at, played| {
+                assert!(
+                    at >= was && at - was <= 48. * 5.01 && at <= played as f64,
+                    "{step} {now} {was} {at} {played}"
+                );
+                let gap = if now < 57.9 { now * 48000. - at } else { 0. };
+                (was, off) = (at, (off.0.min(gap), off.1.max(gap)));
+            });
+            assert!(
+                off.0 > -0.01 && off.1 < 48. * 4.01 && was == (stop * step) as f64,
+                "{step} {off:?} {was}"
+            );
+        }
+    }
+
+    // A player makes no sound and keeps its clock still until it is told to play, then plays with a clock
+    // that keeps moving between the sound device's hand-overs, and letting go of it returns at once instead
+    // of waiting for ffmpeg and the sound device to close.
     #[test]
     fn players_start_silent_and_let_go_at_once() {
         let dir = scratch("player");
@@ -175,6 +236,14 @@ mod tests {
         player.play();
         thread::sleep(Duration::from_millis(500));
         assert!(player.time() > 0.6 && !player.done());
+        let from = Instant::now();
+        let mut seen = vec![];
+        while from.elapsed() < Duration::from_millis(500) {
+            seen.push(player.time());
+            thread::sleep(Duration::from_millis(1));
+        }
+        seen.dedup();
+        assert!(seen.len() > 150 && seen.is_sorted(), "{}", seen.len());
         let from = Instant::now();
         drop(player);
         assert!(from.elapsed() < Duration::from_millis(10));
