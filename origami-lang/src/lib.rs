@@ -54,7 +54,7 @@ struct Media {
 
 type Lock = BTreeMap<String, Media>;
 
-pub type Measure = fn(&Clip, (f64, f64)) -> (f64, f64);
+pub type Measure = fn(&[Clip], (f64, f64)) -> Vec<(f64, f64)>;
 
 thread_local! {
     static ST: RefCell<(PathBuf, Lock, Lock, bool, Option<Measure>)> = RefCell::default();
@@ -371,7 +371,7 @@ fn extent(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> 
     if let Some(e) = stray(&clip, read) {
         return Err(JsNativeError::error().with_message(e).into());
     }
-    let (w, h) = ST.with_borrow(|st| st.4).map_or((0., 0.), |f| f(&clip, (num(1), num(2))));
+    let (w, h) = ST.with_borrow(|st| st.4).map_or((0., 0.), |f| f(&[clip], (num(1), num(2)))[0]);
     Ok(if num(3) == 0. { w } else { h }.into())
 }
 
@@ -1004,7 +1004,7 @@ fn finish(out: &str, kept: Vec<Vec<f32>>, files: Vec<(u32, PathBuf)>, measure: M
     if let Some((c, (w, h))) = tl
         .clips
         .iter()
-        .map(|c| (c, measure(c, frame)))
+        .zip(measure(&tl.clips, frame))
         .find(|(_, (w, h))| w.max(*h) > 16384.)
     {
         bail!(
@@ -1046,8 +1046,8 @@ fn finish(out: &str, kept: Vec<Vec<f32>>, files: Vec<(u32, PathBuf)>, measure: M
 mod tests {
     use super::*;
 
-    fn size(c: &Clip, _: (f64, f64)) -> (f64, f64) {
-        (c.size * c.scale.max(), c.size * c.scale.max() / 2.)
+    fn size(all: &[Clip], _: (f64, f64)) -> Vec<(f64, f64)> {
+        all.iter().map(|c| (c.size * c.scale.max(), c.size * c.scale.max() / 2.)).collect()
     }
 
     pub fn scratch(name: &str) -> PathBuf {
@@ -1950,7 +1950,7 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
         assert_eq!(said, ["my cat(s), see text(1)", "it's a stack(2)", "line(3)"]);
     }
 
-    fn boom(_: &Clip, _: (f64, f64)) -> (f64, f64) {
+    fn boom(_: &[Clip], _: (f64, f64)) -> Vec<(f64, f64)> {
         panic!("boom")
     }
 
@@ -2092,6 +2092,16 @@ stack(trail, text('a').for(90).pos(trail.pos.x, trail.pos.y).parent(trail), text
         );
         let last = &t.clips[399];
         assert_eq!((t.clips.len(), last.rig[0].x.at(150), last.opacity.at(150)), (400, 0.5, 0.5));
+    }
+
+    // A clip that follows another reads it where the timeline places it, also when the script asked the
+    // followed value for a number before the timeline was laid out.
+    #[test]
+    fn early_readings_do_not_stick() {
+        let t = tl(
+            "const lead = text('a').at(1).for(2).opacity(keys([0, 0], [2, 1]))\nconst peek = add(lead.opacity, 0)(0, 0, 0)\nstack(lead, text('b' + peek).for(3).opacity(lead.opacity))",
+        );
+        assert_eq!((t.clips[1].opacity.at(15), t.clips[1].opacity.at(60)), (0., 0.5));
     }
 
     // Every cue of a captions file shows at its times, also after a byte order mark, Windows line ends

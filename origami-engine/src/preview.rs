@@ -647,6 +647,10 @@ impl Preview {
         all
     }
 
+    pub fn idle(&mut self) {
+        self.decoders.clear();
+    }
+
     pub fn prime(&mut self, tl: &Timeline, t: f64, size: (usize, usize)) {
         let old: Vec<u32> = self.decoders.iter().flat_map(|(_, d)| d.child.as_ref().map(Child::id)).collect();
         self.at = f64::NAN;
