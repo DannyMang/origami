@@ -105,9 +105,13 @@ impl Mips {
         [s[0] as f64 * a, s[1] as f64 * a, s[2] as f64 * a, a]
     }
 
-    pub fn cover(&self, at: (f64, f64), soft: f64) -> f64 {
+    pub fn cover(&self, (u, v): (f64, f64), soft: f64) -> f64 {
         let lod = soft.max(1.).log2().round().min(self.0.len() as f64 - 1.);
-        self.tap(at, ((0., 0.), 1., lod))[3] / 255.
+        let ((_, _, w, h), k) = (&self.0[lod as usize], 1. / (1u64 << lod as usize) as f64);
+        if u * k < -2. || v * k < -2. || u * k > *w as f64 + 2. || v * k > *h as f64 + 2. {
+            return 0.;
+        }
+        self.tap((u, v), ((0., 0.), 1., lod))[3] / 255.
     }
 
     fn flat(&self, (u, v): (f64, f64), (ru, rv): (f64, f64)) -> Option<&[u8]> {
@@ -481,6 +485,19 @@ mod tests {
         assert_eq!(mips.flat((62., 32.), (4., 4.)).map(|c| c[3]), Some(0));
         assert_eq!(mips.flat((32., 32.), (4., 4.)), None);
         assert_eq!(mips.flat((2., 32.), (4., 4.)), None);
+    }
+
+    // A shadow asked for beside a picture is none at all, and near or on it is what sampling the picture there gives.
+    #[test]
+    fn shadows_end_at_the_picture() {
+        let px: Vec<u8> = (0..48 * 32).flat_map(|i| [9, 8, 7, (i * 5 % 256) as u8]).collect();
+        let mips = Mips::new(Arc::new(px), (48, 32), true);
+        for (i, soft) in (0..90 * 70 * 4).zip([0f64, 2., 7., 300.].into_iter().cycle()) {
+            let at = ((i % 90) as f64 * 1.3 - 40., (i / 90 % 70) as f64 * 1.3 - 40.);
+            let lod = soft.max(1.).log2().round().min(mips.0.len() as f64 - 1.);
+            assert_eq!(mips.cover(at, soft), mips.tap(at, ((0., 0.), 1., lod))[3] / 255.);
+        }
+        assert!(mips.cover((-200., 5.), 2.) == 0. && mips.cover((20., 12.), 2.) > 0.);
     }
 
     // A text of one space is a picture with no width: turned in 3D it draws nothing instead of stopping
