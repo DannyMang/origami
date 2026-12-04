@@ -61,10 +61,10 @@ fn face(path: &str, text: &str) -> Arc<Font> {
         .map(|m| (m.dev(), m.ino()));
     let plain = "/System/Library/Fonts/HelveticaNeue.ttc";
     let mut fonts = FONTS.lock().unwrap();
-    let mut asked = fonts.get(&id).map_or_else(|| (' '..='~').collect(), |f| f.1.clone());
-    if let Some(f) = fonts.get(&id).filter(|_| text.chars().all(|c| asked.contains(&c))) {
+    if let Some(f) = fonts.get(&id).filter(|f| text.chars().all(|c| f.1.contains(&c))) {
         return f.0.clone();
     }
+    let mut asked = fonts.pop(&id).map_or_else(|| (' '..='~').collect(), |f| f.1);
     asked.extend(text.chars());
     let load = |p: &str| few(fs::read(p).ok()?, &asked).map(Arc::new);
     let font = id.and_then(|_| load(path)).or_else(|| load(plain)).unwrap();
