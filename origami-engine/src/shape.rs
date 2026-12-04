@@ -110,6 +110,18 @@ pub fn stroke(pts: &[(f64, f64)], (tw, th): (usize, usize), half: f64, shown: f6
 }
 
 pub fn bounds(c: &Clip) -> [f64; 4] {
+    let ends = |v: &Val| match v {
+        Val::Fixed(v) => (*v, *v),
+        Val::Frames(_, s) => s
+            .iter()
+            .fold((f64::MAX, f64::MIN), |(lo, hi), v| (lo.min(*v as f64), hi.max(*v as f64))),
+    };
+    if !c.curve {
+        let all = c.points.iter().map(|(x, y)| (ends(x), ends(y)));
+        return all.fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, (x, y)| {
+            [b[0].min(x.0), b[1].min(y.0), b[2].max(x.1), b[3].max(y.1)]
+        });
+    }
     let long = |v: &Val| match v {
         Val::Fixed(_) => 1,
         Val::Frames(_, s) => s.len(),
