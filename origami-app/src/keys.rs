@@ -64,6 +64,14 @@ impl Origami {
         if self.begin.is_some() {
             return self.name(key, window, cx);
         }
+        let steps = self.past.len();
+        if self.drag.is_some() {
+            self.release();
+            if key.key == "escape" && self.past.len() > steps {
+                self.undo();
+                return cx.notify();
+            }
+        }
         let save = key.modifiers.control && matches!(key.key.as_str(), "s" | "0" | "f");
         if key.modifiers.control && !save || self.script.as_os_str().is_empty() {
             return cx.propagate();

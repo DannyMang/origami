@@ -800,6 +800,37 @@ mod tests {
         });
     }
 
+    // A key pressed while a clip is dragged ends the drag as one undo step, so later moves do not write over what the key did, and escape puts the clip back where it was.
+    #[gpui::test]
+    fn keys_end_a_drag(cx: &mut gpui::TestAppContext) {
+        use gpui::{Modifiers, MouseButton::Left, point};
+        let src = "stack(\n  color(\"#203040\").for(4),\n  text(\"hi\").at(2).for(3),\n)";
+        let (view, cx) = window(cx, "drag-keys", src);
+        cx.run_until_parked();
+        let (x, lane) = view.update_in(cx, |o, window, _| {
+            window.focus(&o.focus);
+            let (h, x) = (f32::from(window.viewport_size().height), o.lead() + (3.5 / o.per_px(window)) as f32);
+            (x, h - 28. - o.dock + RULER + 28.)
+        });
+        let state = |cx: &mut gpui::VisualTestContext| view.update(cx, |o, _| (o.lines[2].clone(), o.drag.is_some(), o.past.len()));
+        let (m, still) = (Modifiers::default(), ("  text(\"hi\").at(2).for(3),".to_string(), false, 0));
+        for key in ["escape", "left"] {
+            cx.simulate_mouse_move(point(px(x), px(lane)), None, m);
+            cx.simulate_mouse_down(point(px(x), px(lane)), Left, m);
+            cx.simulate_mouse_move(point(px(x + 40.), px(lane)), Some(Left), m);
+            assert!(state(cx).0.contains(".shift(") && state(cx).1);
+            cx.simulate_keystrokes(key);
+            let kept = state(cx);
+            assert!(
+                kept == still || key == "left" && kept.0.contains(".shift(") && !kept.1 && kept.2 == 1,
+                "{kept:?}"
+            );
+            cx.simulate_mouse_move(point(px(x + 80.), px(lane)), Some(Left), m);
+            cx.simulate_mouse_up(point(px(x + 80.), px(lane)), Left, m);
+            assert_eq!(state(cx), kept);
+        }
+    }
+
     // Letting go of the mouse outside the window, or a button that comes up where the window does not
     // see it, should end a clip drag, a ruler scrub or any other drag right there: later moves with no
     // button held change nothing, and a drag that changed the script leaves one undo step.

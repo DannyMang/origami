@@ -278,6 +278,7 @@ impl Origami {
                 MouseButton::Right,
                 cx.listener(move |this, e: &MouseDownEvent, _, cx| {
                     if this.mouse {
+                        this.release();
                         (this.sel, this.menu, this.pin) = (Some(z), "clip", e.position);
                     }
                     cx.stop_propagation();
