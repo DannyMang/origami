@@ -1,23 +1,31 @@
 # Intro
 
-hi and welcome to origami
+hi! Welcome to origami!
 
-my name is daniel. I made this because I started learning video editing in premiere + after effects recently and I'm a bit slow at it. I thought there were too many buttons, but felt like everything that is possible to do can be represented programmatically.
+my name is daniel. I started this because I am slow at Premiere/After Effects. I thought there were too many buttons, but felt like everything that is possible to do can be represented programmatically.
 
-That might be super naive, considering I have not even spent a full month learning the nooks and crannies of it, but here are my thoughts so far on using such an interface:
+![After Effects with an effect, a composition and a timeline of layers open](media/after-effects.jpg)
 
-- collapsing everything to code makes it much simpler to share what you did, as opposed to having someone guide you through what buttons they pressed and what knobs they turned. Code makes the language of video editing shareable and reproducible.
+On any given page there are at least 50+ buttons I could click. I feel like there can be a better way of doing things.
 
-- as AI models become smarter, I wanted to explore possible ways they can accelerate my workflow in video editing. Using agentic video editors seems to result in the same style of videos, and using it to learn AE/Premiere seems inefficient still using today's tools that may utilize computer-use to walk you through which buttons to press. Porting every feature that exists in Premiere/AE into code creates this interface in which humans and agents can interact.
+![Origami with the picture, the timeline and the script edit.js](media/origami-app.jpg)
+
+Like how the iphone removed buttons for the phone, I think having an editor with mainly code as an interface, makes it so that you have one area to do all your work in.
+
+I understand this might be because of a skill issue on my behalf, but here are my thoughts so far on using such an interface:
+
+- collapsing everything to code makes it much simpler to share what you did, as opposed to having someone guide you through what buttons they pressed and what knobs they turned. Code allows for the language of video editing to be shareable and reproducible.
+
+- as AI models become smarter, I wanted to explore possible ways they can accelerate my workflow in video editing. A hot take, but I believe AI can exist in the world of art and design. My main argument being that : AI is a powerful tool that allows you to translate what you think in natural language to a creation. Take coding as an example: I am incredibly grateful that I no longer have to code anything in Assembly, and that I am able to write code in the form of natural langauge. I believe this same concept can be transferred to visual media, where we shape our creations with natural language. Because this tool is shaped by what we think, we tend to create slop when we lack effort and intentionality. For coding, we combat this by writing tests and constraints, and designing the system before offloading it to an agent. I created origami to be a tool where you can do the same: where you are given the tools to design and create the constraints of your creative thinking, which in turn allows the ai agent to steer itself towards your imagination.  
 
 - This is my personal experience with using my own platform so far:
 
   1. If you know how to do things within other programs, I don't think this approach would speed things up necessarily. I am able to color-grade an image to my liking much faster than if I were to try using an agent to do it for me.
 
-     It could possibly play a role in the exploration phase. I tried color-grading using an agent to do things for me, and had it create different possible looks for me to choose from (shoutout https://paper.design/)
+     The agent could perhaps play a bigger role in the exploration phase. I tried color-grading using an agent to do things for me, and had it create different possible looks for me to choose from (shoutout https://paper.design/)
 
-     ![Contact sheets of film stock and cinematic looks tried on one clip](media/grade-explorations.png)
+     ![Contact sheets of film stock and cinematic looks tried on one clip](media/grade-explorations.jpg)
 
   2. If I do not know how to do something, it seems to be much easier and faster to do new things/effects I have never done before => if I want to try some ambitious effects, it seems it can be done much easier.
 
-Anyways, like all my projects I hope this benefits somebody out there. Would love feedback on the platform as well! My X is https://x.com/DanielUng19
+Anyways, like all my projects I hope this benefits somebody out there. If you have any feedback or want to shit on my project: My X is https://x.com/DanielUng19
