@@ -88,7 +88,7 @@ struct Target {
     path: String,
 }
 
-struct Agent(Arc<Mutex<()>>);
+struct Agent(Arc<Mutex<Preview>>);
 
 fn real(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or(path.into())
@@ -256,9 +256,10 @@ impl Agent {
         }
         let (w, h) = shrunk(tl.size);
         let px = {
-            let (_turn, mut preview) = (self.0.lock().unwrap(), Preview::default());
-            preview.wait = true;
-            preview.frame(&tl, t, (w, h))
+            let mut preview = self.0.lock().unwrap();
+            let px = preview.frame(&tl, t, (w, h));
+            preview.idle();
+            px
         };
         let models = tl.clips.iter().filter(|c| c.kind == Kind::Model && c.start <= t && t < c.end);
         let drawn = match models.map(|c| film(&tl, c)).find(|f| !matches!(f, Film::Ready(_))) {
@@ -321,8 +322,10 @@ pub fn serve(port: u16) {
                 .with_json_response(true)
                 .with_sse_keep_alive(None)
                 .enforce_origin_validation();
-            let (turn, open) = (Arc::<Mutex<()>>::default(), Arc::new(()));
-            let service = StreamableHttpService::new(move || Ok(Agent(turn.clone())), Arc::new(NeverSessionManager::default()), config);
+            let (preview, open) = (Arc::<Mutex<Preview>>::default(), Arc::new(()));
+            preview.lock().unwrap().wait = true;
+            preview.lock().unwrap().room = 1 << 26;
+            let service = StreamableHttpService::new(move || Ok(Agent(preview.clone())), Arc::new(NeverSessionManager::default()), config);
             loop {
                 let Ok((stream, _)) = door.accept().await else {
                     tokio::time::sleep(Duration::from_millis(100)).await;
