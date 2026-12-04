@@ -34,7 +34,7 @@ flags=(
   --disable-muxers
   --enable-muxer=mp4,mov,matroska,null,rawvideo,image2,image2pipe,gif,avi,flv,wav,pcm_u8,pcm_s16le,pcm_f32le,mpegts,mpeg1system
   --disable-filters
-  --enable-filter=scale,format,aformat,aresample,trim,atrim,setpts,asetpts,fps,showinfo,hwdownload,premultiply,unpremultiply,premultiply_dynamic,color,drawbox,overlay,tpad,pad,fade,lut3d,split,alphaextract,alphamerge,atempo,volume,afade,adelay,amix,apad,anullsrc,anullsink,null,anull,transpose,hflip,vflip,rotate,crop,sine,testsrc,testsrc2,aevalsrc,geq
+  --enable-filter=scale,format,aformat,aresample,trim,atrim,setpts,asetpts,fps,showinfo,hwdownload,premultiply,unpremultiply,premultiply_dynamic,color,drawbox,overlay,tpad,pad,fade,lut3d,split,alphaextract,alphamerge,atempo,volume,afade,adelay,amix,apad,anullsrc,anullsink,null,anull,transpose,hflip,vflip,rotate,crop,sine,testsrc,testsrc2,aevalsrc,geq,hstack
   --disable-indevs
   --enable-indev=lavfi
   --disable-outdevs
