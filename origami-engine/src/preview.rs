@@ -1349,7 +1349,7 @@ impl Preview {
                     dst.copy_from_slice(src);
                     continue;
                 }
-                for (d, s) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+                for (d, s) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)).filter(|(_, s)| solid || s[3] > 0) {
                     let sa = a * if solid { 1. } else { s[3] as f64 / 255. };
                     for i in 0..3 {
                         d[i] = (s[i] as f64 * sa + d[i] as f64 * (1. - sa)) as u8;
