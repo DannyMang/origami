@@ -1,4 +1,8 @@
-use crate::{Mode, Origami, clip::set, knob::close};
+use crate::{
+    Mode, Origami,
+    clip::{put, set},
+    knob::close,
+};
 use gpui::{ClipboardItem, Context, KeyDownEvent, Keystroke, Window};
 use origami_engine::{Opts, shell};
 use origami_lang::Clip;
@@ -220,6 +224,7 @@ impl Origami {
                     "backspace" | "delete" => self.delete(),
                     "s" | "S" => self.split(),
                     "t" => self.pen(),
+                    "c" => self.comment(),
                     "left" => self.seek(self.t - 1. / f),
                     "right" => self.seek(self.t + 1. / f),
                     ":" => self.mode = Mode::Command(String::new()),
@@ -274,6 +279,7 @@ impl Origami {
             "space" => self.toggle(),
             "x" => self.delete(),
             "t" => self.pen(),
+            "c" => self.comment(),
             "i" => (self.mouse, self.mode) = (true, Mode::Normal),
             "v" => self.mode = if self.mode == Mode::Normal { Mode::Visual(t) } else { Mode::Normal },
             "y" => {
@@ -315,9 +321,12 @@ impl Origami {
     }
 
     pub fn shift(&mut self, dt: f64) {
-        let Some((c, ..)) = self.usage("move") else { return };
+        let Some((_, spot, _)) = self.usage("move") else { return };
         let moved = |old: &str| format!("{:.4}", old.trim().parse::<f64>().unwrap_or(0.) + dt);
-        self.change(|this| set(&mut this.lines, c.line, "shift", moved));
+        let mut item = self.lift(&spot);
+        let n = item.len() as u32;
+        set(&mut item, n, "shift", moved);
+        self.change(|this| put(&mut this.lines, &spot, vec![item]));
     }
 
     fn editor(&self) {

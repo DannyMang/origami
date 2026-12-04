@@ -11,6 +11,7 @@ mod full;
 mod graph;
 mod keys;
 mod knob;
+mod land;
 mod lint;
 mod menu;
 mod merge;
@@ -197,6 +198,11 @@ struct Origami {
     comments: Vec<comment::Comment>,
     commenting: bool,
     writing: Option<comment::Comment>,
+    recalled: Option<u32>,
+    landing: Option<(f64, bool)>,
+    arrivals: (Vec<PathBuf>, Vec<Clip>),
+    veiled: bool,
+    outside: bool,
     trace: Option<Vec<(f64, f64)>>,
     look: Option<Look>,
     orbit: Option<(Point<Pixels>, f64, f64)>,
@@ -755,6 +761,11 @@ fn fresh(focus: FocusHandle, recent: Vec<PathBuf>) -> Origami {
         comments: vec![],
         commenting: false,
         writing: None,
+        recalled: None,
+        landing: None,
+        arrivals: (vec![], vec![]),
+        veiled: false,
+        outside: false,
         trace: None,
         look: None,
         orbit: None,

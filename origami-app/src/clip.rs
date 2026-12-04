@@ -54,6 +54,97 @@ fn whole(item: &str) -> bool {
     depth == 0 && item.starts_with(char::is_alphabetic) && !["cat(", "stack("].iter().any(|k| item.starts_with(k))
 }
 
+pub type Spot = (Range<usize>, Option<Range<usize>>);
+
+fn passed<'a>(line: &'a str, name: &'a str) -> impl Iterator<Item = Range<usize>> + 'a {
+    let word = |c: char| c.is_alphanumeric() || "_$".contains(c);
+    let starts = line
+        .match_indices(name)
+        .map(|m| m.0)
+        .filter(move |i| !line[i + name.len()..].starts_with(word) && line[..*i].trim_end().ends_with([',', '(']));
+    starts.filter_map(move |start| {
+        let mut depth = 0;
+        let end = start
+            + line[start..].find(|c| {
+                depth += match c {
+                    '(' | '[' | '{' => 1,
+                    ')' | ']' | '}' => -1,
+                    _ => 0,
+                };
+                depth < 0 || depth == 0 && c == ','
+            })?;
+        Some(start..start + line[start..end].trim_end().len())
+    })
+}
+
+fn items(line: &str, inside: bool) -> Vec<Range<usize>> {
+    let lead = |i: usize| i + line[i..].len() - line[i..].trim_start().len();
+    let shut = |from: usize, to: usize| Some(from..from + line[from..to].trim_end().len()).filter(|r| !r.is_empty());
+    let (mut open, mut out, mut quote, mut stop) = (vec![(inside, lead(0))], vec![], None, line.len());
+    for (i, c) in line.char_indices() {
+        match (quote, c) {
+            (Some(q), _) if c == q => quote = None,
+            (Some(_), _) => {}
+            (_, '"' | '\'' | '`') => quote = Some(c),
+            (_, '/') if line[i..].starts_with("//") => {
+                stop = i;
+                break;
+            }
+            (_, '(' | '[' | '{') => {
+                let word = line[..i].trim_end().rsplit(|c: char| !c.is_alphanumeric() && c != '_').next();
+                open.push((c == '(' && matches!(word, Some("stack" | "cat")), lead(i + 1)));
+            }
+            (_, ',') => {
+                if let Some((true, from)) = open.last_mut() {
+                    out.extend(shut(*from, i));
+                    *from = lead(i + 1);
+                }
+            }
+            (_, ')' | ']' | '}') => match open.pop() {
+                Some((true, from)) => out.extend(shut(from, i)),
+                None => return out,
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    out.extend(open.into_iter().filter(|o| o.0).filter_map(|(_, from)| shut(from.min(stop), stop)));
+    out
+}
+
+fn short(v: f64) -> String {
+    exact(v).trim_end_matches('0').trim_end_matches('.').into()
+}
+
+fn gap(line: &str, item: Range<usize>) -> Range<usize> {
+    let head = line[..item.start].trim_end().len();
+    match line[..head].ends_with(',') {
+        true => head - 1..item.end,
+        false => item.start..line.len() - line[item.end..].trim_start_matches([',', ' ']).len(),
+    }
+}
+
+pub fn put(lines: &mut Vec<String>, (rows, span): &Spot, items: Vec<Vec<String>>) {
+    match span {
+        Some(s) if items.is_empty() => {
+            let cut = gap(&lines[rows.start], s.clone());
+            lines[rows.start].replace_range(cut, "");
+        }
+        Some(s) => lines[rows.start].replace_range(s.clone(), &items.concat().join(", ")),
+        None => {
+            let n = items.len();
+            let mut flat = vec![];
+            for (i, mut item) in items.into_iter().enumerate() {
+                if let Some(last) = item.last_mut().filter(|l| i + 1 < n && !l.trim_end().ends_with(',')) {
+                    last.push(',');
+                }
+                flat.extend(item);
+            }
+            lines.splice(rows.clone(), flat);
+        }
+    }
+}
+
 fn at(s: &str) -> Option<f64> {
     let a = s.find(".at(")? + 4;
     secs(s[a..close(s.as_bytes(), a - 1)?].trim().trim_matches(['"', '\'']))
@@ -89,13 +180,13 @@ pub fn set(lines: &mut [String], line: u32, op: &str, arg: impl Fn(&str) -> Stri
 }
 
 impl Origami {
-    pub fn usage(&mut self, verb: &str) -> Option<(Clip, Range<usize>, String)> {
+    pub fn usage(&mut self, verb: &str) -> Option<(Clip, Spot, String)> {
         self.note.clear();
         let c = self.focused()?.clone();
         self.used(c, verb)
     }
 
-    pub fn used(&mut self, mut c: Clip, verb: &str) -> Option<(Clip, Range<usize>, String)> {
+    pub fn used(&mut self, c: Clip, verb: &str) -> Option<(Clip, Spot, String)> {
         if c.line as usize > self.sure() {
             self.note = format!(
                 "the code has unsaved lines added or removed, cmd+s saves it so you can {verb} {}",
@@ -103,6 +194,15 @@ impl Origami {
             );
             return None;
         }
+        let (line, label) = (c.line, c.label.clone());
+        let found = self.seat(c, verb);
+        if found.is_none() {
+            self.note = format!("line {line} holds more than {label}, edit the script to {verb} it");
+        }
+        found
+    }
+
+    pub fn seat(&self, mut c: Clip, verb: &str) -> Option<(Clip, Spot, String)> {
         let last = (c.line as usize).checked_sub(1).filter(|i| *i < self.lines.len())?;
         let first = (0..=last).rev().find(|i| !self.lines[*i].trim_start().starts_with('.'))?;
         let twins: Vec<u32> = self.tl.clips.iter().filter(|o| o.line == c.line).map(|o| o.z).collect();
@@ -118,12 +218,86 @@ impl Origami {
             Some(_) if ["move", "trim"].contains(&verb) => item.split_once('=').map_or(item, |p| p.1.trim()),
             _ => item,
         };
-        if bare.is_none() && twins.len() > 1 || !whole(body) {
-            self.note = format!("line {} holds more than {}, edit the script to {verb} it", c.line, c.label);
-            return None;
+        if (bare.is_some() || twins.len() <= 1) && whole(body) {
+            c.line = last as u32 + 1;
+            return Some((c, (first..last + 1, None), item.into()));
         }
-        c.line = last as u32 + 1;
-        Some((c, first..last + 1, item.into()))
+        if let Some((row, span)) = self.inline(&c).or_else(|| self.among(&c)) {
+            let item = self.lines[row][span.clone()].to_string();
+            c.line = row as u32 + 1;
+            return Some((c, (row..row + 1, Some(span)), item));
+        }
+        None
+    }
+
+    pub fn outline(&self, c: &Clip) -> Vec<(usize, Range<usize>)> {
+        let Some((_, (rows, span), _)) = self.seat(c.clone(), "show").filter(|_| c.line as usize <= self.sure()) else {
+            return vec![];
+        };
+        let cols = |l: &str, s: Range<usize>| l[..s.start].chars().count()..l[..s.end].chars().count();
+        let row = |r: usize| {
+            let l = &self.lines[r];
+            let lead = l.len() - l.trim_start().len();
+            (r, cols(l, span.clone().unwrap_or(lead..lead + plain(l).len())))
+        };
+        rows.map(row).collect()
+    }
+
+    pub fn show(&mut self, c: &Clip) {
+        let Some((row, cols)) = self.outline(c).first().cloned() else {
+            return self.reveal((c.line as usize).saturating_sub(1));
+        };
+        self.reveal(row);
+        let (g, room) = (self.glyph(), self.side - self.gutter());
+        let (a, b) = (cols.start as f32 * g, cols.end as f32 * g);
+        if a < self.left || b > self.left + room {
+            self.left = if b <= room { 0. } else { a - 4. * g };
+            self.sway(0.);
+        }
+    }
+
+    fn inline(&self, c: &Clip) -> Option<(usize, Range<usize>)> {
+        let lone = self.tl.clips.iter().filter(|o| o.label == c.label).count() == 1;
+        let known = self.lines.iter().any(|l| named(l) == Some(c.label.as_str()));
+        let mut uses = self
+            .lines
+            .iter()
+            .enumerate()
+            .flat_map(|(i, l)| passed(l, &c.label).map(move |span| (i, span)));
+        let one = uses
+            .next()
+            .filter(|(i, span)| lone && known && self.sure() == usize::MAX && whole(&self.lines[*i][span.clone()]))?;
+        uses.next().is_none().then_some(one)
+    }
+
+    fn among(&self, c: &Clip) -> Option<(usize, Range<usize>)> {
+        let row = (c.line as usize)
+            .checked_sub(1)
+            .filter(|r| *r < self.lines.len() && self.sure() == usize::MAX)?;
+        let line = &self.lines[row];
+        let inside = nest(&self.lines[..row].join("\n")).is_some();
+        let call = |r: &Range<usize>| whole(&line[r.clone()]) && line[r.clone()].contains('(');
+        let calls: Vec<Range<usize>> = items(line, inside).into_iter().filter(call).collect();
+        let twins: Vec<u32> = self.tl.clips.iter().filter(|o| o.line == c.line).map(|o| o.z).collect();
+        let span = calls
+            .get(twins.iter().position(|z| *z == c.z)?)
+            .filter(|_| calls.len() == twins.len())?;
+        let known = self.lines.iter().any(|l| named(l) == Some(c.label.as_str()));
+        let rest = line[span.start..].strip_prefix(c.label.as_str());
+        let named = rest.is_some_and(|r| !r.starts_with(|ch: char| ch.is_alphanumeric() || ch == '_'));
+        (!known || named).then(|| (row, span.clone()))
+    }
+
+    pub fn lift(&self, (rows, span): &Spot) -> Vec<String> {
+        match span {
+            Some(s) => vec![self.lines[rows.start][s.clone()].to_string()],
+            None => self.lines[rows.clone()].to_vec(),
+        }
+    }
+
+    fn before(&self, (rows, span): &Spot) -> String {
+        let head = span.as_ref().map_or("", |s| &self.lines[rows.start][..s.start]);
+        format!("{}\n{head}", self.lines[..rows.start].join("\n"))
     }
 
     pub fn alone(&mut self, c: &Clip, verb: &str) -> bool {
@@ -146,8 +320,18 @@ impl Origami {
         .filter(|(m, s, _, end)| m - a >= 0.04 && end - s >= 0.04)
     }
 
-    fn echo(&mut self, c: &Clip, rows: Range<usize>, by: f64, cut: Option<(f64, f64, f64, f64)>, verb: &str) {
-        let mut next = self.lines[rows.clone()].to_vec();
+    fn part(&self, c: &Clip) -> Option<f64> {
+        let still = matches!(
+            c.kind,
+            Kind::Image | Kind::Text | Kind::Color | Kind::Rect | Kind::Line | Kind::Path | Kind::Star
+        );
+        let by = ((self.t - c.start) * self.fps()).round() / self.fps();
+        Some(by).filter(|by| still && *by >= 0.04 && c.end - c.start - by >= 0.04)
+    }
+
+    fn echo(&mut self, c: &Clip, spot: Spot, by: f64, verb: &str, shape: impl FnOnce(&mut Vec<String>, &mut Vec<String>)) {
+        let (rows, mut first) = (spot.0.clone(), self.lift(&spot));
+        let mut next = first.clone();
         let (n, def) = (next.len() as u32, (c.home as usize).saturating_sub(1).min(rows.start));
         let chain = |(i, l): &(usize, &String)| *i == 0 || l.trim_start().starts_with('.');
         let fixed = self.lines[def..rows.start]
@@ -157,65 +341,70 @@ impl Origami {
             .any(|(_, l)| l.contains(".at("));
         let timed = link(&next, n, "at");
         let old = timed.map_or(Some(0.).filter(|_| !fixed), |i| at(&next[i]));
-        let (Some(cat), Some(old)) = (nest(&self.lines[..rows.start].join("\n")), old) else {
+        let (Some(cat), Some(old)) = (nest(&self.before(&spot)), old) else {
             return self.note = format!(
                 "{} is not a plain item of cat( ) or stack( ), edit the script to {verb} it",
                 c.label
             );
         };
         self.change(|this| {
-            if let Some((m, s, _, end)) = cut {
-                let open = places(end) > 3 && (end - c.total).abs() < 1e-9;
-                let tail = if open { exact(s) } else { format!("{}, {}", exact(s), exact(end)) };
-                set(&mut next, n, "trim", |_| tail.clone());
-                set(&mut this.lines, c.line, "trim", |_| format!("{}, {}", exact(c.src_in), exact(m)));
-            }
+            shape(&mut first, &mut next);
             if !(cat && c.video && timed.is_none()) {
-                let at = if cut.is_some() {
-                    old + by
-                } else {
-                    ((old + by) * 1e3).round() / 1e3
+                let at = match verb {
+                    "split" => old + by,
+                    _ => ((old + by) * 1e3).round() / 1e3,
                 };
-                set(&mut next, n, "at", |_| exact(at).trim_end_matches('0').trim_end_matches('.').into());
+                set(&mut next, n, "at", |_| short(at));
             }
-            let last = &mut this.lines[rows.end - 1];
-            if !last.trim_end().ends_with(',') {
-                last.push(',');
-            }
-            this.lines.splice(rows.end..rows.end, next);
+            put(&mut this.lines, &spot, vec![first, next]);
         });
     }
 
     pub fn split(&mut self) {
-        let Some((c, rows, _)) = self.usage("split") else { return };
-        let (item, n) = (&self.lines[rows.clone()], rows.len() as u32);
-        let seq = c.video && link(item, n, "at").is_none() && nest(&self.lines[..rows.start].join("\n")) == Some(true);
-        let held = link(item, n, "for").is_some();
-        let Some(cut) = self.cuts(&c, seq).filter(|_| !held) else {
-            return self.note = "put the playhead inside a video or sound clip to split it".into();
+        let Some((c, spot, _)) = self.usage("split") else { return };
+        let item = self.lift(&spot);
+        let n = item.len() as u32;
+        let seq = c.video && link(&item, n, "at").is_none() && nest(&self.before(&spot)) == Some(true);
+        let len = c.end - c.start;
+        if let Some(by) = self.part(&c) {
+            return self.echo(&c, spot, by, "split", |first, next| {
+                set(first, n, "for", |_| short(by));
+                set(next, n, "for", |_| short(len - by));
+            });
+        }
+        let Some((m, s, by, end)) = self.cuts(&c, seq) else {
+            return self.note = "put the playhead inside the clip to split it".into();
         };
-        self.echo(&c, rows, cut.2, Some(cut), "split");
-        let at = c.start + cut.2;
+        if link(&item, n, "for").is_some() {
+            return self.note = format!("{} is held with .for( ), edit the script to split it", c.label);
+        }
+        let open = places(end) > 3 && (end - c.total).abs() < 1e-9;
+        let tail = if open { exact(s) } else { format!("{}, {}", exact(s), exact(end)) };
+        self.echo(&c, spot, by, "split", |first, next| {
+            set(next, n, "trim", |_| tail.clone());
+            set(first, n, "trim", |_| format!("{}, {}", exact(c.src_in), exact(m)));
+        });
+        let at = c.start + by;
         if self.note.is_empty() && ((at - self.t) * self.tl.fps as f64).abs() >= 1. {
             self.note = format!("split at {}, the nearest cut that keeps every frame", stamp(at));
         }
     }
 
     pub fn twin(&mut self) {
-        if let Some((c, rows, _)) = self.usage("duplicate") {
-            self.echo(&c, rows, c.end - c.start, None, "duplicate");
+        if let Some((c, spot, _)) = self.usage("duplicate") {
+            self.echo(&c, spot, c.end - c.start, "duplicate", |_, _| {});
         }
     }
 
     pub fn copy(&mut self, cut: bool, cx: &mut Context<Self>) {
         let verb = if cut { "cut" } else { "copy" };
-        let Some((_, rows, item)) = self.usage(verb).filter(|(c, ..)| !(cut && self.alone(c, verb))) else {
+        let Some((_, spot, item)) = self.usage(verb).filter(|(c, ..)| !(cut && self.alone(c, verb))) else {
             return;
         };
         cx.write_to_clipboard(ClipboardItem::new_string(item.clone()));
         (self.note, self.copied) = (format!("copied {item}"), item);
         if cut {
-            self.change(|this| drop(this.lines.drain(rows)));
+            self.change(|this| put(&mut this.lines, &spot, vec![]));
         }
     }
 
@@ -244,7 +433,8 @@ impl Origami {
             self.tool(line, cx, move |t, _, cx| f(t, cx))
         };
         let items = vec![
-            row("Split at playhead", "S", cx, |t, _| t.split()).when(self.cuts(c, true).is_none(), |d| d.text_color(rgb(DIM))),
+            row("Split at playhead", "S", cx, |t, _| t.split())
+                .when(self.cuts(c, true).is_none() && self.part(c).is_none(), |d| d.text_color(rgb(DIM))),
             row("Cut", "\u{2318}X", cx, |t, cx| t.copy(true, cx)),
             row("Copy", "\u{2318}C", cx, |t, cx| t.copy(false, cx)),
             row("Paste at playhead", "\u{2318}V", cx, |t, _| t.lay()),
@@ -460,26 +650,62 @@ mod tests {
 
         let more = "holds more than";
         let flat = "cat(v, a.trim(0, 2).at(1))";
-        for verb in ["split", "twin", "copy", "cut", "delete"] {
-            same(
-                run(cx, flat, &[(verb, 0, 1.)]),
-                flat,
-                &format!("line 1 {more} v, edit the script to "),
-            );
-            same(
-                run(cx, flat, &[(verb, 1, 1.5)]),
-                flat,
-                &format!("line 3 {more} a, edit the script to "),
-            );
+        for (z, left) in [(0, "cat(a.trim(0, 2).at(1))"), (1, "cat(v)")] {
+            let got = run(cx, flat, &[("delete", z, 1.)]);
+            assert_eq!((got.0.as_str(), got.2, got.3.as_str()), (left, 1, ""));
         }
-        assert_eq!(view.update(cx, |o, _| o.copied.clone()), "a.trim(0, 6).at(\"0:01\").shift(0.5)");
-        same(run(cx, "stack(v.trim(0, 4))", &[("twin", 0, 1.)]), "stack(v.trim(0, 4))", more);
-        same(run(cx, "stack(v.trim(0, 4))", &[("delete", 0, 1.)]), "stack(v.trim(0, 4))", more);
-        same(
-            run(cx, "stack(\n  v.trim(0, 4), // intro\n)", &[("cut", 0, 1.)]),
-            "stack(\n  v.trim(0, 4), // intro\n)",
-            more,
+        let wrapped = "stack(cat(v, v), a)";
+        let got = run(cx, wrapped, &[("delete", 2, 1.)]);
+        assert_eq!((got.0.as_str(), got.2), ("stack(cat(v, v))", 1));
+        same(run(cx, wrapped, &[("delete", 0, 1.)]), wrapped, more);
+        let shared = [
+            (
+                "split",
+                0,
+                1.,
+                "cat(v.trim(0.000, 1.000), v.trim(1.000, 10.000), a.trim(0, 2).at(1))",
+            ),
+            ("split", 1, 1.5, "cat(v, a.trim(0.000, 0.500).at(1), a.trim(0.500, 2.000).at(1.5))"),
+            ("twin", 0, 1., "cat(v, v, a.trim(0, 2).at(1))"),
+            ("twin", 1, 1.5, "cat(v, a.trim(0, 2).at(1), a.trim(0, 2).at(3))"),
+            ("cut", 1, 1.5, "cat(v)"),
+        ];
+        for (verb, z, t, want) in shared {
+            let got = run(cx, flat, &[(verb, z, t)]);
+            assert_eq!((got.0.as_str(), got.2), (want, 1), "{verb} {z}");
+            assert!(!got.3.contains(more), "{}", got.3);
+        }
+        assert_eq!(view.update(cx, |o, _| o.copied.clone()), "a.trim(0, 2).at(1)");
+        let song = "stack(stack(v).for(8), a.at(1))";
+        let got = run(cx, song, &[("split", 1, 3.)]);
+        let halves = "stack(stack(v).for(8), a.at(1).trim(0.000, 2.000), a.at(3).trim(2.000, 10.000))";
+        assert_eq!((got.0.as_str(), got.1, got.2), (halves, vec![(0., 8.), (1., 3.), (3., 11.)], 1));
+        let got = run(cx, song, &[("split", 1, 3.), ("twin", 2, 0.)]);
+        assert!(
+            got.0.ends_with("a.at(3).trim(2.000, 10.000), a.at(11).trim(2.000, 10.000))"),
+            "{}",
+            got.0
         );
+        let got = run(cx, song, &[("split", 1, 3.), ("twin", 1, 0.)]);
+        let again = "a.at(1).trim(0.000, 2.000), a.at(3).trim(0.000, 2.000), a.at(3).trim(2.000, 10.000))";
+        assert!(got.0.ends_with(again), "{}", got.0);
+        let words = "stack(text(\"a\").for(2), text(\"b\").for(2).at(1))";
+        let got = run(cx, words, &[("split", 1, 2.)]);
+        let want = "stack(text(\"a\").for(2), text(\"b\").for(1).at(1), text(\"b\").for(1).at(2))";
+        assert_eq!((got.0.as_str(), &got.1[1..], got.2), (want, &[(1., 2.), (2., 3.)][..], 1));
+        let got = run(cx, SRC, &[("split", 3, 3.)]);
+        assert!(
+            got.0.contains("  text(\"hi\").at(2).for(1),\n  text(\"hi\").at(3).for(2),\n)"),
+            "{}",
+            got.0
+        );
+        let got = run(cx, "stack(v.trim(0, 4))", &[("twin", 0, 1.)]);
+        assert_eq!((got.0.as_str(), got.2), ("stack(v.trim(0, 4), v.trim(0, 4).at(4))", 1));
+        let only = "is the last clip, edit the script to remove it";
+        same(run(cx, "stack(v.trim(0, 4))", &[("delete", 0, 1.)]), "stack(v.trim(0, 4))", only);
+        let noted = "stack(\n  v.trim(0, 4), // intro\n  a,\n)";
+        let got = run(cx, noted, &[("cut", 0, 1.)]);
+        assert_eq!((got.0.as_str(), got.2), ("stack(\n  // intro\n  a,\n)", 1));
         let plain = "is not a plain item of cat( ) or stack( ), edit the script to";
         let list = "stack(...[\n  v.trim(0, 4),\n])";
         same(run(cx, list, &[("split", 0, 1.)]), list, plain);
@@ -487,12 +713,16 @@ mod tests {
         same(run(cx, late, &[("twin", 0, 1.)]), &late[late.find("stack").unwrap()..], plain);
         let set = "const v = video(\"v.mp4\")\n  .at(2)\nstack(\n  v.trim(0, 4),\n)";
         same(run(cx, set, &[("split", 0, 3.)]), &set[set.find("stack").unwrap()..], plain);
-        let inside = "put the playhead inside a video or sound clip to split it";
-        for (z, t) in [(3, 3.), (0, 5.), (0, 4.), (0, 0.)] {
+        let inside = "put the playhead inside the clip to split it";
+        for (z, t) in [(3, 1.), (0, 5.), (0, 4.), (0, 0.)] {
             same(run(cx, SRC, &[("split", z, t)]), SRC, inside);
         }
         let held = "stack(\n  v.for(3),\n)";
-        same(run(cx, held, &[("split", 0, 1.)]), held, inside);
+        same(
+            run(cx, held, &[("split", 0, 1.)]),
+            held,
+            "v is held with .for( ), edit the script to split it",
+        );
         view.update(cx, |o, _| o.copied.clear());
         same(run(cx, SRC, &[("lay", 0, 1.)]), SRC, "nothing copied yet");
         view.update(cx, |o, _| o.copied = "voice_9.at(1)".into());
