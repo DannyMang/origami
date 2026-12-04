@@ -489,10 +489,10 @@ pub fn render(tl: &Timeline, out: &str, o: &Opts, mut progress: impl FnMut(f64))
     let (k, size) = sized(tl, o);
     if let Some(c) = tl.clips.iter().find(|c| {
         let (w, h, ..) = place(c, (size.0 as f64, size.1 as f64), k);
-        w.max(h) > 16384. || (w + 128.) * (h + 128.) >= (1 << 28) as f64
+        w.max(h) > 16384. || w * h > 64e6_f64.max((size.0 * size.1) as f64) || (w + 128.) * (h + 128.) >= (1 << 28) as f64
     }) {
         bail!(
-            "line {}: {} would be drawn over 16384 pixels on a side or 268 million in all at this export size: export at a smaller size or lower its size or scale",
+            "line {}: {} would be drawn over 16384 pixels on a side or 64 million in all at this export size: export at a smaller size or lower its size or scale",
             c.line,
             c.name()
         );
@@ -848,17 +848,21 @@ mod tests {
         assert!((late / whole - 1.).abs() < 0.1, "{whole} {late}");
     }
 
-    // An export stops on the line of a clip whose picture has more pixels than ffmpeg can hold, instead of failing inside ffmpeg.
+    // An export stops on the line of a clip that the timeline's size draws under 64 million pixels but the export's larger size draws over it.
     #[test]
-    fn refuses_layers_ffmpeg_cannot_hold() {
+    fn refuses_layers_too_large_at_the_export_size() {
         let dir = scratch("hold");
-        let src = "settings({ size: [64, 36] })\nstack(color('#000').for(1), rect(16384, 16384).for(1))";
+        let src = "settings({ size: [64, 36] })\nstack(color('#000').for(1), rect(4100, 4100).for(1))";
         fs::write(dir.join("edit.js"), src).unwrap();
         let tl = origami_lang::eval(&dir.join("edit.js"), false, footprint).unwrap();
-        let e = render(&tl, &dir.join("out.mp4").to_string_lossy(), &Opts::default(), |_| {}).unwrap_err();
+        let opts = Opts {
+            height: 72,
+            ..Opts::default()
+        };
+        let e = render(&tl, &dir.join("out.mp4").to_string_lossy(), &opts, |_| {}).unwrap_err();
         assert!(
             e.to_string()
-                .starts_with("line 2: rect would be drawn over 16384 pixels on a side or 268 million in all"),
+                .starts_with("line 2: rect would be drawn over 16384 pixels on a side or 64 million in all"),
             "{e}"
         );
     }

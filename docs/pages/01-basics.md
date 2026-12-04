@@ -63,6 +63,8 @@ A script is stopped, with an error, when it runs for more than 30 seconds or use
 
 A script that makes more than 100,000 clips, a value animated over more than 10 million frames, a timeline over 16 MB as text, or more than 1,048,576 animated values is an error too. So are brackets nested more than 100 deep; brackets inside quoted text, backtick text and comments do not count.
 
+A clip that would be drawn over 16384 pixels on a side, or over 64 million pixels in all when that is more than the whole frame, such as `rect(16000, 16000)`, is an error on its line: lower its size or scale.
+
 ## Command line
 
 The `origami` tool runs a script without opening a window. It is inside the app, at `/Applications/Origami.app/Contents/MacOS/origami`, as a link to the app itself, so there is nothing more to install. To type just `origami`, add an alias to your shell's start-up file, such as `~/.zshrc`:
