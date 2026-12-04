@@ -402,7 +402,7 @@ mod tests {
     fn agent_reads_the_open_project(cx: &mut TestAppContext) {
         let (view, cx) = window(cx, "agent", "color(\"#ff0000\").for(2)\n");
         let script = view.update(cx, |o, _| o.script.canonicalize().unwrap());
-        serve(47601);
+        serve(std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port());
         let mut call = |name: &str, args: Value| {
             let ask = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": args } });
             post(&view, cx, ask, "X-None: 1").0["result"].take()
