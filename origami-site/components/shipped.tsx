@@ -1,12 +1,12 @@
 import { links } from "./links";
 
 const shipped = [
-  { title: "History", body: "Every save keeps a version you can compare and restore." },
-  { title: "Export dialog", body: "Pick resolution, format, quality and range, and see the file size first." },
-  { title: "Type tool", body: "Click the preview to add text right there, at the playhead." },
-  { title: "Motion tab", body: "Keys and eases on a graph, tied to the lines in your script." },
-  { title: "Voiceover", body: "Record a take while the timeline plays." },
-  { title: "Captions", body: "Load an .srt file and style the subtitles in the script." },
+  { title: "Comments for agents", body: "Pin a note on the picture for your coding agent to read and check off." },
+  { title: "Drop files on the timeline", body: "Drag video, sound, pictures or .srt files in from Finder." },
+  { title: "3D models", body: "Place a glTF, FBX or OBJ model in the scene like any other clip." },
+  { title: "Lights and shadows", body: "Add a light and let clips and models cast shadows on each other." },
+  { title: "Agents", body: "Claude Code can see the playhead, the selected clip and any frame of your video." },
+  { title: "Merge", body: "When the script changes on disk while you edit, both sets of changes are kept." },
 ];
 
 export function Shipped() {

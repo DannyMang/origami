@@ -1,23 +1,170 @@
-import type { ReactNode } from "react";
+"use client";
+
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Clip } from "./clip";
 
-const K = ({ children }: { children: ReactNode }) => <span className="tok-k">{children}</span>;
-const F = ({ children }: { children: ReactNode }) => <span className="tok-f">{children}</span>;
-const S = ({ children }: { children: ReactNode }) => <span className="tok-s">{children}</span>;
-const N = ({ children }: { children: ReactNode }) => <span className="tok-n">{children}</span>;
-
-function Swap({ name, from, to }: { name: string; from: string; to: string }) {
-  return (
-    <span className={`swap swap-${name}`}>
-      <span>{from}</span>
-      <span>{to}</span>
-    </span>
-  );
+const looks = [
+  {
+    name: "misprint",
+    prompt: "make it a misprinted comic: CMYK dots, plates off register",
+    reply: "four ink plates through dot screens, out of register",
+    code: `function screened(keep, weight, pitch, angle) {
+  return stack(channel(keep, weight),
+    dots(pitch, angle).blend("multiply")).merge()
 }
 
-const ruler = ["0:00", "0:02", "0:04", "0:06", "0:08", "0:10", "0:12", "0:14", "0:16"];
+const black = src.duotone("#000000", "#ffffff")
+  .curve("luma",
+    [[0, 0], [0.12, 0.1], [0.2, 0.9], [1, 1]])
+
+stack(
+  color(paper).for(len),
+  plate("#ffe100", screened("blue", 0.0722, 8, 0),
+    0.14, 0.002, 0.006, 0),
+  plate("#ff2f92", screened("green", 0.7152, 8, 75),
+    0.17, 0.006, -0.004, 1),
+  plate("#00a5e3", screened("red", 0.2126, 8, 15),
+    0.2, -0.006, 0.003, 2),
+  plate("#1b1722", black, 0.5, -0.001, -0.002, 3),
+  color("#ffffff").for(len)
+    .fractal({ scale: 500, seed: 3 })
+    .levels(0.1, 0.6).opacity(0.1).blend("multiply"),
+  ...edge,
+).merge().noise(0.07, (t) => t * 12)`,
+  },
+  {
+    name: "ink",
+    prompt: "now ink it: black shadows, cross-hatching, on twos",
+    reply: "ink and two hatch layers, wobbling at 12 fps",
+    code: `const solid = grey.blur(1.5).levels(0.27, 0.3)
+const dark = grey.blur(2).levels(0.4, 0.43)
+const mid = grey.blur(2).levels(0.55, 0.58)
+const edge = grey.blur(3).levels(0.62, 0.63)
+const orange = clip
+  .saturation(200)
+  .curve("green", [[0, 0], [1, 0]])
+  .curve("blue", [[0, 1], [1, 0]])
+  .duotone("#000000", "#ffffff")
+const board = orange.blur(2).levels(0.24, 0.26)
+const rim = orange.blur(6).levels(0.2, 0.21)
+
+stack(
+  color("#f4ecd9").for(len),
+  flat(ink, edge, "lumaInverted"),
+  flat("#35c9e8", mid, "lumaInverted"),
+  flat(ink, rim, "luma"),
+  flat("#ff2d4a", board, "luma"),
+  hatch(0.011, 0.5, 1.6).matte(mid, "lumaInverted"),
+  hatch(0.013, -0.5, 1.8).matte(dark, "lumaInverted"),
+  flat(ink, solid, "lumaInverted"),
+).merge()
+  .displace({ amount: 3, size: 26,
+    seed: (t) => t * 12 })
+  .scale(1.03)
+  .fps(12)`,
+  },
+  {
+    name: "marks",
+    prompt: "go full comic cover: speed lines and an impact burst",
+    reply: "flat colour, drawn marks, a scribbled outline",
+    code: `function scribble(amount, offset) {
+  return stack(flat(ink, outer, "luma"))
+    .merge()
+    .matte(inner, "lumaInverted")
+    .displace({ amount, size: 60,
+      seed: (t) => t * 15 + offset })
+}
+
+const picture = stack(
+  color("#ffd6e6").for(len),
+  flat("#ffffff", bright, "luma"),
+  poster().matte(figure, "luma"),
+  flat("#4b2bd6", shade, "lumaInverted"),
+  poster().matte(inner, "luma"),
+  flat(ink, deep, "lumaInverted"),
+).merge().scale(1.02).fps(15)
+
+stack(
+  picture,
+  cat(drawing(), drawing(), drawing()).merge()
+    .loop(20).matte(outer, "lumaInverted"),
+  scribble(5, 0),
+  scribble(9, 40),
+)`,
+  },
+].map((look) => ({ ...look, code: look.code.split("\n") }));
+
+const token = /("[^"]*")|\b(const|function|return)\b|\b([A-Za-z_]\w*)(?=\()|(-?\b\d+(?:\.\d+)?\b)/g;
+
+function paint(line: string) {
+  const parts: ReactNode[] = [];
+  let at = 0;
+  for (const match of line.matchAll(token)) {
+    const name = match[1] ? "tok-s" : match[2] ? "tok-k" : match[3] ? "tok-f" : "tok-n";
+    parts.push(
+      line.slice(at, match.index),
+      <span key={match.index} className={name}>
+        {match[0]}
+      </span>,
+    );
+    at = match.index + match[0].length;
+  }
+  parts.push(line.slice(at));
+  return parts;
+}
+
+const ruler = ["0:00", "0:01", "0:02", "0:03", "0:04"];
 
 export function Demo() {
+  const frame = useRef<HTMLDivElement>(null);
+  const [shown, setShown] = useState(0);
+  const [asked, setAsked] = useState(0);
+  const [typed, setTyped] = useState(looks[0].prompt.length);
+  const [written, setWritten] = useState(0);
+  const [lines, setLines] = useState(looks[0].code.length);
+
+  useEffect(() => {
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    let look = 0;
+    let count = 0;
+    let timer = window.setTimeout(ask, 3500);
+    function ask() {
+      look = (look + 1) % looks.length;
+      count = 0;
+      setAsked(look);
+      setTyped(0);
+      timer = window.setTimeout(type, 400);
+    }
+    function type() {
+      count += 1;
+      setTyped(count);
+      if (count < looks[look].prompt.length) timer = window.setTimeout(type, 32);
+      else {
+        count = 0;
+        timer = window.setTimeout(write, 350);
+      }
+    }
+    function write() {
+      setWritten(look);
+      setLines(count);
+      count += 1;
+      if (count <= looks[look].code.length) timer = window.setTimeout(write, 45);
+      else {
+        setShown(look);
+        timer = window.setTimeout(ask, 4500);
+      }
+    }
+    return () => clearTimeout(timer);
+  }, []);
+
+  useEffect(() => {
+    const video = frame.current!.children[shown] as HTMLVideoElement;
+    video.currentTime = 0;
+    video.play().catch(() => {});
+  }, [shown]);
+
+  const before = looks[(asked + looks.length - 1) % looks.length];
+
   return (
     <div className="demo" aria-hidden="true">
       <div className="demo-stage">
@@ -28,7 +175,7 @@ export function Demo() {
               <i />
               <i />
             </span>
-            my-video <span className="dim">/ main</span>
+            first-tracks <span className="dim">/ main</span>
           </div>
 
           <div className="editor-left">
@@ -36,12 +183,16 @@ export function Demo() {
               <span>Program</span>
             </div>
             <div className="editor-preview">
-              <Clip name="drift" className="editor-frame" />
+              <div ref={frame} className="editor-frame">
+                {looks.map((look, index) => (
+                  <Clip key={look.name} name={look.name} className={index === shown ? "on" : undefined} />
+                ))}
+              </div>
             </div>
             <div className="editor-bar">
               Timeline
               <span className="editor-play" />
-              <span className="dim">00:00:12:08 / 0:17.34</span>
+              <span className="dim">00:00:02:00 / 0:04.00</span>
             </div>
             <div className="editor-ruler">
               {ruler.map((t) => (
@@ -49,29 +200,14 @@ export function Demo() {
               ))}
             </div>
             <div className="tracks">
-              <div className="track">
-                <span>V2</span>
-                <div className="clip clip-text">&quot;first tracks&quot;</div>
-              </div>
               <div className="track track-tall">
                 <span>V1</span>
-                <div className="clip clip-video clip-intro">intro</div>
-                <div className="clip clip-video clip-funny">
-                  funny 0:10–
-                  <Swap name="trim" from="0:30" to="0:31" /> ×
-                  <Swap name="speed" from="1.5" to="2.0" />
-                </div>
+                <div className="clip clip-video">carve</div>
               </div>
               <div className="track">
                 <span>A1</span>
-                <div className="clip clip-audio clip-intro">intro</div>
-                <div className="clip clip-audio clip-funny">funny</div>
+                <div className="clip clip-audio">carve</div>
               </div>
-              <div className="track">
-                <span>A2</span>
-                <div className="clip clip-audio clip-music">music vol 0.4 · fade 1/2</div>
-              </div>
-              <div className="playhead" />
             </div>
           </div>
 
@@ -81,52 +217,41 @@ export function Demo() {
             </div>
             <pre className="code">
               <code>
-                <span className="dim">{"// edit.js"}</span>
-                {"\n"}
-                <K>const</K> intro = <F>video</F>(<S>&quot;clips/intro.mp4&quot;</S>){"\n"}
-                <K>const</K> funny = <F>video</F>(<S>&quot;clips/funny.mp4&quot;</S>){"\n"}
-                <K>const</K> music = <F>sound</F>(<S>&quot;music/track.mp3&quot;</S>){"\n"}
-                {"\n"}
-                <K>const</K> body = <F>cat</F>({"\n"}
-                {"  "}intro.<F>trim</F>(<S>&quot;0:00&quot;</S>, <S>&quot;0:04&quot;</S>),{"\n"}
-                <span className="code-active">
-                  {"  "}funny.<F>trim</F>(<S>&quot;0:10&quot;</S>,{" "}
-                  <S>
-                    &quot;
-                    <Swap name="trim" from="0:30" to="0:31" />
-                    &quot;
-                  </S>
-                  ).<F>speed</F>(
-                  <N>
-                    <Swap name="speed" from="1.5" to="2.0" />
-                  </N>
-                  ),
-                </span>
-                {"\n"}){"\n"}
-                {"\n"}
-                <F>stack</F>({"\n"}
-                {"  "}body,{"\n"}
-                {"  "}
-                <F>text</F>(<S>&quot;first tracks&quot;</S>).<F>at</F>(<S>&quot;0:01&quot;</S>).<F>for</F>(<N>2</N>),{"\n"}
-                {"  "}music.<F>volume</F>(<N>0.4</N>).<F>fade</F>(<N>1</N>, <N>2</N>),{"\n"})
+                {looks[written].code.slice(0, lines).map((line, index) => (
+                  <span key={index}>
+                    {paint(line)}
+                    {"\n"}
+                  </span>
+                ))}
               </code>
             </pre>
-            <div className="slider">
-              speed
-              <span className="slider-track">
-                <span className="slider-knob" />
-              </span>
-              <Swap name="speed" from="1.5" to="2.0" />
-            </div>
           </div>
 
           <div className="editor-status">
-            -- MOUSE -- <span className="dim">funny.trim(&quot;0:10&quot;, &quot;0:30&quot;).speed(1.5)</span>
+            -- MOUSE -- <span className="dim">carve.mp4 · 0:04</span>
           </div>
 
-          <svg className="cursor" viewBox="0 0 26 30">
-            <path d="M3 2 L3 24 L9 18.5 L13 27.5 L17 25.7 L13 17 L21 17 Z" />
-          </svg>
+          <div className="term">
+            <div className="term-title">
+              <span className="editor-dots">
+                <i />
+                <i />
+                <i />
+              </span>
+              ~/videos/first-tracks
+            </div>
+            <p className="dim">❯ {before.prompt}</p>
+            <p>
+              <b>❯</b> {looks[asked].prompt.slice(0, typed)}
+              <b>▍</b>
+            </p>
+            {written === asked && (
+              <p>
+                <i>●</i> Update(edit.js)
+                {shown === asked && <span className="dim"> · {looks[asked].reply}</span>}
+              </p>
+            )}
+          </div>
         </div>
       </div>
     </div>
