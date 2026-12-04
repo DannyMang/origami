@@ -24,6 +24,6 @@ gpui = { version = "0.2.2", features = ["test-support"] }
 
 [profile.dist]
 inherits = "release"
-strip = true
-lto = true
+strip = "debuginfo"
+lto = "thin"
 codegen-units = 1
