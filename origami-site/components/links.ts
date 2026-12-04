@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
 export const links = {
   download: "/download",
   dmg: "https://origami.video/Origami.dmg",
@@ -11,4 +14,4 @@ export const links = {
   license: "https://github.com/DannyMang/origami/blob/main/LICENSE",
 };
 
-export const version = "v0.1.0";
+export const version = "v" + JSON.parse(readFileSync(join(process.cwd(), "../latest.json"), "utf8")).version;
