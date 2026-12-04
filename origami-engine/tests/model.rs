@@ -1,11 +1,16 @@
-use std::{env, fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
+use std::{
+    env, fs,
+    os::unix::fs::PermissionsExt,
+    path::Path,
+    process::{self, Command},
+};
 
 // The origami command waits for a model's film before it writes a frame or an export, so the picture
 // holds the model and not its placeholder. With no plugin installed it stops and says where to get it,
 // and a model the plugin cannot draw stops it with the plugin's words on the model's line.
 #[test]
 fn frames_and_exports_wait_for_models() {
-    let dir = env::temp_dir().join("origami-engine-model-cli");
+    let dir = env::temp_dir().join(format!("origami-engine-model-cli-{}", process::id()));
     let _ = fs::remove_dir_all(&dir);
     let (bare, home) = (dir.join("bare"), dir.join("home"));
     let plugins = home.join("Library/Application Support/Origami/plugins");
@@ -14,11 +19,12 @@ fn frames_and_exports_wait_for_models() {
     fs::write(plugins.join("origami-3d"), include_str!("fake-3d.sh")).unwrap();
     fs::set_permissions(plugins.join("origami-3d"), fs::Permissions::from_mode(0o755)).unwrap();
     ["case.glb", "fail.glb"].iter().for_each(|f| fs::write(dir.join(f), "x").unwrap());
-    let script = dir.join("edit.js");
+    let (script, cli) = (dir.join("edit.js"), dir.join("origami"));
+    fs::copy(env!("CARGO_BIN_EXE_origami"), &cli).unwrap();
     let ran = |home: &Path, model: &str, args: &[&str]| {
         let src = format!("settings({{ fps: 30, size: [64, 36] }})\nstack(color('#0000ff'), model('{model}')).for(0.1)");
         fs::write(&script, src).unwrap();
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_origami"));
+        let mut cmd = Command::new(&cli);
         let out = cmd.arg(args[0]).arg(&script).args(&args[1..]).env("HOME", home).current_dir(&dir);
         String::from_utf8_lossy(&out.output().unwrap().stderr).trim().to_string()
     };
@@ -40,4 +46,5 @@ fn frames_and_exports_wait_for_models() {
         "Error: line 2: this model has no meshes"
     );
     assert_eq!(fs::read_to_string(dir.join("case.glb.runs")).unwrap(), "run\n");
+    let _ = fs::remove_dir_all(&dir);
 }
