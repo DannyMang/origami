@@ -46,9 +46,6 @@ An `origami` fence is shown as code, rendered with the CLI, and its video is pla
     ```
 
 Renders are cached in `../origami-site/public/docs/video/` by a hash of the script, everything in `media/` and the CLI binary. Each render is re-encoded for the web with ffmpeg's libx264 and gets a poster frame, so a page loads only the posters until a video is played. A failed render fails the build.
-
-Render with `bun run build` rather than `bun dev`: the dev server can run two renders at once through the same `.example.js` and file a video under the wrong example.
-
 An example runs on the Mac that builds the site and can read any file there, and whatever it shows ends up in the published video. Review changes to `pages/` like code before building and deploying.
 
 ## Add a video
