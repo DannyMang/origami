@@ -788,7 +788,6 @@ fn main() {
         return;
     }
     crash::guard();
-    origami_engine::widen();
     let prefs = prefs::Prefs::load();
     if !prefs.ffmpeg.is_empty() {
         origami_lang::prefer(PathBuf::from(&prefs.ffmpeg));

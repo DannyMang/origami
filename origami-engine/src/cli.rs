@@ -2,21 +2,7 @@ use crate::{Look, Preview, footprint, guard, render, shell, wait};
 use anyhow::{Result, bail};
 use std::{env, io::Write, process::Stdio};
 
-unsafe extern "C" {
-    fn getrlimit(what: i32, limit: *mut u64) -> i32;
-    fn setrlimit(what: i32, limit: *const u64) -> i32;
-}
-
-pub fn widen() {
-    let mut files = [0u64; 2];
-    if unsafe { getrlimit(8, files.as_mut_ptr()) } == 0 {
-        files[0] = files[0].max(files[1].min(10240));
-        unsafe { setrlimit(8, files.as_ptr()) };
-    }
-}
-
 pub fn cli() -> Result<()> {
-    widen();
     origami_lang::serve(footprint);
     let args: Vec<String> = env::args_os().skip(1).map(|a| a.to_string_lossy().into()).collect();
     let flag = |f: &str| args.iter().any(|a| a == f);
