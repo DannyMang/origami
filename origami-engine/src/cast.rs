@@ -1,6 +1,6 @@
 use crate::{
     lut::spread,
-    shade::Lamp,
+    shade::{Lamp, near},
     space::{Eye, Flat},
 };
 use std::sync::Arc;
@@ -105,9 +105,13 @@ impl Mips {
         [s[0] as f64 * a, s[1] as f64 * a, s[2] as f64 * a, a]
     }
 
-    pub fn cover(&self, at: (f64, f64), soft: f64) -> f64 {
-        let lod = soft.max(1.).log2().round().min(self.0.len() as f64 - 1.);
-        self.tap(at, ((0., 0.), 1., lod))[3] / 255.
+    pub fn cover(&self, (u, v): (f64, f64), lod: f64) -> f64 {
+        let lod = lod.min(self.0.len() as f64 - 1.);
+        let ((_, _, w, h), k) = (&self.0[lod as usize], 1. / (1u64 << lod as usize) as f64);
+        if u * k < -2. || v * k < -2. || u * k > *w as f64 + 2. || v * k > *h as f64 + 2. {
+            return 0.;
+        }
+        self.tap((u, v), ((0., 0.), 1., lod))[3] / 255.
     }
 
     fn flat(&self, (u, v): (f64, f64), (ru, rv): (f64, f64)) -> Option<&[u8]> {
@@ -153,40 +157,28 @@ pub struct Depth {
     zoom: f64,
 }
 
-fn nearest(read: impl Fn(usize, usize) -> u16 + Sync, (w, h): (usize, usize)) -> (Vec<u16>, usize, usize) {
+fn nearest<T: Copy>(px: &[T], (w, h): (usize, usize), read: impl Fn(T) -> u16) -> (Vec<u16>, usize, usize) {
     let (nw, nh) = (w.div_ceil(2), h.div_ceil(2));
     let mut out = vec![0; nw * nh];
-    let fill = |from: usize, rows: &mut [u16]| {
-        for (y, row) in (from / nw..).zip(rows.chunks_exact_mut(nw)) {
-            for (x, d) in row.iter_mut().enumerate() {
-                let at = |ox: usize, oy: usize| {
-                    if x * 2 + ox < w && y * 2 + oy < h {
-                        read(x * 2 + ox, y * 2 + oy)
-                    } else {
-                        0
-                    }
-                };
-                *d = at(0, 0).max(at(1, 0)).max(at(0, 1)).max(at(1, 1));
-            }
+    for (y, row) in out.chunks_exact_mut(nw).enumerate() {
+        let (a, b) = (&px[y * 2 * w..][..w], &px[(y * 2 + 1).min(h - 1) * w..][..w]);
+        for (d, (a, b)) in row.iter_mut().zip(a.chunks_exact(2).zip(b.chunks_exact(2))) {
+            *d = read(a[0]).max(read(a[1])).max(read(b[0])).max(read(b[1]));
         }
-    };
-    match nw * nh < 1 << 14 {
-        true => fill(0, &mut out),
-        false => spread(&mut out, nw, fill),
+        if w % 2 == 1 {
+            row[nw - 1] = read(a[w - 1]).max(read(b[w - 1]));
+        }
     }
     (out, nw, nh)
 }
 
 impl Depth {
     pub fn new(own: Arc<Vec<u8>>, (w, h): (usize, usize), zoom: f64) -> Self {
-        let mut up = vec![nearest(
-            |x, y| u16::from_le_bytes([own[(y * w + x) * 2], own[(y * w + x) * 2 + 1]]),
-            (w, h),
-        )];
+        let mut up = vec![nearest(own.as_chunks().0, (w, h), u16::from_le_bytes)];
         while let Some((px, w, h)) = up.last()
             && (*w).max(*h) > 1
         {
-            up.push(nearest(|x, y| px[y * w + x], (*w, *h)));
+            up.push(nearest(px, (*w, *h), |v| v));
         }
         Self {
             own,
@@ -355,8 +347,10 @@ pub fn cast<'a>(
     let (iris, grain): (Vec<(f64, f64)>, _) = ((0..taps).map(spot).collect(), 1. / (all as f64).sqrt());
     let cap = |d: &Depth| ((d.blur(e) * (0.5 + grain) + 2.).log2().ceil() as usize + 1).min(d.up.len());
     let tops: Vec<usize> = sheets.iter().map(|s| s.depth.map_or(0, cap)).collect();
+    let sheds: Vec<_> = lamps.iter().map(|l| l.sheds(sheets, e, mid)).collect();
     let mut hits: Vec<(f64, [f64; 4], &Sheet)> = vec![];
     for (y, row) in (top..).zip(rows.chunks_exact_mut(pw * 4)) {
+        let near: Vec<_> = sheds.iter().map(|(lod, sheds)| (*lod, near(sheds, y))).collect();
         let seen = |(s, top): (&'a Sheet, usize)| {
             let (b, lim) = (&s.back[2], 1. / e.near());
             let q = b[1] * (y as f64 + 0.5) + b[2];
@@ -440,8 +434,8 @@ pub fn cast<'a>(
                     false => {
                         let p = [(x as f64 + 0.5 - mid.0) * z / e.zoom, (y as f64 + 0.5 - mid.1) * z / e.zoom, *z];
                         let own = sheets.iter().position(|o| std::ptr::eq(o, *s)).unwrap_or(0);
-                        let lit = lamps.iter().fold([1.; 3], |lit, l| {
-                            let left = l.left(p, sheets, own, e, mid);
+                        let lit = lamps.iter().zip(&near).fold([1.; 3], |lit, (l, (lod, near))| {
+                            let left = l.left(p, sheets, own, (*lod, near), e, mid);
                             [0, 1, 2].map(|i| lit[i] * left[i])
                         });
                         match s.takes {
@@ -481,6 +475,32 @@ mod tests {
         assert_eq!(mips.flat((62., 32.), (4., 4.)).map(|c| c[3]), Some(0));
         assert_eq!(mips.flat((32., 32.), (4., 4.)), None);
         assert_eq!(mips.flat((2., 32.), (4., 4.)), None);
+    }
+
+    // Each step up the depth pyramid keeps the nearest of the depths under it, also along an odd edge.
+    #[test]
+    fn pyramids_keep_the_nearest() {
+        let far: Vec<u16> = (0..7 * 5).map(|i| (i * 7919 % 251) as u16 * 200).collect();
+        let d = Depth::new(Arc::new(far.iter().flat_map(|v| v.to_le_bytes()).collect()), (7, 5), 1.);
+        let most = |l: usize, x: usize, y: usize| (0..7 * 5).filter(|i| i % 7 >> l == x && i / 7 >> l == y).map(|i| far[i]).max();
+        for (l, (px, w, h)) in d.up.iter().enumerate() {
+            assert_eq!((*w, *h), (7usize.div_ceil(2 << l), 5usize.div_ceil(2 << l)));
+            assert!((0..w * h).all(|i| Some(px[i]) == most(l + 1, i % w, i / w)));
+        }
+        assert_eq!(d.up.len(), 3);
+    }
+
+    // A shadow asked for beside a picture is none at all, and near or on it is what sampling the picture there gives.
+    #[test]
+    fn shadows_end_at_the_picture() {
+        let px: Vec<u8> = (0..48 * 32).flat_map(|i| [9, 8, 7, (i * 5 % 256) as u8]).collect();
+        let mips = Mips::new(Arc::new(px), (48, 32), true);
+        for (i, lod) in (0..90 * 70 * 4).zip([0., 1., 3., 8.].into_iter().cycle()) {
+            let at = ((i % 90) as f64 * 1.3 - 40., (i / 90 % 70) as f64 * 1.3 - 40.);
+            let level = f64::min(lod, mips.0.len() as f64 - 1.);
+            assert_eq!(mips.cover(at, lod), mips.tap(at, ((0., 0.), 1., level))[3] / 255.);
+        }
+        assert!(mips.cover((-200., 5.), 1.) == 0. && mips.cover((20., 12.), 1.) > 0.);
     }
 
     // A text of one space is a picture with no width: turned in 3D it draws nothing instead of stopping

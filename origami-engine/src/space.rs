@@ -48,7 +48,7 @@ fn turn(pitch: f64, yaw: f64, roll: f64, k: f64) -> Mat {
     mul(&mul(&about_x, &about_y), &about_z)
 }
 
-fn flip(m: &Flat) -> Option<Flat> {
+pub fn flip(m: &Flat) -> Option<Flat> {
     let co = |r: usize, c: usize| {
         m[(r + 1) % 3][(c + 1) % 3] * m[(r + 2) % 3][(c + 2) % 3] - m[(r + 1) % 3][(c + 2) % 3] * m[(r + 2) % 3][(c + 1) % 3]
     };

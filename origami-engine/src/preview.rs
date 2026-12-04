@@ -6,7 +6,7 @@ use crate::{
     model::{Film, SIDE, deep, film, lights, lit, shade, view},
     pixels::{blit, nudge, spin, straight},
     place::{alpha, frozen, grown, live, part, place, plain, seat},
-    shade::{Lamp, Lens, Map},
+    shade::{Lamp, Lens, Map, inked},
     shape,
     space::{Eye, Flat, Look, corners, drift, eye, frustum, inverse, mul, plane, pose, sharp},
     text::{self, Glyph, rgba},
@@ -1059,7 +1059,7 @@ impl Preview {
                         let of = Arc::as_ptr(&depth) as usize;
                         shades.extend(
                             maps.into_iter()
-                                .filter_map(|(n, px)| Some((*c, i as f64, lights(tl, c).nth(n)?.0, px, of))),
+                                .filter_map(|(n, px)| Some((*c, i as f64, lights(tl, c).nth(n)?.0, inked(&px, SIDE), px, of))),
                         );
                         flats.push((*c, i as f64, a, baked, mips, size, 1., Some(depth)));
                     }
@@ -1108,12 +1108,13 @@ impl Preview {
         let lamp = |l: &Clip, e: &Eye, ahead: f64| {
             let m = mul(&e.view, &pose(l, ((t - l.start) * fps).round() + ahead, size, (0., 0.), false));
             let (long, back) = ((0..3).map(|r| m[r][2].powi(2)).sum::<f64>().sqrt().max(1e-9), inverse(&e.view));
-            let maps = shades.iter().filter(|s| ptr::eq(s.2, l)).map(|(c, i, _, px, of)| {
+            let maps = shades.iter().filter(|s| ptr::eq(s.2, l)).map(|(c, i, _, span, px, of)| {
                 let (to, ends) = lit(tl, c, l, (*i, 0.), size);
                 Map {
                     px: px.clone(),
                     n: SIDE,
                     of: *of,
+                    span: *span,
                     to: mul(&to, &back),
                     lens: match l.lamp == "parallel" {
                         true => Lens::Flat(ends[0], ends[1], ends[2]),
