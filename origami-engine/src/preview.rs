@@ -33,7 +33,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, Sender, TryRecvError},
     },
-    thread,
+    thread::{self, JoinHandle},
     time::SystemTime,
 };
 
@@ -448,6 +448,7 @@ pub struct Preview {
     frames: LruCache<(Key, i64), Px>,
     held: usize,
     stills: HashMap<String, Option<Px>>,
+    soon: HashMap<String, JoinHandle<Option<Px>>>,
     texts: HashMap<String, Laid>,
     was: (HashMap<String, Option<Px>>, HashMap<String, Laid>),
     mips: [HashMap<usize, Arc<Mips>>; 2],
@@ -476,6 +477,7 @@ impl Default for Preview {
             frames: LruCache::new(NonZeroUsize::new(600).unwrap()),
             held: 0,
             stills: HashMap::new(),
+            soon: HashMap::new(),
             texts: HashMap::new(),
             was: Default::default(),
             mips: Default::default(),
@@ -564,30 +566,61 @@ impl Preview {
             .position(|(o, d)| o == key && d.next <= k && k <= d.next + reach(&key.0))
     }
 
-    fn gather(&mut self, tl: &Timeline, t: f64, (pw, ph): (usize, usize)) {
+    fn gather<'a>(&mut self, tl: &'a Timeline, t: f64, (pw, ph): (usize, usize)) {
         let k = pw as f64 / tl.size.0 as f64;
         let key = |src: &str, tw: usize, th: usize| format!("{src}|{tw}x{th}");
-        let shown = |c: &&Clip| c.kind == Kind::Image && c.into == 0 && c.video && live(c, t) && c.scale.max() > 0.;
-        let mut new: Vec<(&str, usize, usize, bool, Option<Px>)> = tl
-            .clips
-            .iter()
-            .filter(shown)
-            .map(|c| {
-                let (tw, th, ..) = place(c, (pw as f64, ph as f64), k);
-                (c.src.as_str(), tw as usize, th as usize, c.native, None)
-            })
-            .filter(|(src, tw, th, ..)| !self.stills.keys().any(|k| k.starts_with(&key(src, *tw, *th))))
-            .collect();
+        let drawn = |c: &&Clip| c.kind == Kind::Image && c.into == 0 && c.video && c.scale.max() > 0.;
+        let sized = |c: &'a Clip| {
+            let (tw, th, ..) = place(c, (pw as f64, ph as f64), k);
+            (c.src.as_str(), tw as usize, th as usize, c.native)
+        };
+        let mut new: Vec<_> = tl.clips.iter().filter(drawn).filter(|c| live(c, t)).map(sized).collect();
+        new.retain(|(src, tw, th, _)| !self.stills.keys().any(|k| k.starts_with(&key(src, *tw, *th))));
         new.sort();
         new.dedup();
+        let mut new: Vec<_> = new
+            .into_iter()
+            .map(|(src, tw, th, native)| (src, tw, th, native, self.soon.remove(&key(src, tw, th)), None))
+            .collect();
         if !new.is_empty() {
             spread(&mut new, 1, |_, part| {
-                for (src, tw, th, native, px) in part {
-                    *px = still(src, *tw, *th, *native).map(Arc::new);
+                for (src, tw, th, native, soon, px) in part {
+                    *px = match soon.take() {
+                        Some(read) => read.join().ok().flatten(),
+                        None => still(src, *tw, *th, *native).map(Arc::new),
+                    };
                 }
             });
             self.stills
-                .extend(new.into_iter().map(|(src, tw, th, _, px)| (key(src, tw, th), px)));
+                .extend(new.into_iter().map(|(src, tw, th, .., px)| (key(src, tw, th), px)));
+        }
+        let (mut next, mut room) = (vec![], self.room / 16);
+        if self.at < t && t < self.at + 0.25 {
+            next = tl
+                .clips
+                .iter()
+                .filter(drawn)
+                .filter(|c| t < c.start && c.start < t + 0.5 && !live(c, t))
+                .collect();
+            next.sort_by(|a, b| a.start.total_cmp(&b.start));
+        }
+        let next: Vec<_> = next
+            .into_iter()
+            .map(sized)
+            .take_while(|(_, tw, th, _)| {
+                room = room.saturating_sub(tw * th * 4);
+                room > 0
+            })
+            .collect();
+        self.soon
+            .retain(|k, _| next.iter().any(|(src, tw, th, _)| *k == key(src, *tw, *th)));
+        for (src, tw, th, native) in next {
+            let (key, file) = (key(src, tw, th), src.to_string());
+            if !self.soon.contains_key(&key) && !self.stills.keys().any(|k| k.starts_with(&key)) {
+                self.renew(src);
+                self.soon
+                    .insert(key, thread::spawn(move || still(&file, tw, th, native).map(Arc::new)));
+            }
         }
     }
 
@@ -1941,6 +1974,50 @@ mod tests {
         let bgr = |x: usize| (px[x * 4] > 200, px[x * 4 + 2] > 200);
         assert_eq!((bgr(10), bgr(50)), ((false, true), (true, false)));
         assert_eq!(pv.frame(&tl, 0., (80, 20)), px);
+    }
+
+    // While the preview plays forward, the pictures about to come on screen are read before their frame,
+    // as many as a sixteenth of the preview's memory holds, each frame shows what a fresh preview shows,
+    // a picture whose file changed after it was read is read again, and a jump back drops the rest.
+    #[test]
+    fn coming_pictures_are_read_ahead() {
+        let dir = scratch("ahead");
+        let paint = |i: usize, color: &str| {
+            film(
+                &dir.join(format!("{i}.png")),
+                &format!("color={color}:s=40x20"),
+                &["-frames:v", "1"],
+            )
+        };
+        let flash = |i: usize| {
+            paint(i, &format!("#{:02x}0000", 100 + i * 10));
+            Clip {
+                src: dir.join(format!("{i}.png")).to_string_lossy().into(),
+                start: i as f64 / 30.,
+                end: (i + 1) as f64 / 30.,
+                ..clip("image", "")
+            }
+        };
+        let tl = timeline(30, (40, 20), 1., (0..12).map(flash).collect());
+        let fresh = |i: usize| Preview::default().frame(&tl, i as f64 / 30., (40, 20));
+        let mut pv = Preview {
+            room: 16 * (4 * 3200 + 1),
+            ..Default::default()
+        };
+        pv.frame(&tl, 0., (40, 20));
+        assert!(pv.soon.is_empty());
+        pv.frame(&tl, 1. / 30., (40, 20));
+        assert_eq!(pv.soon.len(), 4);
+        while !pv.soon.values().all(JoinHandle::is_finished) {
+            thread::yield_now();
+        }
+        paint(3, "blue");
+        for i in 2..6 {
+            assert_eq!(pv.frame(&tl, i as f64 / 30., (40, 20)), fresh(i));
+            assert_eq!(pv.soon.len(), 4);
+        }
+        pv.frame(&tl, 0., (40, 20));
+        assert!(pv.soon.is_empty());
     }
 
     // A file ffprobe could not read should be asked about again after a few hundred lookups rather
