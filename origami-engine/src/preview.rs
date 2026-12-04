@@ -1277,7 +1277,10 @@ impl Preview {
             return;
         };
         let (x0, x1) = ((-x).max(0) as usize, (pw as i64 - x).clamp(0, sw as i64) as usize);
-        let (y0, y1) = (y.clamp(0, ph as i64) as usize, (y + sh as i64).clamp(0, ph as i64) as usize);
+        let (y0, y1) = (
+            y.clamp(0, ph as i64) as usize,
+            y.saturating_add(sh as i64).clamp(0, ph as i64) as usize,
+        );
         let paint = |from: usize, rows: &mut [u8]| {
             for (sy, row) in ((y0 + from / (pw * 4)) as i64 - y..).zip(rows.chunks_exact_mut(pw * 4)) {
                 let dst = &mut row[(x + x0 as i64) as usize * 4..][..(x1 - x0) * 4];
@@ -1484,6 +1487,17 @@ mod tests {
         let mut pv = Preview::default();
         pv.frame(&tl, 0., (64, 36));
         assert!(pv.decoders.iter().any(|(k, _)| k.1 == 64));
+    }
+
+    // A clip placed absurdly far below or above the frame leaves the picture as it is instead of stopping the preview.
+    #[test]
+    fn far_off_clips_draw_nothing() {
+        let far = |y: f64| Clip {
+            pos: (None, Some(Val::Fixed(y))),
+            ..clip("rect", "")
+        };
+        let tl = timeline(30, (64, 36), 1., vec![far(1e21), far(-1e21)]);
+        assert!(Preview::default().frame(&tl, 0., (64, 36)).chunks(4).all(|p| p == [0, 0, 0, 255]));
     }
 
     // With more videos on screen than the usual number of decoders, each keeps its own decoder from frame
