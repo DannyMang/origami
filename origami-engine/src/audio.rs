@@ -5,7 +5,7 @@ use origami_lang::{Timeline, ffmpeg, start};
 use std::{
     collections::VecDeque,
     io::Read,
-    process::{Child, Stdio},
+    process::{ChildStdout, Stdio},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
@@ -66,12 +66,20 @@ impl Player {
     pub fn new(Plan(dev, rate, args, t, speed): Plan) -> Result<Self> {
         let (meter, (host, stop), (tell, made)) = (Arc::<Meter>::default(), mpsc::channel(), mpsc::channel());
         let own = meter.clone();
+        let mut child = start(
+            ffmpeg()
+                .args(["-v", "error"])
+                .args(args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null()),
+        )?;
         thread::spawn(move || {
-            let (stream, mut child) = match Self::open(dev, rate, args, own) {
-                Ok(held) => held,
-                Err(e) => return drop(tell.send(Err(e))),
+            let (stream, told) = match Self::open(dev, rate, child.stdout.take().unwrap(), own) {
+                Ok(stream) => (Some(stream), Ok(())),
+                Err(e) => (None, Err(e)),
             };
-            let _ = (tell.send(Ok(())), stop.recv());
+            let _ = (tell.send(told), stop.recv());
             drop(stream);
             let _ = (child.kill(), child.wait());
         });
@@ -85,16 +93,7 @@ impl Player {
         })
     }
 
-    fn open(dev: cpal::Device, rate: cpal::SampleRate, args: Vec<String>, meter: Arc<Meter>) -> Result<(cpal::Stream, Child)> {
-        let mut child = start(
-            ffmpeg()
-                .args(["-v", "error"])
-                .args(args)
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null()),
-        )?;
-        let mut out = child.stdout.take().unwrap();
+    fn open(dev: cpal::Device, rate: cpal::SampleRate, mut out: ChildStdout, meter: Arc<Meter>) -> Result<cpal::Stream> {
         let buf = Arc::new(Mutex::new(VecDeque::<f32>::new()));
         thread::spawn({
             let (buf, meter) = (buf.clone(), meter.clone());
@@ -130,7 +129,7 @@ impl Player {
             None,
         )?;
         stream.play()?;
-        Ok((stream, child))
+        Ok(stream)
     }
 
     pub fn play(&self) {
@@ -156,7 +155,10 @@ impl Drop for Player {
 mod tests {
     use super::*;
     use crate::tests::{film, scratch, script};
-    use std::time::Instant;
+    use std::{
+        process::{self, Command},
+        time::Instant,
+    };
 
     // A player makes no sound and keeps its clock still until it is told to play, then plays, and letting
     // go of it returns at once instead of waiting for ffmpeg and the sound device to close.
@@ -176,5 +178,33 @@ mod tests {
         let from = Instant::now();
         drop(player);
         assert!(from.elapsed() < Duration::from_millis(10));
+    }
+
+    // A player whose sound device refuses the stream ends its ffmpeg and collects it, so a failed play
+    // leaves no dead ffmpeg behind for as long as the app stays open.
+    #[test]
+    fn refused_streams_leave_no_ffmpeg_behind() {
+        let dir = scratch("refused");
+        film(&dir.join("a.wav"), "anullsrc=r=48000:cl=stereo", &["-t", "3"]);
+        let tl = script(&dir, "sound('a.wav')");
+        let dead = || {
+            let all = Command::new("ps").args(["-axo", "ppid=,stat=,pid="]).output().unwrap().stdout;
+            let (all, mine) = (String::from_utf8_lossy(&all).into_owned(), format!("{} Z", process::id()));
+            let rows = all.lines().map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "));
+            rows.filter(|r| r.starts_with(&mine)).collect::<Vec<_>>()
+        };
+        let Ok(Plan(dev, _, args, t, speed)) = Player::plan(&tl, 0., 1.) else {
+            return;
+        };
+        let before = dead();
+        if Player::new(Plan(dev, cpal::SampleRate(3_000_000), args, t, speed)).is_ok() {
+            return;
+        }
+        thread::sleep(Duration::from_secs(1));
+        let left = |_| {
+            thread::sleep(Duration::from_millis(100));
+            dead().iter().any(|p| !before.contains(p))
+        };
+        assert!(!(0..20).all(left));
     }
 }
