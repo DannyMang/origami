@@ -86,9 +86,12 @@ impl Origami {
     }
 
     pub fn blink(&mut self, cx: &mut Context<Self>) {
-        if let Some(image) = self.peek.take().and_then(|p| p.image) {
+        let Some(p) = self.peek.take() else { return };
+        if let Some(image) = p.image {
             cx.drop_image(image, None);
         }
+        self.scout = Arc::default();
+        self.room();
     }
 
     pub fn gaze(&mut self, cx: &mut Context<Self>) {
@@ -350,6 +353,22 @@ mod tests {
             });
         }
         assert_eq!(view.update(cx, |o, _| (o.lines.len(), o.peek.is_none())), (1, true));
+    }
+
+    // Closing the hover preview lets go of the frames and decoders it kept, and the next one still follows the
+    // cache size chosen in Settings.
+    #[gpui::test]
+    fn closed_previews_keep_nothing(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| crate::fresh(cx.focus_handle(), vec![]));
+        view.update(cx, |o, cx| {
+            let was = o.scout.clone();
+            (o.prefs.cache, o.peek) = (512, Some(Peek::new(0, Timeline::default())));
+            o.blink(cx);
+            assert_eq!((Arc::strong_count(&was), o.scout.lock().unwrap().room), (1, 512 << 20));
+            let kept = o.scout.clone();
+            o.blink(cx);
+            assert!(Arc::ptr_eq(&kept, &o.scout));
+        });
     }
 
     // Dragging along the bar of the hover preview should move its playhead, keep following the drag

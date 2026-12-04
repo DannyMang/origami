@@ -255,7 +255,12 @@ impl Agent {
             return Err(format!("{t} is outside the video, which is {} s long", tl.duration));
         }
         let (w, h) = shrunk(tl.size);
-        let px = self.0.lock().unwrap().frame(&tl, t, (w, h));
+        let px = {
+            let mut preview = self.0.lock().unwrap();
+            let px = preview.frame(&tl, t, (w, h));
+            preview.idle();
+            px
+        };
         let models = tl.clips.iter().filter(|c| c.kind == Kind::Model && c.start <= t && t < c.end);
         let drawn = match models.map(|c| film(&tl, c)).find(|f| !matches!(f, Film::Ready(_))) {
             None => "",
@@ -319,6 +324,7 @@ pub fn serve(port: u16) {
                 .enforce_origin_validation();
             let (preview, open) = (Arc::<Mutex<Preview>>::default(), Arc::new(()));
             preview.lock().unwrap().wait = true;
+            preview.lock().unwrap().room = 1 << 26;
             let service = StreamableHttpService::new(move || Ok(Agent(preview.clone())), Arc::new(NeverSessionManager::default()), config);
             loop {
                 let Ok((stream, _)) = door.accept().await else {
