@@ -54,8 +54,8 @@ pub fn place(c: &Clip, (w, h): (f64, f64), k: f64) -> (f64, f64, f64, f64) {
 
 pub fn footprint(all: &[Clip], size: (f64, f64)) -> Vec<(f64, f64)> {
     text::learn(all);
-    let seat = |c| place(c, size, 1.);
-    all.iter().map(seat).map(|(w, h, ..)| (w, h)).collect()
+    let placed = all.iter().map(|c| place(c, size, 1.));
+    placed.map(|(w, h, ..)| (w, h)).collect()
 }
 
 pub fn plain(c: &Clip) -> bool {
