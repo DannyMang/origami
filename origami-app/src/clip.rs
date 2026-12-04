@@ -84,8 +84,10 @@ pub fn set(lines: &mut [String], line: u32, op: &str, arg: impl Fn(&str) -> Stri
     if row.contains(')') {
         return rewrite(lines, line, op, arg);
     }
-    let end = plain(row).len() + row.len() - row.trim_start().len();
-    row.insert_str(end, &format!(".{op}({})", arg("")));
+    let (end, new) = (plain(row).len() + row.len() - row.trim_start().len(), arg(""));
+    if !new.is_empty() {
+        row.insert_str(end, &format!(".{op}({new})"));
+    }
 }
 
 impl Origami {

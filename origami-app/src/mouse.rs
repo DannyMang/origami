@@ -1,7 +1,5 @@
 use crate::{
-    Origami,
-    clip::set,
-    comment, crash,
+    Origami, comment, crash,
     scene::{FOOT, LEAD, sink},
     shelf::Shelf,
     view::{HEAD, RULER},
@@ -183,23 +181,17 @@ impl Origami {
             format!("{:.3}, {:.3}", a, b.clamp(a + 0.04, top))
         };
         let last = |n: f64| format!("{:.2}", n.max(0.04));
-        let moved = |old: &str| format!("{:.4}", old.trim().parse::<f64>().unwrap_or(0.) + dt);
-        let media = matches!(c.kind, Kind::Video | Kind::Sound);
-        let verb = if *grab == Grab::Move { "move" } else { "trim" };
-        let Some((c, ..)) = self.used(c.clone(), verb).filter(|_| dt != 0.) else {
-            return;
+        let (media, by) = (matches!(c.kind, Kind::Video | Kind::Sound), format!("{dt:.4}"));
+        let mut edits = match grab {
+            Grab::Move => vec![("shift", by)],
+            Grab::Left if media => vec![("trim", trim((a + d).min(b - 0.04), b))],
+            Grab::Right if media => vec![("trim", trim(a, b + d))],
+            Grab::Right => vec![("for", last(len + dt))],
+            Grab::Left => vec![("for", last(len - dt)), ("shift", by)],
         };
-        let lines = &mut self.lines;
-        match grab {
-            Grab::Move => set(lines, c.line, "shift", moved),
-            Grab::Left if media => set(lines, c.line, "trim", |_| trim((a + d).min(b - 0.04), b)),
-            Grab::Right if media => set(lines, c.line, "trim", |_| trim(a, b + d)),
-            Grab::Right => set(lines, c.line, "for", |_| last(len + dt)),
-            Grab::Left => {
-                set(lines, c.line, "for", |_| last(len - dt));
-                set(lines, c.line, "shift", moved);
-            }
-        }
+        let same = [format!("{a:.3}, {b:.3}"), last(len), "0.0000".into(), "-0.0000".into()];
+        edits.retain(|e| dt != 0. && !same.contains(&e.1));
+        self.retime(c, if *grab == Grab::Move { "move" } else { "trim" }, &edits);
     }
 
     pub fn drag_to(&mut self, x: Pixels, window: &Window) {
@@ -941,6 +933,46 @@ mod tests {
             o.release();
             assert_eq!(o.past.len(), 0);
         });
+    }
+
+    // A clip moved away and back, an edge pulled past the end of its file and a move too small to show leave
+    // the script as it was written, the last two with no undo step, and a shift written as a formula keeps it.
+    #[gpui::test]
+    fn drags_back_leave_no_trace(cx: &mut gpui::TestAppContext) {
+        film(&env::temp_dir().join("origami-back-test.wav"), "sine=d=2", &[]);
+        let tone = "sound(\"origami-back-test.wav\")";
+        let src =
+            format!("const k = 1\nstack(\n  text(\"a\").for(2),\n  {tone}.trim(0, 2),\n  text(\"b\").for(2).shift(k * 2),\n  {tone},\n)");
+        let (view, cx) = window(cx, "back", &src);
+        let drag = |cx: &mut gpui::VisualTestContext, grab: Grab, z: usize, dt: f64| {
+            view.update(cx, |o, _| {
+                let c = o.tl.clips[z].clone();
+                o.base = o.lines.clone();
+                o.reshape(&grab, &c, dt);
+                o.drag = Some((grab, c, 0., dt));
+                o.release();
+                (o.lines.join("\n"), o.past.len())
+            })
+        };
+        let out = drag(cx, Grab::Move, 0, 0.5);
+        assert!(out.0.contains("  text(\"a\").for(2).shift(0.5000),") && out.1 == 1, "{}", out.0);
+        assert_eq!(drag(cx, Grab::Move, 0, -0.5), (src.clone(), 2));
+        for (grab, z, dt) in [
+            (Grab::Right, 1, 0.5),
+            (Grab::Right, 3, 0.5),
+            (Grab::Move, 0, 1e-9),
+            (Grab::Left, 0, -1e-9),
+        ] {
+            assert_eq!(drag(cx, grab, z, dt), (src.clone(), 2));
+        }
+        view.update(cx, |o, _| {
+            o.sel = Some(0);
+            o.shift(0.5);
+            o.shift(-0.5);
+            assert_eq!((o.lines.join("\n"), o.past.len()), (src.clone(), 4));
+        });
+        let out = drag(cx, Grab::Move, 2, -0.5);
+        assert!(out.0.contains("  text(\"b\").for(2).shift((k * 2) - 0.5000),"), "{}", out.0);
     }
 
     // Trimming a sound shorter than the shortest trim, such as a 20 ms click, from either end keeps the
