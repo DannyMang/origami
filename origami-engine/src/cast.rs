@@ -157,40 +157,28 @@ pub struct Depth {
     zoom: f64,
 }
 
-fn nearest(read: impl Fn(usize, usize) -> u16 + Sync, (w, h): (usize, usize)) -> (Vec<u16>, usize, usize) {
+fn nearest<T: Copy>(px: &[T], (w, h): (usize, usize), read: impl Fn(T) -> u16) -> (Vec<u16>, usize, usize) {
     let (nw, nh) = (w.div_ceil(2), h.div_ceil(2));
     let mut out = vec![0; nw * nh];
-    let fill = |from: usize, rows: &mut [u16]| {
-        for (y, row) in (from / nw..).zip(rows.chunks_exact_mut(nw)) {
-            for (x, d) in row.iter_mut().enumerate() {
-                let at = |ox: usize, oy: usize| {
-                    if x * 2 + ox < w && y * 2 + oy < h {
-                        read(x * 2 + ox, y * 2 + oy)
-                    } else {
-                        0
-                    }
-                };
-                *d = at(0, 0).max(at(1, 0)).max(at(0, 1)).max(at(1, 1));
-            }
+    for (y, row) in out.chunks_exact_mut(nw).enumerate() {
+        let (a, b) = (&px[y * 2 * w..][..w], &px[(y * 2 + 1).min(h - 1) * w..][..w]);
+        for (d, (a, b)) in row.iter_mut().zip(a.chunks_exact(2).zip(b.chunks_exact(2))) {
+            *d = read(a[0]).max(read(a[1])).max(read(b[0])).max(read(b[1]));
         }
-    };
-    match nw * nh < 1 << 14 {
-        true => fill(0, &mut out),
-        false => spread(&mut out, nw, fill),
+        if w % 2 == 1 {
+            row[nw - 1] = read(a[w - 1]).max(read(b[w - 1]));
+        }
     }
     (out, nw, nh)
 }
 
 impl Depth {
     pub fn new(own: Arc<Vec<u8>>, (w, h): (usize, usize), zoom: f64) -> Self {
-        let mut up = vec![nearest(
-            |x, y| u16::from_le_bytes([own[(y * w + x) * 2], own[(y * w + x) * 2 + 1]]),
-            (w, h),
-        )];
+        let mut up = vec![nearest(own.as_chunks().0, (w, h), u16::from_le_bytes)];
         while let Some((px, w, h)) = up.last()
             && (*w).max(*h) > 1
         {
-            up.push(nearest(|x, y| px[y * w + x], (*w, *h)));
+            up.push(nearest(px, (*w, *h), |v| v));
         }
         Self {
             own,
@@ -485,6 +473,19 @@ mod tests {
         assert_eq!(mips.flat((62., 32.), (4., 4.)).map(|c| c[3]), Some(0));
         assert_eq!(mips.flat((32., 32.), (4., 4.)), None);
         assert_eq!(mips.flat((2., 32.), (4., 4.)), None);
+    }
+
+    // Each step up the depth pyramid keeps the nearest of the depths under it, also along an odd edge.
+    #[test]
+    fn pyramids_keep_the_nearest() {
+        let far: Vec<u16> = (0..7 * 5).map(|i| (i * 7919 % 251) as u16 * 200).collect();
+        let d = Depth::new(Arc::new(far.iter().flat_map(|v| v.to_le_bytes()).collect()), (7, 5), 1.);
+        let most = |l: usize, x: usize, y: usize| (0..7 * 5).filter(|i| i % 7 >> l == x && i / 7 >> l == y).map(|i| far[i]).max();
+        for (l, (px, w, h)) in d.up.iter().enumerate() {
+            assert_eq!((*w, *h), (7usize.div_ceil(2 << l), 5usize.div_ceil(2 << l)));
+            assert!((0..w * h).all(|i| Some(px[i]) == most(l + 1, i % w, i / w)));
+        }
+        assert_eq!(d.up.len(), 3);
     }
 
     // A shadow asked for beside a picture is none at all, and near or on it is what sampling the picture there gives.
