@@ -542,12 +542,57 @@
     return row ? `line ${row}: ${what}` : what
   }
   const frames = d => Math.max(1, Math.ceil(d * S.fps - 1e-6))
+  const far = []
+  let within = 0, units = 0, kid = false, took = false, checked = 0
+  const fill = (c, v, d, from, to, s = []) => {
+    for (let i = from; i < to; i++) s.push(v(i / S.fps, d, c.start + i / S.fps))
+    return s
+  }
+  const check = () => {
+    const [c, v, d, i, first] = far[checked++]
+    if (!Object.is(fill(c, v, d, i, i + 1)[0], first)) throw new Error('a function of time gave another number the second time')
+  }
+  const piece = (c, v, d, from, to) => {
+    const u = units++, turn = __claim(u)
+    kid = turn > 1
+    if (turn === 3) return []
+    if (kid) {
+      try {
+        __give(u, fill(c, v, d, from, to))
+      } catch {
+        __give(u)
+      }
+      return []
+    }
+    let s
+    while (!turn && (s = __take(u, to - from, checked === far.length)) === null) check()
+    took ||= !!s
+    if (!s) {
+      s = fill(c, v, d, from, to)
+      __give(u)
+      checked = 0
+    }
+    far.push([c, v, d, from, s[0]])
+    return s
+  }
+  const apart = (c, v, n, d) => {
+    const s = []
+    for (let i = 0; i < n; i += 128) s.push(piece(c, v, d, i, Math.min(i + 128, n)))
+    return kid ? undefined : s.length > 1 ? s.flat() : s[0]
+  }
   const sample = (c, v) => {
     if (typeof v !== 'function') return v
     const d = c.end - c.start, n = frames(d)
     if (n > 1e7) throw new Error(lined('a value that moves for over 10 million frames is too long: shorten the clip or lower the fps', v.line))
-    const s = v[run] ? v[run](n, d, c.start) : []
-    for (let i = s.length; i < n; i++) s.push(v(i / S.fps, d, c.start + i / S.fps))
+    let s
+    within++
+    try {
+      s = !v[run] && within === 1 ? apart(c, v, n, d) : v[run] ? v[run](n, d, c.start) : []
+      if (s) fill(c, v, d, s.length, n, s)
+    } finally {
+      within--
+    }
+    if (!s) return 0
     const kept = __keep(s)
     if (kept === undefined) throw new Error(lined('a function of time must return a number', v.line))
     return kept === false ? v.held?.(s[0]) ?? s[0] : [v.line, kept]
@@ -590,9 +635,14 @@
     const half = j => {
       if (['empty', 'camera', 'model', 'light'].includes(d.kind)) return 0
       if (!M.has(d)) {
-        const top = Math.max(...Array.from({ length: frames(n) }, (_, j) => get(d.scale, j)))
-        const still = JSON.stringify(ir({ ...d, start: 0, end: n, scale: top, pos: null, opacity: 1, rotate: 0, shown: 1, parts: null, parent: null, depth: null, rotateX: 0, rotateY: 0 }, 0))
-        M.set(d, [top, [0, 1].map(a => __measure(still, ...W, a))])
+        within++
+        try {
+          const top = Math.max(...Array.from({ length: frames(n) }, (_, j) => get(d.scale, j)))
+          const still = JSON.stringify(ir({ ...d, start: 0, end: n, scale: top, pos: null, opacity: 1, rotate: 0, shown: 1, parts: null, parent: null, depth: null, rotateX: 0, rotateY: 0 }, 0))
+          M.set(d, [top, [0, 1].map(a => __measure(still, ...W, a))])
+        } finally {
+          within--
+        }
       }
       const [top, box] = M.get(d)
       return box[i] * get(d.scale, j) / top / 2 / W[i]
@@ -622,7 +672,9 @@
     W = (S.size ?? (first ? [first.w, first.h] : [1920, 1080])).map(even)
     D = Math.max(0, ...P.map(c => c.end))
     const clips = P.map(ir)
+    if (kid) return ''
+    while (took && checked < far.length) check()
     return JSON.stringify({ fps: S.fps, size: W, duration: D, preview: S.preview, proxy: S.proxy, shutter: S.shutter, note, clips })
   }
-  for (const k of ['__prep', '__late', '__out', '__probe', '__read', '__file', '__model', '__lut', '__font', '__measure', '__assigns', '__tag', '__plain', '__dots', '__ramp', '__keep']) Object.defineProperty(globalThis, k, { writable: false, configurable: false })
+  for (const k of ['__prep', '__late', '__out', '__probe', '__read', '__file', '__model', '__lut', '__font', '__measure', '__assigns', '__tag', '__plain', '__dots', '__ramp', '__keep', '__claim', '__give', '__take']) Object.defineProperty(globalThis, k, { writable: false, configurable: false })
 })()

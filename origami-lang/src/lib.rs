@@ -2,6 +2,7 @@ mod disk;
 mod error;
 mod grade;
 mod ir;
+mod kin;
 mod picture;
 mod tool;
 
@@ -268,6 +269,9 @@ fn host(args: &[JsValue], cx: &mut Context, name: &str, find: Find, f: impl FnOn
         .and_then(JsValue::as_string)
         .map_or(name.into(), |c| c.to_std_string_escaped());
     let line = args.get(2).and_then(JsValue::as_number).unwrap_or(0.) as u32;
+    if kin::kid() {
+        return Err(JsNativeError::error().into());
+    }
     let out = match ST.with_borrow(|st| find(&st.0, &path)) {
         Some(file) => {
             READ.with_borrow_mut(|r| r.push((line, file.clone())));
@@ -605,6 +609,9 @@ fn boot() -> Context {
         (js_string!("__dots"), dots),
         (js_string!("__ramp"), ramp),
         (js_string!("__keep"), keep),
+        (js_string!("__claim"), kin::claim),
+        (js_string!("__give"), kin::give),
+        (js_string!("__take"), kin::take),
     ] {
         cx.register_global_builtin_callable(name, 1, NativeFunction::from_fn_ptr(f))
             .unwrap();
@@ -880,6 +887,8 @@ pub fn peek(script: &Path, src: &str, measure: Measure) -> Result<Timeline> {
     ask(script, false, Some(src), measure)
 }
 
+static SOLO: Mutex<Option<PathBuf>> = Mutex::new(None);
+
 type Half = (String, Vec<Vec<f32>>, Vec<(u32, PathBuf)>);
 
 fn half(cx: &mut Context, script: &Path, relock: bool, src: Option<&str>, measure: Measure) -> Result<Half> {
@@ -933,9 +942,24 @@ fn half(cx: &mut Context, script: &Path, relock: bool, src: Option<&str>, measur
         *cx = boot();
         root = load(cx);
     }
-    set(cx, js_string!("__root"), root?)?;
-    KEPT.take();
-    let out = timed(cx, "__out(__root)", None)?.or_else(|e| fault(cx, e))?;
+    let solo = || SOLO.lock().unwrap_or_else(PoisonError::into_inner);
+    let (lone, mut twice) = (solo().as_ref() == Some(&script), false);
+    let out = loop {
+        set(cx, js_string!("__root"), root?)?;
+        KEPT.take();
+        kin::open(lone || twice);
+        let out = timed(cx, "__out(__root)", None);
+        if kin::shut() && matches!(out, Ok(Err(_))) {
+            twice = true;
+            *cx = boot();
+            root = load(cx);
+            continue;
+        }
+        if twice && matches!(out, Ok(Ok(_))) {
+            *solo() = Some(script.clone());
+        }
+        break out?.or_else(|e| fault(cx, e))?;
+    };
     let out = say(cx, out)?;
     let new = ST.take().2;
     if new != old && src.is_none() {
@@ -2078,6 +2102,41 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
             "let reel = text('a').for(1)\nfor (let i = 0; i < 120; i++) reel = cat(reel, text('b').for(1))\nstack(reel, reel.at(1), reel.at(2), reel.at(3))",
         );
         assert_eq!((t.clips.len(), t.duration, t.clips[483].start), (484, 124., 123.));
+    }
+
+    // Motion written as functions of time is worked out by several processes at once: the one that answers
+    // calls each function for only some of the frames, and every frame still gets its number.
+    #[test]
+    fn moving_clips_are_shared_out() {
+        let dir = scratch("shared");
+        let src = "var calls = 0\nconst slow = t => {\n  calls++\n  let x = 0\n  for (let i = 0; i < 300; i++) x += i % 7\n  return x * 0 + t / 10\n}\nstack(Array.from({ length: 24 }, () => text('a').for(10).opacity(t => slow(t))))";
+        fs::write(dir.join("edit.js"), src).unwrap();
+        let work = move || {
+            let mut cx = boot();
+            let (out, kept, files) = half(&mut cx, &dir.join("edit.js"), false, None, size).unwrap();
+            (
+                cx.eval(Source::from_bytes("calls")).unwrap().as_number().unwrap(),
+                finish(&out, kept, files, size).unwrap(),
+            )
+        };
+        let (calls, t) = thread::Builder::new().stack_size(256 << 20).spawn(work).unwrap().join().unwrap();
+        let at = |i: usize| t.clips[23].opacity.at(i);
+        assert!(calls < 24. * 300., "{calls}");
+        assert_eq!(
+            (at(0), at(128), at(299)),
+            (0., (12.8f64 / 30.) as f32 as f64, (29.9f64 / 30.) as f32 as f64)
+        );
+    }
+
+    // Functions of time that remember earlier calls, like a counter shared by several clips, still get
+    // their numbers in script order, one clip after the other.
+    #[test]
+    fn remembering_functions_keep_their_order() {
+        let t = tl(
+            "let n = 0\nconst count = () => {\n  for (let i = 0; i < 3000; i++);\n  return n++ / 1000\n}\nstack(Array.from({ length: 6 }, () => text('a').for(1).opacity(() => count())))",
+        );
+        let first: Vec<_> = t.clips.iter().map(|c| c.opacity.at(0)).collect();
+        assert_eq!(first, [0., 0.03, 0.06, 0.09, 0.12, 0.15].map(|v: f64| v as f32 as f64));
     }
 
     // Clips that hang on a curved path and follow its place evaluate quickly, because the middle of the

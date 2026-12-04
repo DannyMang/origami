@@ -1,0 +1,204 @@
+use crate::{_exit, HEAVY, LIMIT, SERVING, heft, list};
+use boa_engine::{Context, JsArgs, JsResult, JsValue, object::builtins::JsArray};
+use std::{
+    cell::RefCell,
+    process, ptr, slice,
+    sync::atomic::{
+        AtomicU64,
+        Ordering::{Acquire, Relaxed, Release},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+unsafe extern "C" {
+    fn mmap(at: *mut u64, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut u64;
+    fn munmap(at: *mut u64, len: usize) -> i32;
+    fn fork() -> i32;
+    fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
+    fn kill(pid: i32, sig: i32) -> i32;
+}
+
+const UNITS: usize = 1 << 16;
+const ROOM: usize = 1 << 25;
+const LEN: usize = (1 + UNITS + ROOM) * 8;
+const SLIM: u64 = 256 << 20;
+const SOON: Duration = Duration::from_millis(if cfg!(test) { 0 } else { 5 });
+const OURS: u64 = 253;
+const DONE: u64 = 254;
+const FAILED: u64 = 255;
+
+#[derive(Default)]
+struct Kin {
+    free: bool,
+    spent: Duration,
+    began: Option<Instant>,
+    shared: Option<(*mut u64, Instant)>,
+    kids: Vec<i32>,
+    me: Option<u64>,
+}
+
+thread_local! {
+    static KIN: RefCell<Kin> = RefCell::default();
+}
+
+fn cell(base: *mut u64, i: usize) -> &'static AtomicU64 {
+    unsafe { &*base.add(i).cast() }
+}
+
+impl Kin {
+    fn split(&mut self) {
+        let n = thread::available_parallelism().map_or(1, |n| n.get()) - 1;
+        if n == 0 || heft(process::id()) > SLIM {
+            return;
+        }
+        let base = unsafe { mmap(ptr::null_mut(), LEN, 3, 0x1001, -1, 0) };
+        if base as isize == -1 {
+            return;
+        }
+        for k in 0..n.min(250) as u64 {
+            match unsafe { fork() } {
+                0 => {
+                    (self.me, self.kids) = (Some(k), vec![]);
+                    break;
+                }
+                pid if pid > 0 => self.kids.push(pid),
+                _ => break,
+            }
+        }
+        self.shared = Some((base, Instant::now()));
+    }
+
+    fn claim(&mut self, u: usize) -> i32 {
+        if self.free && self.spent > SOON {
+            self.free = false;
+            self.split();
+        }
+        let free = |base, by| cell(base, 1 + u).compare_exchange(0, by, Relaxed, Relaxed).is_ok();
+        match (self.shared.filter(|_| u < UNITS), self.me) {
+            (Some((base, _)), Some(k)) => {
+                if heft(process::id()) > HEAVY {
+                    unsafe { _exit(1) }
+                }
+                3 - free(base, k + 1) as i32
+            }
+            (None, Some(_)) => 3,
+            (Some((base, _)), None) if !free(base, OURS) => 0,
+            _ => {
+                self.began = Some(Instant::now());
+                1
+            }
+        }
+    }
+
+    fn give(&mut self, u: usize, s: Option<Vec<f64>>) {
+        self.spent += self.began.take().map_or(Duration::ZERO, |b| b.elapsed());
+        let (Some((base, _)), Some(_)) = (self.shared.filter(|_| u < UNITS), self.me) else {
+            return;
+        };
+        let word = s.and_then(|s| {
+            let at = cell(base, 0).fetch_add(s.len() as u64 + 1, Relaxed) as usize;
+            (at + s.len() < ROOM).then(|| unsafe {
+                let room = base.add(1 + UNITS + at);
+                room.write(s.len() as u64);
+                s.iter().enumerate().for_each(|(j, v)| room.add(1 + j).write(v.to_bits()));
+                (at as u64) << 8 | DONE
+            })
+        });
+        cell(base, 1 + u).store(word.unwrap_or(FAILED), Release);
+    }
+
+    fn take(&mut self, u: usize, n: usize, wait: bool) -> Option<Option<Vec<f64>>> {
+        let Some((base, born)) = self.shared.filter(|_| u < UNITS) else {
+            return Some(None);
+        };
+        loop {
+            let word = cell(base, 1 + u).load(Acquire);
+            match word & 255 {
+                DONE => {
+                    let room = unsafe { base.add(1 + UNITS + (word >> 8) as usize) };
+                    let s = unsafe { slice::from_raw_parts(room.add(1), n.min(room.read() as usize)) };
+                    return Some((s.len() == n).then(|| s.iter().map(|b| f64::from_bits(*b)).collect()));
+                }
+                k @ 1..=250 => {
+                    let Some(pid) = self.kids.get_mut(k as usize - 1) else {
+                        return Some(None);
+                    };
+                    if *pid > 0 && born.elapsed() > LIMIT {
+                        unsafe { kill(*pid, 9) };
+                    }
+                    if *pid == 0 || unsafe { waitpid(*pid, ptr::null_mut(), 1) } != 0 {
+                        *pid = 0;
+                        if cell(base, 1 + u).load(Acquire) == word {
+                            return Some(None);
+                        }
+                    } else if wait {
+                        thread::sleep(Duration::from_micros(50));
+                    } else {
+                        return None;
+                    }
+                }
+                _ => return Some(None),
+            }
+        }
+    }
+}
+
+fn unit(args: &[JsValue]) -> usize {
+    args.get_or_undefined(0).as_number().unwrap_or(0.) as usize
+}
+
+pub fn claim(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    Ok(KIN.with_borrow_mut(|k| k.claim(unit(args))).into())
+}
+
+pub fn give(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
+    let s = match list(args.get_or_undefined(1)) {
+        Some(all) => (0..all.length(cx)?)
+            .map(|j| Ok(all.get(j, cx)?.as_number()))
+            .collect::<JsResult<Option<Vec<f64>>>>()?,
+        None => None,
+    };
+    KIN.with_borrow_mut(|k| k.give(unit(args), s));
+    Ok(JsValue::undefined())
+}
+
+pub fn take(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
+    let (n, wait) = (
+        args.get_or_undefined(1).as_number().unwrap_or(0.) as usize,
+        args.get_or_undefined(2).to_boolean(),
+    );
+    Ok(match KIN.with_borrow_mut(|k| k.take(unit(args), n, wait)) {
+        Some(Some(s)) => JsArray::from_iter(s.into_iter().map(JsValue::from), cx).into(),
+        Some(None) => JsValue::undefined(),
+        None => JsValue::null(),
+    })
+}
+
+pub fn kid() -> bool {
+    KIN.with_borrow(|k| k.me.is_some())
+}
+
+pub fn open(lone: bool) {
+    KIN.set(Kin {
+        free: !lone && (cfg!(test) || SERVING.load(Relaxed)),
+        ..Kin::default()
+    });
+}
+
+pub fn shut() -> bool {
+    let k = KIN.take();
+    if k.me.is_some() {
+        unsafe { _exit(0) }
+    }
+    for pid in k.kids.into_iter().filter(|p| *p > 0) {
+        unsafe {
+            kill(pid, 9);
+            waitpid(pid, ptr::null_mut(), 0);
+        }
+    }
+    if let Some((base, _)) = k.shared {
+        unsafe { munmap(base, LEN) };
+    }
+    k.shared.is_some()
+}
