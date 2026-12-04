@@ -35,7 +35,7 @@ fn nest(src: &str) -> Option<bool> {
     }
 }
 
-fn whole(item: &str) -> bool {
+pub fn whole(item: &str) -> bool {
     let (mut depth, mut quote) = (0, None);
     for c in item.chars() {
         match (quote, c) {
@@ -120,7 +120,11 @@ impl Origami {
             Some(_) if ["move", "trim"].contains(&verb) => item.split_once('=').map_or(item, |p| p.1.trim()),
             _ => item,
         };
-        if bare.is_none() && twins.len() > 1 || !whole(body) {
+        let inner = self
+            .lines
+            .get(last + 1)
+            .is_some_and(|l| l.trim_start().starts_with('.') && !l.trim_start().starts_with(".."));
+        if bare.is_none() && twins.len() > 1 || !whole(body) || inner {
             self.note = format!("line {} holds more than {}, edit the script to {verb} it", c.line, c.name());
             return None;
         }

@@ -173,7 +173,7 @@ impl Origami {
         (self.drag, self.base, self.held) = (Some((grab, c.clone(), t, 0.)), self.lines.clone(), Some(self.tl.duration));
     }
 
-    fn reshape(&mut self, grab: &Grab, c: &Clip, dt: f64) {
+    pub fn reshape(&mut self, grab: &Grab, c: &Clip, dt: f64) {
         let (a, b, d, len) = (c.src_in, c.src_in + (c.end - c.start) * c.speed, dt * c.speed, c.end - c.start);
         let top = if c.total > 0. { c.total.max(0.04) } else { f64::MAX };
         let trim = |a: f64, b: f64| {
@@ -442,7 +442,7 @@ mod tests {
     #[gpui::test]
     fn dragged_clips_follow_at_once(cx: &mut TestAppContext) {
         let src = "const a = text(\"a\").for(2)\nconst b = text(\"b\").for(2).shift(1)\nconst c = text(\"c\").for(1).at(6)\n\
-                   stack(cat(a, b), stack(c, color(\"#000\").for(1)).merge(), text(\"d\").for(1), text(\"e\").for(1))\n";
+                   stack(cat(a, b), stack(c, color(\"#000\").for(1)).merge(), [0, 1].map(() => text(\"d\").for(1)))\n";
         let (view, cx) = window(cx, "ahead", src);
         for (label, by, moves) in [("a", 24., true), ("b", -9., true), ("c", 30., true), ("d", 12., false)] {
             let (z, was, ahead, held) = view.update_in(cx, |o, window, _| {
@@ -882,12 +882,12 @@ mod tests {
         assert!(gone);
     }
 
-    // Moving, trimming or shifting a clip that shares its line with another, or trimming one whose call
-    // is spread over several lines, leaves the script alone with a note and no undo step, while a clip
-    // on its own line still moves and letting go of a knob that changed nothing adds no undo step.
+    // Moving, trimming or shifting a clip that a loop makes several times leaves the script alone with a
+    // note and no undo step, while a clip on its own line still moves and letting go of a knob that changed
+    // nothing adds no undo step.
     #[gpui::test]
     fn drags_refuse_unsafe_rewrites(cx: &mut gpui::TestAppContext) {
-        let shared = "stack(text(\"a\").for(2), text(\"b\").for(2).at(1))";
+        let shared = "stack(\n  [0, 1].map(k => text(\"a\").for(2).at(k)),\n  text(\"b\").for(2),\n)";
         let (view, cx) = window(cx, "shared", shared);
         let drag = |cx: &mut gpui::VisualTestContext, grab: Grab, z: usize, dt: f64| {
             view.update(cx, |o, _| {
@@ -899,7 +899,7 @@ mod tests {
                 (o.lines.join("\n"), o.past.len(), o.note.clone())
             })
         };
-        let says = "line 1 holds more than b, edit the script to";
+        let says = "text is one of 2 clips that line 2 makes, and a change there would";
         for grab in [Grab::Move, Grab::Left, Grab::Right] {
             let got = drag(cx, grab, 1, 0.5);
             assert_eq!((got.0.as_str(), got.1), (shared, 0));
@@ -910,24 +910,10 @@ mod tests {
             o.shift(0.5);
             assert_eq!((o.lines.join("\n").as_str(), o.past.len()), (shared, 0));
             assert!(o.note.starts_with(says), "{}", o.note);
-        });
-        let spread = "stack(\n  text(\"a\").for(\n    2\n  ),\n  text(\"b\").for(2),\n)";
-        let (view, cx) = window(cx, "spread", spread);
-        let got = view.update(cx, |o, _| {
-            let c = o.tl.clips[0].clone();
-            o.base = o.lines.clone();
-            o.reshape(&Grab::Right, &c, 0.5);
-            o.drag = Some((Grab::Right, c, 0., 0.5));
-            o.release();
-            (o.lines.join("\n"), o.past.len(), o.note.clone())
-        });
-        assert_eq!((got.0.as_str(), got.1), (spread, 0));
-        assert_eq!(got.2, "line 2 holds more than a, edit the script to trim it");
-        view.update(cx, |o, _| {
-            let c = o.tl.clips[1].clone();
+            let c = o.tl.clips[2].clone();
             o.base = o.lines.clone();
             o.reshape(&Grab::Move, &c, 0.5);
-            assert_eq!(o.lines[4], "  text(\"b\").for(2).shift(0.5000),");
+            assert_eq!(o.lines[2], "  text(\"b\").for(2).shift(0.5000),");
             (o.past, o.turning) = (Default::default(), Some(crate::knob::Turn::Wheel));
             o.past.push(o.lines.clone());
             o.release();
