@@ -293,7 +293,7 @@ fn graph(tl: &Timeline, video: bool, from: f64, dir: &Path, (k, (w, h)): (f64, (
     f.push(match n {
         0 => format!("anullsrc=r=48000:cl=stereo,atrim=0:{}[a]", tl.duration - from),
         _ => format!(
-            "{mix}amix=inputs={n}:normalize=0:duration=longest,apad,atrim=0:{}[a]",
+            "{mix}amix=inputs={n}:normalize=0:duration=longest,apad=whole_dur={0},atrim=0:{0}[a]",
             tl.duration - from
         ),
     });
