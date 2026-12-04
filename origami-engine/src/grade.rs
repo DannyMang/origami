@@ -108,11 +108,8 @@ fn pipe(g: &Grade) -> impl Fn(Rgb) -> Rgb + '_ {
     let wheels =
         [&g.wheel.shadows, &g.wheel.midtones, &g.wheel.highlights].map(|(hue, amount, luma)| push(*hue, *amount).map(|v| v + luma / 2.));
     let [hue_sat, hue_hue, hue_luma] = [&g.hue_vs_sat, &g.hue_vs_hue, &g.hue_vs_luma].map(|p| around(p));
-    let key = g
-        .hsl_secondary
-        .as_ref()
-        .map(|s| (s, hsv([0, 1, 2].map(|i| text::rgba(&s.color)[i] as f64 / 255.))));
     let ink = |c: &String| [0, 1, 2].map(|i| text::rgba(c)[i] as f64 / 255.);
+    let key = g.hsl_secondary.as_ref().map(|s| (s, hsv(ink(&s.color))));
     let duo = g.duotone.as_ref().map(|(dark, light)| (ink(dark), ink(light)));
     move |mut c| {
         if let Some(lut) = &input {

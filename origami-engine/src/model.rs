@@ -1,5 +1,5 @@
 use crate::{
-    memo::{films, home},
+    memo::{self, films, home},
     place::live,
     preview::{known, probe},
     space::{Look, Mat, eye, inverse, mul, pose},
@@ -72,7 +72,7 @@ pub fn plugin() -> Option<PathBuf> {
 }
 
 fn sweep(key: Option<u64>) {
-    let all: Vec<PathBuf> = fs::read_dir(films()).into_iter().flatten().flatten().map(|e| e.path()).collect();
+    let all: Vec<PathBuf> = memo::made().collect();
     let split = |p: &PathBuf| {
         let name = p.file_name()?.to_str()?;
         let (key, rest) = name.split_at_checked(16)?;
@@ -111,7 +111,7 @@ fn spare(mut films: Vec<(SystemTime, u64, bool, PathBuf)>, room: u64) -> Vec<Pat
 }
 
 fn evict(used: &[u64]) {
-    let all = fs::read_dir(films()).into_iter().flatten().flatten().map(|e| e.path());
+    let all = memo::made();
     let films = all.filter(|p| p.extension().is_some_and(|e| e == "mov")).filter_map(|p| {
         let (m, stem) = (p.metadata().ok()?, p.file_stem()?.to_str()?.to_string());
         let all = m.len() + beside(&p).filter_map(|f| f.metadata().ok()).map(|m| m.len()).sum::<u64>();

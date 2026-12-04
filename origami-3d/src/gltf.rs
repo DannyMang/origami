@@ -1,6 +1,6 @@
 use crate::{
     mat,
-    scene::{Eye, Lamp, Look, Map, Node, Part, Picture, Scene, Track, corners, smooth},
+    scene::{Eye, Lamp, Look, Map, Node, Part, Picture, Scene, Track, corners, lost, smooth},
 };
 use anyhow::{Result, anyhow, bail};
 use gltf::{
@@ -102,12 +102,7 @@ pub fn load(src: &str, animation: Option<&str>, drawn: bool) -> Result<Scene> {
         Some(wanted) => doc
             .animations()
             .find(|a| raw["animations"][a.index()]["name"] == wanted)
-            .ok_or_else(|| {
-                anyhow!(
-                    "{name} has no animation called {wanted}: it has {}",
-                    if names.is_empty() { "none".into() } else { names.join(", ") }
-                )
-            })
+            .ok_or_else(|| lost(&name, wanted, &names))
             .map(Some)?,
         None => doc.animations().next(),
     };
@@ -319,12 +314,11 @@ fn part(p: &gltf::Primitive, buffers: &[gltf::buffer::Data]) -> Option<Part> {
         .read_indices()
         .map_or((0..spots.len() as u32).collect(), |i| i.into_u32().collect());
     let faces: Vec<[f32; 3]> = reader.read_normals().map_or_else(|| smooth(&spots, &index), Iterator::collect);
-    let maps: Vec<[f32; 2]> = reader
-        .read_tex_coords(0)
-        .map_or(vec![[0.; 2]; spots.len()], |t| t.into_f32().collect());
-    let more: Vec<[f32; 2]> = reader
-        .read_tex_coords(1)
-        .map_or(vec![[0.; 2]; spots.len()], |t| t.into_f32().collect());
+    let [maps, more] = [0, 1].map(|set| {
+        reader
+            .read_tex_coords(set)
+            .map_or(vec![[0.; 2]; spots.len()], |t| t.into_f32().collect())
+    });
     let points: Vec<f32> = (0..spots.len())
         .flat_map(|i| spots[i].into_iter().chain(faces[i]).chain(maps[i]).chain(more[i]))
         .collect();

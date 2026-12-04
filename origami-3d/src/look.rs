@@ -2,7 +2,6 @@ use crate::{
     draw::{SEEN, bytes, group, texture, whole},
     scene::{Look, MAPS, Scene, plain},
 };
-use anyhow::Result;
 use std::collections::{HashMap, hash_map::Entry};
 use wgpu::{
     util::{BufferInitDescriptor, DeviceExt, TextureDataOrder},
@@ -52,7 +51,7 @@ pub fn upload(device: &Device, queue: &Queue, size: (u32, u32), format: TextureF
     made.create_view(&Default::default())
 }
 
-pub fn skins(device: &Device, queue: &Queue, scene: &Scene, layout: &BindGroupLayout) -> Result<Vec<BindGroup>> {
+pub fn skins(device: &Device, queue: &Queue, scene: &Scene, layout: &BindGroupLayout) -> Vec<BindGroup> {
     let white = (
         upload(device, queue, (1, 1), TextureFormat::Rgba8Unorm, 1, &[255; 4]),
         sampler(device, AddressMode::Repeat, AddressMode::Repeat, false),
@@ -97,5 +96,5 @@ pub fn skins(device: &Device, queue: &Queue, scene: &Scene, layout: &BindGroupLa
             .collect();
         skins.push(group(device, layout, items));
     }
-    Ok(skins)
+    skins
 }
