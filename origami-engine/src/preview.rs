@@ -318,9 +318,15 @@ fn raw(args: &[&str], len: usize) -> Option<Vec<u8>> {
 }
 
 fn still(path: &str, w: usize, h: usize, native: bool) -> Option<Vec<u8>> {
-    let scale = format!("scale={w}:{h}");
+    let (scale, size) = (format!("scale={w}:{h}"), format!("{w}x{h}"));
     let read = native.then(|| picture(path, w, h)).flatten();
-    read.or_else(|| raw(&[literal(path), &["-i", path, "-vf", &scale]].concat(), w * h * 4))
+    let told: &[&str] = match path.to_ascii_lowercase().ends_with(".png") {
+        true => &["-video_size", &size, "-pixel_format", "rgba"],
+        false => &[],
+    };
+    let get = |told: &[&str]| raw(&[literal(path), told, &["-i", path, "-vf", &scale]].concat(), w * h * 4);
+    read.or_else(|| Some(told).filter(|t| !t.is_empty()).and_then(get))
+        .or_else(|| get(&[]))
 }
 
 pub fn thumb(path: &str, t: f64, w: usize, h: usize, native: bool) -> Option<Vec<u8>> {
@@ -1540,6 +1546,22 @@ mod tests {
         film(&file, "testsrc=s=640x360", &["-frames:v", "1"]);
         let path = file.to_string_lossy();
         assert!(still(&path, 16, 9, false).is_some() && thumb(&path, 0., 16, 9, false).is_some());
+    }
+
+    // A PNG is read in one go by telling ffmpeg its size and colours up front, giving the same pixels as
+    // letting ffmpeg find them out, and a JPEG or an animation that only has a PNG's name is still read.
+    #[test]
+    fn pngs_are_read_once() {
+        let dir = scratch("once");
+        let at = |name: &str| dir.join(name).to_string_lossy().to_string();
+        film(Path::new(&at("a.png")), "color=red@0.5:s=64x36,format=rgba", &["-frames:v", "1"]);
+        film(Path::new(&at("b.jpg")), "testsrc=s=64x36", &["-frames:v", "1"]);
+        film(Path::new(&at("c.png")), "testsrc=s=64x36", &["-frames:v", "3", "-f", "apng"]);
+        fs::copy(at("a.png"), at("plain")).unwrap();
+        fs::copy(at("b.jpg"), at("named.png")).unwrap();
+        assert!(still(&at("a.png"), 40, 30, false).is_some_and(|px| Some(px) == still(&at("plain"), 40, 30, false)));
+        assert_eq!(still(&at("named.png"), 40, 30, false), still(&at("b.jpg"), 40, 30, false));
+        assert!(still(&at("named.png"), 40, 30, false).is_some() && still(&at("c.png"), 40, 30, false).is_some());
     }
 
     // In a montage of many short clips the preview should warm up a decoder for the next clip only,
