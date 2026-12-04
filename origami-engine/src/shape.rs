@@ -55,23 +55,45 @@ pub fn stroke(pts: &[(f64, f64)], (tw, th): (usize, usize), half: f64, shown: f6
     };
     spread(&mut cover, tw, |top, rows| {
         let (top, low) = (top / tw, (top + rows.len()) / tw);
-        for (from, to) in runs.iter().map(|r| (r.0.max(0.), r.1.min(end))).filter(|r| r.0 < r.1) {
-            for (j, (a, b)) in pts
+        let edge = |v: f64, n: usize| v.clamp(0., n as f64) as usize;
+        for (j, (a, b)) in pts.iter().zip(&pts[1..]).enumerate() {
+            if edge(a.1.min(b.1) - half - 1., th) >= low || edge(a.1.max(b.1) + half + 2., th) <= top {
+                continue;
+            }
+            let hits = runs[runs.partition_point(|r| r.1 <= far[j])..]
                 .iter()
-                .zip(&pts[1..])
-                .enumerate()
-                .filter(|(j, _)| far[*j] < to && far[j + 1] > from)
-            {
+                .take_while(|r| r.0 < far[j + 1]);
+            for (from, to) in hits.map(|r| (r.0.max(0.), r.1.min(end))) {
+                if from >= to || far[j] >= to || far[j + 1] <= from {
+                    continue;
+                }
                 let at = |s: f64| {
                     let t = ((s - far[j]) / (far[j + 1] - far[j])).clamp(0., 1.);
                     (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t)
                 };
                 let ((ax, ay), (bx, by)) = (at(from), at(to));
-                let ((ex, ey), edge) = ((bx - ax, by - ay), |v: f64, n: usize| v.clamp(0., n as f64) as usize);
+                let (ex, ey) = (bx - ax, by - ay);
                 let (long, (first, last)) = (ex.hypot(ey).max(1e-9), (from >= far[j], to <= far[j + 1]));
+                let (reach, tail, head) = (
+                    half + 0.5,
+                    if first { -0.5 } else { -half - 0.5 },
+                    long + if last { 0.5 } else { half + 0.5 },
+                );
+                let within = |e: f64, lo: f64, hi: f64| match e {
+                    e if e > 0. => (lo / e, hi / e),
+                    e if e < 0. => (hi / e, lo / e),
+                    _ if lo < 0. && hi > 0. => (f64::MIN, f64::MAX),
+                    _ => (1., 0.),
+                };
                 for y in edge(ay.min(by) - half - 1., th).max(top)..edge(ay.max(by) + half + 2., th).min(low) {
-                    for x in edge(ax.min(bx) - half - 1., tw)..edge(ax.max(bx) + half + 2., tw) {
-                        let (px, py) = (x as f64 + 0.5 - ax, y as f64 + 0.5 - ay);
+                    let py = y as f64 + 0.5 - ay;
+                    let (run, side) = (
+                        within(ex, tail * long - py * ey, head * long - py * ey),
+                        within(ey, py * ex - reach * long, py * ex + reach * long),
+                    );
+                    let (left, right) = (run.0.max(side.0) + ax - 1.5, run.1.min(side.1) + ax + 1.5);
+                    for x in edge(left.max(ax.min(bx) - half - 1.), tw)..edge(right.min(ax.max(bx) + half + 2.), tw) {
+                        let px = x as f64 + 0.5 - ax;
                         let along = (px * ex + py * ey) / long;
                         let t = (along / long).clamp(0., 1.);
                         let cut = |on: bool, v: f64| if on { (0.5 + v).clamp(0., 1.) } else { 1. };
@@ -182,6 +204,14 @@ pub fn image(c: &Clip, size: (f64, f64), k: f64, i: usize) -> (Vec<u8>, usize, u
 mod tests {
     use super::*;
     use crate::tests::clip;
+
+    // A dashed line thousands of pixels wide is drawn in moments, because each dash visits only the pixels it can reach.
+    #[test]
+    fn wide_dashes_draw_quickly() {
+        let from = std::time::Instant::now();
+        let cover = stroke(&[(0., 0.), (3000., 3000.)], (3000, 3000), 1500., 1., Some([0.5, 0.5, 0.]));
+        assert!(from.elapsed().as_secs() < 5 && cover[1500 * 3000 + 1500] > 0.);
+    }
 
     // A dash offset too large to count dashes from draws no dashes instead of counting them without end.
     #[test]
