@@ -17,6 +17,7 @@ pub struct Map {
     pub to: Mat,
     pub lens: Lens,
     pub of: usize,
+    pub span: [usize; 4],
 }
 
 pub struct Lamp {
@@ -28,6 +29,20 @@ pub struct Lamp {
     pub maps: Vec<Map>,
 }
 
+pub fn inked(px: &[u8], n: usize) -> [usize; 4] {
+    let rows = px.chunks_exact(n * 2).enumerate().filter(|r| r.1.iter().any(|b| *b > 0));
+    rows.fold([usize::MAX, 0, usize::MAX, 0], |b, (y, row)| {
+        let ink = |c: &[u8]| c[0] | c[1] > 0;
+        let (left, right) = (row.chunks_exact(2).position(ink), row.chunks_exact(2).rposition(ink));
+        [
+            b[0].min(left.unwrap_or(n)),
+            b[1].max(right.map_or(0, |x| x + 1)),
+            b[2].min(y),
+            y + 1,
+        ]
+    })
+}
+
 impl Map {
     fn hid(&self, p: [f64; 3], soft: f64, slack: f64) -> f64 {
         let (q, n) = (self.to.map(|r| r[0] * p[0] + r[1] * p[1] + r[2] * p[2] + r[3]), self.n as f64);
@@ -36,6 +51,11 @@ impl Map {
             Lens::Cone(zoom, _) if q[2] > 0. => (zoom * q[0] / q[2] + n / 2., zoom * q[1] / q[2] + n / 2., q[2] / zoom),
             Lens::Cone(..) => return 0.,
         };
+        let (wide, [x0, x1, y0, y1]) = (soft / grain / 2., self.span.map(|c| c as f64));
+        let reach = if wide < 0.5 { 2.5 } else { 0.7 * wide + 2.5 };
+        if u + reach < x0 || u - reach > x1 || v + reach < y0 || v - reach > y1 {
+            return 0.;
+        }
         let near = |x: i64, y: i64| {
             if x < 0 || y < 0 || x >= self.n as i64 || y >= self.n as i64 {
                 return false;
@@ -56,7 +76,6 @@ impl Map {
             let part = |ox: i64, oy: i64, w: f64| if near(x as i64 + ox, y as i64 + oy) { w } else { 0. };
             part(0, 0, (1. - fx) * (1. - fy)) + part(1, 0, fx * (1. - fy)) + part(0, 1, (1. - fx) * fy) + part(1, 1, fx * fy)
         };
-        let wide = soft / grain / 2.;
         if wide < 0.5 {
             return tap(u, v);
         }
@@ -101,7 +120,57 @@ impl Lamp {
             }
         }
         let (hid, fill) = (self.dark * (1. - clear), |glow: f64| (FILL / (FILL + facing * glow)).powf(1. / 2.2));
+        if hid == 0. && self.glow.iter().all(|g| *g >= 0.) {
+            return [1.; 3];
+        }
         self.glow
             .map(|g| 1. - hid * if sheets[own].depth.is_some() { 1. - fill(g) } else { 1. })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn map(px: Vec<u8>, lens: Lens, span: [usize; 4]) -> Map {
+        Map {
+            px: Arc::new(px),
+            n: 64,
+            to: [[1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 1., 0.]],
+            lens,
+            of: 0,
+            span,
+        }
+    }
+
+    // A shadow map is only looked at around the part of it something was drawn in, so one with nothing in it is never read.
+    #[test]
+    fn blank_maps_are_not_read() {
+        assert_eq!(inked(&[0; 64 * 64 * 2], 64), [usize::MAX, 0, usize::MAX, 0]);
+        let blank = map(vec![], Lens::Flat(64., 0., 100.), inked(&[0; 64 * 64 * 2], 64));
+        assert_eq!(blank.hid([3., -7., 50.], 9., 2.), 0.);
+    }
+
+    // Looking only around the drawn part of a shadow map hides every point exactly as much as looking at all of it.
+    #[test]
+    fn drawn_parts_hide_the_same() {
+        let dot = |i: usize| (20..29).contains(&(i % 64)) && (30..41).contains(&(i / 64));
+        let px: Vec<u8> = (0..64 * 64)
+            .flat_map(|i| if dot(i) { [0, 90 + (i % 7) as u8] } else { [0; 2] })
+            .collect();
+        assert_eq!(inked(&px, 64), [20, 29, 30, 41]);
+        let lenses: [fn() -> Lens; 2] = [|| Lens::Flat(64., 0., 100.), || Lens::Cone(40., 1.)];
+        for lens in lenses {
+            let (near, whole) = (map(px.clone(), lens(), inked(&px, 64)), map(px.clone(), lens(), [0, 64, 0, 64]));
+            for (i, soft) in (0..40 * 40 * 3).zip([0., 3., 40.].iter().cycle()) {
+                let p = [
+                    (i % 40) as f64 * 2.1 - 42.,
+                    (i / 40 % 40) as f64 * 2.3 - 46.,
+                    30. + (i % 9) as f64 * 9.,
+                ];
+                assert_eq!(near.hid(p, *soft, 2.), whole.hid(p, *soft, 2.));
+            }
+            assert!((0..64).any(|x| near.hid([x as f64 - 32., 3., 90.], 0., 2.) > 0.));
+        }
     }
 }
