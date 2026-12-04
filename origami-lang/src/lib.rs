@@ -2071,6 +2071,18 @@ stack(trail, text('a').for(90).pos(trail.pos.x, trail.pos.y).parent(trail), text
         assert!(matches!(t.clips[2].pos.0, Some(Val::Fixed(x)) if x > 0.4 && x < 0.6));
     }
 
+    // A text of thousands of letters splits into its letters about as fast per letter as a short one, with
+    // accents and emoji still counted as one letter each.
+    #[test]
+    fn long_texts_split_fast() {
+        let t = tl("text('aé😀 '.repeat(1500)).for(1).each('char', i => ({ x: i }))");
+        let last = &t.clips[0].parts[4499];
+        assert_eq!(
+            (t.clips[0].parts.len(), last.from, last.to, &last.x),
+            (4500, 5998, 5999, &Val::Fixed(4499.))
+        );
+    }
+
     // Hundreds of clips that hang on one moving empty and follow its opacity evaluate about as fast as
     // loose clips, because the leader's motion is worked out once and not again for every clip using it.
     #[test]
