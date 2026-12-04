@@ -412,10 +412,10 @@ pub fn render(tl: &Timeline, out: &str, o: &Opts, mut progress: impl FnMut(f64))
     let (k, size) = sized(tl, o);
     if let Some(c) = tl.clips.iter().find(|c| {
         let (w, h, ..) = place(c, (size.0 as f64, size.1 as f64), k);
-        w.max(h) > 16384.
+        w.max(h) > 16384. || (w + 128.) * (h + 128.) >= (1 << 28) as f64
     }) {
         bail!(
-            "line {}: {} would be drawn over 16384 pixels on a side at this export size: export at a smaller size or lower its size or scale",
+            "line {}: {} would be drawn over 16384 pixels on a side or 268 million in all at this export size: export at a smaller size or lower its size or scale",
             c.line,
             c.name()
         );
@@ -752,6 +752,21 @@ mod tests {
         };
         let (whole, late) = (loud(0., 48000), loud(1., 0));
         assert!((late / whole - 1.).abs() < 0.1, "{whole} {late}");
+    }
+
+    // An export stops on the line of a clip whose picture has more pixels than ffmpeg can hold, instead of failing inside ffmpeg.
+    #[test]
+    fn refuses_layers_ffmpeg_cannot_hold() {
+        let dir = scratch("hold");
+        let src = "settings({ size: [64, 36] })\nstack(color('#000').for(1), rect(16384, 16384).for(1))";
+        fs::write(dir.join("edit.js"), src).unwrap();
+        let tl = origami_lang::eval(&dir.join("edit.js"), false, footprint).unwrap();
+        let e = render(&tl, &dir.join("out.mp4").to_string_lossy(), &Opts::default(), |_| {}).unwrap_err();
+        assert!(
+            e.to_string()
+                .starts_with("line 2: rect would be drawn over 16384 pixels on a side or 268 million in all"),
+            "{e}"
+        );
     }
 
     // A star that stands still exports, white in its middle and black beside it as the preview shows it.
