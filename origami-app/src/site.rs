@@ -79,7 +79,8 @@ fn links(code: &[u8], mut end: usize) -> (Vec<(usize, usize)>, usize) {
 fn items(text: &str, code: &[u8], row: &Range<usize>) -> Vec<(usize, usize)> {
     let mut out = vec![];
     let lists = (0..code.len()).filter(|i| code[*i] == b'(' && [&b"cat"[..], b"stack"].contains(&word(code, *i)));
-    for (open, shut) in lists.filter_map(|i| Some((i, close(code, i)?))) {
+    let lists: Vec<(usize, usize)> = lists.filter_map(|i| Some((i, close(code, i)?))).collect();
+    for &(open, shut) in &lists {
         let (mut depth, mut from) = (0, open + 1);
         for i in open + 1..=shut {
             match code[i] {
@@ -103,7 +104,10 @@ fn items(text: &str, code: &[u8], row: &Range<usize>) -> Vec<(usize, usize)> {
         }
     }
     out.sort();
-    out
+    let held = lists
+        .iter()
+        .any(|(open, shut)| out.iter().all(|arg| (*open..*shut).contains(&arg.0)));
+    out.into_iter().filter(|_| held).collect()
 }
 
 fn once(code: &[u8]) -> bool {
@@ -137,19 +141,26 @@ impl Origami {
         let made = |i: &usize| code[*i] == b'(' && word(&code, *i) == name.as_bytes();
         let mut made: Vec<usize> = home.clone().filter(made).filter_map(|i| close(&code, i)).collect();
         made.sort();
-        let lone = self.tl.clips.iter().filter(|o| o.id == c.id).all(|o| o.line == c.line);
-        let sure = lone && made.len() == ids.len() && (made.len() == 1 || made.last().is_some_and(|m| once(&code[home.start..*m])));
-        match ids.iter().position(|i| *i == c.id).filter(|_| sure) {
-            Some(n) if verb == "trim" && !links(&code, made[n] + 1).0.last().map_or(here == home, |l| here.contains(&l.1)) => Err(format!(
+        let uses = self.tl.clips.iter().filter(|o| o.id == c.id).count();
+        let sure = made.len() == ids.len() && (made.len() == 1 || made.last().is_some_and(|m| once(&code[home.start..*m])));
+        let spot = ids.iter().position(|i| *i == c.id).filter(|_| sure);
+        let spot = spot.map(|n| (made[n] + 1, links(&code, made[n] + 1).0));
+        let looped = |l: &(usize, usize)| {
+            &code[l.0 + 1..l.1] == b"loop" && close(&code, l.1).is_some_and(|shut| text[l.1 + 1..shut].trim().parse() == Ok(uses))
+        };
+        let many = format!(
+            "{name} is one of {} clips that line {} makes, and a change there would {verb} them all: write it out on its own to {verb} it",
+            kin.len(),
+            c.home
+        );
+        match spot {
+            Some((_, chain)) if uses > 1 && !chain.iter().any(looped) => Err(many),
+            Some((_, chain)) if verb == "trim" && !chain.last().map_or(here == home, |l| here.contains(&l.1)) => Err(format!(
                 "{name} is made on line {} and changed again on line {}, edit the script to trim it",
                 c.home, c.line
             )),
-            Some(n) => Ok(made[n] + 1),
-            None if kin.len() > 1 => Err(format!(
-                "{name} is one of {} clips that line {} makes, and a change there would {verb} them all: write it out on its own to {verb} it",
-                kin.len(),
-                c.home
-            )),
+            Some((end, _)) => Ok(end),
+            None if kin.len() > 1 => Err(many),
             None => Err(format!(
                 "line {} holds more than {}, give it a line of its own to {verb} it",
                 c.line,
@@ -286,6 +297,10 @@ mod tests {
         let rows = "stack(\n  text(\"a\").for(2), // intro (take 2)\n  text(\"b\").for(\n    2\n  ),\n)";
         got(cx, rows, Grab::Move, 0, 0.5, "for(2),", "for(2).shift(0.5000),", (0.5, 0.5));
         got(cx, rows, Grab::Right, 1, 0.5, "for(\n    2\n  )", "for(2.50)", (0., 0.5));
+        let apart = format!("{def}const a = cat(s.trim(0, 1)), b = cat(s.trim(1, 2))\nstack(b, a.at(3))");
+        let out = drag(cx, "shared", &apart, Grab::Move, 0, 0.5);
+        assert_eq!((out.0, out.1), (apart.clone(), vec![]));
+        assert!(out.2.starts_with("sound is one of 2 clips that line 1 makes"), "{}", out.2);
         let out = drag(cx, "shared", &flat, Grab::Move, 1, 0.5);
         let back = drag(cx, "shared", &out.0, Grab::Move, 1, -0.5);
         assert_eq!(back.0, flat);
