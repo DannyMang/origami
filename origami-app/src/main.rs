@@ -282,12 +282,15 @@ impl Origami {
         let (tl, job, rate) = (self.tl.clone(), self.tl.clone(), self.rate);
         self.planning = true;
         cx.spawn(async move |this, cx| {
-            let plan = cx.background_executor().spawn(async move { Player::plan(&job, t, rate) }).await;
+            let made = cx
+                .background_executor()
+                .spawn(async move { Player::plan(&job, t, rate).and_then(Player::new) })
+                .await;
             this.update(cx, |this, cx| {
                 this.planning = false;
                 let same = this.player.as_ref().is_some_and(|p| p.1 == t) && Arc::ptr_eq(&this.tl, &tl) && this.rate == rate;
                 if this.cued && !this.scrubbing && same {
-                    let player = plan.and_then(Player::new).map_err(|e| this.note = e.to_string()).ok();
+                    let player = made.map_err(|e| this.note = e.to_string()).ok().inspect(Player::play);
                     (this.player, this.cued) = (Some((Instant::now(), t, player)), false);
                     cx.notify();
                 }
