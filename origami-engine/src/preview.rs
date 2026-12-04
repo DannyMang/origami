@@ -1253,7 +1253,7 @@ impl Preview {
                         ..a.clone()
                     } == *b
             };
-            if cast.len() != mask.0.len() || !cast.iter().zip(&mask.0).all(|(a, b)| like(a, b)) {
+            if mask.1.is_empty() || cast.len() != mask.0.len() || !cast.iter().zip(&mask.0).all(|(a, b)| like(a, b)) {
                 mask = (cast, vec![0; out.len()]);
                 self.draw(&mut mask.1, tl, t, (pw, ph), k, *id);
             }
@@ -2392,8 +2392,9 @@ mod tests {
         assert_eq!(["alphaInverted", "lumaInverted"].map(shown), [left.map(|v| !v); 2]);
     }
 
-    // Clips cut by mattes that draw the same thing are each shown only inside it, and a matte that is a
-    // group holding something else still cuts its own clip by what that group holds.
+    // Clips cut by mattes that draw the same thing are each shown only inside it, a matte that is a group
+    // holding something else still cuts its own clip by what that group holds, and a matte holding
+    // nothing hides its clip.
     #[test]
     fn like_mattes_cut_each_clip() {
         let part = |into: u32, x: f64, y: f64, h: u32| Clip {
@@ -2430,6 +2431,8 @@ mod tests {
             group(21, 8),
             part(21, 0.5, 0.5, 18),
         ];
+        let bare = Preview::default().frame(&timeline(30, (64, 36), 1., vec![cut("#ff0000", 36, 5)]), 0.5, (64, 36));
+        assert!(bare.chunks(4).all(|p| p[2] == 0));
         let px = Preview::default().frame(&timeline(30, (64, 36), 1., clips), 0.5, (64, 36));
         let seen = [(10, 5), (10, 30), (50, 5), (50, 30)].map(|(x, y)| [2, 1, 0].map(|c| px[(y * 64 + x) * 4 + c] > 128));
         let (t, f) = (true, false);
