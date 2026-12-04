@@ -398,6 +398,15 @@ fn kept<K: Hash + Eq, V: Clone>(now: &mut HashMap<K, V>, was: &mut HashMap<K, V>
     now.entry(key).or_insert_with_key(|k| was.remove(k).unwrap_or_else(make)).clone()
 }
 
+fn showing(tl: &Timeline, t: f64) -> usize {
+    let films = |c: &Clip| match c.kind {
+        Kind::Video => 1,
+        Kind::Model => 2 + lights(tl, c).filter(|l| l.1).count(),
+        _ => 0,
+    };
+    tl.clips.iter().filter(|c| c.video && live(c, t)).map(films).sum::<usize>() + 1
+}
+
 fn rate(src: &str, fps: f64) -> (f64, f64, f64) {
     match probe(src) {
         (_, _, n, d, _, tb, ..) if n > 0. && d > 0. => (n, d, tb),
@@ -641,7 +650,7 @@ impl Preview {
         let lrf = |c: &Clip| Path::new(&c.src).with_extension("LRF").to_string_lossy().into_owned();
         study(tl.clips.iter().filter(shown).flat_map(|c| [c.src.clone(), lrf(c)]).collect());
         near(tl, t);
-        self.shown = tl.clips.iter().filter(shown).count() + 1;
+        self.shown = showing(tl, t);
         let mut all = true;
         for c in tl.clips.iter().filter(shown) {
             let (tw, th, ..) = place(c, (pw as f64, ph as f64), k);
@@ -1394,19 +1403,16 @@ impl Preview {
             self.decoders
                 .retain(|(_, d)| d.child.as_ref().is_none_or(|c| !primed.contains(&c.id())));
         }
-        if !self.fast {
+        if !self.fast && (t - self.at).abs() > 0.25 {
+            self.ready(tl, t, (pw, ph));
+        } else if !self.fast {
             near(tl, t);
         }
         self.gather(tl, t, (pw, ph));
         let ink = if self.look.is_some() { 30 } else { 0 };
         let mut out = [ink, ink, ink, 255].repeat(pw * ph);
         (self.rough, self.back) = (false, !self.fast && t < self.at && self.at - t < 5. / tl.fps as f64);
-        let films = |c: &Clip| match c.kind {
-            Kind::Video => 1,
-            Kind::Model => 2 + lights(tl, c).filter(|l| l.1).count(),
-            _ => 0,
-        };
-        self.shown = tl.clips.iter().filter(|c| c.video && live(c, t)).map(films).sum::<usize>() + 1;
+        self.shown = showing(tl, t);
         self.at = t;
         let was = std::mem::replace(&mut self.was, (std::mem::take(&mut self.stills), std::mem::take(&mut self.texts)));
         self.mips[1] = std::mem::take(&mut self.mips[0]);
