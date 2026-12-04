@@ -964,9 +964,12 @@ fn finish(out: &str, kept: Vec<Vec<f32>>, files: Vec<(u32, PathBuf)>, measure: M
     if let Some(c) = tl
         .clips
         .iter()
-        .find(|c| !(c.start >= -DAY && c.end <= DAY && c.end >= c.start && c.speed > 0. && c.speed <= 1e3))
+        .find(|c| !(c.start >= -DAY && c.end <= DAY && c.end >= c.start && c.speed >= 1e-3 && c.speed <= 1e3))
     {
         bail!("line {}: {} has a time or speed out of range", c.line, c.name());
+    }
+    if let Some(c) = tl.clips.iter().find(|c| !(c.gain.abs() <= 1e3)) {
+        bail!("line {}: {} is over a thousand times louder: lower its volume", c.line, c.name());
     }
     if let Some(c) = tl.clips.iter().find(|c| c.kind == Kind::Sound && c.video) {
         bail!("line {}: {} is a sound, which has no picture to draw", c.line, c.name());
@@ -2240,6 +2243,20 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
             fails(&dir, "settings({ fps: 240 })\ntext('a').for(86400).opacity(t => t)"),
             "line 2: a value that moves for over 10 million frames is too long: shorten the clip or lower the fps"
         );
+    }
+
+    // A clip slowed below a thousandth of its speed or made over a thousand times louder is refused on its line, since ffmpeg stalls or fails on both.
+    #[test]
+    fn crawling_and_deafening_clips_are_refused() {
+        let dir = scratch("crawl");
+        for (odd, says) in [
+            ("speed(1e-6)", "line 2: b has a time or speed out of range"),
+            ("volume(2 ** 32)", "line 2: b is over a thousand times louder: lower its volume"),
+            ("volume(-1e12)", "line 2: b is over a thousand times louder: lower its volume"),
+        ] {
+            assert_eq!(fails(&dir, &format!("text('a')\ntext('b').for(1).{odd}")), says);
+        }
+        assert!(run(&dir, "text('b').for(1).speed(0.001).volume(1000)").is_ok());
     }
 
     // A long text of many lines is named on one line by its first letters in the other errors that name a clip.
