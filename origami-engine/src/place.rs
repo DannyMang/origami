@@ -94,6 +94,20 @@ pub fn plain(c: &Clip) -> bool {
         && c.vals().all(fixed)
 }
 
+pub fn frozen(c: &Clip) -> bool {
+    let fixed = |v: &Val| matches!(v, Val::Fixed(_));
+    matches!(c.kind, Kind::Text | Kind::Color | Kind::Rect | Kind::Line | Kind::Path | Kind::Star)
+        && c.parts.is_empty()
+        && c.matte.is_none()
+        && c.fx.is_empty()
+        && c.fade == (0., 0.)
+        && c.depth.is_none()
+        && c.grade.as_ref().is_none_or(|g| g.input_lut.is_none() && g.look.is_none())
+        && c.points.iter().all(|p| fixed(&p.0) && fixed(&p.1))
+        && c.dash.iter().all(fixed)
+        && c.vals().all(|v| fixed(v.1))
+}
+
 pub fn live(c: &Clip, t: f64) -> bool {
     c.start <= t + 1e-6 && t + 1e-6 < c.end
 }

@@ -5,7 +5,7 @@ use crate::{
     memo::{films, key, memo},
     model::{Film, SIDE, deep, film, lights, lit, shade, view},
     pixels::{blit, nudge, spin, straight},
-    place::{alpha, grown, live, part, place, plain, seat},
+    place::{alpha, frozen, grown, live, part, place, plain, seat},
     shade::{Lamp, Lens, Map},
     shape,
     space::{Eye, Flat, Look, corners, drift, eye, frustum, inverse, mul, plane, pose, sharp},
@@ -453,6 +453,7 @@ pub struct Preview {
     texts: HashMap<String, Laid>,
     was: (HashMap<String, Option<Px>>, HashMap<String, Laid>),
     mips: [HashMap<usize, Arc<Mips>>; 2],
+    groups: [HashMap<(u32, (usize, usize), u64), (Vec<Clip>, Px)>; 2],
     depths: [HashMap<usize, Arc<Depth>>; 2],
     spare: Vec<Vec<u8>>,
     stamps: HashMap<String, (Option<(u64, SystemTime)>, Option<bool>)>,
@@ -482,6 +483,7 @@ impl Default for Preview {
             texts: HashMap::new(),
             was: Default::default(),
             mips: Default::default(),
+            groups: Default::default(),
             depths: Default::default(),
             spare: vec![],
             stamps: HashMap::new(),
@@ -846,9 +848,20 @@ impl Preview {
         let len = cut[2] * cut[3] * 4;
         let i = ((t - c.start) * fps as f64).round() as usize;
         if c.kind == Kind::Group {
-            let mut px = vec![0; size.0 * size.1 * 4];
-            self.draw(&mut px, tl, t, size, k, c.id);
-            let px = Arc::new(straight(px));
+            let (key, cast) = ((c.id, size, k.to_bits()), || {
+                tl.clips.iter().filter(|m| m.into == c.id && m.video && live(m, t))
+            });
+            let [now, was] = &mut self.groups;
+            let still = self.look.is_none() && cast().all(frozen) && (now.len() + 1) * size.0 * size.1 * 4 <= 1 << 27;
+            let old = now.remove(&key).or_else(|| was.remove(&key));
+            let (of, px) = old.filter(|(of, _)| still && of.iter().eq(cast())).unwrap_or_else(|| {
+                let mut px = vec![0; size.0 * size.1 * 4];
+                self.draw(&mut px, tl, t, size, k, c.id);
+                (cast().filter(|_| still).cloned().collect(), Arc::new(straight(px)))
+            });
+            if still {
+                self.groups[0].insert(key, (of, px.clone()));
+            }
             let px = c.grade.as_ref().map_or(px.clone(), |g| grade::paint(g, px, size, vec![]));
             let px = fx::paint(&fx::now(&c.fx, i), px, size, k);
             return Some((px, size, (x as i64, y as i64), [0, 0, size.0, size.1]));
@@ -1388,6 +1401,7 @@ impl Preview {
         self.at = t;
         let was = std::mem::replace(&mut self.was, (std::mem::take(&mut self.stills), std::mem::take(&mut self.texts)));
         self.mips[1] = std::mem::take(&mut self.mips[0]);
+        self.groups[1] = std::mem::take(&mut self.groups[0]);
         self.depths[1] = std::mem::take(&mut self.depths[0]);
         self.spare
             .extend(was.0.into_values().flatten().filter_map(|px| Arc::try_unwrap(px).ok()));
@@ -2251,6 +2265,34 @@ mod tests {
             pv.decoder(&(format!("/none/{i}.mp4"), 64, 36), 0, 0, (30., 1.));
         }
         assert_eq!(pv.decoders.len(), 4);
+    }
+
+    // A merged group whose clips all stand still is drawn once and kept while it stays on screen, one with a moving clip is drawn afresh, and every frame shows the same pixels as a fresh preview.
+    #[test]
+    fn still_groups_are_drawn_once() {
+        let group = Clip {
+            id: 7,
+            w: 64,
+            h: 36,
+            opacity: Val::Frames(1, vec![1., 0., 0.5, 1.]),
+            ..clip("group", "")
+        };
+        let dot = |more: &str| Clip {
+            into: 7,
+            ..clip("rect", more)
+        };
+        let moving = Clip {
+            pos: (Some(Val::Frames(1, vec![0.1, 0.2, 0.3, 0.4])), None),
+            ..dot("")
+        };
+        for (last, kept) in [(dot(r#","radius":4"#), true), (moving, false)] {
+            let tl = timeline(4, (64, 36), 1., vec![group.clone(), dot(""), last]);
+            let mut pv = Preview::default();
+            let px = [0, 1, 2, 3].map(|i| pv.frame(&tl, i as f64 / 4., (64, 36)));
+            assert!((0..4).all(|i| px[i] == Preview::default().frame(&tl, i as f64 / 4., (64, 36))));
+            assert!(px[0] != px[1] && px[1] != px[2] && px[1].chunks_exact(4).all(|p| p == [0, 0, 0, 255]));
+            assert_eq!((pv.stills.is_empty(), pv.groups[0].len()), (kept, kept as usize));
+        }
     }
 
     // A shape far larger than the frame keeps only the part of its picture that can show, and draws the same as from its whole picture.
