@@ -1119,7 +1119,7 @@ checksum = "cfe21416a02c693fb9f980befcb230ecc70b0b3d1cc4abf88b9675c4c1457f0c"
 
 [[package]]
 name = "origami-engine"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "cpal",
@@ -1132,7 +1132,7 @@ dependencies = [
 
 [[package]]
 name = "origami-lang"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "boa_engine",

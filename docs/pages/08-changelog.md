@@ -2,7 +2,7 @@
 
 What changed in each version of Origami. The launch screen shows the version you are running under the name, and clicking it opens that version's release on GitHub; when a newer one is out, that line turns blue and underlined, and clicking it opens the download page.
 
-## 0.3.0 (not yet released)
+## 0.3.0 (Dec 4, 2026)
 
 ### Dec 4
 

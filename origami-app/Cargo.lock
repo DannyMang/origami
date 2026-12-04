@@ -4356,7 +4356,7 @@ dependencies = [
 
 [[package]]
 name = "origami-app"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -4375,7 +4375,7 @@ dependencies = [
 
 [[package]]
 name = "origami-engine"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "cpal",
@@ -4388,7 +4388,7 @@ dependencies = [
 
 [[package]]
 name = "origami-lang"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "boa_engine",
