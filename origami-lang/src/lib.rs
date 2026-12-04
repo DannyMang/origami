@@ -2116,6 +2116,16 @@ stack(trail, text('a').for(90).pos(trail.pos.x, trail.pos.y).parent(trail), text
         assert_eq!((t.clips.len(), last.rig[0].x.at(150), last.opacity.at(150)), (400, 0.5, 0.5));
     }
 
+    // A clip that follows another reads it where the timeline places it, also when the script asked the
+    // followed value for a number before the timeline was laid out.
+    #[test]
+    fn early_readings_do_not_stick() {
+        let t = tl(
+            "const lead = text('a').at(1).for(2).opacity(keys([0, 0], [2, 1]))\nconst peek = add(lead.opacity, 0)(0, 0, 0)\nstack(lead, text('b' + peek).for(3).opacity(lead.opacity))",
+        );
+        assert_eq!((t.clips[1].opacity.at(15), t.clips[1].opacity.at(60)), (0., 0.5));
+    }
+
     // Every cue of a captions file shows at its times, also after a byte order mark, Windows line ends
     // or extra blank lines, with spaces or a position after the times, or no spaces around the arrow.
     #[test]
