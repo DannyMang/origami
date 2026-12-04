@@ -42,12 +42,10 @@ What changed in each version of Origami. The launch screen shows the version you
 - Errors that name a clip use its first 40 letters on one line, so a long or many-lined text no longer buries the reason. `delay(5, 0.3)` and `settings({ shutter: [] })` now give their error with its line.
 - Playing when the sound device refuses the stream, such as one unplugged a moment before, no longer leaves a stopped ffmpeg behind for each try.
 
-<!-- fast2 (PR 17): these four lines are checked against origin/fast2 6af7490 and belong in 0.3.0 only if PR 17 is merged before the release; delete them otherwise. -->
 - PNG pictures in the preview are decoded once instead of twice, so runs of single-frame pictures play more smoothly still: on an 8 GB M3 MacBook that was busy with other work, the same stretch showed 59 to 68 of 72 frames in time where it showed 35 to 64 before. It is not yet fully smooth there.
 - Blurs draw faster, with the same pixels: a frame with four blurred clips took 16.1 ms and now takes 10.9 ms on a test Mac.
 - Shapes much larger than the picture, such as long speed lines and big backdrops, draw and export several times faster and take far less memory, because only the part that can reach the frame is drawn and kept. A script with 170 animated lines went from 195–209 ms to 33–36 ms a frame on an 8 GB MacBook, and from 1.8 GB to about 0.3 GB at its peak.
 - A merged group whose clips all stand still is drawn once and reused while it stays on screen, so switching groups on and off with opacity is cheap.
-<!-- end of fast2 -->
 
 ### Dec 2
 
