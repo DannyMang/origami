@@ -29,6 +29,7 @@ mod search;
 mod settings;
 mod shelf;
 mod ship;
+mod site;
 mod stage;
 mod tune;
 mod view;

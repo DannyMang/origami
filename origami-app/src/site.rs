@@ -1,0 +1,353 @@
+use crate::{
+    Origami,
+    clip::{set, whole},
+    keys::secs,
+    knob::close,
+};
+use origami_lang::Clip;
+use std::ops::Range;
+
+fn turn(op: &str, old: &str, new: &str) -> String {
+    let (was, by) = (old.trim(), new.parse::<f64>().unwrap_or(0.));
+    let plain = was.chars().all(|c| c.is_alphanumeric() || "_$.".contains(c));
+    match secs(was.trim_matches(['"', '\''])).or(Some(0.).filter(|_| was.is_empty())) {
+        _ if op != "shift" => new.into(),
+        Some(t) => Some(format!("{:.4}", t + by)).filter(|s| s.parse() != Ok(0.)).unwrap_or_default(),
+        None if plain => format!("{was} {} {:.4}", if by < 0. { '-' } else { '+' }, by.abs()),
+        None => format!("({was}) {} {:.4}", if by < 0. { '-' } else { '+' }, by.abs()),
+    }
+}
+
+fn blank(src: &str) -> Vec<u8> {
+    let (mut out, mut quote, mut i) = (src.as_bytes().to_vec(), 0, 0);
+    while i < out.len() {
+        let (c, rest) = (out[i], &src.as_bytes()[i..]);
+        let skip = match (quote, c) {
+            (0, b'/') if rest.starts_with(b"//") => rest.iter().position(|c| *c == b'\n').unwrap_or(rest.len()),
+            (0, b'/') if rest.starts_with(b"/*") => rest.windows(2).position(|w| w == b"*/").map_or(rest.len(), |n| n + 2),
+            (0, b'"' | b'\'' | b'`') => {
+                quote = c;
+                0
+            }
+            (0, _) => 0,
+            (_, b'\\') => rest.len().min(2),
+            _ if c == quote || c == b'\n' && quote != b'`' => {
+                quote = 0;
+                0
+            }
+            _ => 1,
+        };
+        out[i..i + skip].iter_mut().filter(|b| **b != b'\n').for_each(|b| *b = b' ');
+        i += skip.max(1);
+    }
+    out
+}
+
+fn span(code: &[u8], line: u32) -> Range<usize> {
+    let mut at = 0;
+    let mut rows = code.split(|c| *c == b'\n').map(|l| {
+        at += l.len() + 1;
+        at - l.len() - 1..at - 1
+    });
+    rows.nth((line as usize).wrapping_sub(1)).unwrap_or(0..0)
+}
+
+fn word(code: &[u8], end: usize) -> &[u8] {
+    let named = |c: &u8| c.is_ascii_alphanumeric() || b"_$.".contains(c);
+    &code[code[..end].iter().rposition(|c| !named(c)).map_or(0, |i| i + 1)..end]
+}
+
+fn root(code: &[u8], start: usize) -> usize {
+    let named = |c: &&u8| c.is_ascii_alphanumeric() || b"_$".contains(c);
+    let end = start + code[start..].iter().take_while(named).count();
+    close(code, end).filter(|_| code.get(end) == Some(&b'(')).map_or(end, |i| i + 1)
+}
+
+fn links(code: &[u8], mut end: usize) -> (Vec<(usize, usize)>, usize) {
+    let mut out = vec![];
+    loop {
+        let dot = end + code[end..].iter().take_while(|c| c.is_ascii_whitespace()).count();
+        let name = code.get(dot + 1..).unwrap_or_default();
+        let open = dot + 1 + name.iter().take_while(|c| c.is_ascii_alphanumeric()).count();
+        let shut = close(code, open).filter(|_| code.get(dot) == Some(&b'.') && code.get(open) == Some(&b'('));
+        let Some(shut) = shut else { return (out, end) };
+        out.push((dot, open));
+        end = shut + 1;
+    }
+}
+
+fn items(text: &str, code: &[u8], row: &Range<usize>) -> Vec<(usize, usize)> {
+    let mut out = vec![];
+    let lists = (0..code.len()).filter(|i| code[*i] == b'(' && [&b"cat"[..], b"stack"].contains(&word(code, *i)));
+    let lists: Vec<(usize, usize)> = lists.filter_map(|i| Some((i, close(code, i)?))).collect();
+    for &(open, shut) in &lists {
+        let (mut depth, mut from) = (0, open + 1);
+        for i in open + 1..=shut {
+            match code[i] {
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' if i < shut => depth -= 1,
+                b',' | b')' if depth == 0 => {
+                    let a = from + code[from..i].iter().take_while(|c| c.is_ascii_whitespace()).count();
+                    let b = i - code[a..i].iter().rev().take_while(|c| c.is_ascii_whitespace()).count();
+                    let (links, end) = links(code, root(code, a));
+                    let call = links
+                        .last()
+                        .map(|l| l.1)
+                        .or(code[a..b].iter().position(|c| *c == b'(').map(|n| a + n));
+                    if end == b && call.is_some_and(|n| row.contains(&n)) && whole(&text[a..b]) {
+                        out.push((a, root(code, a)));
+                    }
+                    from = i + 1;
+                }
+                _ => {}
+            }
+        }
+    }
+    out.sort();
+    let held = lists
+        .iter()
+        .any(|(open, shut)| out.iter().all(|arg| (*open..*shut).contains(&arg.0)));
+    out.into_iter().filter(|_| held).collect()
+}
+
+fn once(code: &[u8]) -> bool {
+    let code = String::from_utf8_lossy(code).replace(".for(", "");
+    let loops = ["if", "else", "for", "while", "do", "function", "switch", "case"];
+    !["=>", "?", "&&", "||"].iter().any(|k| code.contains(k)) && !code.split(|c: char| !c.is_alphanumeric()).any(|w| loops.contains(&w))
+}
+
+impl Origami {
+    fn seat(&self, c: &Clip, text: &str, verb: &str) -> Result<usize, String> {
+        let code = blank(text);
+        let (here, home) = (span(&code, c.line), span(&code, c.home));
+        let name = |o: &Clip| format!("{:?}", o.kind).to_lowercase();
+        let twins: Vec<&Clip> = self.tl.clips.iter().filter(|o| o.line == c.line).collect();
+        let args = items(text, &code, &here);
+        let fits = |(o, (a, end)): (&&Clip, &(usize, usize))| {
+            let head = text[*a..*end].split('(').next().unwrap_or_default();
+            head == o.label || head == name(o)
+        };
+        if let Some(n) = twins.iter().position(|o| o.z == c.z)
+            && args.len() == twins.len()
+            && twins.iter().zip(&args).all(fits)
+        {
+            return Ok(args[n].1);
+        }
+        let name = name(c);
+        let kin: Vec<&Clip> = self.tl.clips.iter().filter(|o| o.home == c.home && o.kind == c.kind).collect();
+        let mut ids: Vec<u32> = kin.iter().map(|o| o.id).collect();
+        ids.sort();
+        ids.dedup();
+        let made = |i: &usize| code[*i] == b'(' && word(&code, *i) == name.as_bytes();
+        let mut made: Vec<usize> = home.clone().filter(made).filter_map(|i| close(&code, i)).collect();
+        made.sort();
+        let uses = self.tl.clips.iter().filter(|o| o.id == c.id).count();
+        let sure = made.len() == ids.len() && (made.len() == 1 || made.last().is_some_and(|m| once(&code[home.start..*m])));
+        let spot = ids.iter().position(|i| *i == c.id).filter(|_| sure);
+        let spot = spot.map(|n| (made[n] + 1, links(&code, made[n] + 1).0));
+        let looped = |l: &(usize, usize)| {
+            &code[l.0 + 1..l.1] == b"loop" && close(&code, l.1).is_some_and(|shut| text[l.1 + 1..shut].trim().parse() == Ok(uses))
+        };
+        let many = format!(
+            "{name} is one of {} clips that line {} makes, and a change there would {verb} them all: write it out on its own to {verb} it",
+            kin.len(),
+            c.home
+        );
+        match spot {
+            Some((_, chain)) if uses > 1 && !chain.iter().any(looped) => Err(many),
+            Some((_, chain)) if verb == "trim" && !chain.last().map_or(here == home, |l| here.contains(&l.1)) => Err(format!(
+                "{name} is made on line {} and changed again on line {}, edit the script to trim it",
+                c.home, c.line
+            )),
+            Some((end, _)) => Ok(end),
+            None if kin.len() > 1 => Err(many),
+            None => Err(format!(
+                "line {} holds more than {}, give it a line of its own to {verb} it",
+                c.line,
+                c.name()
+            )),
+        }
+    }
+
+    pub fn retime(&mut self, c: &Clip, verb: &str, edits: &[(&str, String)]) {
+        if edits.is_empty() {
+            return;
+        }
+        if let Some((c, ..)) = self.used(c.clone(), verb) {
+            return edits
+                .iter()
+                .for_each(|(op, new)| set(&mut self.lines, c.line, op, |old| turn(op, old, new)));
+        }
+        if c.line.max(c.home) as usize > self.sure() {
+            return;
+        }
+        let mut text = self.lines.join("\n");
+        let root = match self.seat(c, &text, verb) {
+            Ok(root) => root,
+            Err(why) => return self.note = why,
+        };
+        for (op, new) in edits {
+            let code = blank(&text);
+            let (links, end) = links(&code, root);
+            let old = links.iter().rfind(|(dot, open)| &code[dot + 1..*open] == op.as_bytes());
+            let old = old.and_then(|l| Some((l.0, l.1, close(&code, l.1)?)));
+            match (old, turn(op, old.map_or("", |(_, open, shut)| &text[open + 1..shut]), new)) {
+                (Some((dot, _, shut)), new) if new.is_empty() => text.replace_range(dot..=shut, ""),
+                (Some((_, open, shut)), new) => text.replace_range(open + 1..shut, &new),
+                (None, new) if !new.is_empty() => text.insert_str(end, &format!(".{op}({new})")),
+                _ => {}
+            }
+        }
+        self.lines = text.split('\n').map(String::from).collect();
+        self.note.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{
+        mouse::Grab,
+        tests::{film, window},
+    };
+    use gpui::TestAppContext;
+    use std::{env, fs};
+
+    type Moved = Vec<(usize, f64, f64)>;
+
+    fn drag(cx: &mut TestAppContext, name: &str, src: &str, grab: Grab, z: usize, dt: f64) -> (String, Moved, String) {
+        let (view, cx) = window(cx, name, src);
+        view.update(cx, |o, _| {
+            let c = o.tl.clips[z].clone();
+            o.base = o.lines.clone();
+            o.reshape(&grab, &c, dt);
+            o.drag = Some((grab, c, 0., dt));
+            let edited = o.lines != o.base;
+            o.release();
+            assert_eq!(o.past.len(), edited as usize);
+            fs::write(&o.script, o.lines.join("\n")).unwrap();
+            let new = origami_lang::eval(&o.script, false, origami_engine::footprint).unwrap();
+            assert_eq!(new.clips.len(), o.tl.clips.len());
+            let near = |x: f64| (x * 1e3).round() / 1e3;
+            let all = o.tl.clips.iter().zip(&new.clips).enumerate();
+            let moved = all.map(|(i, (a, b))| (i, near(b.start - a.start), near(b.end - a.end)));
+            (
+                o.lines.join("\n"),
+                moved.filter(|m| m.1 != 0. || m.2 != 0.).collect(),
+                o.note.clone(),
+            )
+        })
+    }
+
+    // Clips that share a script line, sit alone inside stack( ), are followed by a comment or have a call
+    // spread over several lines move and trim from the timeline, each changing only its own clip.
+    #[gpui::test]
+    fn shared_lines_move_and_trim(cx: &mut TestAppContext) {
+        film(&env::temp_dir().join("origami-site-test.wav"), "sine=d=2", &[]);
+        let def = "const s = sound(\"origami-site-test.wav\")\n";
+        let flat = format!("{def}stack(text(\"a\").for(2), text(\"b\").for(2).at(1), cat(s.trim(0, 1), s.trim(1, 2)))");
+        let got = |cx: &mut TestAppContext, src: &str, grab, z, dt, old: &str, new: &str, moved: (f64, f64)| {
+            let out = drag(cx, "shared", src, grab, z, dt);
+            assert_eq!((out.0, out.2.as_str()), (src.replacen(old, new, 1), ""));
+            assert_eq!(out.1, [(z, moved.0, moved.1)]);
+        };
+        let b = "text(\"b\").for(2).at(1)";
+        got(
+            cx,
+            &flat,
+            Grab::Move,
+            1,
+            0.5,
+            b,
+            "text(\"b\").for(2).at(1).shift(0.5000)",
+            (0.5, 0.5),
+        );
+        got(
+            cx,
+            &flat,
+            Grab::Left,
+            1,
+            0.5,
+            b,
+            "text(\"b\").for(1.50).at(1).shift(0.5000)",
+            (0.5, 0.),
+        );
+        got(
+            cx,
+            &flat,
+            Grab::Right,
+            0,
+            0.5,
+            "text(\"a\").for(2)",
+            "text(\"a\").for(2.50)",
+            (0., 0.5),
+        );
+        got(cx, &flat, Grab::Right, 3, -0.5, "s.trim(1, 2)", "s.trim(1.000, 1.500)", (0., -0.5));
+        got(
+            cx,
+            &flat,
+            Grab::Move,
+            2,
+            0.5,
+            "s.trim(0, 1)",
+            "s.trim(0, 1).shift(0.5000)",
+            (0.5, 0.5),
+        );
+        let one = "stack(text(\"a\").for(2))";
+        got(cx, one, Grab::Move, 0, 0.5, "for(2)", "for(2).shift(0.5000)", (0.5, 0.5));
+        let rows = "stack(\n  text(\"a\").for(2), // intro (take 2)\n  text(\"b\").for(\n    2\n  ),\n)";
+        got(cx, rows, Grab::Move, 0, 0.5, "for(2),", "for(2).shift(0.5000),", (0.5, 0.5));
+        got(cx, rows, Grab::Right, 1, 0.5, "for(\n    2\n  )", "for(2.50)", (0., 0.5));
+        let apart = format!("{def}const a = cat(s.trim(0, 1)), b = cat(s.trim(1, 2))\nstack(b, a.at(3))");
+        let out = drag(cx, "shared", &apart, Grab::Move, 0, 0.5);
+        assert_eq!((out.0, out.1), (apart.clone(), vec![]));
+        assert!(out.2.starts_with("sound is one of 2 clips that line 1 makes"), "{}", out.2);
+        let out = drag(cx, "shared", &flat, Grab::Move, 1, 0.5);
+        let back = drag(cx, "shared", &out.0, Grab::Move, 1, -0.5);
+        assert_eq!(back.0, flat);
+    }
+
+    // A clip made once inside a helper call, a list or a matte moves by a shift written at its own call,
+    // and one that a loop makes several times, like the phone screen's mask in deepcut, or whose length is
+    // set elsewhere, stays put with a note that says why.
+    #[gpui::test]
+    fn helper_clips_move_at_their_call(cx: &mut TestAppContext) {
+        let src = "const on = (c, k) => c\n  .scale(k)\n  .rotate(0)\n\
+                   const box = [text(\"a\").for(4), text(\"b\").for(4)]\n  .map(c => c.matte(on(rect(100, 100), 1)).at(1))\n\
+                   const solo = on(rect(50, 50).for(2), 1)\n\
+                   stack(box, solo, text(\"m\").for(3).matte(rect(10, 10).scale(2).for(1)), text(\"l\").for(1).loop(2))";
+        let moves = [
+            (4, "rect(50, 50).for(2)", "rect(50, 50).for(2).shift(0.5000)", vec![4]),
+            (3, "text(\"b\").for(4)", "text(\"b\").for(4).shift(0.5000)", vec![2, 3]),
+            (5, "scale(2).for(1)", "scale(2).for(1).shift(0.5000)", vec![5]),
+            (6, "for(1)),", "for(1)).shift(0.5000),", vec![5, 6]),
+            (8, "loop(2)", "loop(2).shift(0.5000)", vec![7, 8]),
+        ];
+        for (z, old, new, with) in moves {
+            let out = drag(cx, "helper", src, Grab::Move, z, 0.5);
+            assert_eq!((out.0, out.2.as_str()), (src.replacen(old, new, 1), ""), "{z}");
+            assert_eq!(out.1, with.iter().map(|z| (*z, 0.5, 0.5)).collect::<Vec<_>>());
+        }
+        let out = drag(cx, "helper", src, Grab::Right, 5, 0.5);
+        assert_eq!((out.0, out.1), (src.replacen("for(1))", "for(1.50))", 1), vec![(5, 0., 0.5)]));
+        let chain = "stack(\n  text(\"t\").for(3)\n    .matte(rect(10, 10).for(1))\n    .at(1),\n  text(\"u\").for(1),\n)";
+        let out = drag(cx, "helper", chain, Grab::Move, 0, 0.5);
+        assert_eq!(
+            (out.0, out.1),
+            (chain.replacen("for(1))", "for(1).shift(0.5000))", 1), vec![(0, 0.5, 0.5)])
+        );
+        let (view, cx) = window(cx, "helper", chain);
+        view.update(cx, |o, _| {
+            o.sel = Some(0);
+            o.delete();
+            assert_eq!(
+                (o.lines.join("\n").as_str(), o.note.as_str()),
+                (chain, "line 3 holds more than rect, edit the script to remove it")
+            );
+        });
+        let many = "rect is one of 2 clips that line 5 makes, and a change there would move them all: write it out on its own to move it";
+        let again = "rect is made on line 6 and changed again on line 3, edit the script to trim it";
+        for (grab, z, says) in [(Grab::Move, 0, many), (Grab::Move, 2, many), (Grab::Right, 4, again)] {
+            assert_eq!(drag(cx, "helper", src, grab, z, 0.5), (src.into(), vec![], says.into()));
+        }
+    }
+}
