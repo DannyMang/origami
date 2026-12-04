@@ -479,8 +479,14 @@ fn ramp(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
         return Ok(JsValue::undefined());
     };
     let (t, v): (Vec<f64>, Vec<f64>) = keys.iter().map(|k| (k.0, k.1)).unzip();
+    let lag = match list(args.get_or_undefined(4)) {
+        Some(l) => (0..l.length(cx)?)
+            .map(|j| l.get(j, cx)?.to_number(cx))
+            .collect::<JsResult<Vec<f64>>>()?,
+        None => vec![],
+    };
     let at = |f: usize| {
-        let x = f as f64 / fps;
+        let x = lag.iter().fold(f as f64 / fps, |x, s| x - s);
         while i < t.len() && !(x < t[i]) {
             i += 1;
         }
@@ -1165,6 +1171,21 @@ stack(all.flatMap(k => [k, slow(k)].map(v => text('a').for(1.3).opacity(0.5).opa
         }
         assert!(matches!((&t.clips[0].rotate, &t.clips[4].rotate), (Val::Frames(_, s), Val::Fixed(_)) if s.len() == 32));
         assert!(matches!(&t.clips[6].rotate, Val::Frames(_, s) if s[0] == 3. && s[31] < 0.1));
+    }
+
+    // Keys held back with delay, worked out for the whole clip at once, give exactly the values the same
+    // keys give one frame at a time, also when one delay is wrapped in another or a delay is negative.
+    #[test]
+    fn delayed_keys_at_once_match_frame_by_frame() {
+        let t = tl("settings({ fps: 24 })
+const all = [keys([0, 0], [0.4, 1]), keys([0.5, 1], [0.2, 0.25], [-0.3, 0.1]), keys([0, 0], ['40%', 1, 'slowOut'], [2, 0.5, 'smooth'], [2.5, 1, 'smooth'])]
+const slow = k => (t, d) => k(t, d)
+const late = k => delay(delay(k, 0.07), -0.3)
+stack(all.flatMap(k => [k, slow(k)].map(v => text('a').for(1.3).opacity(delay(v, 0.11)).rotate(late(v)))))");
+        for pair in t.clips.chunks(2) {
+            assert_eq!((&pair[0].opacity, &pair[0].rotate), (&pair[1].opacity, &pair[1].rotate));
+        }
+        assert!(matches!(&t.clips[0].opacity, Val::Frames(_, s) if s[2] == 0. && s[31] == 1.));
     }
 
     // A value worked out for every frame should reach the timeline as the same number that writing

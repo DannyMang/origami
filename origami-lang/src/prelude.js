@@ -4,7 +4,7 @@
   let L = {}, code = '', at = 0, N = 0, P = [], Q = [], D = 0, W = [1, 1], note
   const M = new Map(), R = new Map(), V = new Map(), U = new Map(), reads = ['x', 'y', 'scale', 'rotate', 'opacity', 'depth', 'rotateX', 'rotateY'], even = n => Math.round(n / 2) * 2
   const digits = /^\d+$/, hue = /^#?([\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/i, share = /^[\d.]+%$/, written = 'keys are written keys([0, 0], ["50%", 1], [-0.5, 0])', named = /(?:const|let|var)\s+(\w+)\s*=/, made = 'video sound image model text captions caption color', bare = 'keys rect line path star camera light empty add mul cat stack settings delay bezier'
-  const DAY = 86400, run = Symbol(), calm = Symbol()
+  const DAY = 86400, run = Symbol(), calm = Symbol(), late = Symbol()
   const lined = (say, n = at) => n ? `line ${n}: ${say}` : say
   const here = () => +(new Error().stack?.match(/script:(\d+):/)?.[1] ?? 0)
   const must = (ok, say) => { if (!ok) throw new Error(lined(say)) }
@@ -371,17 +371,19 @@
         lay(d)
         return mix(t, T.findIndex(s => t < s))
       }
-      const slow = (n, d) => {
+      const slow = (n, d, lag) => {
         lay(d)
         const s = []
         for (let f = 0, i = 0; f < n; f++) {
-          while (i < T.length && !(f / S.fps < T[i])) i++
-          s.push(mix(f / S.fps, i < T.length ? i : -1))
+          let t = f / S.fps
+          for (let j = 0; j < lag.length; j++) t -= lag[j]
+          while (i < T.length && !(t < T[i])) i++
+          s.push(mix(t, i < T.length ? i : -1))
         }
         return s
       }
-      const all = (n, d) => linear && __ramp(k, d, n, S.fps) || slow(n, d)
-      return Object.assign(one, { [run]: all, [calm]: e.every(f => f[calm]) })
+      const all = (n, d, from, lag = []) => linear && __ramp(k, d, n, S.fps, lag) || slow(n, d, lag)
+      return Object.assign(one, { [run]: all, [calm]: e.every(f => f[calm]), [late]: true })
     }),
     bezier: line(n => (x1, y1, x2, y2) => {
       at = n
@@ -396,7 +398,7 @@
     delay: line(n => (v, s) => {
       at = n
       fin('delay', s)
-      return (t, d, T) => v(t - s, d, T - s)
+      return Object.assign((t, d, T) => v(t - s, d, T - s), v?.[late] && { [run]: (n, d, from, lag = []) => v[run](n, d, from, [...lag, s]), [late]: true })
     }),
     settings: line(n => (o = {}) => {
       at = n
