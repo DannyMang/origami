@@ -47,7 +47,7 @@ use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
     env,
-    ffi::c_void,
+    ffi::{OsStr, c_void},
     fs, mem,
     path::{Path, PathBuf},
     process::Command,
@@ -787,12 +787,13 @@ unsafe extern "C" {
     fn MTLCreateSystemDefaultDevice() -> *mut c_void;
 }
 
-fn tool(name: &Path) -> bool {
-    name.file_name().is_some_and(|n| n == "origami")
+fn tool<'a>(mut args: impl Iterator<Item = &'a OsStr>) -> bool {
+    args.next().is_some_and(|a| Path::new(a).file_name().is_some_and(|n| n == "origami"))
+        || args.next().is_some_and(|a| ["ir", "render", "frame"].iter().any(|v| a == *v))
 }
 
 fn main() {
-    if env::args_os().next().is_some_and(|a| tool(a.as_ref())) {
+    if tool(env::args_os().collect::<Vec<_>>().iter().map(|a| a.as_os_str())) {
         if let Err(e) = origami_engine::cli() {
             eprintln!("Error: {e:?}");
             std::process::exit(1);
@@ -994,15 +995,20 @@ pub mod tests {
         assert!((0..500).any(gone));
     }
 
-    // The program is the command-line tool only when it is started under the name origami, in any folder.
+    // The program is the command-line tool when it is started under the name origami, in any folder, or when its first word is one of the tool's commands.
     #[test]
     fn named() {
-        assert!(crate::tool(Path::new("origami")));
-        assert!(crate::tool(Path::new("/Applications/Origami.app/Contents/MacOS/origami")));
-        assert!(!crate::tool(Path::new("origami-app")));
-        assert!(!crate::tool(Path::new("/Applications/Origami.app/Contents/MacOS/origami-app")));
-        assert!(!crate::tool(Path::new("/origami/origami-app")));
-        assert!(!crate::tool(Path::new("Origami")));
-        assert!(!crate::tool(Path::new("")));
+        let tool = |args: &[&str]| crate::tool(args.iter().map(|a| a.as_ref()));
+        assert!(tool(&["origami"]));
+        assert!(tool(&["/Applications/Origami.app/Contents/MacOS/origami", "edit.js"]));
+        assert!(tool(&["origami-app", "render", "edit.js", "out.mp4"]));
+        assert!(tool(&["/Applications/Origami.app/Contents/MacOS/origami-app", "frame"]));
+        assert!(tool(&["Origami", "ir", "edit.js"]));
+        assert!(!tool(&["origami-app"]));
+        assert!(!tool(&["/origami/origami-app", "edit.js"]));
+        assert!(!tool(&["Origami", "edit.js", "render"]));
+        assert!(!tool(&["origami-app", "render.js"]));
+        assert!(!tool(&[]));
+        assert!(!tool(&[""]));
     }
 }
