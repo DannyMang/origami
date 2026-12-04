@@ -554,6 +554,11 @@ impl Origami {
             cx.notify();
         }
         self.gaze(cx);
+        if !(window.is_window_active() || self.busy || self.rough || self.player.is_some())
+            && let Ok(mut preview) = self.preview.try_lock()
+        {
+            preview.idle();
+        }
         if self.push.is_some() {
             self.again = true;
             cx.notify();
@@ -913,7 +918,10 @@ pub mod tests {
     use std::{
         env, fs,
         path::{Path, PathBuf},
+        process::Command,
         sync::Arc,
+        thread,
+        time::Duration,
     };
 
     pub fn scratch(name: &str) -> PathBuf {
@@ -937,6 +945,36 @@ pub mod tests {
             (app.script, app.lines, app.tl) = (path, src.lines().map(String::from).collect(), Arc::new(tl));
             app
         })
+    }
+
+    // While another program is in front and nothing plays, the decoder kept waiting for the next frame is stopped,
+    // and while Origami's own window is in front it stays.
+    #[gpui::test]
+    fn decoders_stop_in_the_background(cx: &mut TestAppContext) {
+        let media = env::temp_dir().join("origami-away-test.mp4");
+        film(&media, "color=red:s=640x360:r=30:d=2", &[]);
+        let (view, cx) = window(cx, "away", "stack(video(\"origami-away-test.mp4\"))");
+        let count = || {
+            let found = Command::new("/usr/bin/pgrep").arg("-f").arg(&media).output().unwrap();
+            found.stdout.iter().filter(|b| **b == b'\n').count()
+        };
+        let tick = |cx: &mut VisualTestContext| {
+            view.update_in(cx, |o, window, cx| o.tick(window, cx));
+            cx.run_until_parked();
+            thread::sleep(Duration::from_millis(200));
+        };
+        view.update_in(cx, |_, window, _| window.activate_window());
+        cx.run_until_parked();
+        tick(cx);
+        tick(cx);
+        assert_eq!(count(), 1);
+        cx.deactivate_window();
+        tick(cx);
+        let gone = |_| {
+            thread::sleep(Duration::from_millis(10));
+            count() == 0
+        };
+        assert!((0..500).any(gone));
     }
 
     // The program is the command-line tool only when it is started under the name origami, in any folder.
