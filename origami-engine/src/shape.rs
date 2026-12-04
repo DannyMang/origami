@@ -143,13 +143,13 @@ pub fn image(c: &Clip, size: (f64, f64), k: f64, i: usize) -> (Vec<u8>, usize, u
         Kind::Color => (text::flat(&c.src, (size.0 * size.1) as usize), size.0 as usize, size.1 as usize),
         _ => {
             let (tw, th) = extent(c, size, k);
-            (cut(c, size, k, i, [0, 0, tw, th]), tw, th)
+            (cut(c, size, k, i, [0, 0, tw, th], rgba(&c.color)), tw, th)
         }
     }
 }
 
-pub fn cut(c: &Clip, size: (f64, f64), k: f64, i: usize, part: [usize; 4]) -> Vec<u8> {
-    let ((tw, th), s, [r, g, b, a], [ox, oy, cw, ch]) = (extent(c, size, k), c.scale.max() * k, rgba(&c.color), part);
+pub fn cut(c: &Clip, size: (f64, f64), k: f64, i: usize, part: [usize; 4], [r, g, b, a]: [u8; 4]) -> Vec<u8> {
+    let ((tw, th), s, [ox, oy, cw, ch]) = (extent(c, size, k), c.scale.max() * k, part);
     let ((hw, hh), half, [x1, y1, x2, y2]) = ((tw as f64 / 2., th as f64 / 2.), c.size * s / 2., c.ends);
     let (round, (ex, ey)) = (
         (c.radius * s).min(hw).min(hh),
@@ -250,7 +250,7 @@ mod tests {
             let (px, w, h) = image(&c, (200., 100.), 1., 0);
             let rows = px.chunks_exact(w * 4).skip(2).take(h - 5);
             let part = rows.flat_map(|row| &row[12..(w - 4) * 4]).copied().collect::<Vec<_>>();
-            assert!(px.iter().any(|v| *v > 0) && cut(&c, (200., 100.), 1., 0, [3, 2, w - 7, h - 5]) == part);
+            assert!(px.iter().any(|v| *v > 0) && cut(&c, (200., 100.), 1., 0, [3, 2, w - 7, h - 5], rgba(&c.color)) == part);
         }
     }
 

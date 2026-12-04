@@ -878,6 +878,10 @@ impl Preview {
         let (fixed, done) = (!now.is_empty() && now == c.fx && c.kind != Kind::Video, |base: &str| {
             format!("{base}|{:?}{:?}|{k}|{now:?}", c.grade, c.grade.as_ref().map(grade::files))
         });
+        let tone = c
+            .grade
+            .as_ref()
+            .filter(|g| g.vignette.is_none() && matches!(c.kind, Kind::Rect | Kind::Line | Kind::Path | Kind::Star));
         let (px, base) = match c.kind {
             Kind::Video => {
                 let tries = [self.fast, false];
@@ -896,15 +900,21 @@ impl Preview {
                 (if lean.0 > 0. { Arc::new(nudge(&px, tw, lean)) } else { px }, base)
             }
             _ => {
+                let [r, g, b, a] = rgba(&c.color);
+                let ink = tone.and_then(grade::lut).map_or([r, g, b, a], |l| {
+                    let [r, g, b] = l.sample([r, g, b].map(|v| v as f64 / 255.)).map(|v| (v as f32 * 255.) as u8);
+                    [r, g, b, a]
+                });
                 let base = match c.kind {
                     Kind::Image => {
                         self.renew(&c.src);
                         format!("{}|{tw}x{th}", c.src)
                     }
                     _ => format!(
-                        "{}|{}|{}|{}|{}|{}|{:?}|{:?}|{:?}|{tw}x{th}|{cut:?}",
+                        "{}|{}|{:?}|{}|{}|{}|{}|{:?}|{:?}|{:?}|{tw}x{th}|{cut:?}",
                         c.src,
                         c.color,
+                        tone.map(|_| ink),
                         c.font,
                         c.background,
                         c.align,
@@ -921,12 +931,16 @@ impl Preview {
                 let make = || match c.kind {
                     Kind::Image => still(&c.src, tw, th, c.native).map(Arc::new),
                     Kind::Text | Kind::Color => Some(Arc::new(shape::image(c, (size.0 as f64, size.1 as f64), k, i).0)),
-                    _ => (len > 0).then(|| Arc::new(shape::cut(c, (size.0 as f64, size.1 as f64), k, i, cut))),
+                    _ => (len > 0).then(|| Arc::new(shape::cut(c, (size.0 as f64, size.1 as f64), k, i, cut, ink))),
                 };
                 (kept(&mut self.stills, &mut self.was.0, base.clone(), make)?, base)
             }
         };
-        let graded = c.grade.as_ref().map(|g| (g, format!("{base}|{g:?}{:?}", grade::files(g))));
+        let graded = c
+            .grade
+            .as_ref()
+            .filter(|_| tone.is_none())
+            .map(|g| (g, format!("{base}|{g:?}{:?}", grade::files(g))));
         let px = match &graded {
             Some((g, key)) => kept(&mut self.stills, &mut self.was.0, key.clone(), || {
                 Some(grade::paint(g, px, (cut[2], cut[3]), reuse(&mut self.spare, len)))
@@ -2365,6 +2379,39 @@ mod tests {
         };
         let ((cut, most), (whole, all)) = (draw(&wedge), draw(&turned));
         assert!(cut == whole && cut[0] != cut[1] && most <= Some(68 * 40 * 4) && all > Some(190 * 100 * 4));
+    }
+
+    // A shape under a colour grade is drawn straight in its graded colour, giving the same picture as grading its drawn pixels.
+    #[test]
+    fn graded_shapes_match_their_graded_pixels() {
+        let shapes = [
+            clip("rect", r#","radius":8"#),
+            clip("line", r#","ends":[0.2,0.8,0.7,0.3]"#),
+            Clip {
+                size: 0.,
+                ..clip("path", r#","points":[[0.1,0.2],[0.8,0.3],[0.4,0.9]]"#)
+            },
+            Clip {
+                h: 40,
+                radius: 4.,
+                ..clip("star", "")
+            },
+        ];
+        let grades = [
+            r##"{"duotone":["#ff5c8a","#ff5c8a"]}"##,
+            r#"{"contrast":40,"saturation":30,"exposure":0.5}"#,
+            r#"{"curve":{"luma":[[0,0.2],[1,0.7]]}}"#,
+        ];
+        for (c, g) in shapes.iter().flat_map(|c| grades.map(|g| (c, g))) {
+            let graded = Clip {
+                grade: serde_json::from_str(g).ok(),
+                ..c.clone()
+            };
+            let (tl, mut pv) = (timeline(30, (200, 100), 1., vec![]), Preview::default());
+            let (plain, ..) = pv.layer(c, 0., &tl, (200, 100), 1.).unwrap();
+            let (got, (w, h), ..) = pv.layer(&graded, 0., &tl, (200, 100), 1.).unwrap();
+            assert_eq!(*got, *grade::paint(graded.grade.as_ref().unwrap(), plain, (w, h), vec![]));
+        }
     }
 
     // The preview should keep only the text and shape pictures the last frame drew, so a long run of
