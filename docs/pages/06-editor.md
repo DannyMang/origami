@@ -62,6 +62,14 @@ The shape is not shown until you use it: add it to a `stack`, or use it as a [ma
 
 Double-click the shape's name in the script to outline it on the picture until Esc. When the shape is on the timeline, the playhead also moves to where it first appears.
 
+## Comments
+
+Leave notes on the picture for a coding agent to act on. Click the speech bubble beside the ✎ under the preview, then click the spot in the picture you mean: Origami pauses and pins a comment there at the playhead. Type it, then Enter keeps it and Esc drops it.
+
+The speech bubble beside the gear shows how many comments are not done yet and lists them all, each with its time. Click one to go to its frame, where its pin and words show on the picture while paused. The circle checks a comment off, or opens it again, and the cross deletes it. An agent that made the change checks it off itself: see [Agents](using-an-agent.html#comments).
+
+Comments are kept for each script on your Mac, not in the script.
+
 ## Edit text on the picture
 
 Double-click any text or caption in the preview to change its words right on the picture; press Enter (or click elsewhere) to save them into the script, Esc to cancel, and Shift+Enter for a new line. This works when the words are written as a quoted string in the `text("...")` call; for words that come from a variable, a template or a captions file, edit the script instead.

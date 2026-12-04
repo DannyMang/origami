@@ -1,6 +1,7 @@
 mod agent;
 mod begin;
 mod clip;
+mod comment;
 mod complete;
 mod crash;
 mod edit;
@@ -193,6 +194,9 @@ struct Origami {
     shelving: bool,
     take: Option<voice::Take>,
     pen: bool,
+    comments: Vec<comment::Comment>,
+    commenting: bool,
+    writing: Option<comment::Comment>,
     trace: Option<Vec<(f64, f64)>>,
     look: Option<Look>,
     orbit: Option<(Point<Pixels>, f64, f64)>,
@@ -550,7 +554,7 @@ impl Origami {
             self.switch(path, window, cx);
         }
         self.watch(cx);
-        self.answer();
+        self.answer(cx);
         self.poll(cx);
         self.stow(cx);
         crash::mind(
@@ -763,6 +767,9 @@ fn fresh(focus: FocusHandle, recent: Vec<PathBuf>) -> Origami {
         shelving: false,
         take: None,
         pen: false,
+        comments: vec![],
+        commenting: false,
+        writing: None,
         trace: None,
         look: None,
         orbit: None,

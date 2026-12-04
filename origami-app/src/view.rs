@@ -65,6 +65,8 @@ click a key for its time, value and ease, drag it to move it, delete removes it 
 drag a property's dot onto another clip's property to make it follow, or click the dot to pick one; click the chip to break it     Graph tab: what follows what
 Program: click text, a shape or a placed clip to select it, drag it to move it; with keys on its position the drag sets a key at the playhead
 T beside the speed, or the t key, then a click in the picture adds text there at the playhead: type the words, cmd+s applies them
+the speech bubble beside the pen, then a click in the picture, pins a comment for a coding agent: type it, enter keeps it, esc drops it
+the speech bubble beside the gear lists the comments: click one to go to its frame, the circle checks it off, the cross deletes it
 fold code with the gutter arrows, cmd+opt+[ and cmd+opt+], or za zM zR in vim keys     cmd+,  settings
 vim keys, once Vim mode is on in settings: esc enters them, i goes back
 h l  frame        H L  second       w b  clip boundary    0 $ gg G  start, end
@@ -409,6 +411,7 @@ impl Origami {
                 .child(self.tool(pace, cx, |t, _, _| t.pace()).text_size(px(13.)))
                 .child(self.typer(cx))
                 .child(self.tracer(cx))
+                .child(self.commenter(cx))
                 .child(self.menu("+", add, cx))
         });
         let clock = (wide >= 900.).then(|| {
@@ -673,11 +676,18 @@ impl Origami {
         let scans = self.scans();
         let (regions, hidden, issues, found) = &*scans;
         let lit = self.lit();
+        let playing: Vec<_> = self
+            .under()
+            .into_iter()
+            .flat_map(|c| [c.home, c.line].map(|n| Some((self.block(regions, n)?, tint(c.kind)))))
+            .flatten()
+            .collect();
         let seen = (self.left / self.glyph()) as usize;
         let seen = seen.saturating_sub(64)..seen + (self.side / self.glyph()) as usize + 64;
         let row = |(i, s): (usize, &String)| {
             let (from, text) = shown(s, seen.clone());
             let on = i + 1 == active;
+            let mark = playing.iter().find(|p| p.0.contains(&i)).map(|p| p.1);
             let region = regions.iter().find(|r| r.start == i);
             let shut = region.is_some() && self.folded.contains(s);
             let arrow = div()
@@ -826,6 +836,7 @@ impl Origami {
                         .flex()
                         .items_center()
                         .bg(rgb(if on { PANEL } else { BG }))
+                        .children(mark.map(|t| div().absolute().top_0().bottom_0().left(px(4.)).w(px(3.)).bg(rgb(t))))
                         .children(self.prefs.numbers.then_some(number))
                         .child(arrow),
                 )
@@ -1000,6 +1011,7 @@ impl Origami {
             Mode::Search(s) => format!("/{s}"),
             Mode::Visual(_) => "-- VISUAL --".into(),
             Mode::Normal if self.words.is_some() => "-- TEXT --".into(),
+            Mode::Normal if self.writing.is_some() => "-- COMMENT --".into(),
             Mode::Normal if self.cursor.is_some() => "-- EDIT --".into(),
             Mode::Normal if self.mouse => "-- MOUSE --".into(),
             Mode::Normal => "-- NORMAL --".into(),
@@ -1266,6 +1278,8 @@ impl Render for Origami {
                         };
                     } else if this.trace.is_some() && !this.full {
                         this.dot(e.position, e.click_count);
+                    } else if this.commenting && !this.full {
+                        this.post(e.position);
                     } else if this.pen && !this.full {
                         this.print(e.position, cx);
                     } else if !(e.click_count == 2 && !this.full && this.retype(e.position)) && this.mouse && !this.clasp(e.position) {
@@ -1274,9 +1288,12 @@ impl Render for Origami {
                     cx.notify();
                 }),
             )
-            .when((self.pen || self.trace.is_some()) && !self.full, |d| d.cursor_crosshair())
+            .when((self.pen || self.commenting || self.trace.is_some()) && !self.full, |d| {
+                d.cursor_crosshair()
+            })
             .overflow_hidden()
             .child(canvas(seen, show).size_full())
+            .children(self.pins())
             .children(self.wait().map(|said| {
                 let note = div().absolute().inset_0().flex().items_center().justify_center();
                 note.text_color(rgb(DIM)).child(said)
@@ -1302,6 +1319,7 @@ impl Render for Origami {
                 this.shut = mem::take(&mut this.menu);
                 this.note.clear();
                 this.seal(false);
+                this.file();
                 cx.notify();
             }))
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, window, cx| {
@@ -1371,6 +1389,7 @@ impl Render for Origami {
                 .child(dir)
                 .child(div().text_color(rgb(DIM)).child("origami"))
                 .child(div().flex_1())
+                .child(self.inbox(cx))
                 .child(self.tool(gear(), cx, |t, _, cx| t.tuning(cx)).mr(px(6.))),
         )
         .child(

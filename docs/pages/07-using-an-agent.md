@@ -22,10 +22,16 @@ Any agent that speaks MCP over HTTP can use the same address. Origami has to be 
 | `get_project` | Script path, frame rate, size, duration, playhead, selected clip, the script error and warnings |
 | `get_timeline` | Every clip with its times and the script line it comes from |
 | `get_frame` | A picture of the video at the playhead or at a time it names |
+| `get_comments` | Your [comments](editor.html#comments) with their times, spots, words and the clips on screen then, and each open one's frame with the spot ringed |
+| `resolve_comment` | Checks a comment off once the agent has made the change |
 
 - "This clip" and "here" work: the agent sees the selected clip and the playhead.
-- Nothing here changes your script. The agent edits the file with its own tools, so its changes arrive like a save from any other editor, and undo steps back over them.
+- Nothing here changes your script; checking off a comment is the only thing the agent can change in Origami. The agent edits the file with its own tools, so its changes arrive like a save from any other editor, and undo steps back over them.
 - If you have unsaved changes in the code when the agent saves, Origami merges the two. Where you both changed the same lines it shows both and asks which to keep: see [Editor](editor.html).
+
+## Comments
+
+Pin [comments](editor.html#comments) on the picture, then ask the agent to "do the comments". It reads each one with the frame it is on, the spot ringed, and the script lines of the clips on screen there; its x and y are in the same units as `.pos()`. After making a change and looking at the frame, it checks the comment off and the tick shows in Origami.
 
 ## Privacy
 

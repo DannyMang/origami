@@ -21,7 +21,7 @@ fn typed(lines: &mut Vec<String>, t: f64, secs: f64, (x, y): (f64, f64)) -> (usi
 
 impl Origami {
     pub fn pen(&mut self) {
-        self.pen = !self.pen;
+        (self.pen, self.commenting) = (!self.pen, false);
         if self.pen {
             self.note = "click the preview where the text goes \u{b7} esc cancels".into();
         }

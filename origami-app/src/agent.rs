@@ -1,5 +1,6 @@
-use crate::{Origami, complete::DEFS, menu::ARRIVED};
+use crate::{Origami, comment::Comment, complete::DEFS, menu::ARRIVED};
 use base64::{Engine, engine::general_purpose::STANDARD};
+use gpui::Context;
 use hyper::http::request::Parts;
 use hyper_util::{rt::TokioIo, service::TowerToHyperService};
 use image::{ExtendedColorType, codecs::jpeg::JpegEncoder};
@@ -46,7 +47,7 @@ const GUIDES: [(&str, &str); 8] = [
     ("editor", include_str!("../../docs/pages/06-editor.md")),
 ];
 
-static ASKS: Mutex<Vec<mpsc::Sender<Seen>>> = Mutex::new(vec![]);
+static ASKS: Mutex<Vec<(Option<u32>, mpsc::Sender<Seen>)>> = Mutex::new(vec![]);
 
 struct Seen {
     script: PathBuf,
@@ -58,6 +59,7 @@ struct Seen {
     issues: Vec<(usize, String)>,
     unsaved: bool,
     rifts: usize,
+    comments: Vec<Comment>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -83,12 +85,44 @@ struct Moment {
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
+struct Done {
+    #[schemars(description = "Path of the script the user named. Leave out to use the project that is open.")]
+    project: Option<String>,
+    #[schemars(description = "The comment's id from get_comments.")]
+    id: u32,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
 struct Target {
     #[schemars(description = "Path of the script to open.")]
     path: String,
 }
 
 struct Agent(Arc<Mutex<Preview>>);
+
+fn picture(preview: &Mutex<Preview>, tl: &Timeline, t: f64, spot: Option<(f64, f64)>) -> Result<(ContentBlock, usize, usize), String> {
+    let (w, h) = shrunk(tl.size);
+    let px = {
+        let mut preview = preview.lock().unwrap();
+        let px = preview.frame(tl, t, (w, h));
+        preview.idle();
+        px
+    };
+    let (mut rgb, mut jpeg): (Vec<u8>, _) = (px.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0]]).collect(), vec![]);
+    if let Some((x, y)) = spot {
+        let (x, y, r) = (x * w as f64, y * h as f64, w as f64 / 60.);
+        for (i, p) in rgb.chunks_exact_mut(3).enumerate() {
+            match (((i % w) as f64 - x).hypot((i / w) as f64 - y) - r).abs() {
+                d if d < 1.5 => p.copy_from_slice(&[255, 0, 200]),
+                d if d < 3. => p.fill(0),
+                _ => {}
+            }
+        }
+    }
+    let made = JpegEncoder::new_with_quality(&mut jpeg, 80).encode(&rgb, w as u32, h as u32, ExtendedColorType::Rgb8);
+    made.map_err(|e| e.to_string())?;
+    Ok((ContentBlock::image(STANDARD.encode(jpeg), "image/jpeg"), w, h))
+}
 
 fn real(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or(path.into())
@@ -131,15 +165,15 @@ fn mark(parts: &Parts, did: &'static str) {
     calls.drain(..old);
 }
 
-fn ask() -> Result<Seen, String> {
+fn ask(done: Option<u32>) -> Result<Seen, String> {
     let (tell, told) = mpsc::channel();
-    ASKS.lock().unwrap().push(tell);
+    ASKS.lock().unwrap().push((done, tell));
     told.recv_timeout(Duration::from_secs(2))
         .map_err(|_| "Origami did not answer".into())
 }
 
 fn seen(project: Option<String>) -> Result<Seen, String> {
-    let seen = ask()?;
+    let seen = ask(None)?;
     let open = seen.script.display();
     match project.map(|p| real(Path::new(&p))) {
         _ if seen.script.as_os_str().is_empty() => Err("no project is open: call list_projects, then open_project".into()),
@@ -166,7 +200,7 @@ impl Agent {
     #[tool(description = "The project open in Origami and the ones opened recently.")]
     async fn list_projects(&self, Extension(by): Extension<Parts>) -> Result<String, String> {
         mark(&by, "listed the projects");
-        let seen = ask()?;
+        let seen = ask(None)?;
         let open = Some(&seen.script).filter(|s| !s.as_os_str().is_empty());
         let recent: Vec<_> = seen.recent.iter().filter(|p| p.exists()).collect();
         Ok(json!({ "open": open, "recent": recent }).to_string())
@@ -191,7 +225,7 @@ impl Agent {
     }
 
     #[tool(
-        description = "State of the open project: script path, frame rate, size, duration, playhead, selected clip, the script error if any, warnings, and how many of your changes the user is still choosing over their own. Call it after every edit to the script."
+        description = "State of the open project: script path, frame rate, size, duration, playhead, selected clip, the script error if any, warnings, how many of your changes the user is still choosing over their own, and how many comments the user left that are not done. Call it after every edit to the script."
     )]
     async fn get_project(
         &self,
@@ -212,6 +246,7 @@ impl Agent {
             "issues": seen.issues.iter().map(|(row, text)| json!({ "line": row + 1, "text": text })).collect::<Vec<_>>(),
             "unsaved": seen.unsaved,
             "conflicts": seen.rifts,
+            "comments": seen.comments.iter().filter(|c| !c.done).count(),
         });
         Ok(state.to_string())
     }
@@ -254,13 +289,7 @@ impl Agent {
         if !(0.0..tl.duration.max(f64::MIN_POSITIVE)).contains(&t) {
             return Err(format!("{t} is outside the video, which is {} s long", tl.duration));
         }
-        let (w, h) = shrunk(tl.size);
-        let px = {
-            let mut preview = self.0.lock().unwrap();
-            let px = preview.frame(&tl, t, (w, h));
-            preview.idle();
-            px
-        };
+        let (image, w, h) = picture(&self.0, &tl, t, None)?;
         let models = tl.clips.iter().filter(|c| c.kind == Kind::Model && c.start <= t && t < c.end);
         let drawn = match models.map(|c| film(&tl, c)).find(|f| !matches!(f, Film::Ready(_))) {
             None => "",
@@ -268,25 +297,72 @@ impl Agent {
             Some(Film::Failed(_)) => ", a 3D model could not be drawn and shows as an outline",
             Some(_) => ", a 3D model is still being drawn and shows as an outline: ask again in a moment",
         };
-        let (rgb, mut jpeg): (Vec<u8>, _) = (px.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0]]).collect(), vec![]);
-        let made = JpegEncoder::new_with_quality(&mut jpeg, 80).encode(&rgb, w as u32, h as u32, ExtendedColorType::Rgb8);
-        made.map_err(|e| e.to_string())?;
         Ok(CallToolResult::success(vec![
-            ContentBlock::image(STANDARD.encode(jpeg), "image/jpeg"),
+            image,
             ContentBlock::text(format!("{t} s of {} s, {w}x{h}{drawn}", tl.duration)),
         ]))
+    }
+
+    #[tool(
+        description = "The comments the user left on the video, each with an id, a time in seconds, a spot in the picture (x and y from the top left, in the units of .pos()), their words, whether it is done, and the clips on screen at that time with their script lines, topmost first. Each comment not done comes with its frame, the spot ringed. Make each change, look at the frame, then call resolve_comment."
+    )]
+    async fn get_comments(
+        &self,
+        Extension(by): Extension<Parts>,
+        Parameters(Which { project }): Parameters<Which>,
+    ) -> Result<CallToolResult, String> {
+        mark(&by, "read the comments");
+        let seen = seen(project)?;
+        let tl = &seen.tl;
+        let on = |t: f64| {
+            let shown = tl.clips.iter().rev().filter(|c| c.start <= t && t < c.end);
+            shown
+                .map(|c| json!({ "line": c.line, "kind": c.kind, "label": c.label }))
+                .collect::<Vec<_>>()
+        };
+        let all = seen
+            .comments
+            .iter()
+            .map(|c| json!({ "id": c.id, "time": c.t, "x": c.x, "y": c.y, "text": c.text, "done": c.done, "clips": on(c.t) }));
+        let mut out = vec![ContentBlock::text(json!(all.collect::<Vec<_>>()).to_string())];
+        for c in seen.comments.iter().filter(|c| !c.done) {
+            let t = c.t.clamp(0., (tl.duration - 1. / tl.fps.max(1) as f64).max(0.));
+            out.push(ContentBlock::text(format!("comment {} at {t} s, the spot ringed:", c.id)));
+            out.push(picture(&self.0, tl, t, Some((c.x, c.y)))?.0);
+        }
+        Ok(CallToolResult::success(out))
+    }
+
+    #[tool(
+        description = "Checks off a comment from get_comments once its change is in the script and you have looked at the frame. The user sees it ticked in Origami."
+    )]
+    async fn resolve_comment(
+        &self,
+        Extension(by): Extension<Parts>,
+        Parameters(Done { project, id }): Parameters<Done>,
+    ) -> Result<String, String> {
+        mark(&by, "resolved a comment");
+        if !seen(project)?.comments.iter().any(|c| c.id == id) {
+            return Err(format!("there is no comment {id}: call get_comments"));
+        }
+        ask(Some(id))?;
+        Ok(format!("comment {id} is checked off"))
     }
 }
 
 #[tool_handler(
     name = "origami",
-    instructions = "Origami is a video editor where the whole edit is one JavaScript file, and this server is the Origami app the user has open. Call get_guide before any other tool. Edit the script with your own file tools: Origami reloads it when it is saved. After every edit call get_project and fix any error it reports, then call get_frame and look at the result before you say you are done."
+    instructions = "Origami is a video editor where the whole edit is one JavaScript file, and this server is the Origami app the user has open. Call get_guide before any other tool. Edit the script with your own file tools: Origami reloads it when it is saved. After every edit call get_project and fix any error it reports, then call get_frame and look at the result before you say you are done. When get_project counts comments, call get_comments: they are the user's notes on the video."
 )]
 impl ServerHandler for Agent {}
 
 impl Origami {
-    pub fn answer(&self) {
-        for ask in ASKS.lock().unwrap().drain(..) {
+    pub fn answer(&mut self, cx: &mut Context<Self>) {
+        for (done, ask) in ASKS.lock().unwrap().drain(..) {
+            if let Some(id) = done {
+                self.resolve(id, Some(true));
+                cx.notify();
+            }
             let _ = ask.send(Seen {
                 script: real(&self.script),
                 recent: self.recent.clone(),
@@ -297,6 +373,7 @@ impl Origami {
                 issues: self.issues().into_iter().map(|i| (i.row, i.text)).collect(),
                 unsaved: self.dirty,
                 rifts: self.rifts.len(),
+                comments: self.comments.clone(),
             });
         }
     }
@@ -350,7 +427,7 @@ pub fn serve(port: u16) {
 #[cfg(test)]
 mod tests {
     use super::{callers, host, mark, serve, shrunk};
-    use crate::{Origami, tests::window};
+    use crate::{Origami, comment::Comment, tests::window};
     use gpui::{Entity, TestAppContext, VisualTestContext};
     use serde_json::{Value, json};
     use std::{
@@ -383,7 +460,7 @@ mod tests {
             String::from_utf8(curl.args(heads.iter().flat_map(|h| ["-H", h])).output().unwrap().stdout).unwrap()
         });
         while !job.is_finished() {
-            view.update(cx, |o, _| o.answer());
+            view.update(cx, |o, cx| o.answer(cx));
             thread::yield_now();
         }
         let out = job.join().unwrap();
@@ -411,11 +488,24 @@ mod tests {
     // letters and among the last 8 callers, for the Settings page, while a file another account owns is not
     // opened, a request from a web page is refused, a program opening many connections gets only 16 held, and
     // Connect copies its command only once the server listens and before that says no agent can connect.
+    // The user's comments come with the clips on screen and, when not done, their frame with the spot ringed,
+    // and checking one off shows in the app.
     #[gpui::test]
     fn agent_reads_the_open_project(cx: &mut TestAppContext) {
         cx.update(crate::menu::install);
         let (view, cx) = window(cx, "agent", "color(\"#ff0000\").for(2)\n");
-        let script = view.update(cx, |o, _| o.script.canonicalize().unwrap());
+        let script = view.update(cx, |o, _| {
+            let said = |id, t, done| Comment {
+                id,
+                t,
+                x: 0.25,
+                y: 0.5,
+                text: "brighter".into(),
+                done,
+            };
+            o.comments = vec![said(1, 1., false), said(2, 1.5, true)];
+            o.script.canonicalize().unwrap()
+        });
         assert_eq!(connect(&view, cx), "no agent can connect");
         serve(std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port());
         let mut call = |name: &str, args: Value| {
@@ -431,8 +521,14 @@ mod tests {
         assert_eq!(open["open"], script.to_str().unwrap());
         let state: Value = serde_json::from_str(&text(&call("get_project", json!({})))).unwrap();
         assert_eq!(
-            (&state["duration"], &state["playhead"], &state["error"], &state["unsaved"]),
-            (&json!(2.0), &json!(0.0), &json!(null), &json!(false))
+            (
+                &state["duration"],
+                &state["playhead"],
+                &state["error"],
+                &state["unsaved"],
+                &state["comments"]
+            ),
+            (&json!(2.0), &json!(0.0), &json!(null), &json!(false), &json!(1))
         );
         let clips: Value = serde_json::from_str(&text(&call("get_timeline", json!({ "project": script })))).unwrap();
         assert_eq!(
@@ -446,6 +542,30 @@ mod tests {
         );
         assert!(frame["content"][0]["data"].as_str().unwrap().len() > 500);
         assert_eq!(call("get_frame", json!({ "time": 9 }))["isError"], true);
+        let notes = call("get_comments", json!({}));
+        let listed: Value = serde_json::from_str(&text(&notes)).unwrap();
+        assert_eq!(
+            (
+                &listed[0]["id"],
+                &listed[0]["text"],
+                &listed[0]["clips"][0]["line"],
+                &listed[1]["done"]
+            ),
+            (&json!(1), &json!("brighter"), &json!(1), &json!(true))
+        );
+        assert_eq!(notes["content"].as_array().unwrap().len(), 3);
+        let jpeg = base64::Engine::decode(
+            &base64::engine::general_purpose::STANDARD,
+            notes["content"][2]["data"].as_str().unwrap(),
+        );
+        let seen = image::load_from_memory(&jpeg.unwrap()).unwrap().to_rgb8();
+        let (w, h) = seen.dimensions();
+        let ring = seen.get_pixel(w / 4 + w / 60, h / 2);
+        assert!(ring[2] > 120 && seen.get_pixel(w / 4, h / 2)[2] < 60, "{ring:?}");
+        assert_eq!(call("resolve_comment", json!({ "id": 9 }))["isError"], true);
+        assert_eq!(text(&call("resolve_comment", json!({ "id": 1 }))), "comment 1 is checked off");
+        let state: Value = serde_json::from_str(&text(&call("get_project", json!({})))).unwrap();
+        assert_eq!(state["comments"], 0);
         assert_eq!(call("get_project", json!({ "project": "/no/such.js" }))["isError"], true);
         assert_eq!(call("open_project", json!({ "path": "/no/such.js" }))["isError"], true);
         assert_eq!(call("open_project", json!({ "path": "/etc/hosts" }))["isError"], true);
@@ -463,7 +583,7 @@ mod tests {
         assert!(kept.len() == 8 && kept.iter().all(|c| c.0.len() == 32));
         assert_eq!(connect(&view, cx), "copied");
         let list = post(&view, cx, json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }), "X-None: 1").0;
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 6);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 8);
         assert_eq!(
             post(
                 &view,

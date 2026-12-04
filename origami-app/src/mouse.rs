@@ -1,7 +1,7 @@
 use crate::{
     Origami,
     clip::set,
-    crash,
+    comment, crash,
     scene::{FOOT, LEAD, sink},
     shelf::Shelf,
     view::{HEAD, RULER},
@@ -100,6 +100,7 @@ impl Origami {
         self.rifts.clear();
         (self.past, self.future, self.cursor, self.top, self.left) = (Default::default(), Default::default(), None, 0., 0.);
         (self.folded, self.fresh, self.saves, self.ship) = (vec![], true, None, None);
+        (self.comments, self.commenting, self.writing) = (comment::read(&self.script), false, None);
         self.marks.clear();
         (self.tl, self.rev, self.shown, self.boot) = (Arc::default(), self.rev + 1, None, Some((Instant::now(), false)));
         if let Some(old) = self.image.take() {

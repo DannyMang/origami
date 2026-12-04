@@ -10,6 +10,10 @@ Origami is a video editor where the whole edit is one JavaScript file. The app s
 4. Call `get_project` again. If `error` is set, fix that line before anything else. `issues` are warnings on single lines.
 5. Call `get_frame` at the times you changed and look at the picture before you say you are done.
 
+## Comments
+
+The user can pin comments to a spot in the picture at a moment of the video. `get_project` counts the ones not done yet. When it is above 0, or the user says "the comments", call `get_comments`: each comment has its words, its time, its spot as x and y in the units of `.pos()`, and the clips on screen then with their script lines, and each one not done comes with its frame, the spot ringed. Make the change, look at the frame with `get_frame`, then call `resolve_comment` with its id so the user sees it ticked.
+
 ## Rules
 
 - The last expression in the script is the video.
