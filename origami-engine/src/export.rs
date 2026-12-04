@@ -417,7 +417,7 @@ pub fn render(tl: &Timeline, out: &str, o: &Opts, mut progress: impl FnMut(f64))
         bail!(
             "line {}: {} would be drawn over 16384 pixels on a side at this export size: export at a smaller size or lower its size or scale",
             c.line,
-            c.label
+            c.name()
         );
     }
     guard(tl, out)?;
@@ -501,7 +501,7 @@ pub fn render(tl: &Timeline, out: &str, o: &Opts, mut progress: impl FnMut(f64))
             .clips
             .iter()
             .find(|c| matches!(c.kind, Kind::Video | Kind::Sound | Kind::Image) && err.contains(&c.src));
-        let at = clip.map_or(String::new(), |c| format!(" at line {} ({})", c.line, c.label));
+        let at = clip.map_or(String::new(), |c| format!(" at line {} ({})", c.line, c.name()));
         bail!("export of {out} failed{at}: {}", why.chars().take(200).collect::<String>());
     }
     if shaky {

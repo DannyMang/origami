@@ -385,7 +385,8 @@ fn stray(c: &Clip, opened: impl Fn(&str) -> bool) -> Option<String> {
         .find(|f| !f.is_empty() && !opened(f.as_str()))?;
     Some(format!(
         "line {}: {} uses {f}, a file the script did not open with video, sound, image, model, font or look",
-        c.line, c.label
+        c.line,
+        c.name()
     ))
 }
 
@@ -965,10 +966,10 @@ fn finish(out: &str, kept: Vec<Vec<f32>>, files: Vec<(u32, PathBuf)>, measure: M
         .iter()
         .find(|c| !(c.start >= -DAY && c.end <= DAY && c.end >= c.start && c.speed > 0. && c.speed <= 1e3))
     {
-        bail!("line {}: {} has a time or speed out of range", c.line, c.label);
+        bail!("line {}: {} has a time or speed out of range", c.line, c.name());
     }
     if let Some(c) = tl.clips.iter().find(|c| c.kind == Kind::Sound && c.video) {
-        bail!("line {}: {} is a sound, which has no picture to draw", c.line, c.label);
+        bail!("line {}: {} is a sound, which has no picture to draw", c.line, c.name());
     }
     let mut held: Vec<(u32, &Clip)> = tl
         .clips
@@ -986,7 +987,7 @@ fn finish(out: &str, kept: Vec<Vec<f32>>, files: Vec<(u32, PathBuf)>, measure: M
             bail!(
                 "line {}: {} is inside itself or inside more than 16 groups and mattes",
                 c.line,
-                c.label
+                c.name()
             );
         }
     }
@@ -1004,7 +1005,7 @@ fn finish(out: &str, kept: Vec<Vec<f32>>, files: Vec<(u32, PathBuf)>, measure: M
         bail!(
             "line {}: {} would be drawn {w:.0}x{h:.0} pixels, over 16384 on a side: lower its size or scale",
             c.line,
-            c.label.chars().take(40).collect::<String>()
+            c.name()
         );
     }
     for f in tl.clips.iter_mut().flat_map(|c| &mut c.fx) {
@@ -2225,6 +2226,16 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
     fn long_labels_are_cut_in_errors() {
         let e = fails(&scratch("long-label"), "text('word '.repeat(400), { size: 1e9 })");
         assert!(e.starts_with("line 1: word word") && e.chars().count() < 200, "{e}");
+    }
+
+    // A long text of many lines is named on one line by its first letters in the other errors that name a clip.
+    #[test]
+    fn long_labels_stay_on_one_line() {
+        let e = fails(&scratch("long-lines"), "text('ab\\ncd '.repeat(400)).speed(1e4)");
+        assert!(
+            e.starts_with("line 1: ab cd ab") && !e.contains('\n') && e.chars().count() < 200,
+            "{e}"
+        );
     }
 
     // A matte holds its whole clip, so a merged group used as a matte keeps its own scale and a matte
