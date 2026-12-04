@@ -198,11 +198,15 @@ pub fn cut(c: &Clip, size: (f64, f64), k: f64, i: usize, part: [usize; 4]) -> Ve
         (None, x, y) => (0.5 - far(x as f64 + 0.5 - hw, y as f64 + 0.5 - hh)).clamp(0., 1.),
     };
     let mut px = vec![0; cw * ch * 4];
-    spread(&mut px, cw * 4, |from, rows| {
+    let paint = |from: usize, rows: &mut [u8]| {
         for (i, p) in (from / 4..).zip(rows.chunks_exact_mut(4)) {
             p.copy_from_slice(&[b, g, r, (a as f64 * cover(i)).round() as u8]);
         }
-    });
+    };
+    match cw * ch < 1 << 16 {
+        true => paint(0, &mut px),
+        false => spread(&mut px, cw * 4, paint),
+    }
     px
 }
 
