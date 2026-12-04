@@ -65,6 +65,7 @@ impl Origami {
             self.pick(z);
         }
         self.cursor = self.opened().map(|c| ((c.home as usize).saturating_sub(1), 0));
+        self.hem();
     }
 
     pub fn web(&mut self, room: (f32, f32), cx: &mut Context<Self>) -> Div {
@@ -302,6 +303,17 @@ stack(shot, title, text(\"loose\").scale(title.scale), tag, dot)";
         let start = std::time::Instant::now();
         assert_eq!(depths(&names, &chain), (0..2000).rev().collect::<Vec<_>>());
         assert!(start.elapsed().as_secs() < 1);
+    }
+
+    // Going to a clip whose line is past the end of code that has since been shortened puts the caret on the last line.
+    #[gpui::test]
+    fn visits_stay_in_the_code(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = crate::tests::window(cx, "visit", "stack(\n  text('a'),\n  text('b'),\n)");
+        view.update(cx, |o, _| {
+            o.lines.truncate(2);
+            o.visit(1);
+            assert_eq!(o.cursor, Some((1, 0)));
+        });
     }
 
     // The Graph tab, the follow menu and going to a followed clip's source should take time that
