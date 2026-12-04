@@ -65,6 +65,7 @@ impl Origami {
             self.pick(z);
         }
         self.cursor = self.opened().map(|c| ((c.home as usize).saturating_sub(1), 0));
+        self.hem();
     }
 
     pub fn web(&mut self, room: (f32, f32), cx: &mut Context<Self>) -> Div {
@@ -174,7 +175,6 @@ impl Origami {
             };
             let rows = listed[i].iter().map(|(name, text, lit)| {
                 div()
-                    .relative()
                     .h(px(ROW))
                     .px(px(12.))
                     .flex()
@@ -229,7 +229,6 @@ impl Origami {
         });
         let nodes: Vec<Div> = nodes.collect();
         div()
-            .relative()
             .size_full()
             .overflow_hidden()
             .text_size(px(11.))
@@ -306,6 +305,17 @@ stack(shot, title, text(\"loose\").scale(title.scale), tag, dot)";
         assert!(start.elapsed().as_secs() < 1);
     }
 
+    // Going to a clip whose line is past the end of code that has since been shortened puts the caret on the last line.
+    #[gpui::test]
+    fn visits_stay_in_the_code(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = crate::tests::window(cx, "visit", "stack(\n  text('a'),\n  text('b'),\n)");
+        view.update(cx, |o, _| {
+            o.lines.truncate(2);
+            o.visit(1);
+            assert_eq!(o.cursor, Some((1, 0)));
+        });
+    }
+
     // The Graph tab, the follow menu and going to a followed clip's source should take time that
     // grows with the clips, not with clips times script, on 20,000 clips that each follow the one
     // above, including clips written to follow another's whole position.
@@ -327,13 +337,13 @@ stack(shot, title, text(\"loose\").scale(title.scale), tag, dot)";
                 };
                 tl.clips = (1..=20000).map(each).collect();
                 (o.tl, o.tie, o.motion, o.menu) = (std::sync::Arc::new(tl), Some((20000, "opacity")), true, "follow");
-                let start = std::time::Instant::now();
+                let start = crate::tests::spent();
                 o.web((800., 600.), cx);
-                let graph = start.elapsed().as_secs_f32();
+                let graph = crate::tests::spent() - start;
                 assert!(o.wires(window, cx).is_some());
-                let menu = start.elapsed().as_secs_f32() - graph;
+                let menu = crate::tests::spent() - start - graph;
                 o.trace((20000, "opacity"));
-                let source = start.elapsed().as_secs_f32() - graph - menu;
+                let source = crate::tests::spent() - start - graph - menu;
                 assert_eq!(o.sel, Some(19999));
                 let most = if cfg!(debug_assertions) { 10. } else { 1. };
                 assert!([graph, menu, source].iter().all(|&t| t < most), "{graph} {menu} {source}");

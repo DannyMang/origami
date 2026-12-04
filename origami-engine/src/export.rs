@@ -177,7 +177,7 @@ fn graph(tl: &Timeline, video: bool, from: f64, dir: &Path, (k, (w, h)): (f64, (
         let (video, mut cut) = (video && tw >= 1. && th >= 1., String::new());
         let layer = match c.kind {
             Kind::Image if video && c.native => picture(&c.src, tw as usize, th as usize).map(|px| ("image", px)),
-            Kind::Text | Kind::Rect | Kind::Line | Kind::Path | Kind::Color if video && !solid => {
+            Kind::Text | Kind::Rect | Kind::Line | Kind::Path | Kind::Star | Kind::Color if video && !solid => {
                 Some(("text", shape::image(c, size, k, 0).0))
             }
             _ => None,
@@ -193,7 +193,7 @@ fn graph(tl: &Timeline, video: bool, from: f64, dir: &Path, (k, (w, h)): (f64, (
                 let lead = ["-loop", "1", "-t", &len.to_string(), "-protocol_whitelist", "file"];
                 ins.extend(own(&[&lead, literal(&c.src), &["-i", &c.src]].concat()))
             }
-            (None, Kind::Video | Kind::Sound) => {
+            (None, Kind::Video | Kind::Sound) if video && c.video || c.audio && c.gain > 0. => {
                 let (at, slack) = (c.src_in + skip * c.speed, lead(&c.src));
                 let lead = slack.min(at);
                 if slack > 0. {
@@ -293,7 +293,7 @@ fn graph(tl: &Timeline, video: bool, from: f64, dir: &Path, (k, (w, h)): (f64, (
     f.push(match n {
         0 => format!("anullsrc=r=48000:cl=stereo,atrim=0:{}[a]", tl.duration - from),
         _ => format!(
-            "{mix}amix=inputs={n}:normalize=0:duration=longest,apad,atrim=0:{}[a]",
+            "{mix}amix=inputs={n}:normalize=0:duration=longest,apad=whole_dur={0},atrim=0:{0}[a]",
             tl.duration - from
         ),
     });
@@ -412,12 +412,12 @@ pub fn render(tl: &Timeline, out: &str, o: &Opts, mut progress: impl FnMut(f64))
     let (k, size) = sized(tl, o);
     if let Some(c) = tl.clips.iter().find(|c| {
         let (w, h, ..) = place(c, (size.0 as f64, size.1 as f64), k);
-        w.max(h) > 16384.
+        w.max(h) > 16384. || (w + 128.) * (h + 128.) >= (1 << 28) as f64
     }) {
         bail!(
-            "line {}: {} would be drawn over 16384 pixels on a side at this export size: export at a smaller size or lower its size or scale",
+            "line {}: {} would be drawn over 16384 pixels on a side or 268 million in all at this export size: export at a smaller size or lower its size or scale",
             c.line,
-            c.label
+            c.name()
         );
     }
     guard(tl, out)?;
@@ -501,7 +501,7 @@ pub fn render(tl: &Timeline, out: &str, o: &Opts, mut progress: impl FnMut(f64))
             .clips
             .iter()
             .find(|c| matches!(c.kind, Kind::Video | Kind::Sound | Kind::Image) && err.contains(&c.src));
-        let at = clip.map_or(String::new(), |c| format!(" at line {} ({})", c.line, c.label));
+        let at = clip.map_or(String::new(), |c| format!(" at line {} ({})", c.line, c.name()));
         bail!("export of {out} failed{at}: {}", why.chars().take(200).collect::<String>());
     }
     if shaky {
@@ -754,6 +754,36 @@ mod tests {
         assert!((late / whole - 1.).abs() < 0.1, "{whole} {late}");
     }
 
+    // An export stops on the line of a clip whose picture has more pixels than ffmpeg can hold, instead of failing inside ffmpeg.
+    #[test]
+    fn refuses_layers_ffmpeg_cannot_hold() {
+        let dir = scratch("hold");
+        let src = "settings({ size: [64, 36] })\nstack(color('#000').for(1), rect(16384, 16384).for(1))";
+        fs::write(dir.join("edit.js"), src).unwrap();
+        let tl = origami_lang::eval(&dir.join("edit.js"), false, footprint).unwrap();
+        let e = render(&tl, &dir.join("out.mp4").to_string_lossy(), &Opts::default(), |_| {}).unwrap_err();
+        assert!(
+            e.to_string()
+                .starts_with("line 2: rect would be drawn over 16384 pixels on a side or 268 million in all"),
+            "{e}"
+        );
+    }
+
+    // A star that stands still exports, white in its middle and black beside it as the preview shows it.
+    #[test]
+    fn still_stars_export() {
+        let _tidy = TIDY.read();
+        let dir = scratch("star");
+        let src = "settings({ size: [64, 36] })\nstack(color('#000').for(1), star(5, 16, 8).for(1))";
+        fs::write(dir.join("edit.js"), src).unwrap();
+        let tl = origami_lang::eval(&dir.join("edit.js"), false, footprint).unwrap();
+        let out = dir.join("out.mp4").to_string_lossy().to_string();
+        render(&tl, &out, &Opts::default(), |_| {}).unwrap();
+        let args = ["-v", "error", "-i", &out, "-f", "rawvideo", "-pix_fmt", "gray", "-"];
+        let px = origami_lang::output(ffmpeg().args(args)).unwrap().stdout;
+        assert!(px[18 * 64 + 32] > 200 && px[0] < 50, "{} {}", px[18 * 64 + 32], px[0]);
+    }
+
     // AV1 films, 8 and 10-bit, in Matroska and 4:4:4, export whole and in part, each frame as bright
     // as the preview shows it.
     #[test]
@@ -969,6 +999,22 @@ mod tests {
         render(&script(&dir, src), &out, &Opts::default(), |_| {}).unwrap();
         let args = ["-v", "error", "-i", &out, "-f", "rawvideo", "-pix_fmt", "gray", "-"];
         assert_eq!(origami_lang::output(ffmpeg().args(args)).unwrap().stdout.len(), 64 * 36 * 900);
+    }
+
+    // A montage of hundreds of cuts that each have sound exports with its sound, though ffmpeg then
+    // holds more files open than the 256 an app is given at first.
+    #[test]
+    fn many_sounding_cuts_export() {
+        let _tidy = TIDY.read();
+        let dir = scratch("loud-cuts");
+        film(&dir.join("a.mp4"), "testsrc=s=64x36:r=30:d=4", &["-f", "lavfi", "-i", "sine=d=4"]);
+        let src =
+            "settings({ size: [64, 36] })\ncat(Array.from({ length: 300 }, (_, i) => video('a.mp4').trim(i % 30 / 10, i % 30 / 10 + 0.1)))";
+        let out = dir.join("cuts.mp4").to_string_lossy().to_string();
+        render(&script(&dir, src), &out, &Opts::default(), |_| {}).unwrap();
+        let args = ["-v", "error", "-i", &out, "-f", "s16le", "-ac", "1", "-ar", "8000", "-"];
+        let pcm = origami_lang::output(ffmpeg().args(args)).unwrap().stdout;
+        assert!(pcm.len() > 8000 * 2 * 29 && pcm.chunks_exact(2).filter(|s| s[1] as i8 > 8).count() > 8000);
     }
 
     // A sound at its own speed is heard where it sits on the timeline, in the export and in playback,

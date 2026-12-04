@@ -208,11 +208,10 @@ pub fn nudge(keys: &mut [Key], i: usize, frames: f64, value: f64, len: f64, fps:
     k.value = value;
 }
 
-pub fn plant(keys: &mut Vec<Key>, t: f64, value: f64, len: f64) -> usize {
+pub fn plant(keys: &mut Vec<Key>, t: f64, value: f64, len: f64) {
     let i = keys.iter().position(|k| secs(&k.time, len) > t).unwrap_or(keys.len());
     let (time, ease) = (round(t, 3).to_string(), String::new());
     keys.insert(i, Key { time, value, ease });
-    i
 }
 
 fn here(keys: &[Key], t: f64, len: f64, fps: f64) -> Option<usize> {
@@ -239,7 +238,7 @@ pub fn assign(old: &str, t: f64, v: f64, len: f64, fps: f64) -> String {
     let Some(mut keys) = parse(old) else { return v.to_string() };
     match here(&keys, t, len, fps) {
         Some(i) => keys[i].value = v,
-        None => drop(plant(&mut keys, t, v, len)),
+        None => plant(&mut keys, t, v, len),
     }
     print(&keys)
 }

@@ -263,6 +263,11 @@ pub struct Clip {
 }
 
 impl Clip {
+    pub fn name(&self) -> String {
+        let plain = |c: char| if c.is_control() { ' ' } else { c };
+        self.label.chars().take(40).map(plain).collect()
+    }
+
     pub fn vals(&self) -> impl Iterator<Item = (&'static str, &Val)> {
         [
             ("scale", Some(&self.scale)),

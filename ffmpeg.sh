@@ -29,6 +29,15 @@ flags=(
   --disable-ffplay
   --disable-doc
   --disable-debug
+  --disable-encoders
+  --enable-encoder=h264_videotoolbox,hevc_videotoolbox,prores_videotoolbox,aac,prores_ks,ffv1,pfm,rawvideo,wrapped_avframe,png,mjpeg,bmp,tiff,gif,targa,ppm,pcm_u8,pcm_s16le,pcm_s16be,pcm_s24le,pcm_f32le,mpeg4,mpeg1video,mpeg2video,ac3,jpeg2000,exr,dpx,pgm,pbm,pam,phm,qoi,sgi,hdr,xwd,pcx,sunrast,xbm,apng,jpegls,ljpeg,fits,wbmp
+  --disable-muxers
+  --enable-muxer=mp4,mov,matroska,null,rawvideo,image2,image2pipe,gif,avi,flv,wav,pcm_u8,pcm_s16le,pcm_f32le,mpegts,mpeg1system,ipod,tgp,tg2,f4v,psp,ismv,matroska_audio,nut,asf,mxf,h264,hevc,apng
+  --disable-filters
+  --enable-filter=scale,format,aformat,aresample,trim,atrim,setpts,asetpts,fps,showinfo,hwdownload,premultiply,unpremultiply,premultiply_dynamic,color,drawbox,overlay,tpad,pad,fade,lut3d,split,alphaextract,alphamerge,atempo,volume,afade,adelay,amix,apad,anullsrc,anullsink,null,anull,transpose,hflip,vflip,rotate,crop,sine,testsrc,testsrc2,aevalsrc,geq,hstack
+  --disable-indevs
+  --enable-indev=lavfi
+  --disable-outdevs
 )
 cc=(
   clang
@@ -60,7 +69,7 @@ fetch() {
   }
 }
 
-[ ! -x $out/ffmpeg ] || [ ! -x $out/ffprobe ] || [ "$(cat $out/configure.txt 2> /dev/null)" != "$lines" ] ||
+[ ! -x $out/ffmpeg ] || [ ! -L $out/ffprobe ] || [ "$(cat $out/configure.txt 2> /dev/null)" != "$lines" ] ||
   ! pinned $out/$name.tar.xz $SHA256 || ! pinned $out/$dav1d.tar.xz $DAV1D_SHA256 || exit 0
 
 mkdir -p $out
@@ -163,8 +172,27 @@ EOF
   cd $out/src
   ./configure "${flags[@]}"
   make -j "$(sysctl -n hw.ncpu)" ffmpeg ffprobe
-  strip ffmpeg ffprobe
+  show() {
+    echo "show: ; @echo \$($1)" | make -s -f Makefile -f - show
+  }
+  for tool in ffmpeg ffprobe; do
+    ld -r -arch arm64 -o $tool.o $(show OBJS-$tool) -alias _main _${tool}_main -exported_symbol _${tool}_main
+  done
+  cat > both.c << 'EOF'
+#include <string.h>
+int ffmpeg_main(int, char **);
+int ffprobe_main(int, char **);
+int main(int argc, char **argv)
+{
+    const char *name = strrchr(argv[0], '/');
+    return (strcmp(name ? name + 1 : argv[0], "ffprobe") ? ffmpeg_main : ffprobe_main)(argc, argv);
+}
+EOF
+  clang $(show LDFLAGS) $(show LDEXEFLAGS) -o both both.c ffmpeg.o ffprobe.o $(show FF_EXTRALIBS)
+  strip both
 )
-cp $out/src/ffmpeg $out/src/ffprobe $out/src/COPYING.LGPLv2.1 $out/
+cp $out/src/both $out/ffmpeg
+ln -s ffmpeg $out/ffprobe
+cp $out/src/COPYING.LGPLv2.1 $out/
 rm -rf $out/src $out/dav1d
 echo "$lines" > $out/configure.txt

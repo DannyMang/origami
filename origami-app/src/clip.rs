@@ -119,7 +119,7 @@ impl Origami {
             _ => item,
         };
         if bare.is_none() && twins.len() > 1 || !whole(body) {
-            self.note = format!("line {} holds more than {}, edit the script to {verb} it", c.line, c.label);
+            self.note = format!("line {} holds more than {}, edit the script to {verb} it", c.line, c.name());
             return None;
         }
         c.line = last as u32 + 1;
@@ -129,7 +129,7 @@ impl Origami {
     pub fn alone(&mut self, c: &Clip, verb: &str) -> bool {
         let alone = self.tl.clips.iter().all(|o| o.z == c.z);
         if alone {
-            self.note = format!("{} is the last clip, edit the script to {verb} it", c.label);
+            self.note = format!("{} is the last clip, edit the script to {verb} it", c.name());
         }
         alone
     }

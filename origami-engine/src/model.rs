@@ -1,5 +1,5 @@
 use crate::{
-    memo::{films, home},
+    memo::{self, films, home},
     place::live,
     preview::{known, probe},
     space::{Look, Mat, eye, inverse, mul, pose},
@@ -32,6 +32,7 @@ use std::{
 
 const ROOM: u64 = 2 << 30;
 const MOST: usize = 8;
+const LONG: usize = 250_000;
 pub const SIDE: usize = 1024;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -72,7 +73,7 @@ pub fn plugin() -> Option<PathBuf> {
 }
 
 fn sweep(key: Option<u64>) {
-    let all: Vec<PathBuf> = fs::read_dir(films()).into_iter().flatten().flatten().map(|e| e.path()).collect();
+    let all: Vec<PathBuf> = memo::made().collect();
     let split = |p: &PathBuf| {
         let name = p.file_name()?.to_str()?;
         let (key, rest) = name.split_at_checked(16)?;
@@ -81,7 +82,7 @@ fn sweep(key: Option<u64>) {
         (u64::from_str_radix(key, 16).is_ok() && rest.starts_with('.') && !whole).then(|| (key.to_string(), rest.to_string()))
     };
     let live = |rest: &str| {
-        let pid = rest.strip_suffix(".json").and_then(|r| r[1..].parse::<i32>().ok());
+        let pid = rest.strip_suffix(".json").and_then(|r| r.get(1..)?.parse::<i32>().ok());
         pid.is_some_and(|pid| pid > 0 && unsafe { kill(pid, 0) } == 0)
     };
     let busy = |key: &str| all.iter().filter_map(split).any(|(k, rest)| k == key && live(&rest));
@@ -111,7 +112,7 @@ fn spare(mut films: Vec<(SystemTime, u64, bool, PathBuf)>, room: u64) -> Vec<Pat
 }
 
 fn evict(used: &[u64]) {
-    let all = fs::read_dir(films()).into_iter().flatten().flatten().map(|e| e.path());
+    let all = memo::made();
     let films = all.filter(|p| p.extension().is_some_and(|e| e == "mov")).filter_map(|p| {
         let (m, stem) = (p.metadata().ok()?, p.file_stem()?.to_str()?.to_string());
         let all = m.len() + beside(&p).filter_map(|f| f.metadata().ok()).map(|m| m.len()).sum::<u64>();
@@ -413,6 +414,12 @@ fn ask(tl: &Timeline, c: &Clip, keep: bool) -> Film {
             sweep(None)
         });
     });
+    if frames(tl, c) > LONG {
+        return Film::Failed(format!(
+            "a model is drawn for up to {LONG} frames and this one lasts {}: shorten it or lower the fps",
+            frames(tl, c)
+        ));
+    }
     let (key, slot, n) = (key(tl, c), (c.src.clone(), c.line), frames(tl, c));
     let out = films().join(format!("{key:016x}.mov"));
     let mut jobs = JOBS.lock().unwrap();
@@ -554,6 +561,18 @@ mod tests {
 
     fn near(a: (f64, f64, f64), b: (f64, f64, f64)) -> bool {
         (a.0 - b.0).abs() < 1e-6 && (a.1 - b.1).abs() < 1e-6 && (a.2 - b.2).abs() < 1e-6
+    }
+
+    // A model that lasts a whole day is refused with the frames it would take, before its millions of camera views are worked out and held in memory.
+    #[test]
+    fn day_long_models_are_refused() {
+        let long = Clip {
+            end: 86400.,
+            ..clip("model", "")
+        };
+        let tl = timeline(30, (64, 36), 86400., vec![long]);
+        let said = "a model is drawn for up to 250000 frames and this one lasts 2592001: shorten it or lower the fps";
+        assert_eq!(film(&tl, &tl.clips[0]), Film::Failed(said.into()));
     }
 
     // With no camera a model with a unit of 1 that is one metre wide at depth 0 spans exactly the frame
@@ -846,6 +865,17 @@ stack(color('#0000ff'), rect(64, 36, {{ color: '#ffffff' }}).depth(0.5), model('
         sweep(Some(0xbb));
         assert_eq!(left(), [true, false, false, false, false, false, true, true, false]);
         [names[0], "notes.txt", names[7]].iter().for_each(|n| drop(fs::remove_file(at(n))));
+    }
+
+    // A file in the film folder named like a render's job but with no process number is swept like any
+    // other leftover instead of stopping Origami.
+    #[test]
+    fn jobs_without_a_number_are_swept() {
+        let (_one, _plugin) = (ONE.lock(), *PLUGIN);
+        let odd = films().join("00000000000000dd.json");
+        fs::write(&odd, "x").unwrap();
+        sweep(None);
+        assert!(!odd.exists());
     }
 
     // Over the size limit the films used longest ago go first, until what is left fits, and a film the

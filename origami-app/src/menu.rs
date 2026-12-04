@@ -71,10 +71,6 @@ pub fn place(p: &Path) -> (String, String) {
     (name(p.file_name()), name(p.parent().and_then(Path::file_name)))
 }
 
-fn news() -> String {
-    format!("{}/changelog.html", DOCS.trim_end_matches('/'))
-}
-
 pub fn menus(recent: &[PathBuf]) -> Vec<Menu> {
     let menu = |name: &'static str, items| Menu { name: name.into(), items };
     let key = |name: &'static str, keys| MenuItem::action(name, Chord(keys));
@@ -197,14 +193,19 @@ pub fn install(cx: &mut App) {
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &Docs, cx| cx.open_url(DOCS));
-    cx.on_action(|_: &WhatsNew, cx| cx.open_url(&news()));
+    cx.on_action(|_: &WhatsNew, cx| cx.open_url(&format!("{DOCS}/changelog.html")));
     route(cx, |_, _: &About, window, cx| {
         let version = format!("Version {VERSION}");
         drop(window.prompt(PromptLevel::Info, "Origami", Some(&version), &[PromptButton::ok("OK")], cx));
     });
     route(cx, |this, _: &Connect, _, cx| {
-        cx.write_to_clipboard(ClipboardItem::new_string(agent::link()));
-        this.note = "copied: paste it in a terminal to connect Claude Code".into();
+        this.note = match agent::port() {
+            Some(_) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(agent::link()));
+                "copied: paste it in a terminal to connect Claude Code".into()
+            }
+            None => "no agent can connect: the port is in use, pick another in Settings, under Agent".into(),
+        };
         cx.notify();
     });
     route(cx, |this, _: &Updates, window, cx| this.check(window, cx));

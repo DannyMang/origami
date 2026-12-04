@@ -101,10 +101,13 @@ struct Target {
 struct Agent(Arc<Mutex<Preview>>);
 
 fn picture(preview: &Mutex<Preview>, tl: &Timeline, t: f64, spot: Option<(f64, f64)>) -> Result<(ContentBlock, usize, usize), String> {
-    let (w, h) = (tl.size.0 as f64, tl.size.1 as f64);
-    let n = (8. * WIDE / w).ceil().clamp(1., 8.) / 8.;
-    let (w, h) = ((w * n) as usize, (h * n) as usize);
-    let px = preview.lock().unwrap().frame(tl, t, (w, h));
+    let (w, h) = shrunk(tl.size);
+    let px = {
+        let mut preview = preview.lock().unwrap();
+        let px = preview.frame(tl, t, (w, h));
+        preview.idle();
+        px
+    };
     let (mut rgb, mut jpeg): (Vec<u8>, _) = (px.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0]]).collect(), vec![]);
     if let Some((x, y)) = spot {
         let (x, y, r) = (x * w as f64, y * h as f64, w as f64 / 60.);
@@ -123,6 +126,12 @@ fn picture(preview: &Mutex<Preview>, tl: &Timeline, t: f64, spot: Option<(f64, f
 
 fn real(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or(path.into())
+}
+
+fn shrunk(size: (u32, u32)) -> (usize, usize) {
+    let (w, h) = (size.0 as f64, size.1 as f64);
+    let n = (8. * WIDE / w).ceil().clamp(1., 8.) / 8.;
+    (((w * n) as usize).max(1), ((h * n) as usize).max(1))
 }
 
 fn host() -> String {
@@ -226,11 +235,6 @@ impl Agent {
         mark(&by, "read the project");
         let seen = seen(project)?;
         let selected = seen.tl.clips.iter().find(|c| Some(c.z) == seen.sel);
-        let issues: Vec<_> = seen
-            .issues
-            .iter()
-            .map(|(row, text)| json!({ "line": row + 1, "text": text }))
-            .collect();
         let state = json!({
             "script": seen.script,
             "fps": seen.tl.fps,
@@ -239,7 +243,7 @@ impl Agent {
             "playhead": seen.t,
             "selected": selected.map(|c| json!({ "line": c.line, "kind": c.kind, "label": c.label })),
             "error": Some(&seen.err).filter(|e| !e.1.is_empty()).map(|(line, text)| json!({ "line": line, "text": text })),
-            "issues": issues,
+            "issues": seen.issues.iter().map(|(row, text)| json!({ "line": row + 1, "text": text })).collect::<Vec<_>>(),
             "unsaved": seen.unsaved,
             "conflicts": seen.rifts,
             "comments": seen.comments.iter().filter(|c| !c.done).count(),
@@ -397,6 +401,7 @@ pub fn serve(port: u16) {
                 .enforce_origin_validation();
             let (preview, open) = (Arc::<Mutex<Preview>>::default(), Arc::new(()));
             preview.lock().unwrap().wait = true;
+            preview.lock().unwrap().room = 1 << 26;
             let service = StreamableHttpService::new(move || Ok(Agent(preview.clone())), Arc::new(NeverSessionManager::default()), config);
             loop {
                 let Ok((stream, _)) = door.accept().await else {
@@ -421,7 +426,7 @@ pub fn serve(port: u16) {
 
 #[cfg(test)]
 mod tests {
-    use super::{callers, host, mark, serve};
+    use super::{callers, host, mark, serve, shrunk};
     use crate::{Origami, comment::Comment, tests::window};
     use gpui::{Entity, TestAppContext, VisualTestContext};
     use serde_json::{Value, json};
@@ -463,13 +468,31 @@ mod tests {
         (serde_json::from_str::<Value>(body).unwrap_or_default(), code.to_string())
     }
 
+    fn connect(view: &Entity<Origami>, cx: &mut VisualTestContext) -> String {
+        cx.dispatch_action(crate::menu::Connect);
+        cx.run_until_parked();
+        view.update(cx, |o, _| o.note.split(':').next().unwrap_or_default().to_string())
+    }
+
+    // A frame for an agent is at most about 960 wide and never less than one pixel high, so a very wide and
+    // flat video still gives a picture instead of stopping Origami.
+    #[test]
+    fn frames_keep_a_pixel() {
+        assert_eq!(
+            [shrunk((1920, 1080)), shrunk((320, 180)), shrunk((16384, 2))],
+            [(960, 540), (320, 180), (2048, 1)]
+        );
+    }
+
     // Every tool should answer over real HTTP from the open project and leave its caller's name, cut to 32
     // letters and among the last 8 callers, for the Settings page, while a file another account owns is not
-    // opened, a request from a web page is refused and a program opening many connections gets only 16 held.
+    // opened, a request from a web page is refused, a program opening many connections gets only 16 held, and
+    // Connect copies its command only once the server listens and before that says no agent can connect.
     // The user's comments come with the clips on screen and, when not done, their frame with the spot ringed,
     // and checking one off shows in the app.
     #[gpui::test]
     fn agent_reads_the_open_project(cx: &mut TestAppContext) {
+        cx.update(crate::menu::install);
         let (view, cx) = window(cx, "agent", "color(\"#ff0000\").for(2)\n");
         let script = view.update(cx, |o, _| {
             let said = |id, t, done| Comment {
@@ -483,7 +506,8 @@ mod tests {
             o.comments = vec![said(1, 1., false), said(2, 1.5, true)];
             o.script.canonicalize().unwrap()
         });
-        serve(47601);
+        assert_eq!(connect(&view, cx), "no agent can connect");
+        serve(std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port());
         let mut call = |name: &str, args: Value| {
             let ask = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": args } });
             post(&view, cx, ask, "X-None: 1").0["result"].take()
@@ -557,6 +581,7 @@ mod tests {
         }
         let kept = callers();
         assert!(kept.len() == 8 && kept.iter().all(|c| c.0.len() == 32));
+        assert_eq!(connect(&view, cx), "copied");
         let list = post(&view, cx, json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }), "X-None: 1").0;
         assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 8);
         assert_eq!(

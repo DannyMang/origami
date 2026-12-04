@@ -113,25 +113,17 @@ fn restore(p: &mut Prefs, pane: usize) {
 }
 
 fn set(cx: &Context<Origami>, f: impl Fn(&mut Prefs) + 'static) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
-    cx.listener(move |this, _, _, cx| {
+    Origami::touch(cx, move |this, _, _, cx| {
         f(&mut this.prefs);
         if let Some(page) = &mut this.desk {
             page.open = "";
         }
         this.tuned(cx);
-        cx.stop_propagation();
-        cx.notify();
     })
 }
 
 fn turn(cx: &Context<Origami>, f: impl Fn(&mut Page) + 'static) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
-    cx.listener(move |this, _, _, cx| {
-        if let Some(page) = &mut this.desk {
-            f(page);
-        }
-        cx.stop_propagation();
-        cx.notify();
-    })
+    Origami::touch(cx, move |this, _, _, _| this.desk.iter_mut().for_each(&f))
 }
 
 fn switch(name: &'static str, moved: Moved, on: bool, cx: &Context<Origami>, f: fn(&mut Prefs)) -> Div {
@@ -431,7 +423,6 @@ impl Origami {
             page.devices = if id == "mic" { inputs() } else { outputs() };
         };
         field(name(now))
-            .relative()
             .w(px(240.))
             .justify_between()
             .cursor_pointer()

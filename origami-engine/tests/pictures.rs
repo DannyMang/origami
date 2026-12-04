@@ -2,7 +2,7 @@ use origami_lang::{ffmpeg, output, status};
 use std::{
     env, fs,
     path::Path,
-    process::{Command, Stdio},
+    process::{self, Command, Stdio},
 };
 
 fn origami(dir: &Path, args: &[&str]) -> String {
@@ -50,7 +50,7 @@ fn turned(jpeg: &[u8]) -> Vec<u8> {
 // dry run names a layer file that is there to be read, while an upright JPEG is read as before.
 #[test]
 fn pictures_macos_reads_show_and_export() {
-    let dir = env::temp_dir().join("origami-engine-pictures");
+    let dir = env::temp_dir().join(format!("origami-engine-pictures-{}", process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     let lavfi = |src: &str, file: &str| {
@@ -104,6 +104,7 @@ fn pictures_macos_reads_show_and_export() {
     assert!(px.iter().max().unwrap() - px.iter().min().unwrap() > 100);
     script("image('half.jpg').for(1)");
     assert!(!origami(&dir, &["render", "edit.js", "out.mp4", "--dry-run"]).contains(".bgra"));
+    let _ = fs::remove_dir_all(&dir);
 }
 
 // Once origami.lock knows an upright JPEG, drawing and exporting it start only the command and its script
@@ -111,7 +112,7 @@ fn pictures_macos_reads_show_and_export() {
 // for the reader, which is then started to draw it.
 #[test]
 fn upright_jpegs_start_no_reader() {
-    let dir = env::temp_dir().join("origami-engine-upright");
+    let dir = env::temp_dir().join(format!("origami-engine-upright-{}", process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     let src = "color=black:s=64x36,drawbox=w=32:h=36:color=white:t=fill";
@@ -149,4 +150,5 @@ fn upright_jpegs_start_no_reader() {
         [&["frame", "edit.js", "0.5", "shown.png"][..], &["render", "edit.js", "out.mp4"]].map(starts),
         [3, 3]
     );
+    let _ = fs::remove_dir_all(&dir);
 }

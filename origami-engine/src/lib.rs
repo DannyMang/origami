@@ -1,5 +1,6 @@
 mod audio;
 mod cast;
+mod cli;
 mod export;
 mod fx;
 mod grade;
@@ -17,6 +18,7 @@ mod text;
 mod timing;
 
 pub use audio::{Player, output, outputs};
+pub use cli::cli;
 pub use export::{Codec, Opts, guard, halt, render, shell, sized};
 pub use memo::{forget, remembered};
 pub use mic::{Mic, inputs};
@@ -33,7 +35,7 @@ mod tests {
     use std::{
         fs,
         path::{Path, PathBuf},
-        sync::RwLock,
+        sync::{LazyLock, RwLock},
     };
 
     pub static TIDY: RwLock<()> = RwLock::new(());
@@ -44,8 +46,23 @@ mod tests {
         serde_json::from_str(&format!("{{\"kind\":\"{kind}\",{base}{more}}}")).unwrap()
     }
 
+    unsafe extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+
+    pub static MINE: LazyLock<PathBuf> = LazyLock::new(|| {
+        let all = std::env::temp_dir().join("origami-engine");
+        for old in fs::read_dir(&all).into_iter().flatten().flatten() {
+            let pid = old.file_name().to_string_lossy().parse().unwrap_or(0);
+            if unsafe { kill(pid, 0) } != 0 {
+                let _ = fs::remove_dir_all(old.path());
+            }
+        }
+        all.join(std::process::id().to_string())
+    });
+
     pub fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("origami-engine-{name}"));
+        let dir = MINE.join(name);
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir

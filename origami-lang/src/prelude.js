@@ -1,10 +1,10 @@
 (() => {
   const T = t => typeof t === 'number' ? t : /^\s*-/.test(t) ? -T(String(t).replace('-', '')) : String(t).split(':').reduce((a, x) => a * 60 + +x, 0)
   const S = { fps: 30, size: null, preview: 'auto', proxy: true, shutter: 0 }
-  let L = {}, code = '', at = 0, N = 0, P = [], Q = [], D = 0, W = [1, 1], note
-  const M = new Map(), reads = ['x', 'y', 'scale', 'rotate', 'opacity', 'depth', 'rotateX', 'rotateY'], even = n => Math.round(n / 2) * 2
-  const digits = /^\d+$/, share = /^[\d.]+%$/, written = 'keys are written keys([0, 0], ["50%", 1], [-0.5, 0])', named = /(?:const|let|var)\s+(\w+)\s*=/, made = 'video sound image model text captions caption color', bare = 'keys rect line path star camera light empty add mul cat stack settings delay bezier'
-  const DAY = 86400, run = Symbol(), calm = Symbol()
+  let L = {}, code = '', at = 0, N = 0, P = [], Q = new Map(), D = 0, W = [1, 1], note
+  const M = new Map(), R = new Map(), V = new Map(), U = new Map(), reads = ['x', 'y', 'scale', 'rotate', 'opacity', 'depth', 'rotateX', 'rotateY'], even = n => Math.round(n / 2) * 2
+  const digits = /^\d+$/, hue = /^#?([\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/i, share = /^[\d.]+%$/, written = 'keys are written keys([0, 0], ["50%", 1], [-0.5, 0])', named = /(?:const|let|var)\s+(\w+)\s*=/, made = 'video sound image model text captions caption color', bare = 'keys rect line path star camera light empty add mul cat stack settings delay bezier'
+  const DAY = 86400, run = Symbol(), calm = Symbol(), late = Symbol()
   const lined = (say, n = at) => n ? `line ${n}: ${say}` : say
   const here = () => +(new Error().stack?.match(/script:(\d+):/)?.[1] ?? 0)
   const must = (ok, say) => { if (!ok) throw new Error(lined(say)) }
@@ -40,7 +40,7 @@
   for (const k of hues) vets[k] = p => dotted(k, p)
   for (const k of tints) vets[k] = o => opts(k, o, ['hue', 'amount'])
   const paint = c => {
-    must(/^#?([\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/i.test(c), `${JSON.stringify(c)} is not a colour: write hex, like "#ffffff" or "#ffffff80", and click it for the colour wheel`)
+    must(hue.test(c), `${JSON.stringify(c)} is not a colour: write hex, like "#ffffff" or "#ffffff80", and click it for the colour wheel`)
     return c
   }
   const span = (k, t, some) => {
@@ -56,7 +56,7 @@
       if (of.kids || !reads.includes(p) || k.startsWith('each')) throw new Error(lined(`${k} cannot follow ${name} (pos.x, pos.y, depth, scale, rotate, rotateX, rotateY and opacity of one clip can be followed, outside each)`))
       let f
       const led = T => (f ??= read(of, p))(T)
-      v = Object.assign((t, d, T) => led(T), { [run]: (n, d, from) => Array.from({ length: n }, (_, i) => led(from + i / S.fps)) })
+      v = Object.assign((t, d, T) => led(T), { [run]: (n, d, from) => (f ??= read(of, p)).all(n, from) })
     }
     if (typeof v !== 'function' && !(typeof v === 'number' && v - v === 0)) throw new Error(lined(`${k} takes a number or a function of time`))
     return typeof v === 'number' ? v : Object.assign((t, d, T) => v(t, d, T), { line: at || here(), [run]: v[run], [calm]: v[calm] })
@@ -110,7 +110,7 @@
   const ridden = (d, { poses, bounds: [lo, hi], fps }) => {
     const long = Math.max(...hi.map((v, i) => v - lo[i])) || 1, unit = d.size || 0.5, deg = 180 / Math.PI
     const mid = ['x', 'y', 'depth'].map(k => { let f; return T => (f ??= read(d, k, true))(T) })
-    const born = () => (Q.find(q => q.id === d.id) ?? { start: 0 }).start
+    const born = () => (Q.get(d.id) ?? { start: 0 }).start
     const now = T => poses[Math.min(Math.max(Math.round((d.in + (T - born()) * d.speed) * fps), 0), poses.length - 1)]
     const off = (T, i) => (d.size ? now(T)[i * 4 + 3] : (now(T)[i * 4 + 3] - (lo[i] + hi[i]) / 2) / long) * unit
     const put = f => anim('model', (t, n, T) => f(T))
@@ -191,11 +191,13 @@
     each: (d, by, f) => {
       if (!split[by] || typeof f !== 'function') throw new Error(lined(`each is written each("char", i => ({ opacity: 1 })) with "char", "word" or "line"`))
       const m = [...d.src.matchAll(split[by])], n = s => [...s].length
+      let to = 0, past = 0
       return {
         ...d,
         parts: m.map((w, i) => {
-          const o = f(i, m.length), from = n(d.src.slice(0, w.index)), v = (k, z) => anim(`each ${k}`, o[k] ?? z)
-          return { from, to: from + n(w[0]), opacity: v('opacity', 1), x: v('x', 0), y: v('y', 0), scale: v('scale', 1), rotate: v('rotate', 0) }
+          const o = f(i, m.length), from = to + n(d.src.slice(past, w.index)), v = (k, z) => anim(`each ${k}`, o[k] ?? z)
+          ;[to, past] = [from + n(w[0]), w.index + w[0].length]
+          return { from, to, opacity: v('opacity', 1), x: v('x', 0), y: v('y', 0), scale: v('scale', 1), rotate: v('rotate', 0) }
         }),
       }
     },
@@ -371,17 +373,19 @@
         lay(d)
         return mix(t, T.findIndex(s => t < s))
       }
-      const slow = (n, d) => {
+      const slow = (n, d, lag) => {
         lay(d)
         const s = []
         for (let f = 0, i = 0; f < n; f++) {
-          while (i < T.length && !(f / S.fps < T[i])) i++
-          s.push(mix(f / S.fps, i < T.length ? i : -1))
+          let t = f / S.fps
+          for (let j = 0; j < lag.length; j++) t -= lag[j]
+          while (i < T.length && !(t < T[i])) i++
+          s.push(mix(t, i < T.length ? i : -1))
         }
         return s
       }
-      const all = (n, d) => linear && __ramp(k, d, n, S.fps) || slow(n, d)
-      return Object.assign(one, { [run]: all, [calm]: e.every(f => f[calm]) })
+      const all = (n, d, from, lag = []) => linear && __ramp(k, d, n, S.fps, lag) || slow(n, d, lag)
+      return Object.assign(one, { [run]: all, [calm]: e.every(f => f[calm]), [late]: true })
     }),
     bezier: line(n => (x1, y1, x2, y2) => {
       at = n
@@ -395,8 +399,9 @@
     }),
     delay: line(n => (v, s) => {
       at = n
+      must(typeof v === 'function', 'delay is written delay(t => t * 90, 0.3), a function of time and the seconds it waits')
       fin('delay', s)
-      return (t, d, T) => v(t - s, d, T - s)
+      return Object.assign((t, d, T) => v(t - s, d, T - s), v?.[late] && { [run]: (n, d, from, lag = []) => v[run](n, d, from, [...lag, s]), [late]: true })
     }),
     settings: line(n => (o = {}) => {
       at = n
@@ -405,7 +410,7 @@
       if (o.size?.some(v => v % 2)) note ??= lined(`size [${o.size.join(', ')}] is rounded to [${o.size.map(even).join(', ')}], video files need even numbers`)
       must([undefined, 'auto', 'full', 'half', 'quarter'].includes(o.preview), 'preview is "auto", "full", "half" or "quarter"')
       must([undefined, true, false].includes(o.proxy), 'proxy is true or false')
-      must(o.shutter === undefined || o.shutter >= 0 && o.shutter <= 720, 'shutter takes degrees from 0 to 720, like 180')
+      must(o.shutter === undefined || typeof o.shutter === 'number' && o.shutter >= 0 && o.shutter <= 720, 'shutter takes degrees from 0 to 720, like 180')
       for (const k in S) if (o[k] !== undefined) S[k] = o[k]
     }),
     video: file('video', m => ({ video: m.video, audio: m.audio, out: m.dur, total: m.dur })),
@@ -430,7 +435,7 @@
       must(o.dash == null || o.width && Array.isArray(o.dash) && o.dash.length === 2 && o.dash.every(v => v > 0), 'dash is written { width: 4, dash: [12, 8] }, a dash and a gap above 0')
       return {
         kind: 'path', src: '', video: true, audio: false, color: paint(o.color ?? '#ffffff'), label: 'path', points: p.map(q => q.map(v => anim('path', v))), curve: !!o.curve,
-        size: fin('width', o.width ?? 0, 0), closed: !!o.closed, dash: o.dash && [...o.dash, anim('dashOffset', o.dashOffset ?? 0)],
+        size: fin('width', o.width ?? 0, 0), closed: !!o.closed, dash: o.dash && [...o.dash.map(v => fin('dash', v, 0.5)), anim('dashOffset', o.dashOffset ?? 0)],
       }
     }),
     star: shape('star', 3, 'star(5, 80, 35, { color: "#ffffff" })', ([n, outer, inner]) => {
@@ -454,15 +459,16 @@
     cat: group(true, 'cat'),
     stack: pile,
   })
-  const vid = d => d.kids ? d.kids.some(c => vid(c.$)) : d.video
+  const vid = d => d.kids ? V.get(d) ?? V.set(d, d.kids.some(c => vid(c.$))).get(d) : d.video
   const own = d => d.dur ?? (d.out == null ? null : (d.out - d.in) / d.speed)
   const once = d => {
     if (d.dur != null) return d.dur
+    if (U.has(d)) return U.get(d)
     const k = d.kids.map(c => c.$), end = c => (c.at ?? 0) + c.shift + (len(c) ?? 0)
     const m = d.cat
       ? Math.max(k.filter(vid).reduce((a, c) => a + (len(c) ?? 5), 0), ...k.filter(c => !vid(c)).map(end))
       : Math.max(0, ...k.map(end))
-    return m > 0 ? m : null
+    return U.set(d, m > 0 ? m : null).get(d)
   }
   const len = d => {
     if (!d.kids) return own(d) == null ? null : own(d) * d.loop
@@ -478,6 +484,7 @@
     return [id, how]
   }
   const place = (d, t, fill, out, into = 0, stop = Infinity) => {
+    if (out.length > 1e5) throw new Error(lined('the script makes over 100000 clips: loop or repeat less', d.line))
     if (!d.kids) {
       const n = own(d) ?? fill
       for (let i = 0; i < d.loop && t + i * n < stop - 1e-9; i++) {
@@ -537,7 +544,9 @@
   const frames = d => Math.max(1, Math.ceil(d * S.fps - 1e-6))
   const sample = (c, v) => {
     if (typeof v !== 'function') return v
-    const d = c.end - c.start, n = frames(d), s = v[run] ? v[run](n, d, c.start) : []
+    const d = c.end - c.start, n = frames(d)
+    if (n > 1e7) throw new Error(lined('a value that moves for over 10 million frames is too long: shorten the clip or lower the fps', v.line))
+    const s = v[run] ? v[run](n, d, c.start) : []
     for (let i = s.length; i < n; i++) s.push(v(i / S.fps, d, c.start + i / S.fps))
     const kept = __keep(s)
     if (kept === undefined) throw new Error(lined('a function of time must return a number', v.line))
@@ -560,16 +569,24 @@
     const out = []
     for (let p = c.parent; p; p = p.parent) {
       const [x, y, z, scale, rotate, pitch, yaw] = ['x', 'y', 'depth', 'scale', 'rotate', 'rotateX', 'rotateY'].map(k => read(p, k, true))
-      const from = (Q.find(q => q.id === p.id) ?? { start: 0 }).start, held = f => sample(c, Object.assign((t, d, T) => f(T), { line: p.line }))
+      const from = (Q.get(p.id) ?? { start: 0 }).start, held = f => sample(c, Object.assign((t, d, T) => f(T), { line: p.line, [run]: (n, d, from) => f.all(n, from) }))
       out.push({ x: held(x), y: held(y), z: held(z), at: [x(from), y(from), z(from)], scale: held(scale), rotate: held(rotate), pitch: held(pitch), yaw: held(yaw) })
     }
     return out
   }
   const read = (d, k, mid) => {
-    const s = Q.find(c => c.id === d.id) ?? { start: 0, end: own(d) ?? D }, n = s.end - s.start, seen = []
+    if (!R.has(d)) R.set(d, {})
+    return R.get(d)[[k, !mid]] ??= reader(d, k, mid)
+  }
+  const reader = (d, k, mid) => {
+    const s = Q.get(d.id) ?? { start: 0, end: own(d) ?? D }, n = s.end - s.start, seen = [], runs = {}
     const get = (v, j) => num(v, j / S.fps, n, s.start + j / S.fps)
     const i = ['x', 'y'].indexOf(k), v = i < 0 ? d[k] : d.pos?.[i]
-    let all
+    let all, centre
+    const middle = () => {
+      const across = d.kind === 'path' ? trace(d, 12).map(q => q[i]) : [0.5]
+      return d.kind === 'line' ? (d.ends[i] + d.ends[i + 2]) / 2 : (Math.min(...across) + Math.max(...across)) / 2
+    }
     const half = j => {
       if (['empty', 'camera', 'model', 'light'].includes(d.kind)) return 0
       if (!M.has(d)) {
@@ -583,20 +600,21 @@
     const look = j => {
       const own = v?.[calm] ? (all ??= v[run](frames(n), n, s.start))[j] : v != null ? get(v, j) : null
       if (i < 0) return own ?? 0
-      const across = d.kind === 'path' ? trace(d, 12).map(q => q[i]) : [0.5]
-      const centre = d.kind === 'line' ? (d.ends[i] + d.ends[i + 2]) / 2 : (Math.min(...across) + Math.max(...across)) / 2
+      centre ??= middle()
       return own == null ? mid ? centre : centre - half(j) : !mid === !d.mid ? own : mid ? own + half(j) : own - half(j)
     }
-    return T => {
+    const seek = T => {
       const j = Math.min(Math.max(Math.round((T - s.start) * S.fps), 0), frames(n) - 1)
       return seen[j] ??= look(j)
     }
+    return Object.assign(seek, { all: (n, from) => runs[[n, from]] ??= Array.from({ length: n }, (_, i) => seek(from + i / S.fps)) })
   }
   globalThis.__out = r => {
     if (!r || !r.$) throw new Error(`line ${tail()}: script must end with a clip`)
     const root = r.$
     place(root, 0, len(root) ?? 5, P)
-    Q = P
+    Q = new Map(P.map(c => [c.id, c]).reverse())
+    R.clear()
     P = P.filter(c => c.video || c.gain > 0)
     const late = P.find(c => !(c.start >= -DAY && c.end <= DAY))
     if (late) throw new Error(`line ${late.line}: ${late.label} would end more than 24 hours in`)

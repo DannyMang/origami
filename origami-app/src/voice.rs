@@ -268,7 +268,6 @@ impl Origami {
             cx,
             move |t, _, _| open(t),
         )
-        .relative()
         .children((self.menu == "mic").then(|| deferred(enter(Self::list(items).left_0(), "mic", ENTER, true))))
     }
 

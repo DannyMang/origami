@@ -7,7 +7,7 @@ use crate::{
     view::{HEAD, RULER},
 };
 use gpui::{Context, Pixels, ScrollWheelEvent, Window, px};
-use origami_lang::{Clip, Kind};
+use origami_lang::{Clip, Kind, Timeline};
 use std::{
     fs, mem,
     path::{Path, PathBuf},
@@ -192,7 +192,7 @@ impl Origami {
         let lines = &mut self.lines;
         match grab {
             Grab::Move => set(lines, c.line, "shift", moved),
-            Grab::Left if media => set(lines, c.line, "trim", |_| trim(a + d, b)),
+            Grab::Left if media => set(lines, c.line, "trim", |_| trim((a + d).min(b - 0.04), b)),
             Grab::Right if media => set(lines, c.line, "trim", |_| trim(a, b + d)),
             Grab::Right => set(lines, c.line, "for", |_| last(len + dt)),
             Grab::Left => {
@@ -235,6 +235,24 @@ impl Origami {
             self.store();
         }
         self.drag = Some((grab, c, t0, dt));
+    }
+
+    pub fn ahead(&self) -> Arc<Timeline> {
+        let mut tl = self.tl.clone();
+        if let Some((Grab::Move, c, _, dt)) = &self.drag
+            && self.lines != self.base
+            && let Some(by) = tl
+                .clips
+                .iter()
+                .find(|o| o.z == c.z && o.line == c.line)
+                .map(|o| c.start + dt - o.start)
+            && by != 0.
+        {
+            for o in Arc::make_mut(&mut tl).clips.iter_mut().filter(|o| o.z == c.z) {
+                (o.start, o.end) = (o.start + by, o.end + by);
+            }
+        }
+        tl
     }
 
     pub fn resize(&mut self, wide: bool, x: Pixels, y: Pixels, window: &Window) {
@@ -425,6 +443,56 @@ mod tests {
             o.store();
         });
         assert_eq!(fs::read_to_string(&gone).unwrap(), "text(\"b\")\n");
+    }
+
+    // A clip dragged along the timeline is drawn under the pointer at once, before the script is
+    // evaluated again, at the place the evaluated script then gives it, and a refused drag draws it unmoved.
+    #[gpui::test]
+    fn dragged_clips_follow_at_once(cx: &mut TestAppContext) {
+        let src = "const a = text(\"a\").for(2)\nconst b = text(\"b\").for(2).shift(1)\nconst c = text(\"c\").for(1).at(6)\n\
+                   stack(cat(a, b), stack(c, color(\"#000\").for(1)).merge(), text(\"d\").for(1), text(\"e\").for(1))\n";
+        let (view, cx) = window(cx, "ahead", src);
+        for (label, by, moves) in [("a", 24., true), ("b", -9., true), ("c", 30., true), ("d", 12., false)] {
+            let (z, was, ahead, held) = view.update_in(cx, |o, window, _| {
+                let c =
+                    o.tl.clips
+                        .iter()
+                        .find(|c| c.label == label && c.kind == Kind::Text)
+                        .unwrap()
+                        .clone();
+                let x = o.lead() + ((c.start + c.end) / 2. / o.per_px(window)) as f32;
+                o.grab(&c, px(x), window);
+                o.drag_to(px(x + by), window);
+                let (z, dt) = (c.z as usize, o.drag.as_ref().unwrap().3);
+                assert!(dt != 0. && (o.lines != o.base) == moves, "{label} {dt} {}", o.note);
+                (z, c.start, o.ahead().clips[z].start, if moves { c.start + dt } else { c.start })
+            });
+            assert_eq!(ahead, held, "{label}");
+            let now = view.update(cx, |o, _| {
+                o.tl = Arc::new(origami_lang::eval(&o.script, false, origami_engine::footprint).unwrap());
+                let (shown, real) = (o.ahead().clips[z].clone(), o.tl.clips[z].clone());
+                assert!((shown.end - shown.start - real.end + real.start).abs() < 1e-9 && (shown.start - real.start).abs() < 1e-3);
+                o.release();
+                assert_eq!(o.ahead().clips[z].start, real.start);
+                real.start
+            });
+            assert!((now - held).abs() < 1e-3 && (now != was) == moves, "{label} {was} {now} {held}");
+        }
+    }
+
+    // A clip dragged out past the end of the group that holds it leaves the timeline, and no other clip is
+    // drawn under the pointer in its place.
+    #[gpui::test]
+    fn dragged_out_clips_leave_alone(cx: &mut TestAppContext) {
+        let src = "const a = text(\"a\").for(1)\nstack(stack(a).for(2), text(\"b\").for(5))\n";
+        let (view, cx) = window(cx, "ahead-out", src);
+        view.update_in(cx, |o, window, _| {
+            let (c, x) = (o.tl.clips[0].clone(), o.lead() + (0.5 / o.per_px(window)) as f32);
+            o.grab(&c, px(x), window);
+            o.drag_to(px(x + (3. / o.per_px(window)) as f32), window);
+            o.tl = Arc::new(origami_lang::eval(&o.script, false, origami_engine::footprint).unwrap());
+            assert_eq!(o.ahead().clips, o.tl.clips);
+        });
     }
 
     // Thumbnails and waveforms wait while a project is loading, so its first picture is drawn first, and
@@ -733,6 +801,44 @@ mod tests {
         });
     }
 
+    // A key or the other mouse button pressed while a clip is dragged ends the drag as one undo step, so later moves do not write over what was done, and escape puts the clip back where it was.
+    #[gpui::test]
+    fn keys_end_a_drag(cx: &mut gpui::TestAppContext) {
+        use gpui::{
+            Modifiers,
+            MouseButton::{Left, Right},
+            point,
+        };
+        let src = "stack(\n  color(\"#203040\").for(4),\n  text(\"hi\").at(2).for(3),\n)";
+        let (view, cx) = window(cx, "drag-keys", src);
+        cx.run_until_parked();
+        let (x, lane) = view.update_in(cx, |o, window, _| {
+            window.focus(&o.focus);
+            let (h, x) = (f32::from(window.viewport_size().height), o.lead() + (3.5 / o.per_px(window)) as f32);
+            (x, h - 28. - o.dock + RULER + 28.)
+        });
+        let state = |cx: &mut gpui::VisualTestContext| view.update(cx, |o, _| (o.lines[2].clone(), o.drag.is_some(), o.past.len()));
+        let (m, still) = (Modifiers::default(), ("  text(\"hi\").at(2).for(3),".to_string(), false, 0));
+        for key in ["escape", "left", "other button"] {
+            cx.simulate_mouse_move(point(px(x), px(lane)), None, m);
+            cx.simulate_mouse_down(point(px(x), px(lane)), Left, m);
+            cx.simulate_mouse_move(point(px(x + 40.), px(lane)), Some(Left), m);
+            assert!(state(cx).0.contains(".shift(") && state(cx).1);
+            match key {
+                "other button" => cx.simulate_mouse_down(point(px(x + 40.), px(lane)), Right, m),
+                key => cx.simulate_keystrokes(key),
+            }
+            let kept = state(cx);
+            assert!(
+                kept == still || key != "escape" && kept.0.contains(".shift(") && !kept.1 && kept.2 > 0,
+                "{key} {kept:?}"
+            );
+            cx.simulate_mouse_move(point(px(x + 80.), px(lane)), Some(Left), m);
+            cx.simulate_mouse_up(point(px(x + 80.), px(lane)), Left, m);
+            assert_eq!(state(cx), kept);
+        }
+    }
+
     // Letting go of the mouse outside the window, or a button that comes up where the window does not
     // see it, should end a clip drag, a ruler scrub or any other drag right there: later moves with no
     // button held change nothing, and a drag that changed the script leaves one undo step.
@@ -856,6 +962,21 @@ mod tests {
         }
     }
 
+    // Dragging a clip's left edge to the right past its right edge stops one shortest trim before that edge
+    // and never moves where the clip ends in its file.
+    #[gpui::test]
+    fn left_edge_stops_at_the_right(cx: &mut gpui::TestAppContext) {
+        let tone = env::temp_dir().join("origami-edge-test.wav");
+        film(&tone, "sine=d=1", &[]);
+        let (view, cx) = window(cx, "edge", "sound(\"origami-edge-test.wav\").trim(0, 0.2)");
+        let line = view.update(cx, |o, _| {
+            let c = o.tl.clips[0].clone();
+            o.reshape(&Grab::Left, &c, 0.5);
+            o.lines[0].clone()
+        });
+        assert_eq!(line, "sound(\"origami-edge-test.wav\").trim(0.160, 0.200)");
+    }
+
     // A named clip used inside a stack on another line should still trim and move from the
     // timeline, while the clip menu, which copies whole lines, still leaves its definition alone.
     #[gpui::test]
@@ -893,6 +1014,79 @@ mod tests {
             o.reshape(&Grab::Move, &c, 0.5);
             assert_eq!(o.lines[2], "  text(\"b\").for(2).at(1).shift(0.5000),");
         });
+    }
+
+    // A drag cut short by another program's save stays in the history, so two undos lead back to the script as it was before the drag.
+    #[gpui::test]
+    fn cut_drags_can_be_undone(cx: &mut gpui::TestAppContext) {
+        let path = crate::tests::scratch("drag-undo").join("edit.js");
+        let src = "stack(\n  text(\"a\").for(2),\n  text(\"b\").for(2).at(1),\n)\n";
+        fs::write(&path, src).unwrap();
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut app = crate::fresh(cx.focus_handle(), vec![]);
+            app.open(path.clone(), cx);
+            app
+        });
+        let settle = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            view.update(cx, |o, cx| o.watch(cx));
+            cx.run_until_parked();
+        };
+        settle(cx);
+        view.update_in(cx, |o, window, _| {
+            let c = o.tl.clips.last().unwrap().clone();
+            let x = px(o.lead() + (((c.start + c.end) / 2. - o.pan) / o.per_px(window)) as f32);
+            o.grab(&c, x, window);
+            o.drag_to(x + px(200.), window);
+        });
+        settle(cx);
+        fs::write(&path, src.replace("\"a\"", "\"c\"")).unwrap();
+        settle(cx);
+        view.update(cx, |o, _| (o.undo(), o.undo()));
+        assert_eq!(view.update(cx, |o, _| (o.text(), o.past.len())), (src.into(), 0));
+    }
+
+    // A clip held on the timeline while another program saves the script, or while another script opens,
+    // is let go, so moving the mouse on never writes the script as it was at the press over the newer one.
+    #[gpui::test]
+    fn drags_let_go_when_the_script_changes(cx: &mut gpui::TestAppContext) {
+        let dir = crate::tests::scratch("drag-reload");
+        let (path, other) = (dir.join("edit.js"), dir.join("other.js"));
+        let (theirs, kept) = ("stack(\n  text(\"b\").for(2).at(1),\n)\n", "stack(text(\"other\").for(3))\n");
+        fs::write(&path, "stack(\n  text(\"a\").for(2),\n  text(\"b\").for(2).at(1),\n)\n").unwrap();
+        fs::write(&other, kept).unwrap();
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut app = crate::fresh(cx.focus_handle(), vec![]);
+            app.open(path.clone(), cx);
+            app
+        });
+        let settle = |cx: &mut gpui::VisualTestContext| {
+            cx.run_until_parked();
+            view.update(cx, |o, cx| o.watch(cx));
+            cx.run_until_parked();
+        };
+        let hold = |cx: &mut gpui::VisualTestContext| {
+            view.update_in(cx, |o, window, _| {
+                let c = o.tl.clips.last().unwrap().clone();
+                let x = px(o.lead() + (((c.start + c.end) / 2. - o.pan) / o.per_px(window)) as f32);
+                o.grab(&c, x, window);
+                assert!(o.drag.is_some());
+                x
+            })
+        };
+        settle(cx);
+        let x = hold(cx);
+        fs::write(&path, theirs).unwrap();
+        settle(cx);
+        view.update_in(cx, |o, window, _| o.drag_to(x + px(200.), window));
+        settle(cx);
+        assert_eq!(fs::read_to_string(&path).unwrap(), theirs);
+        let x = hold(cx);
+        view.update(cx, |o, cx| o.open(other.clone(), cx));
+        settle(cx);
+        view.update_in(cx, |o, window, _| o.drag_to(x + px(200.), window));
+        settle(cx);
+        assert_eq!(fs::read_to_string(&other).unwrap(), kept);
     }
 
     // Play shows at once and holds the playhead while the player is built in the background, and pausing,

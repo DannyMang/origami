@@ -193,7 +193,13 @@ fn scan(line: &str, call: &str, from: usize, end: usize) -> Vec<Knob> {
                 _ => arg.to_string().into(),
             };
             pair += (square > 0) as usize;
-            if let Some((lo, hi)) = range(call, &label) {
+            let math = |c: Option<&u8>| c.is_some_and(|c| b"+-*/%".contains(c));
+            let (before, after) = (
+                s[..from].iter().rev().find(|c| **c != b' '),
+                s[(i + 1).min(end)..end].iter().find(|c| **c != b' '),
+            );
+            let part = math(before) || math(after) || c == b'-' && before.is_some_and(|b| word(*b) || b")]".contains(b));
+            if let Some((lo, hi)) = range(call, &label).filter(|_| !part) {
                 out.push(Knob {
                     label: label.into(),
                     span: (from, i + 1),
@@ -304,7 +310,6 @@ fn show(v: f64, lo: f64, hi: f64) -> String {
 
 pub fn groove(done: f32, fill: Rgba) -> Div {
     div()
-        .relative()
         .h(px(4.))
         .rounded(px(2.))
         .bg(rgb(BORDER))
@@ -474,16 +479,11 @@ impl Origami {
         let marks: Vec<Div> = match curve {
             true => {
                 let args = &self.lines[row][name..];
-                let ink = match ["\"red\"", "\"green\"", "\"blue\""]
+                let ink = ["\"red\"", "\"green\"", "\"blue\""]
                     .iter()
                     .position(|c| call == "curve" && args.contains(c))
-                {
-                    Some(i) => [RED, GREEN, BLUE][i],
-                    None => TEXT,
-                };
-                let back = ["hueVsSat", "hueVsHue", "hueVsLuma", "lumaVsSat", "satVsSat"]
-                    .iter()
-                    .position(|c| *c == call);
+                    .map_or(TEXT, |i| [RED, GREEN, BLUE][i]);
+                let back = CURVES[1..].iter().position(|c| *c == call);
                 let back = back.map(|i| {
                     div()
                         .absolute()
@@ -520,7 +520,6 @@ impl Origami {
             }
         };
         let board = div()
-            .relative()
             .size(px(PAD))
             .mb(px(10.))
             .border_1()
@@ -634,6 +633,19 @@ mod tests {
 
     fn labels(line: &str, at: usize) -> Vec<(String, f64)> {
         knobs(line, at).map_or(vec![], |k| k.3.into_iter().map(|k| (k.label, k.value)).collect())
+    }
+
+    // A number that is one side of a sum, difference, product or division is not a plain value and gets no drag control.
+    #[test]
+    fn sums_are_not_values() {
+        for line in [
+            "a.trim(14/10, 14/10 + 0.1)",
+            "a.trim(2-1, 9 % 4)",
+            "a.scale(2 * 3).opacity(1 - 0.5)",
+        ] {
+            assert!(calls(line).all(|c| c.3.is_empty()), "{line}");
+        }
+        assert_eq!(labels("a.pos(-0.5, 0.2)", 3), [("0".into(), -0.5), ("1".into(), 0.2)]);
     }
 
     // Pointing at a value offers the right drag controls (one per number in a call, a colour and strength

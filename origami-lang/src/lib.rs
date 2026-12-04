@@ -54,7 +54,7 @@ struct Media {
 
 type Lock = BTreeMap<String, Media>;
 
-pub type Measure = fn(&Clip, (f64, f64)) -> (f64, f64);
+pub type Measure = fn(&[Clip], (f64, f64)) -> Vec<(f64, f64)>;
 
 thread_local! {
     static ST: RefCell<(PathBuf, Lock, Lock, bool, Option<Measure>)> = RefCell::default();
@@ -371,7 +371,7 @@ fn extent(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> 
     if let Some(e) = stray(&clip, read) {
         return Err(JsNativeError::error().with_message(e).into());
     }
-    let (w, h) = ST.with_borrow(|st| st.4).map_or((0., 0.), |f| f(&clip, (num(1), num(2))));
+    let (w, h) = ST.with_borrow(|st| st.4).map_or((0., 0.), |f| f(&[clip], (num(1), num(2)))[0]);
     Ok(if num(3) == 0. { w } else { h }.into())
 }
 
@@ -385,7 +385,8 @@ fn stray(c: &Clip, opened: impl Fn(&str) -> bool) -> Option<String> {
         .find(|f| !f.is_empty() && !opened(f.as_str()))?;
     Some(format!(
         "line {}: {} uses {f}, a file the script did not open with video, sound, image, model, font or look",
-        c.line, c.label
+        c.line,
+        c.name()
     ))
 }
 
@@ -479,8 +480,14 @@ fn ramp(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
         return Ok(JsValue::undefined());
     };
     let (t, v): (Vec<f64>, Vec<f64>) = keys.iter().map(|k| (k.0, k.1)).unzip();
+    let lag = match list(args.get_or_undefined(4)) {
+        Some(l) => (0..l.length(cx)?)
+            .map(|j| l.get(j, cx)?.to_number(cx))
+            .collect::<JsResult<Vec<f64>>>()?,
+        None => vec![],
+    };
     let at = |f: usize| {
-        let x = f as f64 / fps;
+        let x = lag.iter().fold(f as f64 / fps, |x, s| x - s);
         while i < t.len() && !(x < t[i]) {
             i += 1;
         }
@@ -963,12 +970,15 @@ fn finish(out: &str, kept: Vec<Vec<f32>>, files: Vec<(u32, PathBuf)>, measure: M
     if let Some(c) = tl
         .clips
         .iter()
-        .find(|c| !(c.start >= -DAY && c.end <= DAY && c.end >= c.start && c.speed > 0. && c.speed <= 1e3))
+        .find(|c| !(c.start >= -DAY && c.end <= DAY && c.end >= c.start && c.speed >= 1e-3 && c.speed <= 1e3))
     {
-        bail!("line {}: {} has a time or speed out of range", c.line, c.label);
+        bail!("line {}: {} has a time or speed out of range", c.line, c.name());
+    }
+    if let Some(c) = tl.clips.iter().find(|c| !(c.gain.abs() <= 1e3)) {
+        bail!("line {}: {} is over a thousand times louder: lower its volume", c.line, c.name());
     }
     if let Some(c) = tl.clips.iter().find(|c| c.kind == Kind::Sound && c.video) {
-        bail!("line {}: {} is a sound, which has no picture to draw", c.line, c.label);
+        bail!("line {}: {} is a sound, which has no picture to draw", c.line, c.name());
     }
     let mut held: Vec<(u32, &Clip)> = tl
         .clips
@@ -986,7 +996,7 @@ fn finish(out: &str, kept: Vec<Vec<f32>>, files: Vec<(u32, PathBuf)>, measure: M
             bail!(
                 "line {}: {} is inside itself or inside more than 16 groups and mattes",
                 c.line,
-                c.label
+                c.name()
             );
         }
     }
@@ -998,13 +1008,13 @@ fn finish(out: &str, kept: Vec<Vec<f32>>, files: Vec<(u32, PathBuf)>, measure: M
     if let Some((c, (w, h))) = tl
         .clips
         .iter()
-        .map(|c| (c, measure(c, frame)))
+        .zip(measure(&tl.clips, frame))
         .find(|(_, (w, h))| w.max(*h) > 16384.)
     {
         bail!(
             "line {}: {} would be drawn {w:.0}x{h:.0} pixels, over 16384 on a side: lower its size or scale",
             c.line,
-            c.label
+            c.name()
         );
     }
     for f in tl.clips.iter_mut().flat_map(|c| &mut c.fx) {
@@ -1040,8 +1050,8 @@ fn finish(out: &str, kept: Vec<Vec<f32>>, files: Vec<(u32, PathBuf)>, measure: M
 mod tests {
     use super::*;
 
-    fn size(c: &Clip, _: (f64, f64)) -> (f64, f64) {
-        (c.size * c.scale.max(), c.size * c.scale.max() / 2.)
+    fn size(all: &[Clip], _: (f64, f64)) -> Vec<(f64, f64)> {
+        all.iter().map(|c| (c.size * c.scale.max(), c.size * c.scale.max() / 2.)).collect()
     }
 
     pub fn scratch(name: &str) -> PathBuf {
@@ -1165,6 +1175,21 @@ stack(all.flatMap(k => [k, slow(k)].map(v => text('a').for(1.3).opacity(0.5).opa
         }
         assert!(matches!((&t.clips[0].rotate, &t.clips[4].rotate), (Val::Frames(_, s), Val::Fixed(_)) if s.len() == 32));
         assert!(matches!(&t.clips[6].rotate, Val::Frames(_, s) if s[0] == 3. && s[31] < 0.1));
+    }
+
+    // Keys held back with delay, worked out for the whole clip at once, give exactly the values the same
+    // keys give one frame at a time, also when one delay is wrapped in another or a delay is negative.
+    #[test]
+    fn delayed_keys_at_once_match_frame_by_frame() {
+        let t = tl("settings({ fps: 24 })
+const all = [keys([0, 0], [0.4, 1]), keys([0.5, 1], [0.2, 0.25], [-0.3, 0.1]), keys([0, 0], ['40%', 1, 'slowOut'], [2, 0.5, 'smooth'], [2.5, 1, 'smooth'])]
+const slow = k => (t, d) => k(t, d)
+const late = k => delay(delay(k, 0.07), -0.3)
+stack(all.flatMap(k => [k, slow(k)].map(v => text('a').for(1.3).opacity(delay(v, 0.11)).rotate(late(v)))))");
+        for pair in t.clips.chunks(2) {
+            assert_eq!((&pair[0].opacity, &pair[0].rotate), (&pair[1].opacity, &pair[1].rotate));
+        }
+        assert!(matches!(&t.clips[0].opacity, Val::Frames(_, s) if s[2] == 0. && s[31] == 1.));
     }
 
     // A value worked out for every frame should reach the timeline as the same number that writing
@@ -1929,7 +1954,7 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
         assert_eq!(said, ["my cat(s), see text(1)", "it's a stack(2)", "line(3)"]);
     }
 
-    fn boom(_: &Clip, _: (f64, f64)) -> (f64, f64) {
+    fn boom(_: &[Clip], _: (f64, f64)) -> Vec<(f64, f64)> {
         panic!("boom")
     }
 
@@ -2019,12 +2044,86 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
         );
     }
 
+    // A delay of something that is not a function of time and a shutter that is not a number are refused on their line.
+    #[test]
+    fn odd_delays_and_shutters_name_their_line() {
+        let dir = scratch("odd-delay");
+        assert_eq!(
+            fails(&dir, "text('a').rotate(delay(5, 0.3))"),
+            "line 1: delay is written delay(t => t * 90, 0.3), a function of time and the seconds it waits"
+        );
+        assert_eq!(
+            fails(&dir, "text('a')\nsettings({ shutter: [] })"),
+            "line 2: shutter takes degrees from 0 to 720, like 180"
+        );
+    }
+
     // A long generated script with more than ten thousand names defined at its top level evaluates like a
     // short one instead of stopping with a stack error.
     #[test]
     fn many_names_evaluate() {
-        let src: String = (0..12_000).map(|i| format!("const c{i} = {i}\n")).collect();
-        assert_eq!(tl(&(src + "text('x').for(c11999 / 1000)")).duration, 11.999);
+        let (src, dir): (String, _) = ((0..12_000).map(|i| format!("const c{i} = {i}\n")).collect(), scratch("names"));
+        let slow = |r: &Result<Timeline>| matches!(r, Err(e) if e.to_string().starts_with("script took too long"));
+        let got = (0..5)
+            .map(|_| run(&dir, &(src.clone() + "text('x').for(c11999 / 1000)")))
+            .find(|r| !slow(r));
+        assert_eq!(got.unwrap().unwrap().duration, 11.999);
+    }
+
+    // A sequence built up in a loop, each turn wrapping the last in another cat, evaluates about as fast as
+    // one flat cat, because the length of each inner sequence is worked out once and not again at every level.
+    #[test]
+    fn sequences_built_in_a_loop_stay_fast() {
+        let t = tl(
+            "let reel = text('a').for(1)\nfor (let i = 0; i < 120; i++) reel = cat(reel, text('b').for(1))\nstack(reel, reel.at(1), reel.at(2), reel.at(3))",
+        );
+        assert_eq!((t.clips.len(), t.duration, t.clips[483].start), (484, 124., 123.));
+    }
+
+    // Clips that hang on a curved path and follow its place evaluate quickly, because the middle of the
+    // path is worked out once and not again for every frame of every clip.
+    #[test]
+    fn clips_on_a_path_stay_fast() {
+        let t = tl("const trail = path([[0.1, 0.1], [0.3, 0.5], [0.5, 0.2], [0.7, 0.6], [0.9, 0.3], [0.8, 0.8], [0.4, 0.9], [0.2, 0.7]], { width: 4, curve: true }).for(90)
+stack(trail, text('a').for(90).pos(trail.pos.x, trail.pos.y).parent(trail), text('b').for(90).pos(trail.pos).parent(trail))");
+        assert_eq!(
+            (t.clips.len(), &t.clips[1].pos, &t.clips[1].rig),
+            (3, &t.clips[2].pos, &t.clips[2].rig)
+        );
+        assert!(matches!(t.clips[2].pos.0, Some(Val::Fixed(x)) if x > 0.4 && x < 0.6));
+    }
+
+    // A text of thousands of letters splits into its letters about as fast per letter as a short one, with
+    // accents and emoji still counted as one letter each.
+    #[test]
+    fn long_texts_split_fast() {
+        let t = tl("text('aé😀 '.repeat(1500)).for(1).each('char', i => ({ x: i }))");
+        let last = &t.clips[0].parts[4499];
+        assert_eq!(
+            (t.clips[0].parts.len(), last.from, last.to, &last.x),
+            (4500, 5998, 5999, &Val::Fixed(4499.))
+        );
+    }
+
+    // Hundreds of clips that hang on one moving empty and follow its opacity evaluate about as fast as
+    // loose clips, because the leader's motion is worked out once and not again for every clip using it.
+    #[test]
+    fn many_clips_share_a_leader() {
+        let t = tl(
+            "const rig = empty().for(10).pos(keys([0, 0], [10, 1]), 0.5).opacity(keys([0, 0], [10, 1]))\nstack(rig, ...Array.from({ length: 400 }, () => text('c').for(10).parent(rig).opacity(rig.opacity)))",
+        );
+        let last = &t.clips[399];
+        assert_eq!((t.clips.len(), last.rig[0].x.at(150), last.opacity.at(150)), (400, 0.5, 0.5));
+    }
+
+    // A clip that follows another reads it where the timeline places it, also when the script asked the
+    // followed value for a number before the timeline was laid out.
+    #[test]
+    fn early_readings_do_not_stick() {
+        let t = tl(
+            "const lead = text('a').at(1).for(2).opacity(keys([0, 0], [2, 1]))\nconst peek = add(lead.opacity, 0)(0, 0, 0)\nstack(lead, text('b' + peek).for(3).opacity(lead.opacity))",
+        );
+        assert_eq!((t.clips[1].opacity.at(15), t.clips[1].opacity.at(60)), (0., 0.5));
     }
 
     // Every cue of a captions file shows at its times, also after a byte order mark, Windows line ends
@@ -2191,6 +2290,59 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
             let e = fails(&dir, src);
             assert!(e.starts_with(want), "{src}: {e}");
         }
+    }
+
+    // A dash or gap too short to see is raised to half a pixel with a note, so a path is never cut into
+    // more dashes than the memory holds.
+    #[test]
+    fn tiny_dashes_are_raised() {
+        let tl = run(&scratch("tiny-dash"), "path([[0, 0], [1, 1]], { width: 2, dash: [1e-9, 8] })").unwrap();
+        assert_eq!(tl.clips[0].dash, [0.5, 8., 0.].map(Val::Fixed));
+        assert_eq!(tl.note, "line 1: dash 1e-9 is raised to 0.5, the least it takes");
+    }
+
+    // A long text that is too wide is named by its first words only, so the reason stays in view.
+    #[test]
+    fn long_labels_are_cut_in_errors() {
+        let e = fails(&scratch("long-label"), "text('word '.repeat(400), { size: 1e9 })");
+        assert!(e.starts_with("line 1: word word") && e.chars().count() < 200, "{e}");
+    }
+
+    // Loops inside loops that would make a million clips, and a value that moves through a whole day at 240 frames a second, are refused at once on their line.
+    #[test]
+    fn too_many_clips_or_frames_name_their_line() {
+        let dir = scratch("too-many");
+        let many = "stack(\n  stack(rect(4, 4).for(1e-9).loop(1000)).loop(1000))";
+        let said = (0..5).map(|_| fails(&dir, many)).find(|e| !e.starts_with("script took too long"));
+        assert_eq!(said.unwrap(), "line 2: the script makes over 100000 clips: loop or repeat less");
+        assert_eq!(
+            fails(&dir, "settings({ fps: 240 })\ntext('a').for(86400).opacity(t => t)"),
+            "line 2: a value that moves for over 10 million frames is too long: shorten the clip or lower the fps"
+        );
+    }
+
+    // A clip slowed below a thousandth of its speed or made over a thousand times louder is refused on its line, since ffmpeg stalls or fails on both.
+    #[test]
+    fn crawling_and_deafening_clips_are_refused() {
+        let dir = scratch("crawl");
+        for (odd, says) in [
+            ("speed(1e-6)", "line 2: b has a time or speed out of range"),
+            ("volume(2 ** 32)", "line 2: b is over a thousand times louder: lower its volume"),
+            ("volume(-1e12)", "line 2: b is over a thousand times louder: lower its volume"),
+        ] {
+            assert_eq!(fails(&dir, &format!("text('a')\ntext('b').for(1).{odd}")), says);
+        }
+        assert!(run(&dir, "text('b').for(1).speed(0.001).volume(1000)").is_ok());
+    }
+
+    // A long text of many lines is named on one line by its first letters in the other errors that name a clip.
+    #[test]
+    fn long_labels_stay_on_one_line() {
+        let e = fails(&scratch("long-lines"), "text('ab\\ncd '.repeat(400)).speed(1e4)");
+        assert!(
+            e.starts_with("line 1: ab cd ab") && !e.contains('\n') && e.chars().count() < 200,
+            "{e}"
+        );
     }
 
     // A matte holds its whole clip, so a merged group used as a matte keeps its own scale and a matte

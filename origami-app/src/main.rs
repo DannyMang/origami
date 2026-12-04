@@ -48,7 +48,7 @@ use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
     env,
-    ffi::c_void,
+    ffi::{OsStr, c_void},
     fs, mem,
     path::{Path, PathBuf},
     process::Command,
@@ -286,12 +286,15 @@ impl Origami {
         let (tl, job, rate) = (self.tl.clone(), self.tl.clone(), self.rate);
         self.planning = true;
         cx.spawn(async move |this, cx| {
-            let plan = cx.background_executor().spawn(async move { Player::plan(&job, t, rate) }).await;
+            let made = cx
+                .background_executor()
+                .spawn(async move { Player::plan(&job, t, rate).and_then(Player::new) })
+                .await;
             this.update(cx, |this, cx| {
                 this.planning = false;
                 let same = this.player.as_ref().is_some_and(|p| p.1 == t) && Arc::ptr_eq(&this.tl, &tl) && this.rate == rate;
                 if this.cued && !this.scrubbing && same {
-                    let player = plan.and_then(Player::new).map_err(|e| this.note = e.to_string()).ok();
+                    let player = made.map_err(|e| this.note = e.to_string()).ok().inspect(Player::play);
                     (this.player, this.cued) = (Some((Instant::now(), t, player)), false);
                     cx.notify();
                 }
@@ -307,6 +310,12 @@ impl Origami {
         let disk: Vec<String> = read.as_deref().unwrap_or_default().lines().map(String::from).collect();
         let mine: Vec<String> = self.mine().cloned().collect();
         let (differs, read) = (disk != mine, read.ok());
+        if differs || self.fresh {
+            if (self.drag.is_some() || self.slip.is_some()) && !self.fresh && self.lines != self.base {
+                self.past.push(mem::take(&mut self.base));
+            }
+            (self.drag, self.slip, self.turning) = (None, None, None);
+        }
         if let (true, Some(text), Some(shelf)) = (self.dirty && differs, &read, &self.shelf) {
             shelf.put(text.clone(), Some("changed on disk".into()));
         }
@@ -344,6 +353,7 @@ impl Origami {
                 }
             }
         }
+        self.hem();
         if std::mem::take(&mut self.fresh) && self.prefs.fold {
             self.fold_all(true);
         }
@@ -555,6 +565,11 @@ impl Origami {
             cx.notify();
         }
         self.gaze(cx);
+        if !(window.is_window_active() || self.busy || self.rough || self.player.is_some())
+            && let Ok(mut preview) = self.preview.try_lock()
+        {
+            preview.idle();
+        }
         if self.push.is_some() {
             self.again = true;
             cx.notify();
@@ -779,7 +794,20 @@ unsafe extern "C" {
     fn MTLCreateSystemDefaultDevice() -> *mut c_void;
 }
 
+fn tool<'a>(mut args: impl Iterator<Item = &'a OsStr>) -> bool {
+    args.next()
+        .is_some_and(|a| Path::new(a).file_name().is_some_and(|n| n == "origami"))
+        || args.next().is_some_and(|a| ["ir", "render", "frame"].iter().any(|v| a == *v))
+}
+
 fn main() {
+    if tool(env::args_os().collect::<Vec<_>>().iter().map(|a| a.as_os_str())) {
+        if let Err(e) = origami_engine::cli() {
+            eprintln!("Error: {e:?}");
+            std::process::exit(1);
+        }
+        return;
+    }
     crash::guard();
     let prefs = prefs::Prefs::load();
     if !prefs.ffmpeg.is_empty() {
@@ -828,7 +856,10 @@ fn main() {
         let room = size(px(wide.max(680.)), px(tall.max(330.)));
         let spot = prefs.spot.filter(|_| prefs.layout).map(|(x, y)| point(px(x), px(y)));
         let spot = spot.filter(|at| cx.displays().iter().any(|d| d.bounds().contains(at)));
-        let frame = spot.map_or_else(|| Bounds::centered(None, room, cx), |at| Bounds::new(at, room));
+        let fit = cx
+            .primary_display()
+            .map_or(room, |d| room.min(&d.bounds().size.map(|side| side - px(1.))));
+        let frame = spot.map_or_else(|| Bounds::centered(None, fit, cx), |at| Bounds::new(at, room));
         let options = WindowOptions {
             titlebar: Some(TitlebarOptions {
                 title: Some("origami".into()),
@@ -903,8 +934,21 @@ pub mod tests {
     use std::{
         env, fs,
         path::{Path, PathBuf},
+        process::Command,
         sync::Arc,
+        thread,
+        time::Duration,
     };
+
+    unsafe extern "C" {
+        fn clock_gettime(clock: i32, at: *mut [i64; 2]) -> i32;
+    }
+
+    pub fn spent() -> f32 {
+        let mut at = [0; 2];
+        unsafe { clock_gettime(16, &mut at) };
+        at[0] as f32 + at[1] as f32 / 1e9
+    }
 
     pub fn scratch(name: &str) -> PathBuf {
         let dir = env::temp_dir().join(format!("origami-{name}-test"));
@@ -927,5 +971,52 @@ pub mod tests {
             (app.script, app.lines, app.tl) = (path, src.lines().map(String::from).collect(), Arc::new(tl));
             app
         })
+    }
+
+    // While another program is in front and nothing plays, the decoder kept waiting for the next frame is stopped,
+    // and while Origami's own window is in front it stays.
+    #[gpui::test]
+    fn decoders_stop_in_the_background(cx: &mut TestAppContext) {
+        let media = env::temp_dir().join("origami-away-test.mp4");
+        film(&media, "color=red:s=640x360:r=30:d=2", &[]);
+        let (view, cx) = window(cx, "away", "stack(video(\"origami-away-test.mp4\"))");
+        let count = || {
+            let found = Command::new("/usr/bin/pgrep").arg("-f").arg(&media).output().unwrap();
+            found.stdout.iter().filter(|b| **b == b'\n').count()
+        };
+        let tick = |cx: &mut VisualTestContext| {
+            view.update_in(cx, |o, window, cx| o.tick(window, cx));
+            cx.run_until_parked();
+            thread::sleep(Duration::from_millis(200));
+        };
+        view.update_in(cx, |_, window, _| window.activate_window());
+        cx.run_until_parked();
+        tick(cx);
+        tick(cx);
+        assert_eq!(count(), 1);
+        cx.deactivate_window();
+        tick(cx);
+        let gone = |_| {
+            thread::sleep(Duration::from_millis(10));
+            count() == 0
+        };
+        assert!((0..500).any(gone));
+    }
+
+    // The program is the command-line tool when it is started under the name origami, in any folder, or when its first word is one of the tool's commands.
+    #[test]
+    fn named() {
+        let tool = |args: &[&str]| crate::tool(args.iter().map(|a| a.as_ref()));
+        assert!(tool(&["origami"]));
+        assert!(tool(&["/Applications/Origami.app/Contents/MacOS/origami", "edit.js"]));
+        assert!(tool(&["origami-app", "render", "edit.js", "out.mp4"]));
+        assert!(tool(&["/Applications/Origami.app/Contents/MacOS/origami-app", "frame"]));
+        assert!(tool(&["Origami", "ir", "edit.js"]));
+        assert!(!tool(&["origami-app"]));
+        assert!(!tool(&["/origami/origami-app", "edit.js"]));
+        assert!(!tool(&["Origami", "edit.js", "render"]));
+        assert!(!tool(&["origami-app", "render.js"]));
+        assert!(!tool(&[]));
+        assert!(!tool(&[""]));
     }
 }

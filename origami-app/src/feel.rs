@@ -115,11 +115,10 @@ pub fn group(name: &'static str, all: Vec<(String, Option<String>, bool, Option<
             None => pill(spot(to)).into_any_element(),
         });
     let chips = all.into_iter().zip(&widths).enumerate().map(|(i, ((label, sub, live, hit), w))| {
-        let chip = word(&label, sub, on == Some(i), live).relative().w(px(*w)).flex_none();
+        let chip = word(&label, sub, on == Some(i), live).w(px(*w)).flex_none();
         chip.when_some(hit, |c, hit| c.on_mouse_down(MouseButton::Left, hit))
     });
     div()
-        .relative()
         .flex()
         .flex_none()
         .gap(px(2.))

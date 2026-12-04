@@ -146,9 +146,18 @@ impl Origami {
     }
 
     fn apply(&mut self) {
+        self.hem();
         if !self.dirty {
             self.store();
         }
+    }
+
+    pub fn hem(&mut self) {
+        let fix = |(r, c): (usize, usize)| {
+            let r = r.min(self.lines.len().saturating_sub(1));
+            (r, c.min(self.lines.get(r).map_or(0, |l| l.chars().count())))
+        };
+        (self.cursor, self.anchor) = (self.cursor.map(fix), self.anchor.map(fix));
     }
 
     pub fn undo(&mut self) {
@@ -285,14 +294,8 @@ impl Origami {
 
     pub fn picked(&self) -> String {
         let Some((a, b)) = self.chosen() else { return String::new() };
-        let (i, j) = (self.byte(a), self.byte(b));
-        if a.0 == b.0 {
-            return self.lines[a.0][i..j].into();
-        }
-        let mut out = vec![self.lines[a.0][i..].to_string()];
-        out.extend(self.lines[a.0 + 1..b.0].iter().cloned());
-        out.push(self.lines[b.0][..j].into());
-        out.join("\n")
+        let all = self.lines[a.0..=b.0].join("\n");
+        all[self.byte(a)..all.len() - self.lines[b.0].len() + self.byte(b)].into()
     }
 
     pub fn cut(&mut self) {
@@ -641,6 +644,29 @@ mod tests {
         view.update(cx, |o, _| o.redo());
         settle(&view, cx);
         assert_eq!(fs::read_to_string(&path).unwrap(), "text(\"c\").for(1)\n");
+    }
+
+    // The caret and the selection's other end move to the last line and its end when a reload or an undo leaves the code shorter than where they stood.
+    #[gpui::test]
+    fn caret_stays_in_shorter_code(cx: &mut TestAppContext) {
+        let path = crate::tests::scratch("caret-short").join("edit.js");
+        fs::write(&path, "stack(\n  text(\"a\").for(1),\n  text(\"b\"),\n)\n").unwrap();
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut app = crate::fresh(cx.focus_handle(), vec![]);
+            app.open(path.clone(), cx);
+            app
+        });
+        settle(&view, cx);
+        view.update(cx, |o, _| (o.anchor, o.cursor) = (Some((2, 3)), Some((3, 1))));
+        fs::write(&path, "text(\"c\")\n").unwrap();
+        settle(&view, cx);
+        assert_eq!(view.update(cx, |o, _| (o.anchor, o.cursor)), (Some((0, 3)), Some((0, 1))));
+        view.update(cx, |o, _| {
+            o.change(|o| o.lines.extend(["// d".into(), "// e".into()]));
+            (o.anchor, o.cursor) = (Some((1, 4)), Some((2, 4)));
+            o.undo();
+        });
+        assert_eq!(view.update(cx, |o, _| (o.anchor, o.cursor)), (Some((0, 4)), Some((0, 4))));
     }
 
     // A save that cannot be written, here into a folder made read-only, keeps the code on screen as

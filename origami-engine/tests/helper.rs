@@ -1,4 +1,7 @@
-use std::{env, fs, process::Command};
+use std::{
+    env, fs,
+    process::{self, Command},
+};
 
 // The origami command evaluates a script in its helper process, reading media it has not seen before,
 // and prints exactly the timeline or the error that evaluating it in-process gives, and a script that
@@ -7,7 +10,7 @@ use std::{env, fs, process::Command};
 // Mac's memory, and reading a large timeline with a bad clip stays small in the app.
 #[test]
 fn scripts_run_in_a_helper() {
-    let dir = env::temp_dir().join("origami-engine-helper");
+    let dir = env::temp_dir().join(format!("origami-engine-helper-{}", process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("subs.srt"), "1\n00:00:01,000 --> 00:00:02,500\nhello there\n").unwrap();
@@ -76,13 +79,14 @@ stack(cat(t, rect(300, 80, { radius: 9 }).for(1).loop(2)), tag, line(0, 0, 1, 1)
         said.starts_with("Error: line 3: unknown variant `bogus`") && peak < 128 << 20,
         "{said}"
     );
+    let _ = fs::remove_dir_all(&dir);
 }
 
 // A still written onto a picture or video the script reads, or through a link to one, is refused naming
 // the line that reads it and leaves the file whole, while a still onto a new name is written.
 #[test]
 fn frames_keep_sources_safe() {
-    let dir = env::temp_dir().join("origami-engine-frame");
+    let dir = env::temp_dir().join(format!("origami-engine-frame-{}", process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     for (input, file) in [("color=red:s=64x36:d=1", "pic.png"), ("color=blue:s=64x36:d=1", "v.mp4")] {
@@ -122,6 +126,7 @@ fn frames_keep_sources_safe() {
         before
     );
     assert!(frame("still.png").0 && dir.join("still.png").is_file());
+    let _ = fs::remove_dir_all(&dir);
 }
 
 // A path that is not valid text, as a shell can pass, gives a plain error instead of a crash.

@@ -22,16 +22,16 @@ while IFS= read -r built; do
   grep -qF "${built#*: }" THIRD-PARTY.md && grep -qF "$source.tar.xz" THIRD-PARTY.md || { echo "THIRD-PARTY.md does not name $source and how it was built" >&2; exit 1; }
   sources+=("ffmpeg/$source.tar.xz")
 done < ffmpeg/configure.txt
-cargo build --release --manifest-path origami-app/Cargo.toml
-cargo build --release --manifest-path origami-engine/Cargo.toml
+cargo build --profile dist --manifest-path origami-app/Cargo.toml
 
 rm -rf dist
 mkdir -p "$bin" "$app/Contents/Resources"
-cp "${CARGO_TARGET_DIR:-origami-app/target}/release/origami-app" "$bin/"
-cp "${CARGO_TARGET_DIR:-origami-engine/target}/release/origami" "$bin/"
-cp ffmpeg/ffmpeg ffmpeg/ffprobe "$bin/"
+cp "${CARGO_TARGET_DIR:-origami-app/target}/dist/origami-app" "$bin/"
+ln -s origami-app "$bin/origami"
+cp ffmpeg/ffmpeg "$bin/"
+ln -s ffmpeg "$bin/ffprobe"
 [ "$(strings -a "$bin"/* | grep -cF "$HOME/")" = 0 ] || { echo "binaries contain $HOME" >&2; exit 1; }
-[ -z "$(otool -L "$bin/ffmpeg" "$bin/ffprobe" | grep '^	' | grep -vE '^	(/usr/lib|/System/Library)/')" ] || { echo "ffmpeg links outside macOS" >&2; exit 1; }
+[ -z "$(otool -L "$bin/ffmpeg" | grep '^	' | grep -vE '^	(/usr/lib|/System/Library)/')" ] || { echo "ffmpeg links outside macOS" >&2; exit 1; }
 cp LICENSE THIRD-PARTY.md THIRD-PARTY-LICENSES.txt Origami.icns "$app/Contents/Resources/"
 
 cat > "$app/Contents/Info.plist" <<EOF
@@ -85,16 +85,14 @@ plutil -lint "$app/Contents/Info.plist"
 
 sign=(codesign --force --options runtime --sign "${SIGN_ID:--}")
 [ -z "${SIGN_ID:-}" ] || sign+=(--timestamp)
-for tool in origami ffmpeg ffprobe; do
-  "${sign[@]}" --identifier "$BUNDLE_ID.$tool" "$bin/$tool"
-done
+"${sign[@]}" --identifier "$BUNDLE_ID.ffmpeg" "$bin/ffmpeg"
 "${sign[@]}" --entitlements origami.entitlements "$app"
 codesign --verify --deep --strict "$app"
 
 mkdir dist/dmg
 ditto "$app" dist/dmg/Origami.app
 ln -s /Applications dist/dmg/Applications
-hdiutil create -volname Origami -srcfolder dist/dmg -format UDZO dist/Origami.dmg
+hdiutil create -volname Origami -srcfolder dist/dmg -format ULMO dist/Origami.dmg
 rm -rf dist/dmg
 cp "${sources[@]}" dist/
 

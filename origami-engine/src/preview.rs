@@ -33,7 +33,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, Sender, TryRecvError},
     },
-    thread,
+    thread::{self, JoinHandle},
     time::SystemTime,
 };
 
@@ -448,6 +448,7 @@ pub struct Preview {
     frames: LruCache<(Key, i64), Px>,
     held: usize,
     stills: HashMap<String, Option<Px>>,
+    soon: HashMap<String, JoinHandle<Option<Px>>>,
     texts: HashMap<String, Laid>,
     was: (HashMap<String, Option<Px>>, HashMap<String, Laid>),
     mips: [HashMap<usize, Arc<Mips>>; 2],
@@ -476,6 +477,7 @@ impl Default for Preview {
             frames: LruCache::new(NonZeroUsize::new(600).unwrap()),
             held: 0,
             stills: HashMap::new(),
+            soon: HashMap::new(),
             texts: HashMap::new(),
             was: Default::default(),
             mips: Default::default(),
@@ -564,30 +566,62 @@ impl Preview {
             .position(|(o, d)| o == key && d.next <= k && k <= d.next + reach(&key.0))
     }
 
-    fn gather(&mut self, tl: &Timeline, t: f64, (pw, ph): (usize, usize)) {
+    fn gather<'a>(&mut self, tl: &'a Timeline, t: f64, (pw, ph): (usize, usize)) {
         let k = pw as f64 / tl.size.0 as f64;
         let key = |src: &str, tw: usize, th: usize| format!("{src}|{tw}x{th}");
-        let shown = |c: &&Clip| c.kind == Kind::Image && c.into == 0 && c.video && live(c, t) && c.scale.max() > 0.;
-        let mut new: Vec<(&str, usize, usize, bool, Option<Px>)> = tl
-            .clips
-            .iter()
-            .filter(shown)
-            .map(|c| {
-                let (tw, th, ..) = place(c, (pw as f64, ph as f64), k);
-                (c.src.as_str(), tw as usize, th as usize, c.native, None)
-            })
-            .filter(|(src, tw, th, ..)| !self.stills.keys().any(|k| k.starts_with(&key(src, *tw, *th))))
-            .collect();
+        let drawn = |c: &&Clip| c.kind == Kind::Image && c.into == 0 && c.video && c.scale.max() > 0.;
+        let sized = |c: &'a Clip| {
+            let (tw, th, ..) = place(c, (pw as f64, ph as f64), k);
+            (c.src.as_str(), tw as usize, th as usize, c.native)
+        };
+        let mut new: Vec<_> = tl.clips.iter().filter(drawn).filter(|c| live(c, t)).map(sized).collect();
+        new.retain(|(src, tw, th, _)| !self.stills.keys().any(|k| k.starts_with(&key(src, *tw, *th))));
         new.sort();
         new.dedup();
+        let mut new: Vec<_> = new
+            .into_iter()
+            .map(|(src, tw, th, native)| (src, tw, th, native, self.soon.remove(&key(src, tw, th)), None))
+            .collect();
         if !new.is_empty() {
             spread(&mut new, 1, |_, part| {
-                for (src, tw, th, native, px) in part {
-                    *px = still(src, *tw, *th, *native).map(Arc::new);
+                for (src, tw, th, native, soon, px) in part {
+                    *px = match soon.take() {
+                        Some(read) => read.join().ok().flatten(),
+                        None => still(src, *tw, *th, *native).map(Arc::new),
+                    };
                 }
             });
             self.stills
-                .extend(new.into_iter().map(|(src, tw, th, _, px)| (key(src, tw, th), px)));
+                .extend(new.into_iter().map(|(src, tw, th, .., px)| (key(src, tw, th), px)));
+        }
+        let (mut next, mut room) = (vec![], self.room / 16);
+        if self.live && self.at < t && t < self.at + 0.25 {
+            next = tl
+                .clips
+                .iter()
+                .filter(drawn)
+                .filter(|c| t < c.start && c.start < t + 0.5 && !live(c, t))
+                .collect();
+            next.sort_by(|a, b| a.start.total_cmp(&b.start));
+        }
+        let next: Vec<_> = next
+            .into_iter()
+            .map(sized)
+            .take_while(|(_, tw, th, _)| {
+                room = room.saturating_sub(tw * th * 4);
+                room > 0
+            })
+            .collect();
+        self.soon
+            .retain(|k, read| !read.is_finished() || next.iter().any(|(src, tw, th, _)| *k == key(src, *tw, *th)));
+        for (src, tw, th, native) in next {
+            let (key, file) = (key(src, tw, th), src.to_string());
+            let busy = self.soon.values().filter(|read| !read.is_finished()).count();
+            if busy < self.most && !self.soon.contains_key(&key) && !self.stills.keys().any(|k| k.starts_with(&key)) {
+                self.renew(src);
+                self.soon
+                    .insert(key, thread::spawn(move || still(&file, tw, th, native).map(Arc::new)));
+            }
         }
     }
 
@@ -611,6 +645,10 @@ impl Preview {
             }
         }
         all
+    }
+
+    pub fn idle(&mut self) {
+        self.decoders.clear();
     }
 
     pub fn prime(&mut self, tl: &Timeline, t: f64, size: (usize, usize)) {
@@ -1193,6 +1231,7 @@ impl Preview {
     fn draw(&mut self, out: &mut [u8], tl: &Timeline, t: f64, (pw, ph): (usize, usize), k: f64, into: u32) {
         let drawn = |c: &&Clip| c.into == into && c.scale.max() > 0. && (c.kind != Kind::Text || c.size > 0.);
         let (all, mut deep): (Vec<&Clip>, _) = (tl.clips.iter().filter(|c| c.video && live(c, t)).filter(drawn).collect(), 0);
+        let mut mask: (Vec<&Clip>, Vec<u8>) = Default::default();
         for (j, c) in all.iter().enumerate() {
             if j < deep || self.look.is_some() && c.depth.is_none() {
                 continue;
@@ -1205,9 +1244,24 @@ impl Preview {
                 }
                 continue;
             };
-            let (mut own, mut cut) = (vec![0; out.len()], vec![0; out.len()]);
+            let mut own = vec![0; out.len()];
             self.one(&mut own, c, tl, t, (pw, ph), k);
-            self.draw(&mut cut, tl, t, (pw, ph), k, *id);
+            let cast: Vec<&Clip> = tl.clips.iter().filter(|m| m.into == *id).collect();
+            let like = |a: &Clip, b: &Clip| {
+                a.kind != Kind::Group
+                    && a.matte.is_none()
+                    && Clip {
+                        id: b.id,
+                        into: b.into,
+                        z: b.z,
+                        ..a.clone()
+                    } == *b
+            };
+            if mask.1.is_empty() || cast.len() != mask.0.len() || !cast.iter().zip(&mask.0).all(|(a, b)| like(a, b)) {
+                mask = (cast, vec![0; out.len()]);
+                self.draw(&mut mask.1, tl, t, (pw, ph), k, *id);
+            }
+            let cut = &mask.1;
             let (mul, luma, flip) = (c.blend == "multiply", how.starts_with("luma"), how.ends_with("Inverted"));
             spread(out, 4, |from, part| {
                 let pairs = own[from..].chunks_exact(4).zip(cut[from..].chunks_exact(4));
@@ -1277,7 +1331,10 @@ impl Preview {
             return;
         };
         let (x0, x1) = ((-x).max(0) as usize, (pw as i64 - x).clamp(0, sw as i64) as usize);
-        let (y0, y1) = (y.clamp(0, ph as i64) as usize, (y + sh as i64).clamp(0, ph as i64) as usize);
+        let (y0, y1) = (
+            y.clamp(0, ph as i64) as usize,
+            y.saturating_add(sh as i64).clamp(0, ph as i64) as usize,
+        );
         let paint = |from: usize, rows: &mut [u8]| {
             for (sy, row) in ((y0 + from / (pw * 4)) as i64 - y..).zip(rows.chunks_exact_mut(pw * 4)) {
                 let dst = &mut row[(x + x0 as i64) as usize * 4..][..(x1 - x0) * 4];
@@ -1484,6 +1541,17 @@ mod tests {
         let mut pv = Preview::default();
         pv.frame(&tl, 0., (64, 36));
         assert!(pv.decoders.iter().any(|(k, _)| k.1 == 64));
+    }
+
+    // A clip placed absurdly far below or above the frame leaves the picture as it is instead of stopping the preview.
+    #[test]
+    fn far_off_clips_draw_nothing() {
+        let far = |y: f64| Clip {
+            pos: (None, Some(Val::Fixed(y))),
+            ..clip("rect", "")
+        };
+        let tl = timeline(30, (64, 36), 1., vec![far(1e21), far(-1e21)]);
+        assert!(Preview::default().frame(&tl, 0., (64, 36)).chunks(4).all(|p| p == [0, 0, 0, 255]));
     }
 
     // With more videos on screen than the usual number of decoders, each keeps its own decoder from frame
@@ -1943,6 +2011,60 @@ mod tests {
         assert_eq!(pv.frame(&tl, 0., (80, 20)), px);
     }
 
+    // While the editor's preview plays forward, the pictures about to come on screen are read before their
+    // frame, as many as a sixteenth of the preview's memory holds and no more at once than it keeps
+    // decoders, each frame shows what a fresh preview shows, a picture whose file changed after it was read
+    // is read again, a jump back drops the rest, and an export or a single frame reads nothing ahead.
+    #[test]
+    fn coming_pictures_are_read_ahead() {
+        let dir = scratch("ahead");
+        let paint = |i: usize, color: &str| {
+            film(
+                &dir.join(format!("{i}.png")),
+                &format!("color={color}:s=40x20"),
+                &["-frames:v", "1"],
+            )
+        };
+        let flash = |i: usize| {
+            paint(i, &format!("#{:02x}0000", 100 + i * 10));
+            Clip {
+                src: dir.join(format!("{i}.png")).to_string_lossy().into(),
+                start: i as f64 / 30.,
+                end: (i + 1) as f64 / 30.,
+                ..clip("image", "")
+            }
+        };
+        let tl = timeline(30, (40, 20), 1., (0..12).map(flash).collect());
+        let fresh = |i: usize| Preview::default().frame(&tl, i as f64 / 30., (40, 20));
+        let mut pv = Preview {
+            room: 16 * (4 * 3200 + 1),
+            most: 3,
+            live: true,
+            ..Default::default()
+        };
+        let rest = |pv: &Preview| {
+            while !pv.soon.values().all(JoinHandle::is_finished) {
+                thread::yield_now();
+            }
+        };
+        pv.frame(&tl, 0., (40, 20));
+        assert!(pv.soon.is_empty());
+        pv.frame(&tl, 1. / 30., (40, 20));
+        assert_eq!(pv.soon.len(), 3);
+        rest(&pv);
+        paint(3, "blue");
+        for i in 2..6 {
+            assert_eq!(pv.frame(&tl, i as f64 / 30., (40, 20)), fresh(i));
+            rest(&pv);
+            assert_eq!(pv.soon.len(), 4);
+        }
+        pv.frame(&tl, 0., (40, 20));
+        assert!(pv.soon.is_empty());
+        let mut still = Preview::default();
+        (0..3).for_each(|i| drop(still.frame(&tl, i as f64 / 30., (40, 20))));
+        assert!(still.soon.is_empty());
+    }
+
     // A file ffprobe could not read should be asked about again after a few hundred lookups rather
     // than on every one, so it is described properly once it can be read.
     #[test]
@@ -2290,6 +2412,53 @@ mod tests {
         let left = [true, false, true, false];
         assert_eq!(["alpha", "luma"].map(shown), [left; 2]);
         assert_eq!(["alphaInverted", "lumaInverted"].map(shown), [left.map(|v| !v); 2]);
+    }
+
+    // Clips cut by mattes that draw the same thing are each shown only inside it, a matte that is a group
+    // holding something else still cuts its own clip by what that group holds, and a matte holding
+    // nothing hides its clip.
+    #[test]
+    fn like_mattes_cut_each_clip() {
+        let part = |into: u32, x: f64, y: f64, h: u32| Clip {
+            w: 32,
+            h,
+            color: "#ffffff".into(),
+            into,
+            pos: (Some(Val::Fixed(x)), Some(Val::Fixed(y))),
+            ..clip("rect", "")
+        };
+        let cut = |color: &str, h: u32, matte: u32| Clip {
+            w: 64,
+            h,
+            color: color.into(),
+            pos: (None, Some(Val::Fixed(0.))),
+            matte: Some((matte, "alpha".into())),
+            ..clip("rect", "")
+        };
+        let group = |id: u32, into: u32| Clip {
+            kind: Kind::Group,
+            id,
+            into,
+            ..clip("rect", "")
+        };
+        let clips = vec![
+            cut("#ff0000", 36, 5),
+            part(5, 0., 0., 36),
+            cut("#00ff00", 18, 6),
+            part(6, 0., 0., 36),
+            cut("#0000ff", 36, 7),
+            group(20, 7),
+            part(20, 0.5, 0., 18),
+            cut("#ffff00", 36, 8),
+            group(21, 8),
+            part(21, 0.5, 0.5, 18),
+        ];
+        let bare = Preview::default().frame(&timeline(30, (64, 36), 1., vec![cut("#ff0000", 36, 5)]), 0.5, (64, 36));
+        assert!(bare.chunks(4).all(|p| p[2] == 0));
+        let px = Preview::default().frame(&timeline(30, (64, 36), 1., clips), 0.5, (64, 36));
+        let seen = [(10, 5), (10, 30), (50, 5), (50, 30)].map(|(x, y)| [2, 1, 0].map(|c| px[(y * 64 + x) * 4 + c] > 128));
+        let (t, f) = (true, false);
+        assert_eq!(seen, [[f, t, f], [t, f, f], [f, f, t], [t, t, f]]);
     }
 
     // An export should keep two frames for one video layer, and for three overlapping slowed layers
