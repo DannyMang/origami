@@ -1,6 +1,6 @@
 use crate::{
     lut::spread,
-    shade::Lamp,
+    shade::{Lamp, near},
     space::{Eye, Flat},
 };
 use std::sync::Arc;
@@ -105,8 +105,8 @@ impl Mips {
         [s[0] as f64 * a, s[1] as f64 * a, s[2] as f64 * a, a]
     }
 
-    pub fn cover(&self, (u, v): (f64, f64), soft: f64) -> f64 {
-        let lod = soft.max(1.).log2().round().min(self.0.len() as f64 - 1.);
+    pub fn cover(&self, (u, v): (f64, f64), lod: f64) -> f64 {
+        let lod = lod.min(self.0.len() as f64 - 1.);
         let ((_, _, w, h), k) = (&self.0[lod as usize], 1. / (1u64 << lod as usize) as f64);
         if u * k < -2. || v * k < -2. || u * k > *w as f64 + 2. || v * k > *h as f64 + 2. {
             return 0.;
@@ -347,8 +347,10 @@ pub fn cast<'a>(
     let (iris, grain): (Vec<(f64, f64)>, _) = ((0..taps).map(spot).collect(), 1. / (all as f64).sqrt());
     let cap = |d: &Depth| ((d.blur(e) * (0.5 + grain) + 2.).log2().ceil() as usize + 1).min(d.up.len());
     let tops: Vec<usize> = sheets.iter().map(|s| s.depth.map_or(0, cap)).collect();
+    let sheds: Vec<_> = lamps.iter().map(|l| l.sheds(sheets, e, mid)).collect();
     let mut hits: Vec<(f64, [f64; 4], &Sheet)> = vec![];
     for (y, row) in (top..).zip(rows.chunks_exact_mut(pw * 4)) {
+        let near: Vec<_> = sheds.iter().map(|(lod, sheds)| (*lod, near(sheds, y))).collect();
         let seen = |(s, top): (&'a Sheet, usize)| {
             let (b, lim) = (&s.back[2], 1. / e.near());
             let q = b[1] * (y as f64 + 0.5) + b[2];
@@ -432,8 +434,8 @@ pub fn cast<'a>(
                     false => {
                         let p = [(x as f64 + 0.5 - mid.0) * z / e.zoom, (y as f64 + 0.5 - mid.1) * z / e.zoom, *z];
                         let own = sheets.iter().position(|o| std::ptr::eq(o, *s)).unwrap_or(0);
-                        let lit = lamps.iter().fold([1.; 3], |lit, l| {
-                            let left = l.left(p, sheets, own, e, mid);
+                        let lit = lamps.iter().zip(&near).fold([1.; 3], |lit, (l, (lod, near))| {
+                            let left = l.left(p, sheets, own, (*lod, near), e, mid);
                             [0, 1, 2].map(|i| lit[i] * left[i])
                         });
                         match s.takes {
@@ -493,12 +495,12 @@ mod tests {
     fn shadows_end_at_the_picture() {
         let px: Vec<u8> = (0..48 * 32).flat_map(|i| [9, 8, 7, (i * 5 % 256) as u8]).collect();
         let mips = Mips::new(Arc::new(px), (48, 32), true);
-        for (i, soft) in (0..90 * 70 * 4).zip([0f64, 2., 7., 300.].into_iter().cycle()) {
+        for (i, lod) in (0..90 * 70 * 4).zip([0., 1., 3., 8.].into_iter().cycle()) {
             let at = ((i % 90) as f64 * 1.3 - 40., (i / 90 % 70) as f64 * 1.3 - 40.);
-            let lod = soft.max(1.).log2().round().min(mips.0.len() as f64 - 1.);
-            assert_eq!(mips.cover(at, soft), mips.tap(at, ((0., 0.), 1., lod))[3] / 255.);
+            let level = f64::min(lod, mips.0.len() as f64 - 1.);
+            assert_eq!(mips.cover(at, lod), mips.tap(at, ((0., 0.), 1., level))[3] / 255.);
         }
-        assert!(mips.cover((-200., 5.), 2.) == 0. && mips.cover((20., 12.), 2.) > 0.);
+        assert!(mips.cover((-200., 5.), 1.) == 0. && mips.cover((20., 12.), 1.) > 0.);
     }
 
     // A text of one space is a picture with no width: turned in 3D it draws nothing instead of stopping
