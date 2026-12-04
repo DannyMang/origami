@@ -2,8 +2,8 @@
   const T = t => typeof t === 'number' ? t : /^\s*-/.test(t) ? -T(String(t).replace('-', '')) : String(t).split(':').reduce((a, x) => a * 60 + +x, 0)
   const S = { fps: 30, size: null, preview: 'auto', proxy: true, shutter: 0 }
   let L = {}, code = '', at = 0, N = 0, P = [], Q = [], D = 0, W = [1, 1], note
-  const M = new Map(), R = new Map(), reads = ['x', 'y', 'scale', 'rotate', 'opacity', 'depth', 'rotateX', 'rotateY'], even = n => Math.round(n / 2) * 2
-  const digits = /^\d+$/, share = /^[\d.]+%$/, written = 'keys are written keys([0, 0], ["50%", 1], [-0.5, 0])', named = /(?:const|let|var)\s+(\w+)\s*=/, made = 'video sound image model text captions caption color', bare = 'keys rect line path star camera light empty add mul cat stack settings delay bezier'
+  const M = new Map(), R = new Map(), V = new Map(), U = new Map(), reads = ['x', 'y', 'scale', 'rotate', 'opacity', 'depth', 'rotateX', 'rotateY'], even = n => Math.round(n / 2) * 2
+  const digits = /^\d+$/, hue = /^#?([\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/i, share = /^[\d.]+%$/, written = 'keys are written keys([0, 0], ["50%", 1], [-0.5, 0])', named = /(?:const|let|var)\s+(\w+)\s*=/, made = 'video sound image model text captions caption color', bare = 'keys rect line path star camera light empty add mul cat stack settings delay bezier'
   const DAY = 86400, run = Symbol(), calm = Symbol()
   const lined = (say, n = at) => n ? `line ${n}: ${say}` : say
   const here = () => +(new Error().stack?.match(/script:(\d+):/)?.[1] ?? 0)
@@ -40,7 +40,7 @@
   for (const k of hues) vets[k] = p => dotted(k, p)
   for (const k of tints) vets[k] = o => opts(k, o, ['hue', 'amount'])
   const paint = c => {
-    must(/^#?([\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/i.test(c), `${JSON.stringify(c)} is not a colour: write hex, like "#ffffff" or "#ffffff80", and click it for the colour wheel`)
+    must(hue.test(c), `${JSON.stringify(c)} is not a colour: write hex, like "#ffffff" or "#ffffff80", and click it for the colour wheel`)
     return c
   }
   const span = (k, t, some) => {
@@ -454,15 +454,16 @@
     cat: group(true, 'cat'),
     stack: pile,
   })
-  const vid = d => d.kids ? d.kids.some(c => vid(c.$)) : d.video
+  const vid = d => d.kids ? V.get(d) ?? V.set(d, d.kids.some(c => vid(c.$))).get(d) : d.video
   const own = d => d.dur ?? (d.out == null ? null : (d.out - d.in) / d.speed)
   const once = d => {
     if (d.dur != null) return d.dur
+    if (U.has(d)) return U.get(d)
     const k = d.kids.map(c => c.$), end = c => (c.at ?? 0) + c.shift + (len(c) ?? 0)
     const m = d.cat
       ? Math.max(k.filter(vid).reduce((a, c) => a + (len(c) ?? 5), 0), ...k.filter(c => !vid(c)).map(end))
       : Math.max(0, ...k.map(end))
-    return m > 0 ? m : null
+    return U.set(d, m > 0 ? m : null).get(d)
   }
   const len = d => {
     if (!d.kids) return own(d) == null ? null : own(d) * d.loop

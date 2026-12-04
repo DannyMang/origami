@@ -2027,6 +2027,16 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
         assert_eq!(tl(&(src + "text('x').for(c11999 / 1000)")).duration, 11.999);
     }
 
+    // A sequence built up in a loop, each turn wrapping the last in another cat, evaluates about as fast as
+    // one flat cat, because the length of each inner sequence is worked out once and not again at every level.
+    #[test]
+    fn sequences_built_in_a_loop_stay_fast() {
+        let t = tl(
+            "let reel = text('a').for(1)\nfor (let i = 0; i < 120; i++) reel = cat(reel, text('b').for(1))\nstack(reel, reel.at(1), reel.at(2), reel.at(3))",
+        );
+        assert_eq!((t.clips.len(), t.duration, t.clips[483].start), (484, 124., 123.));
+    }
+
     // Hundreds of clips that hang on one moving empty and follow its opacity evaluate about as fast as
     // loose clips, because the leader's motion is worked out once and not again for every clip using it.
     #[test]
