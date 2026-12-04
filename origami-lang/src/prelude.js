@@ -584,6 +584,7 @@
     if (typeof v !== 'function') return v
     const d = c.end - c.start, n = frames(d)
     if (n > 1e7) throw new Error(lined('a value that moves for over 10 million frames is too long: shorten the clip or lower the fps', v.line))
+    if (kid && !within && v[run]) return 0
     let s
     within++
     try {
@@ -606,7 +607,7 @@
     opacity: sample(c, c.opacity), rotate: sample(c, c.rotate), shown: sample(c, c.shown),
     parts: c.parts?.map(p => Object.fromEntries(Object.entries(p).map(([k, v]) => [k, sample(c, v)]))),
     blend: c.blend ?? '', step: c.step ?? 0, matte: c.matte, native: c.native, points: c.points?.map(q => q.map(v => sample(c, v))), curve: c.curve,
-    fx: c.fx?.map(f => drawn(c, f)), depth: c.depth == null ? undefined : sample(c, c.depth), pitch: sample(c, c.rotateX ?? 0), yaw: sample(c, c.rotateY ?? 0), rig: rig(c),
+    fx: c.fx?.map(f => drawn(c, f)), depth: c.depth == null ? undefined : sample(c, c.depth), pitch: sample(c, c.rotateX ?? 0), yaw: sample(c, c.rotateY ?? 0), rig: kid ? [] : rig(c),
     closed: c.closed, dash: c.dash?.map(v => sample(c, v)), focus: c.focus == null ? undefined : sample(c, c.focus), aperture: c.aperture, aim: c.aim?.map(v => sample(c, v)), mid: c.mid, light: c.light, animation: c.animation,
     lamp: c.lamp, power: c.power ?? 0, shadow: c.shadow, darkness: c.darkness ?? 0, diffusion: c.diffusion ?? 0, inner: c.inner ?? 0, casts: c.casts, accepts: c.accepts,
   })
