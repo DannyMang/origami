@@ -177,7 +177,7 @@ fn graph(tl: &Timeline, video: bool, from: f64, dir: &Path, (k, (w, h)): (f64, (
         let (video, mut cut) = (video && tw >= 1. && th >= 1., String::new());
         let layer = match c.kind {
             Kind::Image if video && c.native => picture(&c.src, tw as usize, th as usize).map(|px| ("image", px)),
-            Kind::Text | Kind::Rect | Kind::Line | Kind::Path | Kind::Color if video && !solid => {
+            Kind::Text | Kind::Rect | Kind::Line | Kind::Path | Kind::Star | Kind::Color if video && !solid => {
                 Some(("text", shape::image(c, size, k, 0).0))
             }
             _ => None,
@@ -752,6 +752,21 @@ mod tests {
         };
         let (whole, late) = (loud(0., 48000), loud(1., 0));
         assert!((late / whole - 1.).abs() < 0.1, "{whole} {late}");
+    }
+
+    // A star that stands still exports, white in its middle and black beside it as the preview shows it.
+    #[test]
+    fn still_stars_export() {
+        let _tidy = TIDY.read();
+        let dir = scratch("star");
+        let src = "settings({ size: [64, 36] })\nstack(color('#000').for(1), star(5, 16, 8).for(1))";
+        fs::write(dir.join("edit.js"), src).unwrap();
+        let tl = origami_lang::eval(&dir.join("edit.js"), false, footprint).unwrap();
+        let out = dir.join("out.mp4").to_string_lossy().to_string();
+        render(&tl, &out, &Opts::default(), |_| {}).unwrap();
+        let args = ["-v", "error", "-i", &out, "-f", "rawvideo", "-pix_fmt", "gray", "-"];
+        let px = origami_lang::output(ffmpeg().args(args)).unwrap().stdout;
+        assert!(px[18 * 64 + 32] > 200 && px[0] < 50, "{} {}", px[18 * 64 + 32], px[0]);
     }
 
     // AV1 films, 8 and 10-bit, in Matroska and 4:4:4, export whole and in part, each frame as bright
