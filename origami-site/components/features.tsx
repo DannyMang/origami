@@ -19,12 +19,27 @@ const features = [
   {
     title: "Motion design made easy.",
     body: "Animate opacity, position and scale with keys and eases. Drag them in the Motion tab or the preview and the script follows.",
+    shot: <Clip name="deepcut" className="feature-clip" />,
+  },
+  {
+    title: "All the tools for you and your agent.",
+    body: "Leave comments on the frame for your agent to read. Use the pen tool to draw the shapes you want animated. Shape the agent's output to match your imagination.",
     shot: (
-      <Mock name="motion">
-        <div className="mock-frame">
-          <Clip name="title" />
+      <Mock name="comments">
+        <div className="mock-note">
+          <i />
+          <span>less orange on the board</span>
         </div>
-        <i className="mock-playhead" />
+        <svg className="mock-pen" viewBox="0 0 836 470">
+          <path
+            pathLength="1"
+            d="M677 133C700 130 722 132 742 140C764 149 780 162 792 180C804 200 811 224 814 248"
+          />
+          <rect x="673.5" y="129.5" width="7" height="7" />
+          <rect x="738.5" y="136.5" width="7" height="7" />
+          <rect x="788.5" y="176.5" width="7" height="7" />
+          <rect x="810.5" y="244.5" width="7" height="7" />
+        </svg>
       </Mock>
     ),
   },
@@ -49,7 +64,7 @@ const features = [
     ),
   },
   {
-    title: "Keep a revision history",
+    title: "Keep a revision history.",
     body: "See what changed between versions and bring an earlier cut back with one click.",
     shot: (
       <div className="history">
