@@ -795,7 +795,8 @@ unsafe extern "C" {
 }
 
 fn tool<'a>(mut args: impl Iterator<Item = &'a OsStr>) -> bool {
-    args.next().is_some_and(|a| Path::new(a).file_name().is_some_and(|n| n == "origami"))
+    args.next()
+        .is_some_and(|a| Path::new(a).file_name().is_some_and(|n| n == "origami"))
         || args.next().is_some_and(|a| ["ir", "render", "frame"].iter().any(|v| a == *v))
 }
 

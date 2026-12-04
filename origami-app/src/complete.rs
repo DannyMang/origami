@@ -661,7 +661,11 @@ mod tests {
         );
         assert_eq!(
             (at("re"), at("li"), at("x.li")),
-            (vec!["rect".to_string()], vec!["line".to_string(), "light".to_string()], vec!["light".to_string()])
+            (
+                vec!["rect".to_string()],
+                vec!["line".to_string(), "light".to_string()],
+                vec!["light".to_string()]
+            )
         );
         assert_eq!(at("text(\"a\", { align: \""), ["left", "center", "right"]);
         assert_eq!(at("text(\"a\", { align: \"ri"), ["right"]);
