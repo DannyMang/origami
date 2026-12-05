@@ -182,6 +182,7 @@ Space plays and pauses. The left and right arrows step one frame. The timeline b
 - The speed button beside them switches between 1x, 2x and 0.5x.
 - Click the time at the right end of the bar to copy it in seconds, ready to paste into `at` or `trim`.
 - `:set loop` plays in a loop. See [Commands](#commands).
+- If a video or sound file is moved or deleted after the script was read, playing from then on stops where the playhead is, and the status bar names the clip's line. A clip already playing when its file goes keeps playing until the next play, seek or loop.
 
 ## Voiceover
 
