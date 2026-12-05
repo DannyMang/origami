@@ -560,8 +560,16 @@ pub fn render(tl: &Timeline, out: &str, o: &Opts, mut progress: impl FnMut(f64))
             drop(say);
         }
         if let Some(mut pipe) = pipe {
-            let (send, take) = mpsc::sync_channel::<Vec<u8>>(1);
-            s.spawn(move || take.iter().try_for_each(|px| pipe.write_all(&px).ok()));
+            let ((send, take), idle) = (mpsc::sync_channel::<Vec<u8>>(1), beat.clone());
+            s.spawn(move || {
+                loop {
+                    match take.recv_timeout(STALL / 2) {
+                        Ok(px) if pipe.write_all(&px).is_err() => break,
+                        Err(RecvTimeoutError::Disconnected) => break,
+                        _ => drop(idle.send(())),
+                    }
+                }
+            });
             s.spawn(move || {
                 let (mut pv, fps) = (Preview::default(), tl.fps as f64);
                 (pv.room, pv.wait) = (hold(tl, size, k), true);
@@ -570,9 +578,14 @@ pub fn render(tl: &Timeline, out: &str, o: &Opts, mut progress: impl FnMut(f64))
                     .try_for_each(|k| send.send(pv.frame(tl, k as f64 / fps, size)).ok())
             });
         }
+        let mut at = String::new();
         for line in BufReader::new(child.stdout.take().unwrap()).lines().map_while(Result::ok) {
+            let Some(us) = line.strip_prefix("out_time_us=").filter(|us| *us != at || *us == "N/A") else {
+                continue;
+            };
             let _ = beat.send(());
-            if let Some(us) = line.strip_prefix("out_time_us=").and_then(|v| v.parse::<f64>().ok()) {
+            at = us.to_string();
+            if let Ok(us) = us.parse::<f64>() {
                 progress(films + (1. - films) * (us / 1e6 / (to - from)).clamp(0., 1.));
             }
         }
@@ -974,6 +987,43 @@ mod tests {
         let out = dir.join("out.mp4").to_string_lossy().to_string();
         let e = render(&tl, &out, &Opts::default(), |_| {}).unwrap_err().to_string();
         assert_eq!(e, format!("export of {out} stopped: ffmpeg made no progress for 5 seconds"));
+    }
+
+    // An export whose ffmpeg goes on reporting the same moment while it takes no more frames, as when a sound stops arriving, is stopped and reported, while one whose sound arrives slowly but steadily finishes.
+    #[test]
+    fn stops_an_export_stuck_at_one_moment() {
+        let _tidy = TIDY.read();
+        let dir = scratch("stuck");
+        film(&dir.join("s.wav"), "sine=d=12", &["-ac", "2"]);
+        let mut tl = script(
+            &dir,
+            "settings({ size: [64, 36] })\nstack(rect(64, 36).opacity(0.5).for(12), sound('s.wav'))",
+        );
+        let (fifo, wav) = (dir.join("late.wav"), fs::read(dir.join("s.wav")).unwrap());
+        assert!(status(Command::new("mkfifo").arg(&fifo)).unwrap().success());
+        tl.clips[1].src = fifo.to_string_lossy().to_string();
+        let out = dir.join("out.mp4").to_string_lossy().to_string();
+        let export = |seconds: usize| {
+            let (wav, fifo, (hold, held)) = (wav.clone(), fifo.clone(), mpsc::channel::<()>());
+            thread::spawn(move || {
+                let mut f = fs::OpenOptions::new().write(true).open(fifo).unwrap();
+                for (i, part) in wav.chunks(wav.len().div_ceil(12)).take(seconds).enumerate() {
+                    thread::sleep(Duration::from_millis(if i < 7 { 0 } else { 1000 }));
+                    let _ = f.write_all(part);
+                }
+                if seconds < 12 {
+                    let _ = held.recv();
+                }
+            });
+            let (tl, out, (tell, told)) = (tl.clone(), out.clone(), mpsc::channel());
+            thread::spawn(move || tell.send(render(&tl, &out, &Opts::default(), |_| {}).map_err(|e| e.to_string())));
+            let got = told.recv_timeout(Duration::from_secs(30));
+            drop(hold);
+            got
+        };
+        let stuck = format!("export of {out} stopped: ffmpeg made no progress for 5 seconds");
+        assert_eq!(export(7), Ok(Err(stuck)));
+        assert_eq!(export(12), Ok(Ok(())));
     }
 
     // An export's ffmpeg should be killed, and the hidden file it was writing and its temporary folder
