@@ -120,7 +120,7 @@ export const pages = cache(() => {
         return `<h${depth} id="${id}">${html}</h${depth}>\n`;
       },
       code({ text, lang }) {
-        const pre = `<div class="snippet"><pre><code>${escape(text)}</code></pre><button type="button" aria-label="Copy code"></button></div>\n`;
+        const pre = `<div class="snippet"><pre><code>${escape(text)}</code></pre><button type="button" aria-label="Copy code"><span></span><span></span></button></div>\n`;
         if (lang !== "origami") return pre;
         const name = render(text);
         return pre + player(`video/${name}.mp4`, "", `video/${name}.jpg`) + "\n";
