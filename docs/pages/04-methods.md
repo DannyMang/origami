@@ -175,6 +175,8 @@ Softens the picture. The number is the radius in pixels: how far each pixel spre
 
 Range: 0 and up, 0 changes nothing. 2 to 30 is typical. A value over 16384, whether written as a number, as keys or as a function of time, is lowered to 16384, and the status bar says so. Takes keys.
 
+While the preview plays, a clip drawn at half its largest size or smaller is blurred at about the size it is drawn, which is quicker and very slightly different. A paused frame and the export are blurred exactly.
+
 ```origami
 video("clips/funny.mp4").trim(0, 3).blur(keys([0, 0], [3, 20]))
 ```

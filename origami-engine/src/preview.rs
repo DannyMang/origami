@@ -1,5 +1,5 @@
 use crate::{
-    cast::{Depth, Mips, Sheet, cast},
+    cast::{Depth, Mips, Sheet, cast, halve},
     fx, grade,
     lut::spread,
     memo::{films, key, memo},
@@ -13,7 +13,7 @@ use crate::{
     timing::{index, seam, stamp},
 };
 use lru::LruCache;
-use origami_lang::{Clip, Kind, Part, Timeline, Val, ffmpeg, ffprobe, literal, output, picture, start, watch};
+use origami_lang::{Clip, Fx, Kind, Part, Timeline, Val, ffmpeg, ffprobe, literal, output, picture, start, watch};
 use std::{
     collections::HashMap,
     ffi::{c_char, c_void},
@@ -851,7 +851,7 @@ impl Preview {
         self.frames.get(&(key.clone(), k)).cloned()
     }
 
-    fn layer(&mut self, c: &Clip, t: f64, tl: &Timeline, size: (usize, usize), k: f64) -> Option<Layer> {
+    fn layer(&mut self, c: &Clip, t: f64, tl: &Timeline, size: (usize, usize), k: f64, q: f64) -> Option<Layer> {
         let (tw, th, x, y) = place(c, (size.0 as f64, size.1 as f64), k);
         let (cut, tw, th, fps) = (part(c, (tw, th, x, y), size), tw as usize, th as usize, tl.fps);
         let len = cut[2] * cut[3] * 4;
@@ -968,11 +968,32 @@ impl Preview {
             })?,
             None => px,
         };
-        let px = match (now.is_empty() || px.len() < tw * th * 4, c.kind != Kind::Video || c.step > 0.) {
+        let blur = now
+            .iter()
+            .map(|f| if let Fx::Blur(r) = f { r.at(0) * k } else { 0. })
+            .fold(0., f64::max);
+        let n = match px.len() >= len {
+            true => (1. / q)
+                .log2()
+                .min((blur / 2.).log2())
+                .floor()
+                .clamp(0., (tw.min(th) as f64).log2().floor().max(0.)) as usize,
+            false => 0,
+        };
+        let shrink = |px: Px| (0..n).fold(px, |px, l| Arc::new(halve(&px, (tw.div_ceil(1 << l), th.div_ceil(1 << l))).0));
+        let (k, tw, th, len, cut, key) = match n {
+            0 => (k, tw, th, len, cut, done(&base)),
+            _ => {
+                let (w, h) = (tw.div_ceil(1 << n), th.div_ceil(1 << n));
+                (k / (1 << n) as f64, w, h, w * h * 4, [0, 0, w, h], format!("{}|{n}", done(&base)))
+            }
+        };
+        self.rough |= n > 0;
+        let px = match (now.is_empty() || px.len() < len, c.kind != Kind::Video || c.step > 0.) {
             (true, _) => px,
             (false, true) => {
-                let px = kept(&mut self.stills, &mut self.was.0, done(&base), || {
-                    Some(fx::paint(&now, px, (tw, th), k))
+                let px = kept(&mut self.stills, &mut self.was.0, key, || {
+                    Some(fx::paint(&now, shrink(px), (tw, th), k))
                 })?;
                 if fixed {
                     self.stills.remove(&base);
@@ -982,7 +1003,7 @@ impl Preview {
                 }
                 px
             }
-            (false, false) => fx::paint(&now, px, (tw, th), k),
+            (false, false) => fx::paint(&now, shrink(px), (tw, th), k),
         };
         (px.len() >= len).then_some((px, (tw, th), (x as i64, y as i64), cut))
     }
@@ -992,8 +1013,27 @@ impl Preview {
         let mul = c.blend == "multiply";
         let mid = |tw, th| seat(c, (w, h), (tw as f64, th as f64), i);
         if c.kind != Kind::Text || c.parts.is_empty() && c.shown == Val::Fixed(1.) {
-            if let Some((px, (sw, sh), _, cut)) = self.layer(c, t, tl, (pw, ph), k) {
-                blit(out, (pw, ph), &px, (sw, sh), q, turn, mid(sw, sh), a, mul, cut);
+            let small = self.live && c.kind != Kind::Group && c.fx.iter().any(|f| matches!(f, Fx::Blur(_)));
+            if let Some((px, (sw, sh), _, cut)) = self.layer(c, t, tl, (pw, ph), k, if small { q } else { 1. }) {
+                let (tw, th) = match small {
+                    true => {
+                        let (tw, th, ..) = place(c, (w, h), k);
+                        (tw as usize, th as usize)
+                    }
+                    false => (sw, sh),
+                };
+                blit(
+                    out,
+                    (pw, ph),
+                    &px,
+                    (sw, sh),
+                    q * tw as f64 / sw as f64,
+                    turn,
+                    mid(tw, th),
+                    a,
+                    mul,
+                    cut,
+                );
             }
             return;
         }
@@ -1123,7 +1163,7 @@ impl Preview {
                     }
                     _ => 1.,
                 };
-                let got = self.layer(c, at, tl, ((size.0 * fine) as usize, (size.1 * fine) as usize), k * fine);
+                let got = self.layer(c, at, tl, ((size.0 * fine) as usize, (size.1 * fine) as usize), k * fine, 1.);
                 got.map(|(px, s, ..)| (px, s, (s.0 as f64 / fine, s.1 as f64 / fine), fine))
             };
             if let Some((px, s, tile, fine)) = got
@@ -1283,7 +1323,7 @@ impl Preview {
         open.then_some(())?;
         flat.src = name(&file);
         let (_, i, rate) = Self::cell(&flat, t, tl.fps, size, false);
-        let px = self.layer(&flat, t, tl, size, k)?.0;
+        let px = self.layer(&flat, t, tl, size, k, 1.)?.0;
         let mut read = |(src, (w, h)): &(String, (usize, usize))| self.video((src.clone(), *w, *h), i, rate);
         let far = read(&sides[0])?;
         let shades = maps.iter().zip(&sides[1..]).map(|(n, side)| Some((*n, read(side)?)));
@@ -1389,7 +1429,7 @@ impl Preview {
             self.moved(out, c, t, tl, (pw, ph), k, i, a);
             return;
         }
-        let Some((px, _, (x, y), [left, top, sw, sh])) = self.layer(c, t, tl, (pw, ph), k) else {
+        let Some((px, _, (x, y), [left, top, sw, sh])) = self.layer(c, t, tl, (pw, ph), k, 1.) else {
             return;
         };
         let (x, y) = (x.saturating_add(left as i64), y.saturating_add(top as i64));
@@ -2417,6 +2457,29 @@ mod tests {
         }
     }
 
+    // While playing, a blurred clip drawn at a fraction of its size is blurred at that size and marked rough, close to the exact picture a still frame draws.
+    #[test]
+    fn small_blurs_play_at_their_drawn_size() {
+        let c = Clip {
+            w: 200,
+            h: 100,
+            scale: Val::Frames(1, vec![1., 0.2]),
+            fx: vec![Fx::Blur(Val::Fixed(12.))],
+            ..clip("rect", "")
+        };
+        let tl = timeline(30, (320, 180), 1., vec![c]);
+        let exact = Preview::default().frame(&tl, 1. / 30., (320, 180));
+        let mut pv = Preview {
+            live: true,
+            ..Preview::default()
+        };
+        let played = pv.frame(&tl, 1. / 30., (320, 180));
+        let (rough, small) = (pv.rough, pv.stills.values().flatten().any(|p| p.len() == 50 * 25 * 4));
+        pv.live = false;
+        let near = exact.iter().zip(&played).all(|(a, b)| a.abs_diff(*b) < 32);
+        assert!(rough && small && near && exact != played && pv.frame(&tl, 1. / 30., (320, 180)) == exact && !pv.rough);
+    }
+
     // A shape far larger than the frame keeps only the part of its picture that can show, and draws the same as from its whole picture.
     #[test]
     fn shapes_keep_what_shows() {
@@ -2464,8 +2527,8 @@ mod tests {
                 ..c.clone()
             };
             let (tl, mut pv) = (timeline(30, (200, 100), 1., vec![]), Preview::default());
-            let (plain, ..) = pv.layer(c, 0., &tl, (200, 100), 1.).unwrap();
-            let (got, (w, h), ..) = pv.layer(&graded, 0., &tl, (200, 100), 1.).unwrap();
+            let (plain, ..) = pv.layer(c, 0., &tl, (200, 100), 1., 1.).unwrap();
+            let (got, (w, h), ..) = pv.layer(&graded, 0., &tl, (200, 100), 1., 1.).unwrap();
             assert_eq!(*got, *grade::paint(graded.grade.as_ref().unwrap(), plain, (w, h), vec![]));
         }
     }
