@@ -50,14 +50,15 @@ pub fn blit(
         let at = |u: usize| x0 + cols.partition_point(|c| *c < (part[0] + u) as f64 - 1.);
         Some((at(first), at(last + 2)))
     };
-    let spans: Vec<(usize, usize)> = match cols.is_empty() {
-        true => vec![(x0, x1); y1 - y0],
-        false => (y0..y1).map(|y| inked(uv(0., y as f64 + 0.5 - cy).1).unwrap_or((x0, x0))).collect(),
-    };
     let paint = |from: usize, rows: &mut [u8]| {
         for (y, row) in (y0 + from / (pw * 4)..).zip(rows.chunks_exact_mut(pw * 4)) {
             let dy = y as f64 + 0.5 - cy;
-            let (flat, (lo, hi)) = (uv(0., dy).1, spans[y - y0]);
+            let flat = uv(0., dy).1;
+            let (lo, hi) = if cols.is_empty() {
+                (x0, x1)
+            } else {
+                inked(flat).unwrap_or((x0, x0))
+            };
             for (x, d) in (lo..hi).zip(row[lo * 4..].chunks_exact_mut(4)) {
                 let (u, v) = match cols.get(x - x0) {
                     Some(&u) => (u, flat),
@@ -80,7 +81,7 @@ pub fn blit(
         }
     };
     let rows = &mut out[y0 * pw * 4..y1 * pw * 4];
-    if spans.iter().map(|s| s.1 - s.0).sum::<usize>() < 1 << 16 {
+    if (x1 - x0) * (y1 - y0) < 1 << 16 {
         paint(0, rows)
     } else {
         spread(rows, pw * 4, paint)
