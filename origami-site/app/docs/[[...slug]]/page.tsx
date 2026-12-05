@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { links } from "@/components/links";
+import { Copy } from "../copy";
 import { pages } from "../pages";
 import { Spy } from "../spy";
 import "../docs.css";
@@ -51,6 +52,7 @@ export default async function Docs({ params }: Props) {
         <main dangerouslySetInnerHTML={{ __html: page.body }} />
       </div>
       <Spy />
+      <Copy />
     </div>
   );
 }

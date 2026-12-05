@@ -39,7 +39,17 @@ body:has(.docs) { background: #282c33 }
   main a { color: var(--accent) }
   p, li { color: var(--dim) }
   code { font: 14px/1.6 var(--font) }
-  pre { padding: 12px 16px; background: var(--code); border: 1px solid var(--line); border-radius: 6px; overflow-x: auto }
+  pre { padding: 12px 16px; background: var(--code); border: 1px solid var(--line); border-radius: 6px; overflow: auto; max-height: 480px }
+  .snippet { position: relative }
+  .snippet pre { margin: 0 }
+  .snippet button { position: absolute; top: 8px; right: 8px; width: 28px; height: 28px; padding: 0; display: grid; place-items: center; color: var(--dim); background: var(--code); border: 1px solid var(--line); border-radius: 4px; cursor: pointer; transition: opacity 150ms ease }
+  .snippet button::before { content: ""; width: 14px; height: 14px; background: currentColor; mask: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><rect width='14' height='14' x='8' y='8' rx='2'/><path d='M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2'/></svg>") center / contain no-repeat }
+  .snippet button:hover, .snippet button:focus-visible { color: var(--fg); background: var(--bar); outline: none }
+  .snippet button:focus-visible { border-color: var(--accent) }
+  .snippet button[data-copied] { color: var(--accent) }
+  .snippet button[data-copied]::before { mask-image: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'><path d='M20 6 9 17l-5-5'/></svg>") }
+  @media (hover: hover) { .snippet:not(:hover) button:not(:focus-visible, [data-copied]) { opacity: 0 } }
+  @media (prefers-reduced-motion: reduce) { .snippet button { transition: none } }
   video, img { display: block; max-width: 100%; border: 1px solid var(--line); border-radius: 6px }
   table { border-collapse: collapse; display: block; overflow-x: auto }
   th, td { text-align: left; vertical-align: top; padding: 6px 12px; border: 1px solid var(--line); color: var(--dim) }
