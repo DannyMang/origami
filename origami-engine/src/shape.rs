@@ -22,21 +22,26 @@ pub fn outline(c: &Clip, i: usize) -> Vec<(f64, f64)> {
     (0..if open { n as usize * 12 - 11 } else { n as usize * 12 }).map(smooth).collect()
 }
 
-fn fill(pts: &[(f64, f64)], [ox, oy, cw, ch]: [usize; 4]) -> Vec<f32> {
-    let mut cover = vec![0f32; cw * ch];
-    for row in oy * 4..(oy + ch) * 4 {
+fn fill(pts: &[(f64, f64)], (ox, oy): (usize, usize), line: &mut [f32], xs: &mut Vec<f64>) -> (usize, usize) {
+    let (cw, mut seen) = (line.len(), (line.len(), 0));
+    for row in oy * 4..oy * 4 + 4 {
         let y = (row as f64 + 0.5) / 4.;
         let sides = pts.iter().zip(pts.iter().cycle().skip(1)).filter(|(a, b)| (a.1 <= y) != (b.1 <= y));
-        let mut xs: Vec<f64> = sides.map(|(a, b)| a.0 + (y - a.1) / (b.1 - a.1) * (b.0 - a.0)).collect();
+        xs.clear();
+        xs.extend(sides.map(|(a, b)| a.0 + (y - a.1) / (b.1 - a.1) * (b.0 - a.0)));
         xs.sort_by(f64::total_cmp);
         for span in xs.chunks_exact(2) {
-            for x in span[0].max(ox as f64) as usize..span[1].ceil().min((ox + cw) as f64) as usize {
+            let (from, to) = (span[0].max(ox as f64) as usize, span[1].ceil().min((ox + cw) as f64) as usize);
+            if from < to {
+                seen = (seen.0.min(from - ox), seen.1.max(to - ox));
+            }
+            for x in from..to {
                 let part = (span[1].min(x as f64 + 1.) - span[0].max(x as f64)).clamp(0., 1.);
-                cover[(row / 4 - oy) * cw + x - ox] += part as f32 / 4.;
+                line[x - ox] += part as f32 / 4.;
             }
         }
     }
-    cover
+    (seen.0.min(seen.1), seen.1)
 }
 
 pub fn stroke(pts: &[(f64, f64)], (tw, th): (usize, usize), half: f64, shown: f64, dash: Option<[f64; 3]>) -> Vec<f32> {
@@ -167,33 +172,35 @@ pub fn cut(c: &Clip, size: (f64, f64), k: f64, i: usize, part: [usize; 4], [r, g
         (c.radius * s).min(hw).min(hh),
         ((hw - half) * (x2 - x1).signum(), (hh - half) * (y2 - y1).signum()),
     );
-    let cover = if c.kind == Kind::Path {
-        let ([x0, y0, x1, y1], grow) = (bounds(c), c.scale.max());
-        let to = |p: &(f64, f64)| {
-            (
-                (p.0 - (x0 + x1) / 2.) * size.0 * grow + hw,
-                (p.1 - (y0 + y1) / 2.) * size.1 * grow + hh,
-            )
-        };
-        let mut pts = outline(c, i).iter().map(to).collect::<Vec<_>>();
-        pts.extend((c.size > 0. && c.closed).then(|| pts[0]));
-        let dash = (c.dash.len() == 3).then(|| [0, 1, 2].map(|n| c.dash[n].at(i) * s));
-        Some(match c.size > 0. {
-            true => (stroke(&pts, (tw, th), half, c.shown.at(i), dash), [0, 0, tw, th]),
-            false => (fill(&pts, part), part),
-        })
-    } else if c.kind == Kind::Star {
-        let (n, turn) = (c.size as usize * 2, std::f64::consts::PI / c.size);
-        let tip = |j: usize| {
-            let (far, (sin, cos)) = (
-                if j % 2 == 0 { c.w as f64 * s / 2. } else { c.radius * s },
-                (j as f64 * turn).sin_cos(),
-            );
-            (hw + far * sin, hh - far * cos)
-        };
-        Some((fill(&(0..n).map(tip).collect::<Vec<_>>(), part), part))
-    } else {
-        None
+    let (edges, lines) = match c.kind {
+        Kind::Path => {
+            let ([x0, y0, x1, y1], grow) = (bounds(c), c.scale.max());
+            let to = |p: &(f64, f64)| {
+                (
+                    (p.0 - (x0 + x1) / 2.) * size.0 * grow + hw,
+                    (p.1 - (y0 + y1) / 2.) * size.1 * grow + hh,
+                )
+            };
+            let mut pts = outline(c, i).iter().map(to).collect::<Vec<_>>();
+            pts.extend((c.size > 0. && c.closed).then(|| pts[0]));
+            let dash = (c.dash.len() == 3).then(|| [0, 1, 2].map(|n| c.dash[n].at(i) * s));
+            match c.size > 0. {
+                true => (None, Some(stroke(&pts, (tw, th), half, c.shown.at(i), dash))),
+                false => (Some(pts), None),
+            }
+        }
+        Kind::Star => {
+            let (n, turn) = (c.size as usize * 2, std::f64::consts::PI / c.size);
+            let tip = |j: usize| {
+                let (far, (sin, cos)) = (
+                    if j % 2 == 0 { c.w as f64 * s / 2. } else { c.radius * s },
+                    (j as f64 * turn).sin_cos(),
+                );
+                (hw + far * sin, hh - far * cos)
+            };
+            (Some((0..n).map(tip).collect::<Vec<_>>()), None)
+        }
+        _ => (None, None),
     };
     let far = |x: f64, y: f64| match c.kind {
         Kind::Line => {
@@ -205,19 +212,37 @@ pub fn cut(c: &Clip, size: (f64, f64), k: f64, i: usize, part: [usize; 4], [r, g
             px.max(0.).hypot(py.max(0.)) + px.max(py).min(0.) - round
         }
     };
-    let cover = |i: usize| match (&cover, ox + i % cw, oy + i / cw) {
-        (Some((cover, [left, top, wide, _])), x, y) => cover[(y - top) * wide + x - left] as f64,
-        (None, x, y) => (0.5 - far(x as f64 + 0.5 - hw, y as f64 + 0.5 - hh)).clamp(0., 1.),
-    };
+    let ink = |v: f64| [b, g, r, (a as f64 * v).round() as u8];
     let mut px = vec![0; cw * ch * 4];
     let paint = |from: usize, rows: &mut [u8]| {
-        for (i, p) in (from / 4..).zip(rows.chunks_exact_mut(4)) {
-            p.copy_from_slice(&[b, g, r, (a as f64 * cover(i)).round() as u8]);
+        let (mut line, mut xs) = (vec![0f32; cw], vec![]);
+        for (y, row) in (oy + from / (cw * 4)..).zip(rows.chunks_exact_mut(cw * 4)) {
+            match (&edges, &lines) {
+                (Some(pts), _) => {
+                    let (lo, hi) = fill(pts, (ox, y), &mut line, &mut xs);
+                    row.chunks_exact_mut(4).for_each(|p| p.copy_from_slice(&[b, g, r, 0]));
+                    for (p, v) in row[lo * 4..hi * 4].chunks_exact_mut(4).zip(&mut line[lo..hi]) {
+                        p.copy_from_slice(&ink(*v as f64));
+                        *v = 0.;
+                    }
+                }
+                (_, Some(cover)) => {
+                    for (p, v) in row.chunks_exact_mut(4).zip(&cover[y * tw + ox..][..cw]) {
+                        p.copy_from_slice(&ink(*v as f64));
+                    }
+                }
+                _ => {
+                    for (x, p) in (ox..).zip(row.chunks_exact_mut(4)) {
+                        p.copy_from_slice(&ink((0.5 - far(x as f64 + 0.5 - hw, y as f64 + 0.5 - hh)).clamp(0., 1.)));
+                    }
+                }
+            }
         }
     };
-    match cw * ch < 1 << 16 {
-        true => paint(0, &mut px),
-        false => spread(&mut px, cw * 4, paint),
+    match cw * ch {
+        0 => {}
+        n if n < 1 << 16 => paint(0, &mut px),
+        _ => spread(&mut px, cw * 4, paint),
     }
     px
 }
