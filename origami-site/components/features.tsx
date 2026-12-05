@@ -79,8 +79,8 @@ export function Features() {
   return (
     <section className="section bleed">
       <div className="section-head">
-        <h2>A familiar, yet new, simple interface.</h2>
-        <p>Everything you need to edit.</p>
+        <h2>Building the simplest way to create media.</h2>
+        <p>We give all the tools you are familiar with, alongside a simple and performant interface.</p>
       </div>
       <div className="features">
         {features.map((feature) => (
