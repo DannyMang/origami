@@ -669,6 +669,12 @@ impl Preview {
         self.decoders.clear();
     }
 
+    pub fn close(&mut self, tl: &Timeline, t: f64) {
+        let used = |src: &str, after: f64| tl.clips.iter().any(|c| c.kind == Kind::Video && c.src == src && c.end > after);
+        self.decoders
+            .retain(|(k, d)| d.feed.as_ref().is_some_and(|f| f.2) || !used(&k.0, f64::MIN) || used(&k.0, t));
+    }
+
     pub fn prime(&mut self, tl: &Timeline, t: f64, size: (usize, usize)) {
         let old: Vec<u32> = self.decoders.iter().flat_map(|(_, d)| d.child.as_ref().map(Child::id)).collect();
         self.at = f64::NAN;
@@ -1416,6 +1422,7 @@ impl Preview {
         let mut out = [ink, ink, ink, 255].repeat(pw * ph);
         (self.rough, self.back) = (false, !self.fast && t < self.at && self.at - t < 5. / tl.fps as f64);
         self.shown = showing(tl, t);
+        let played = self.live && self.at < t && t < self.at + 0.25;
         self.at = t;
         let was = std::mem::replace(&mut self.was, (std::mem::take(&mut self.stills), std::mem::take(&mut self.texts)));
         self.mips[1] = std::mem::take(&mut self.mips[0]);
@@ -1448,6 +1455,9 @@ impl Preview {
             {
                 d.feed(bytes(&key), i64::MAX, false);
             }
+        }
+        if played {
+            self.close(tl, t);
         }
         let (fps, back) = (tl.fps as f64, self.back);
         let gone = |c: &&Clip| back && c.kind == Kind::Video && c.video && c.scale.max() > 0. && c.end <= t + 1e-6 && t - 1. < c.end;
@@ -1959,6 +1969,38 @@ mod tests {
         let next = pv.frame(&tl, 1. / 30., (256, 144));
         assert_eq!((first.len(), ids(&pv)), (1, first));
         assert!(next == Preview::default().frame(&tl, 1. / 30., (256, 144)));
+    }
+
+    // Playing forwards closes the decoder of a file whose clips have all ended, and keeps the one on screen
+    // and the one coming next.
+    #[test]
+    fn playing_closes_decoders_left_behind() {
+        let dir = scratch("behind");
+        let files: Vec<String> = ["a", "b", "c"]
+            .map(|n| dir.join(format!("{n}.mp4")).to_string_lossy().into())
+            .into();
+        for f in &files {
+            film(Path::new(f), "testsrc=s=64x36:r=30:d=1", &[]);
+        }
+        let part = |i: usize| Clip {
+            src: files[i].clone(),
+            w: 64,
+            h: 36,
+            start: i as f64,
+            end: i as f64 + 1.,
+            ..clip("video", "")
+        };
+        let tl = timeline(30, (64, 36), 3., (0..3).map(part).collect());
+        let mut pv = Preview {
+            live: true,
+            ..Preview::default()
+        };
+        for k in 0..40 {
+            pv.frame(&tl, k as f64 / 30., (64, 36));
+        }
+        let mut open: Vec<&String> = pv.decoders.iter().map(|(k, _)| &k.0).collect();
+        open.sort();
+        assert_eq!(open, [&files[1], &files[2]]);
     }
 
     // Frames past the end of a file should be left to the decoder that reached it, without starting a
