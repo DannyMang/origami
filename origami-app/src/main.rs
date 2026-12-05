@@ -331,7 +331,7 @@ impl Origami {
             let open = !self.rifts.is_empty();
             let mine = if open { mem::take(&mut self.origin) } else { mine };
             let (lines, rifts) = merge::merge(&self.agreed, &mine, &disk);
-            (self.clash, self.dirty, self.rifted) = (!rifts.is_empty(), lines != disk, rifts.len());
+            (self.clash, self.dirty, self.rifted) = (!rifts.is_empty(), lines != disk || !rifts.is_empty(), rifts.len());
             if !open && lines != mine {
                 self.past.push(mine.clone());
                 self.future.clear();

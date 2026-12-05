@@ -172,4 +172,28 @@ mod tests {
             assert_eq!(o.lines[1..].join(" "), "//B //c //D");
         });
     }
+
+    // A conflict whose own side is empty, from unsaved code that deleted a line the disk changed, marks the
+    // script unsaved and stays open when the disk changes again, so keeping mine still saves the deletion.
+    #[gpui::test]
+    fn conflicts_stay_unsaved(cx: &mut TestAppContext) {
+        let (view, cx) = window(cx, "merge-gone", "color(\"#000\").for(1)\n// b\n// c\n");
+        let path = view.update(cx, |o, _| o.script.clone());
+        let put = |cx: &mut VisualTestContext, tail: &str| {
+            fs::write(&path, format!("color(\"#000\").for(1)\n{}\n", tail.replace(' ', "\n"))).unwrap();
+            cx.run_until_parked();
+            view.update(cx, |o, cx| o.watch(cx));
+            cx.run_until_parked();
+            view.update(cx, |o, _| (o.lines[1..].join(" "), o.rifts.clone(), o.clash, o.dirty))
+        };
+        put(cx, "//b //c");
+        view.update(cx, |o, _| o.draft(|o| drop(o.lines.remove(1))));
+        assert_eq!(put(cx, "//X //c"), ("//X //c".into(), vec![(1, 0, 1)], true, true));
+        assert_eq!(put(cx, "//Y //c"), ("//Y //c".into(), vec![(1, 0, 1)], true, true));
+        view.update(cx, |o, _| {
+            o.accept(true, false);
+            o.store();
+        });
+        assert_eq!(fs::read_to_string(&path).unwrap(), "color(\"#000\").for(1)\n//c\n");
+    }
 }
