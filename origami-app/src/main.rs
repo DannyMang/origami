@@ -576,6 +576,11 @@ impl Origami {
             && let Ok(mut preview) = self.preview.try_lock()
         {
             preview.idle();
+        } else if !(self.busy || self.scrubbing || self.player.is_some())
+            && self.rest.is_some_and(|r| r.elapsed() > Duration::from_secs(10))
+            && let Ok(mut preview) = self.preview.try_lock()
+        {
+            preview.close(&self.tl, self.t);
         }
         if self.push.is_some() {
             self.again = true;
@@ -1013,6 +1018,43 @@ pub mod tests {
             count() == 0
         };
         assert!((0..500).any(gone));
+    }
+
+    // After ten seconds paused with Origami's window in front, the decoder of a video whose clips have all
+    // ended before the playhead is stopped and the one under the playhead stays.
+    #[gpui::test]
+    fn paused_decoders_stop_behind_the_playhead(cx: &mut TestAppContext) {
+        let dir = scratch("rest");
+        let (a, b) = (dir.join("a.mp4"), dir.join("b.mp4"));
+        for f in [&a, &b] {
+            film(f, "color=red:s=640x360:r=30:d=2", &[]);
+        }
+        let src = format!("cat(video(\"{}\"), video(\"{}\"))", a.display(), b.display());
+        let (view, cx) = window(cx, "rest", &src);
+        let count = |media: &Path| {
+            let found = Command::new("/usr/bin/pgrep").arg("-f").arg(media).output().unwrap();
+            found.stdout.iter().filter(|b| **b == b'\n').count()
+        };
+        let tick = |cx: &mut VisualTestContext| {
+            view.update_in(cx, |o, window, cx| o.tick(window, cx));
+            cx.run_until_parked();
+            thread::sleep(Duration::from_millis(200));
+        };
+        view.update_in(cx, |_, window, _| window.activate_window());
+        cx.run_until_parked();
+        tick(cx);
+        view.update(cx, |o, _| o.seek(3.));
+        tick(cx);
+        tick(cx);
+        assert_eq!((count(&a), count(&b)), (1, 1));
+        view.update(cx, |o, _| o.rest = o.rest.map(|r| r - Duration::from_secs(11)));
+        tick(cx);
+        let gone = |_| {
+            thread::sleep(Duration::from_millis(10));
+            count(&a) == 0
+        };
+        assert!((0..500).any(gone));
+        assert_eq!(count(&b), 1);
     }
 
     // The program is the command-line tool when it is started under the name origami, in any folder, or when its first word is one of the tool's commands.
