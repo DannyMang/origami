@@ -1033,10 +1033,10 @@ fn finish(out: &str, kept: Vec<Vec<f32>>, files: Vec<(u32, PathBuf)>, measure: M
         .clips
         .iter()
         .zip(measure(&tl.clips, frame))
-        .find(|(_, (w, h))| w.max(*h) > 16384.)
+        .find(|(_, (w, h))| w.max(*h) > 16384. || w * h > 64e6_f64.max(frame.0 * frame.1))
     {
         bail!(
-            "line {}: {} would be drawn {w:.0}x{h:.0} pixels, over 16384 on a side: lower its size or scale",
+            "line {}: {} would be drawn {w:.0}x{h:.0} pixels, over 16384 on a side or 64 million in all: lower its size or scale",
             c.line,
             c.name()
         );
@@ -2320,13 +2320,15 @@ stack(trail, text('a').for(90).pos(trail.pos.x, trail.pos.y).parent(trail), text
         );
     }
 
-    // A colour that does not parse and a layer too large to draw should each stop the script with an
-    // error on its line, while every colour form the engine draws is accepted.
+    // A colour that does not parse and a layer too large to draw, over 16384 pixels on a side or 64 million
+    // in all, should each stop the script with an error on its line, while every colour form the engine
+    // draws, a layer just under 64 million pixels and one no larger than a larger frame are accepted.
     #[test]
     fn refuses_unusable_values() {
         let dir = scratch("refuse");
-        let ok = "stack(color('#ffffff').for(1), color('#abc'), color('#abcd'), color('ABCDEF'), color('#aabbcc80'), text('a', { color: '#000000', background: '#0008' }), rect(9, 9, { color: '#fff' }), line(0, 0, 1, 1, { color: '#000' }), text('b').hslSecondary({ key: { color: '#f00' } }))";
+        let ok = "stack(color('#ffffff').for(1), color('#abc'), color('#abcd'), color('ABCDEF'), color('#aabbcc80'), text('a', { color: '#000000', background: '#0008' }), rect(9, 9, { color: '#fff' }), line(0, 0, 1, 1, { color: '#000' }), text('b').hslSecondary({ key: { color: '#f00' } }), text('c', { size: 11000 }))";
         assert!(run(&dir, ok).is_ok());
+        assert!(run(&dir, "settings({ size: [16384, 8192] })\ntext('a', { size: 16384 })").is_ok());
         for (src, want) in [
             ("text('a')\nrect(9, 9, { color: 'bleu' })", "line 2: \"bleu\" is not a colour"),
             ("text('a', { color: '#ff000' })", "line 1: \"#ff000\" is not a colour"),
@@ -2345,6 +2347,10 @@ stack(trail, text('a').for(90).pos(trail.pos.x, trail.pos.y).parent(trail), text
                 "text('a')\ntext('b').scale(keys([0, 1], [1, 1e6]))",
                 "line 2: b would be drawn 72000000x36000000 pixels",
             ),
+            (
+                "text('a')\ntext('b', { size: 12000 })",
+                "line 2: b would be drawn 12000x6000 pixels, over 16384 on a side or 64 million in all",
+            ),
         ] {
             let e = fails(&dir, src);
             assert!(e.starts_with(want), "{src}: {e}");
@@ -2358,6 +2364,18 @@ stack(trail, text('a').for(90).pos(trail.pos.x, trail.pos.y).parent(trail), text
         let tl = run(&scratch("tiny-dash"), "path([[0, 0], [1, 1]], { width: 2, dash: [1e-9, 8] })").unwrap();
         assert_eq!(tl.clips[0].dash, [0.5, 8., 0.].map(Val::Fixed));
         assert_eq!(tl.note, "line 1: dash 1e-9 is raised to 0.5, the least it takes");
+    }
+
+    // A path of up to 10000 points is drawn and one with more is refused on its line.
+    #[test]
+    fn paths_take_up_to_ten_thousand_points() {
+        let dir = scratch("many-points");
+        let many = |n| format!("text('a')\npath(Array.from({{ length: {n} }}, (_, i) => [i / {n}, i % 2]), {{ width: 2 }})");
+        assert_eq!(run(&dir, &many(10000)).unwrap().clips[0].points.len(), 10000);
+        assert_eq!(
+            fails(&dir, &many(10001)),
+            "line 2: path has 10001 points, over 10000: use fewer points"
+        );
     }
 
     // A long text that is too wide is named by its first words only, so the reason stays in view.
@@ -2377,6 +2395,16 @@ stack(trail, text('a').for(90).pos(trail.pos.x, trail.pos.y).parent(trail), text
         assert_eq!(
             fails(&dir, "settings({ fps: 240 })\ntext('a').for(86400).opacity(t => t)"),
             "line 2: a value that moves for over 10 million frames is too long: shorten the clip or lower the fps"
+        );
+    }
+
+    // Cat and stack nested deeper than Origami can place are named on the line where the nesting passed 100 deep, with how deep it went, instead of a loop that never ends.
+    #[test]
+    fn deep_nesting_names_its_line() {
+        let src = "let reel = text('a').for(1)\nfor (let i = 0; i < 200; i++) reel = cat(reel, text('b').for(1))\nstack(reel, text('t'))";
+        assert_eq!(
+            fails(&scratch("deep-nest"), src),
+            "line 2: cat and stack are nested 201 deep, more than Origami can place: collect the clips in a list and pass it to one cat or stack"
         );
     }
 
