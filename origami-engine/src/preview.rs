@@ -4,7 +4,7 @@ use crate::{
     lut::spread,
     memo::{films, key, memo},
     model::{Film, SIDE, deep, film, lights, lit, shade, view},
-    pixels::{blit, nudge, spin, straight},
+    pixels::{blit, crop, nudge, spin, straight},
     place::{alpha, frozen, grown, live, part, place, plain, seat},
     shade::{Lamp, Lens, Map, inked},
     shape,
@@ -41,6 +41,7 @@ type Key = (String, usize, usize);
 type Px = Arc<Vec<u8>>;
 type Layer = (Px, (usize, usize), (i64, i64), [usize; 4]);
 type Laid = Arc<(Vec<Glyph>, usize, usize)>;
+type Held = (Vec<Clip>, Option<Px>, (String, Px, [usize; 4]));
 type Flat3<'a> = (&'a Clip, f64, f64, bool, Arc<Mips>, (f64, f64), f64, Option<Arc<Depth>>);
 
 type Info = (
@@ -459,7 +460,7 @@ pub struct Preview {
     texts: HashMap<String, Laid>,
     was: (HashMap<String, Option<Px>>, HashMap<String, Laid>),
     mips: [HashMap<usize, Arc<Mips>>; 2],
-    groups: [HashMap<(u32, (usize, usize), u64), (Vec<Clip>, Px)>; 2],
+    groups: [HashMap<(u32, (usize, usize), u64), Held>; 2],
     depths: [HashMap<usize, Arc<Depth>>; 2],
     spare: Vec<Vec<u8>>,
     stamps: HashMap<String, (Option<(u64, SystemTime)>, Option<bool>)>,
@@ -859,20 +860,40 @@ impl Preview {
             let (key, cast) = ((c.id, size, k.to_bits()), || {
                 tl.clips.iter().filter(|m| m.into == c.id && m.video && live(m, t))
             });
-            let [now, was] = &mut self.groups;
-            let still = self.look.is_none() && cast().all(frozen) && (now.len() + 1) * size.0 * size.1 * 4 <= 1 << 27;
-            let old = now.remove(&key).or_else(|| was.remove(&key));
-            let (of, px) = old.filter(|(of, _)| still && of.iter().eq(cast())).unwrap_or_else(|| {
+            let (now, at) = (fx::now(&c.fx, i), (x as i64, y as i64));
+            let mark = format!("{:?}{:?}{now:?}", c.grade, c.grade.as_ref().map(grade::files));
+            let [held, was] = &mut self.groups;
+            let still = self.look.is_none() && cast().all(frozen) && (held.len() + 1) * size.0 * size.1 * 4 <= 1 << 27;
+            let old = held
+                .remove(&key)
+                .or_else(|| was.remove(&key))
+                .filter(|o| still && o.0.iter().eq(cast()));
+            let raw = match old {
+                Some(old) if old.2.0 == mark => {
+                    let (px, cut) = (old.2.1.clone(), old.2.2);
+                    self.groups[0].insert(key, old);
+                    return Some((px, size, at, cut));
+                }
+                old => old.and_then(|o| o.1),
+            };
+            let raw = raw.unwrap_or_else(|| {
                 let mut px = vec![0; size.0 * size.1 * 4];
                 self.draw(&mut px, tl, t, size, k, c.id);
-                (cast().filter(|_| still).cloned().collect(), Arc::new(straight(px)))
+                Arc::new(straight(px))
             });
-            if still {
-                self.groups[0].insert(key, (of, px.clone()));
+            let px = c.grade.as_ref().map_or(raw.clone(), |g| grade::paint(g, raw.clone(), size, vec![]));
+            let px = fx::paint(&now, px, size, k);
+            if !still {
+                return Some((px, size, at, [0, 0, size.0, size.1]));
             }
-            let px = c.grade.as_ref().map_or(px.clone(), |g| grade::paint(g, px, size, vec![]));
-            let px = fx::paint(&fx::now(&c.fx, i), px, size, k);
-            return Some((px, size, (x as i64, y as i64), [0, 0, size.0, size.1]));
+            let (px, cut) = if c.depth.is_none() {
+                crop(px, size)
+            } else {
+                (px, [0, 0, size.0, size.1])
+            };
+            let raw = (now != c.fx).then_some(raw);
+            self.groups[0].insert(key, (cast().cloned().collect(), raw, (mark, px.clone(), cut)));
+            return Some((px, size, at, cut));
         }
         let now = fx::now(&c.fx, i);
         let (fixed, done) = (!now.is_empty() && now == c.fx && c.kind != Kind::Video, |base: &str| {
@@ -2358,6 +2379,41 @@ mod tests {
             assert!((0..4).all(|i| px[i] == Preview::default().frame(&tl, i as f64 / 4., (64, 36))));
             assert!(px[0] != px[1] && px[1] != px[2] && px[1].chunks_exact(4).all(|p| p == [0, 0, 0, 255]));
             assert_eq!((pv.stills.is_empty(), pv.groups[0].len()), (kept, kept as usize));
+        }
+    }
+
+    // A merged group whose members do not change keeps its finished picture cut to what it draws, and draws the same as a group redrawn every frame.
+    #[test]
+    fn still_groups_keep_only_what_they_draw() {
+        let group = |fx: &str| Clip {
+            id: 7,
+            w: 64,
+            h: 36,
+            rotate: Val::Frames(1, vec![0., 20., 45.]),
+            ..clip("group", fx)
+        };
+        let dot = Clip {
+            into: 7,
+            w: 10,
+            h: 6,
+            ..clip("rect", r#","radius":2"#)
+        };
+        let ghost = Clip {
+            into: 7,
+            opacity: Val::Frames(1, vec![0.; 3]),
+            ..clip("rect", "")
+        };
+        for fx in ["", r#","fx":[{"blur":3}]"#] {
+            let draw = |more: Vec<Clip>| {
+                let (tl, mut pv) = (
+                    timeline(4, (64, 36), 1., [vec![group(fx), dot.clone()], more].concat()),
+                    Preview::default(),
+                );
+                let px = [0, 1, 2].map(|i| pv.frame(&tl, i as f64 / 4., (64, 36)));
+                (px, pv.groups[0].values().map(|g| g.2.1.len()).max())
+            };
+            let ((kept, small), (fresh, none)) = (draw(vec![]), draw(vec![ghost.clone()]));
+            assert!(kept == fresh && kept[0] != kept[1] && small < Some(64 * 36 * 2) && none.is_none());
         }
     }
 
