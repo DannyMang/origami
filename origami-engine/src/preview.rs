@@ -398,6 +398,15 @@ fn kept<K: Hash + Eq, V: Clone>(now: &mut HashMap<K, V>, was: &mut HashMap<K, V>
     now.entry(key).or_insert_with_key(|k| was.remove(k).unwrap_or_else(make)).clone()
 }
 
+fn showing(tl: &Timeline, t: f64) -> usize {
+    let films = |c: &Clip| match c.kind {
+        Kind::Video => 1,
+        Kind::Model => 2 + lights(tl, c).filter(|l| l.1).count(),
+        _ => 0,
+    };
+    tl.clips.iter().filter(|c| c.video && live(c, t)).map(films).sum::<usize>() + 1
+}
+
 fn rate(src: &str, fps: f64) -> (f64, f64, f64) {
     match probe(src) {
         (_, _, n, d, _, tb, ..) if n > 0. && d > 0. => (n, d, tb),
@@ -641,7 +650,7 @@ impl Preview {
         let lrf = |c: &Clip| Path::new(&c.src).with_extension("LRF").to_string_lossy().into_owned();
         study(tl.clips.iter().filter(shown).flat_map(|c| [c.src.clone(), lrf(c)]).collect());
         near(tl, t);
-        self.shown = tl.clips.iter().filter(shown).count() + 1;
+        self.shown = showing(tl, t);
         let mut all = true;
         for c in tl.clips.iter().filter(shown) {
             let (tw, th, ..) = place(c, (pw as f64, ph as f64), k);
@@ -658,6 +667,12 @@ impl Preview {
 
     pub fn idle(&mut self) {
         self.decoders.clear();
+    }
+
+    pub fn close(&mut self, tl: &Timeline, t: f64) {
+        let used = |src: &str, after: f64| tl.clips.iter().any(|c| c.kind == Kind::Video && c.src == src && c.end > after);
+        self.decoders
+            .retain(|(k, d)| d.feed.as_ref().is_some_and(|f| f.2) || !used(&k.0, f64::MIN) || used(&k.0, t));
     }
 
     pub fn prime(&mut self, tl: &Timeline, t: f64, size: (usize, usize)) {
@@ -699,6 +714,8 @@ impl Preview {
                     unsafe { setsockopt(end.as_raw_fd(), 0xffff, side, (&raw const PIPE).cast(), 4) };
                 }
                 let args = ["-ss", &at.to_string(), "-i", &key.0];
+                let cores = thread::available_parallelism().map_or(1, usize::from);
+                let share = (self.shown > 2 && from == k).then(|| (cores / (self.shown - 1)).max(1).to_string());
                 let (grid, pix) = match far(&key.0) {
                     true => (format!("scale={}:{}:flags=neighbor", key.1, key.2), "gray16le"),
                     false => (sized(down, key.1, key.2), "bgra"),
@@ -719,6 +736,7 @@ impl Preview {
                 let child = origami_lang::start(
                     ffmpeg()
                         .args(["-v", "error"])
+                        .args(share.iter().flat_map(|n| ["-threads", n.as_str()]))
                         .args(lead)
                         .args(lean(&key.0))
                         .args(args)
@@ -1394,19 +1412,17 @@ impl Preview {
             self.decoders
                 .retain(|(_, d)| d.child.as_ref().is_none_or(|c| !primed.contains(&c.id())));
         }
-        if !self.fast {
+        if !self.fast && (t - self.at).abs() > 0.25 {
+            self.ready(tl, t, (pw, ph));
+        } else if !self.fast {
             near(tl, t);
         }
         self.gather(tl, t, (pw, ph));
         let ink = if self.look.is_some() { 30 } else { 0 };
         let mut out = [ink, ink, ink, 255].repeat(pw * ph);
         (self.rough, self.back) = (false, !self.fast && t < self.at && self.at - t < 5. / tl.fps as f64);
-        let films = |c: &Clip| match c.kind {
-            Kind::Video => 1,
-            Kind::Model => 2 + lights(tl, c).filter(|l| l.1).count(),
-            _ => 0,
-        };
-        self.shown = tl.clips.iter().filter(|c| c.video && live(c, t)).map(films).sum::<usize>() + 1;
+        self.shown = showing(tl, t);
+        let played = self.live && self.at < t && t < self.at + 0.25;
         self.at = t;
         let was = std::mem::replace(&mut self.was, (std::mem::take(&mut self.stills), std::mem::take(&mut self.texts)));
         self.mips[1] = std::mem::take(&mut self.mips[0]);
@@ -1439,6 +1455,9 @@ impl Preview {
             {
                 d.feed(bytes(&key), i64::MAX, false);
             }
+        }
+        if played {
+            self.close(tl, t);
         }
         let (fps, back) = (tl.fps as f64, self.back);
         let gone = |c: &&Clip| back && c.kind == Kind::Video && c.video && c.scale.max() > 0. && c.end <= t + 1e-6 && t - 1. < c.end;
@@ -1950,6 +1969,38 @@ mod tests {
         let next = pv.frame(&tl, 1. / 30., (256, 144));
         assert_eq!((first.len(), ids(&pv)), (1, first));
         assert!(next == Preview::default().frame(&tl, 1. / 30., (256, 144)));
+    }
+
+    // Playing forwards closes the decoder of a file whose clips have all ended, and keeps the one on screen
+    // and the one coming next.
+    #[test]
+    fn playing_closes_decoders_left_behind() {
+        let dir = scratch("behind");
+        let files: Vec<String> = ["a", "b", "c"]
+            .map(|n| dir.join(format!("{n}.mp4")).to_string_lossy().into())
+            .into();
+        for f in &files {
+            film(Path::new(f), "testsrc=s=64x36:r=30:d=1", &[]);
+        }
+        let part = |i: usize| Clip {
+            src: files[i].clone(),
+            w: 64,
+            h: 36,
+            start: i as f64,
+            end: i as f64 + 1.,
+            ..clip("video", "")
+        };
+        let tl = timeline(30, (64, 36), 3., (0..3).map(part).collect());
+        let mut pv = Preview {
+            live: true,
+            ..Preview::default()
+        };
+        for k in 0..40 {
+            pv.frame(&tl, k as f64 / 30., (64, 36));
+        }
+        let mut open: Vec<&String> = pv.decoders.iter().map(|(k, _)| &k.0).collect();
+        open.sort();
+        assert_eq!(open, [&files[1], &files[2]]);
     }
 
     // Frames past the end of a file should be left to the decoder that reached it, without starting a
