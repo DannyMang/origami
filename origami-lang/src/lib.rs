@@ -2398,6 +2398,16 @@ stack(trail, text('a').for(90).pos(trail.pos.x, trail.pos.y).parent(trail), text
         );
     }
 
+    // Cat and stack nested deeper than Origami can place are named on the line where the nesting passed 100 deep, with how deep it went, instead of a loop that never ends.
+    #[test]
+    fn deep_nesting_names_its_line() {
+        let src = "let reel = text('a').for(1)\nfor (let i = 0; i < 200; i++) reel = cat(reel, text('b').for(1))\nstack(reel, text('t'))";
+        assert_eq!(
+            fails(&scratch("deep-nest"), src),
+            "line 2: cat and stack are nested 201 deep, more than Origami can place: collect the clips in a list and pass it to one cat or stack"
+        );
+    }
+
     // A clip slowed below a thousandth of its speed or made over a thousand times louder is refused on its line, since ffmpeg stalls or fails on both.
     #[test]
     fn crawling_and_deafening_clips_are_refused() {

@@ -1,7 +1,7 @@
 (() => {
   const T = t => typeof t === 'number' ? t : /^\s*-/.test(t) ? -T(String(t).replace('-', '')) : String(t).split(':').reduce((a, x) => a * 60 + +x, 0)
   const S = { fps: 30, size: null, preview: 'auto', proxy: true, shutter: 0 }
-  let L = {}, code = '', at = 0, N = 0, P = [], Q = new Map(), D = 0, W = [1, 1], note
+  let L = {}, code = '', at = 0, N = 0, P = [], Q = new Map(), D = 0, W = [1, 1], note, nested = [0, 0]
   const M = new Map(), R = new Map(), V = new Map(), U = new Map(), reads = ['x', 'y', 'scale', 'rotate', 'opacity', 'depth', 'rotateX', 'rotateY'], even = n => Math.round(n / 2) * 2
   const digits = /^\d+$/, hue = /^#?([\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/i, share = /^[\d.]+%$/, written = 'keys are written keys([0, 0], ["50%", 1], [-0.5, 0])', named = /(?:const|let|var)\s+(\w+)\s*=/, made = 'video sound image model text captions caption color', bare = 'keys rect line path star camera light empty add mul cat stack settings delay bezier'
   const DAY = 86400, run = Symbol(), calm = Symbol(), late = Symbol()
@@ -314,8 +314,14 @@
   })
   const group = (cat, k) => line(n => (...kids) => {
     at = n
-    kids.flat().forEach((c, i) => must(c?.$, `${k} takes clips, but item ${i + 1} is not a clip`))
-    return clip({ ...base, cat, kids: kids.flat() })
+    let nest = 1
+    kids.flat().forEach((c, i) => {
+      const d = c?.$
+      must(d, `${k} takes clips, but item ${i + 1} is not a clip`)
+      if (d.nest >= nest) nest = d.nest + 1
+    })
+    if (nest > nested[0]) nested = [nest, nested[1] || (nest > 100 ? n : 0)]
+    return clip({ ...base, cat, kids: kids.flat(), nest })
   })
   const pile = group(false, 'stack')
   const out3 = x => 1 - (1 - x) ** 3, tame = f => Object.assign(f, { [calm]: true })
@@ -526,6 +532,7 @@
   }
   globalThis.__late = m => {
     const [top, ...stack] = m.split('\n'), [, n, col] = m.match(/\n.*script:(\d+):(\d+)/) ?? m.match(/script:(\d+):(\d+)/) ?? []
+    if (!n && nested[1] && /^RuntimeLimitError: .*(recursive calls|stack size)/.test(top)) return lined(`cat and stack are nested ${nested[0]} deep, more than Origami can place: collect the clips in a list and pass it to one cat or stack`, nested[1])
     const head = top.replace(/ \((unknown at |script:|native\)).*/, '').replace(/^Error: /, '')
       .replace(/^RuntimeLimitError.*/, 'script took too long: a loop, or a function that calls itself, never ends')
     const lines = f => __src.split('\n').flatMap((s, i) => f(s, i + 1) ? [i + 1] : []), only = l => l.length === 1 ? l[0] : 0
