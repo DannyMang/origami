@@ -119,6 +119,14 @@ export const pages = cache(() => {
         else page.links.push(`<a href="#${id}">${html}</a>`);
         return `<h${depth} id="${id}">${html}</h${depth}>\n`;
       },
+      table({ header, rows }) {
+        const row = (cells: string[]) => `<tr>${cells.join("")}</tr>`;
+        const head = row(header.map((c) => `<th>${this.parser.parseInline(c.tokens)}</th>`));
+        const body = rows.map((r) =>
+          row(r.map((c, i) => `<td data-label="${escape(header[i].text)}">${this.parser.parseInline(c.tokens)}</td>`)),
+        );
+        return `<table><thead>${head}</thead><tbody>${body.join("")}</tbody></table>\n`;
+      },
       code({ text, lang }) {
         const pre = `<div class="snippet"><pre><code>${escape(text)}</code></pre><button type="button" aria-label="Copy code"><span></span><span></span></button></div>\n`;
         if (lang !== "origami") return pre;

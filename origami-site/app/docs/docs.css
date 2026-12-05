@@ -32,7 +32,7 @@ body:has(.docs) { background: #282c33 }
   aside a:focus-visible { color: var(--fg); outline: none }
   aside a[aria-current] { color: var(--accent); border-color: var(--accent) }
   aside:not(:has(a)) { visibility: hidden }
-  main { flex: 1; min-width: 0; max-width: 740px }
+  main { flex: 1; min-width: 0; max-width: 740px; overflow-wrap: break-word }
   main > * { margin: 8px 0 0 }
   main h1 { font-size: 28px; font-weight: 700; margin-top: 48px }
   main h1:first-child { margin-top: 0 }
@@ -56,6 +56,17 @@ body:has(.docs) { background: #282c33 }
   table { border-collapse: collapse; display: block; overflow-x: auto }
   th, td { text-align: left; vertical-align: top; padding: 6px 12px; border: 1px solid var(--line); color: var(--dim) }
   th { background: var(--code); color: var(--fg) }
+  @media (max-width: 560px) {
+    table, tbody, tr, td { display: block }
+    table { border: 1px solid var(--line); border-radius: 6px }
+    thead { display: none }
+    tr { padding: 10px 12px }
+    tr + tr { border-top: 1px solid var(--line) }
+    td { border: 0; padding: 0 }
+    td:first-child, td:first-child code { color: var(--fg); font-weight: 600 }
+    td + td { margin-top: 4px }
+    tr:has(td:nth-child(3)) td + td::before { content: attr(data-label); display: block; margin-top: 6px; font-size: 12px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--dim) }
+  }
   @media (max-width: 1000px) { aside { display: none } }
   @media (max-width: 720px) { nav { display: none } }
   @media (max-width: 420px) { header span { display: none } }
