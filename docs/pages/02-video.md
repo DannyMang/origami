@@ -121,7 +121,7 @@ stack(
 
 ## path
 
-Draws a filled shape through a list of points. Points are shares of the frame, as for `line`. It needs at least three points and closes itself. Options: color, and `curve: true` to round the corners into a smooth curve that still passes through every point.
+Draws a filled shape through a list of points. Points are shares of the frame, as for `line`. It needs at least three points, takes up to 10,000, and closes itself. Options: color, and `curve: true` to round the corners into a smooth curve that still passes through every point.
 
 ```origami
 settings({ size: [640, 360] })

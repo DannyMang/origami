@@ -2366,6 +2366,18 @@ stack(trail, text('a').for(90).pos(trail.pos.x, trail.pos.y).parent(trail), text
         assert_eq!(tl.note, "line 1: dash 1e-9 is raised to 0.5, the least it takes");
     }
 
+    // A path of up to 10000 points is drawn and one with more is refused on its line.
+    #[test]
+    fn paths_take_up_to_ten_thousand_points() {
+        let dir = scratch("many-points");
+        let many = |n| format!("text('a')\npath(Array.from({{ length: {n} }}, (_, i) => [i / {n}, i % 2]), {{ width: 2 }})");
+        assert_eq!(run(&dir, &many(10000)).unwrap().clips[0].points.len(), 10000);
+        assert_eq!(
+            fails(&dir, &many(10001)),
+            "line 2: path has 10001 points, over 10000: use fewer points"
+        );
+    }
+
     // A long text that is too wide is named by its first words only, so the reason stays in view.
     #[test]
     fn long_labels_are_cut_in_errors() {
