@@ -6,6 +6,13 @@ pub fn spin((x, y): (f64, f64), k: f64, deg: f64) -> (f64, f64) {
     (k * (x * c - y * s), k * (x * s + y * c))
 }
 
+fn lit(row: &[u8]) -> Option<(usize, usize)> {
+    let any = |b: &[u8]| b.chunks_exact(4).fold(0, |m, p| m | u32::from_le_bytes([p[0], p[1], p[2], p[3]])) >> 24 > 0;
+    let (a, z) = (row.chunks(64).position(any)?, row.chunks(64).rposition(any)?);
+    let at = |n: usize| row[n * 64..].chunks_exact(4).take(16);
+    Some((a * 16 + at(a).position(|p| p[3] > 0)?, z * 16 + at(z).rposition(|p| p[3] > 0)?))
+}
+
 pub fn blit(
     out: &mut [u8],
     (pw, ph): (usize, usize),
@@ -38,21 +45,19 @@ pub fn blit(
     let inked = |v: f64| {
         let rows = [0, 1].map(|o| v.floor() as i64 + o - part[1] as i64);
         let rows = rows.into_iter().filter(|r| (0..part[3] as i64).contains(r));
-        let rows = rows.map(|r| src[r as usize * part[2] * 4..][..part[2] * 4].chunks_exact(4));
-        let first = rows.clone().filter_map(|mut r| r.position(|p| p[3] > 0)).min()?;
-        let last = rows.filter_map(|mut r| r.rposition(|p| p[3] > 0)).max()?;
+        let rows = rows.filter_map(|r| lit(&src[r as usize * part[2] * 4..][..part[2] * 4]));
+        let (first, last) = rows.reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))?;
         let at = |u: usize| x0 + cols.partition_point(|c| *c < (part[0] + u) as f64 - 1.);
         Some((at(first), at(last + 2)))
+    };
+    let spans: Vec<(usize, usize)> = match cols.is_empty() {
+        true => vec![(x0, x1); y1 - y0],
+        false => (y0..y1).map(|y| inked(uv(0., y as f64 + 0.5 - cy).1).unwrap_or((x0, x0))).collect(),
     };
     let paint = |from: usize, rows: &mut [u8]| {
         for (y, row) in (y0 + from / (pw * 4)..).zip(rows.chunks_exact_mut(pw * 4)) {
             let dy = y as f64 + 0.5 - cy;
-            let flat = uv(0., dy).1;
-            let (lo, hi) = if cols.is_empty() {
-                (x0, x1)
-            } else {
-                inked(flat).unwrap_or((x0, x0))
-            };
+            let (flat, (lo, hi)) = (uv(0., dy).1, spans[y - y0]);
             for (x, d) in (lo..hi).zip(row[lo * 4..].chunks_exact_mut(4)) {
                 let (u, v) = match cols.get(x - x0) {
                     Some(&u) => (u, flat),
@@ -75,7 +80,7 @@ pub fn blit(
         }
     };
     let rows = &mut out[y0 * pw * 4..y1 * pw * 4];
-    if (x1 - x0) * (y1 - y0) < 1 << 16 {
+    if spans.iter().map(|s| s.1 - s.0).sum::<usize>() < 1 << 16 {
         paint(0, rows)
     } else {
         spread(rows, pw * 4, paint)
