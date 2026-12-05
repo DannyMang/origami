@@ -708,6 +708,8 @@ impl Preview {
                     unsafe { setsockopt(end.as_raw_fd(), 0xffff, side, (&raw const PIPE).cast(), 4) };
                 }
                 let args = ["-ss", &at.to_string(), "-i", &key.0];
+                let cores = thread::available_parallelism().map_or(1, usize::from);
+                let share = (self.shown > 2 && from == k).then(|| (cores / (self.shown - 1)).max(1).to_string());
                 let (grid, pix) = match far(&key.0) {
                     true => (format!("scale={}:{}:flags=neighbor", key.1, key.2), "gray16le"),
                     false => (sized(down, key.1, key.2), "bgra"),
@@ -728,6 +730,7 @@ impl Preview {
                 let child = origami_lang::start(
                     ffmpeg()
                         .args(["-v", "error"])
+                        .args(share.iter().flat_map(|n| ["-threads", n.as_str()]))
                         .args(lead)
                         .args(lean(&key.0))
                         .args(args)
