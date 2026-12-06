@@ -99,7 +99,8 @@ impl Origami {
 
     pub fn veil(&mut self, window: &Window) {
         let at = window.mouse_position();
-        let open = self.desk.is_none() && self.menu.is_empty() && window.is_window_active();
+        let covered = self.desk.is_some() || self.ship.is_some() || self.begin.is_some() || self.help;
+        let open = !covered && self.menu.is_empty() && window.is_window_active();
         let aim = self.commenting && open && !self.full && !self.outside && self.sheet().contains(&at);
         if aim != self.veiled && !cfg!(test) {
             unsafe {
@@ -305,6 +306,7 @@ impl Origami {
 
 #[cfg(test)]
 mod tests {
+    use crate::Origami;
     use gpui::{Modifiers, MouseExitEvent, TestAppContext, VisualTestContext, point, px};
     use std::{env, fs, sync::Arc};
 
@@ -411,6 +413,38 @@ mod tests {
         cx.simulate_click(sheet.center(), Modifiers::default());
         cx.simulate_keystrokes("c u t enter");
         assert_eq!(view.update(cx, |o, _| o.comments[0].text.clone()), "cut");
+    }
+
+    // With commenting armed and the pointer resting on the picture, the Export dialog, the New project
+    // dialog or the help opened over it gives back the normal pointer, and the teardrop returns once it closes.
+    #[gpui::test]
+    fn dialogs_give_the_pointer_back(cx: &mut TestAppContext) {
+        let (view, cx) = crate::tests::window(cx, "comment-dialog", "color(\"#203040\").for(4)");
+        view.update_in(cx, |o, window, _| {
+            window.focus(&o.focus);
+            window.activate_window();
+        });
+        cx.run_until_parked();
+        let sheet = view.update(cx, |o, _| o.sheet());
+        cx.simulate_keystrokes("c");
+        cx.simulate_mouse_move(sheet.center(), None, Modifiers::default());
+        let marked = |cx: &mut VisualTestContext, flip: fn(&mut Origami)| {
+            view.update(cx, |o, cx| {
+                flip(o);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            view.update_in(cx, |o, window, cx| o.marker(window, cx).is_some())
+        };
+        let flips: [(fn(&mut Origami), fn(&mut Origami)); 3] = [
+            (|o| o.ask(), |o| o.ship = None),
+            (|o| o.create(), |o| o.begin = None),
+            (|o| o.help = true, |o| o.help = false),
+        ];
+        assert!(marked(cx, |_| ()));
+        for (open, shut) in flips {
+            assert_eq!((marked(cx, open), marked(cx, shut)), (false, true));
+        }
     }
 
     // A checked-off comment leaves the picture, comes back when its row in the list is clicked, and leaves

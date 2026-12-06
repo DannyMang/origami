@@ -10,5 +10,6 @@
   "assets": {
     "directory": "../origami-site/out"
   },
-  "r2_buckets": [{ "binding": "DOWNLOADS", "bucket_name": "origami-downloads" }]
+  "r2_buckets": [{ "binding": "DOWNLOADS", "bucket_name": "origami-downloads" }],
+  "analytics_engine_datasets": [{ "binding": "COUNTS", "dataset": "origami_downloads" }]
 }

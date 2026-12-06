@@ -6,7 +6,7 @@ Plain JavaScript. The last expression is the video.
 
 ```origami
 stack(
-  video("clips/intro.mp4").trim(0, 3),
+  video("clips/surf.mp4").trim(0, 3),
   text("hello"),
 )
 ```
@@ -16,7 +16,7 @@ stack(
 Seconds, or a "m:ss" string. `"0:05.5"` and `"1:02:03"`, with hours, work too. A time can be up to 24 hours.
 
 ```origami
-const clip = video("clips/funny.mp4")
+const clip = video("clips/waterfall.mp4")
 cat(
   clip.trim(1, 3),
   clip.trim("0:05", "0:07"),
@@ -29,7 +29,7 @@ Paths are relative to the script. Build them with variables. The extension is op
 
 ```origami
 let folder = "clips"
-let file_1 = video(folder + "/intro")
+let file_1 = video(folder + "/surf")
 file_1.trim(0, 2)
 ```
 
@@ -41,7 +41,7 @@ Without it, the video runs at 30 frames a second and takes the size of the first
 
 ```origami
 settings({ fps: 24, size: [480, 270] })
-video("clips/intro.mp4").trim(0, 2)
+video("clips/surf.mp4").trim(0, 2)
 ```
 
 `shutter` turns on [motion blur](space.html#motion-blur) for clips in 3D. It is the shutter angle in degrees, from 0 to 720; `0`, the default, is off.

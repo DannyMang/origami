@@ -597,7 +597,7 @@ impl Origami {
             (
                 2,
                 "Snapping",
-                "A dragged clip catches on other clips' edges, the playhead and 0:00.",
+                "A dragged clip catches on other clips' edges, the playhead and 0:00. Hold \u{2318} while dragging to move it freely.",
                 switch("Snapping", moved, p.snap, cx, |p| p.snap = !p.snap),
             ),
             (

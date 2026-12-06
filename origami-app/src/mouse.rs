@@ -213,7 +213,7 @@ impl Origami {
         } else {
             ((t - t0) * f).round() / f
         };
-        if grab == Grab::Move && dt != 0. && self.prefs.snap {
+        if grab == Grab::Move && dt != 0. && self.prefs.snap && !window.modifiers().platform {
             let edges = self.tl.clips.iter().filter(|o| o.z != c.z).flat_map(|o| [o.start, o.end]);
             let near = edges
                 .chain([0., self.t])
@@ -830,6 +830,42 @@ mod tests {
             cx.simulate_mouse_up(point(px(x + 80.), px(lane)), Left, m);
             assert_eq!(state(cx), kept);
         }
+    }
+
+    // A clip dragged close to the start of the timeline catches on it, while the same drag with cmd held
+    // moves the clip by whole frames as far as the pointer went.
+    #[gpui::test]
+    fn cmd_drags_past_snapping(cx: &mut gpui::TestAppContext) {
+        use gpui::{Modifiers, MouseButton::Left, point};
+        let src = "stack(\n  color(\"#203040\").for(60),\n  text(\"hi\").at(2).for(3),\n)";
+        let (view, cx) = window(cx, "free-drag", src);
+        cx.run_until_parked();
+        let (x, lane, by, travel, fps) = view.update_in(cx, |o, window, _| {
+            let (h, per) = (f32::from(window.viewport_size().height), o.per_px(window));
+            let (x, by) = (o.lead() + (3.5 / per) as f32, (5. - 2. / per) as f32);
+            let travel = o.at(px(x + by), window) - o.at(px(x), window);
+            (x, h - 28. - o.dock + RULER + 28., by, travel, o.fps())
+        });
+        let drag = |cx: &mut gpui::VisualTestContext, m: Modifiers| {
+            cx.run_until_parked();
+            view.update(cx, |o, cx| o.watch(cx));
+            cx.run_until_parked();
+            cx.simulate_mouse_move(point(px(x), px(lane)), None, m);
+            cx.simulate_mouse_down(point(px(x), px(lane)), Left, m);
+            cx.simulate_mouse_move(point(px(x + by), px(lane)), Some(Left), m);
+            let dt = view.update(cx, |o, _| o.drag.as_ref().unwrap().3);
+            cx.simulate_mouse_up(point(px(x + by), px(lane)), Left, m);
+            view.update(cx, |o, _| {
+                let line = o.lines[2].clone();
+                o.undo();
+                (dt, line)
+            })
+        };
+        let (dt, line) = drag(cx, Modifiers::default());
+        assert!(dt == -2. && line.ends_with(".shift(-2.0000),"), "{dt} {line}");
+        let (dt, line) = drag(cx, Modifiers::command());
+        assert!((dt - travel).abs() <= 0.5 / fps && dt != -2., "{dt} {travel}");
+        assert!(line.ends_with(&format!(".shift({dt:.4}),")), "{dt} {line}");
     }
 
     // Letting go of the mouse outside the window, or a button that comes up where the window does not

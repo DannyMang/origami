@@ -5,7 +5,7 @@
 Keeps the source between two times. With one time, it keeps from there to the end of the file. It works on one clip: on a `stack` or `cat` it is an error, so trim the clips inside.
 
 ```origami
-video("clips/funny.mp4").trim("0:02", "0:05")
+video("clips/waterfall.mp4").trim("0:02", "0:05")
 ```
 
 ## for
@@ -23,7 +23,7 @@ Sets when the clip starts inside its group.
 
 ```origami
 stack(
-  video("clips/intro.mp4").trim(0, 4),
+  video("clips/surf.mp4").trim(0, 4),
   text("hi").at("0:02"),
 )
 ```
@@ -34,7 +34,7 @@ Moves the clip later, or earlier if negative.
 
 ```origami
 cat(
-  video("clips/intro.mp4").trim(0, 3),
+  video("clips/surf.mp4").trim(0, 3),
   text("early").for(2).shift(-1),
 )
 ```
@@ -46,7 +46,7 @@ Plays faster or slower: 2 is twice as fast, 0.5 half speed. On a `stack` or `cat
 Range: 0.001 to 1000. A speed outside it is an error on the clip's line.
 
 ```origami
-video("clips/funny.mp4").trim(0, 6).speed(2)
+video("clips/waterfall.mp4").trim(0, 6).speed(2)
 ```
 
 ## fps
@@ -83,7 +83,7 @@ music.volume(0.4)
 Silences the clip.
 
 ```origami
-video("clips/intro.mp4").trim(0, 3).mute()
+video("clips/surf.mp4").trim(0, 3).mute()
 ```
 
 ## fade
@@ -91,7 +91,7 @@ video("clips/intro.mp4").trim(0, 3).mute()
 Fades in and out, in seconds. One number fades both ends by that much.
 
 ```origami
-video("clips/funny.mp4").trim(0, 4).fade(1, 2)
+video("clips/waterfall.mp4").trim(0, 4).fade(1, 2)
 ```
 
 ## scale
@@ -99,7 +99,7 @@ video("clips/funny.mp4").trim(0, 4).fade(1, 2)
 Resizes the picture.
 
 ```origami
-video("clips/intro.mp4").trim(0, 2).scale(0.5)
+video("clips/surf.mp4").trim(0, 2).scale(0.5)
 ```
 
 ## pos
@@ -109,9 +109,9 @@ Places the top-left corner, as fractions of the frame. null centers that axis.
 `.centered()` makes `pos` place the clip's middle instead of its corner, which is how After Effects places a layer and the easier way to place clips in [3D](space.html): `text("hi").pos(0.25, 0.5).centered()`.
 
 ```origami
-const clip = video("clips/intro.mp4").trim(0, 3)
+const clip = video("clips/surf.mp4").trim(0, 3)
 stack(
-  video("clips/funny.mp4").trim(0, 3),
+  video("clips/waterfall.mp4").trim(0, 3),
   clip.scale(0.3).pos(0.65, 0.05),
   text("low").pos(null, 0.8),
 )
@@ -123,8 +123,8 @@ How solid the picture is: 1 is solid, 0.5 half see-through, 0 invisible. Takes [
 
 ```origami
 stack(
-  video("clips/funny.mp4").trim(0, 3),
-  video("clips/intro.mp4").trim(0, 3).scale(0.5).opacity(0.5),
+  video("clips/waterfall.mp4").trim(0, 3),
+  video("clips/surf.mp4").trim(0, 3).scale(0.5).opacity(0.5),
 )
 ```
 
@@ -144,7 +144,7 @@ Repeats the clip. On a `stack` or `cat`, the whole group repeats.
 Range: a whole number from 1 to 1000.
 
 ```origami
-video("clips/funny.mp4").trim(0, 1).loop(3)
+video("clips/waterfall.mp4").trim(0, 1).loop(3)
 ```
 
 ## Effects
@@ -166,7 +166,7 @@ Bends the picture as a wide lens would. The number is the lens's field of view i
 Range: -170 to 170, 0 changes nothing. 30 is gentle, 90 strong. A value past either end, whether written as a number, as keys or as a function of time, is held at 170 or -170, and the status bar says so. Takes keys.
 
 ```origami
-video("clips/funny.mp4").trim(0, 3).lens(keys([0, 0], [3, 90]))
+video("clips/waterfall.mp4").trim(0, 3).lens(keys([0, 0], [3, 90]))
 ```
 
 ## blur
@@ -176,7 +176,7 @@ Softens the picture. The number is the radius in pixels: how far each pixel spre
 Range: 0 and up, 0 changes nothing. 2 to 30 is typical. A value over 16384, whether written as a number, as keys or as a function of time, is lowered to 16384, and the status bar says so. Takes keys.
 
 ```origami
-video("clips/funny.mp4").trim(0, 3).blur(keys([0, 0], [3, 20]))
+video("clips/waterfall.mp4").trim(0, 3).blur(keys([0, 0], [3, 20]))
 ```
 
 ## levels
@@ -186,7 +186,7 @@ Stretches the tones between two points, `black` and `white`, each a share from 0
 Range: black and white 0 to 1, white above black. Both are needed.
 
 ```origami
-video("clips/funny.mp4").trim(0, 3).levels(0.2, 0.8)
+video("clips/waterfall.mp4").trim(0, 3).levels(0.2, 0.8)
 ```
 
 A third argument, `"alpha"`, does the same to how solid the picture is instead of its colours. After a blur this turns soft edges back into clean, rounded ones, so shapes that come close melt into one:
@@ -210,7 +210,7 @@ Adds grain: each pixel gets lighter or darker by a random amount, the same for r
 Range: amount 0 to 1, about 0.05 to 0.2 for grain. Seed: default 0, takes keys, rounded down to a whole number.
 
 ```origami
-video("clips/funny.mp4").trim(0, 3).noise(0.12, t => t * 30)
+video("clips/waterfall.mp4").trim(0, 3).noise(0.12, t => t * 30)
 ```
 
 ## fractal
@@ -221,7 +221,7 @@ Options: `scale` is the size of the biggest clouds in pixels, 1 or more, default
 
 ```origami
 stack(
-  video("clips/funny.mp4").trim(0, 3),
+  video("clips/waterfall.mp4").trim(0, 3),
   color("#ffffff").for(3).fractal({ scale: 200 }).blend("multiply"),
 )
 ```
