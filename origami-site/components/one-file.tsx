@@ -1,15 +1,15 @@
 const points = [
   {
     title: "Edit by typing or dragging",
-    body: "Trim a clip on the timeline and the numbers in .trim() change with it.",
+    body: "We made it possible to edit your entire video on the keyboard (or use your mouse, whatever suits you).",
   },
   {
     title: "Share and reproduce your teammate's work easily",
-    body: "Send the script instead of explaining which buttons you pressed.",
+    body: "Send your video script instead of having to re-explain what you did in Premiere.",
   },
   {
     title: "Stays on your Mac",
-    body: "Scripts, footage and exports never leave your machine.",
+    body: "All your data is kept locally on your machine.",
   },
 ];
 
