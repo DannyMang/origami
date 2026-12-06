@@ -237,13 +237,27 @@ mod tests {
         thread::sleep(Duration::from_millis(500));
         assert!(player.time() > 0.6 && !player.done());
         let from = Instant::now();
-        let mut seen = vec![];
+        let (mut seen, mut hands) = (vec![], vec![]);
         while from.elapsed() < Duration::from_millis(500) {
             seen.push(player.time());
+            hands.push(*player.meter.played.lock().unwrap());
             thread::sleep(Duration::from_millis(1));
         }
+        let reads = seen.len();
         seen.dedup();
-        assert!(seen.len() > 150 && seen.is_sorted(), "{}", seen.len());
+        hands.dedup_by_key(|h| h.0);
+        let sizes: Vec<u64> = hands.iter().map(|h| h.1).collect();
+        let gaps: Vec<u128> = hands
+            .windows(2)
+            .filter_map(|w| Some(w[1].2?.duration_since(w[0].2?).as_micros()))
+            .collect();
+        let name = device().and_then(|d| d.name().ok());
+        assert!(
+            seen.len() > 150 && seen.is_sorted(),
+            "{} distinct of {reads} reads, {} hand-overs, sizes {sizes:?}, gaps us {gaps:?}, device {name:?}",
+            seen.len(),
+            hands.len()
+        );
         let from = Instant::now();
         drop(player);
         assert!(from.elapsed() < Duration::from_millis(10));
@@ -274,6 +288,6 @@ mod tests {
             thread::sleep(Duration::from_millis(100));
             dead().iter().any(|p| !before.contains(p))
         };
-        assert!(!(0..20).all(left));
+        assert!(!(0..20).all(left), "before {before:?}, now {:?}", dead());
     }
 }
