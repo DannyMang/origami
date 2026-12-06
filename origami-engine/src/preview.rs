@@ -921,11 +921,13 @@ impl Preview {
                 (if lean.0 > 0. { Arc::new(nudge(&px, tw, lean)) } else { px }, base)
             }
             _ => {
-                let [r, g, b, a] = rgba(&c.color);
-                let ink = tone.and_then(grade::lut).map_or([r, g, b, a], |l| {
-                    let [r, g, b] = l.sample([r, g, b].map(|v| v as f64 / 255.)).map(|v| (v as f32 * 255.) as u8);
-                    [r, g, b, a]
-                });
+                let ink = || {
+                    let [r, g, b, a] = rgba(&c.color);
+                    tone.and_then(grade::lut).map_or([r, g, b, a], |l| {
+                        let [r, g, b] = l.sample([r, g, b].map(|v| v as f64 / 255.)).map(|v| (v as f32 * 255.) as u8);
+                        [r, g, b, a]
+                    })
+                };
                 let base = match c.kind {
                     Kind::Image => {
                         self.renew(&c.src);
@@ -935,7 +937,7 @@ impl Preview {
                         "{}|{}|{:?}|{}|{}|{}|{}|{:?}|{:?}|{:?}|{tw}x{th}|{cut:?}",
                         c.src,
                         c.color,
-                        tone.map(|_| ink),
+                        tone.map(|g| (g, grade::files(g))),
                         c.font,
                         c.background,
                         c.align,
@@ -952,7 +954,7 @@ impl Preview {
                 let make = || match c.kind {
                     Kind::Image => still(&c.src, tw, th, c.native).map(Arc::new),
                     Kind::Text | Kind::Color => Some(Arc::new(shape::image(c, (size.0 as f64, size.1 as f64), k, i).0)),
-                    _ => (len > 0).then(|| Arc::new(shape::cut(c, (size.0 as f64, size.1 as f64), k, i, cut, ink))),
+                    _ => (len > 0).then(|| Arc::new(shape::cut(c, (size.0 as f64, size.1 as f64), k, i, cut, ink()))),
                 };
                 (kept(&mut self.stills, &mut self.was.0, base.clone(), make)?, base)
             }
@@ -981,17 +983,18 @@ impl Preview {
             false => 0,
         };
         let shrink = |px: Px| (0..n).fold(px, |px, l| Arc::new(halve(&px, (tw.div_ceil(1 << l), th.div_ceil(1 << l))).0));
-        let (k, tw, th, len, cut, key) = match n {
-            0 => (k, tw, th, len, cut, done(&base)),
+        let (k, tw, th, len, cut) = match n {
+            0 => (k, tw, th, len, cut),
             _ => {
                 let (w, h) = (tw.div_ceil(1 << n), th.div_ceil(1 << n));
-                (k / (1 << n) as f64, w, h, w * h * 4, [0, 0, w, h], format!("{}|{n}", done(&base)))
+                (k / (1 << n) as f64, w, h, w * h * 4, [0, 0, w, h])
             }
         };
         self.rough |= n > 0;
         let px = match (now.is_empty() || px.len() < len, c.kind != Kind::Video || c.step > 0.) {
             (true, _) => px,
             (false, true) => {
+                let key = if n > 0 { format!("{}|{n}", done(&base)) } else { done(&base) };
                 let px = kept(&mut self.stills, &mut self.was.0, key, || {
                     Some(fx::paint(&now, shrink(px), (tw, th), k))
                 })?;
