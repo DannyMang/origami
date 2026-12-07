@@ -2174,7 +2174,8 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
         }
     }
 
-    // text() or caption() with nothing to say is refused on its line
+    // text() or caption() with nothing to say, or given something that is not words or a number, is
+    // refused on its line
     #[test]
     fn texts_with_no_words_name_their_line() {
         let dir = scratch("no-words");
@@ -2183,6 +2184,13 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
             "line 2: text is written text(\"hello\", { size: 72, color: \"#ffffff\" })"
         );
         assert!(fails(&dir, "caption(undefined, { size: 30 })").starts_with("line 1: caption is written caption(\"hello\""));
+        for odd in ["{}", "{ size: 30 }", "['a']", "() => 'a'"] {
+            assert!(
+                fails(&dir, &format!("text({odd})")).starts_with("line 1: text is written text(\"hello\""),
+                "{odd}"
+            );
+        }
+        assert_eq!(tl("text(2026)").clips[0].src, "2026");
     }
 
     // delay() of something that is not a function of time, or a shutter that is not a number, is refused
