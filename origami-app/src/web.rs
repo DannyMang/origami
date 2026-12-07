@@ -251,9 +251,7 @@ mod tests {
     use super::*;
     use origami_lang::Kind;
 
-    // In the Graph tab, a clip that follows another should be drawn one column to its right, so
-    // connections read left to right, clips in a loop of follows should go to the last column and a
-    // chain of 2,000 clips should be laid out at once.
+    // in the graph tab a clip that follows another is drawn one column to its right, and long chains lay out fast
     #[test]
     fn lays_out_by_depth() {
         let src = "const shot = color(\"#203040\").for(6)
@@ -305,7 +303,7 @@ stack(shot, title, text(\"loose\").scale(title.scale), tag, dot)";
         assert!(start.elapsed().as_secs() < 1);
     }
 
-    // Going to a clip whose line is past the end of code that has since been shortened puts the caret on the last line.
+    // jumping to a clip whose line is gone from shortened code puts the text cursor on the last line
     #[gpui::test]
     fn visits_stay_in_the_code(cx: &mut gpui::TestAppContext) {
         let (view, cx) = crate::tests::window(cx, "visit", "stack(\n  text('a'),\n  text('b'),\n)");
@@ -316,9 +314,7 @@ stack(shot, title, text(\"loose\").scale(title.scale), tag, dot)";
         });
     }
 
-    // The Graph tab, the follow menu and going to a followed clip's source should take time that
-    // grows with the clips, not with clips times script, on 20,000 clips that each follow the one
-    // above, including clips written to follow another's whole position.
+    // the graph tab stays fast with twenty thousand linked clips
     #[gpui::test]
     fn many_clips_graph_quickly(cx: &mut gpui::TestAppContext) {
         let path = std::env::temp_dir().join("origami-graph-test.js");

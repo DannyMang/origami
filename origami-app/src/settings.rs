@@ -1218,8 +1218,7 @@ mod tests {
         (view, cx, path)
     }
 
-    // Vim mode is off unless Settings turns it on: Escape then leaves mouse mode alone, with it on
-    // Escape enters NORMAL mode, and turning it off again brings the mouse back.
+    // vim keys are off until turned on in settings, and turning them off brings mouse mode back
     #[gpui::test]
     fn vim_mode_is_opt_in(cx: &mut TestAppContext) {
         let (view, cx, _) = open(cx, "vim-off");
@@ -1238,10 +1237,8 @@ mod tests {
         assert!(view.update(cx, |o, _| o.mouse));
     }
 
-    // A shortcut recorded in Settings takes over at once: a plain key moved elsewhere stops doing its
-    // old job, a key another command holds is only taken after asking, with the choice to go straight
-    // on to giving that command a new key, a key the app keeps for itself is refused, and a shortcut
-    // with cmd moves the same way, its old keys then doing nothing.
+    // a shortcut recorded in settings works at once and its old key stops working;
+    // a key already in use is only taken after asking, and a reserved key is refused
     #[gpui::test]
     fn recorded_keys_take_over(cx: &mut TestAppContext) {
         let (view, cx, path) = open(cx, "rebind");
@@ -1308,8 +1305,7 @@ mod tests {
         assert!(!edit(cx, "cmd-e") && fs::read_to_string(path).unwrap().contains("// mine"));
     }
 
-    // Going to another pane while a shortcut waits for its new keys stops waiting, so typing there
-    // searches instead of quietly giving the command those keys, and the menu keys work again.
+    // leaving the keyboard settings while recording a shortcut stops recording, so typing searches instead
     #[gpui::test]
     fn leaving_the_keyboard_pane_stops_recording(cx: &mut TestAppContext) {
         let (view, cx, _) = open(cx, "hear-leave");
@@ -1336,10 +1332,8 @@ mod tests {
         assert!(view.update(cx, |o, _| o.prefs.keys.is_empty() && !o.deaf));
     }
 
-    // The gear at the top right opens the Settings page, which draws every pane, with a switch and a
-    // segmented choice in mid-slide and the sidebar's hover fading in and out; typing filters
-    // settings and shortcuts by name, Escape first clears the search and then closes the page, and
-    // Back, at the top left beside the window buttons, closes it too.
+    // the gear opens settings, every pane draws, typing filters settings by name,
+    // and escape or back closes it
     #[gpui::test]
     fn page_draws_searches_and_closes(cx: &mut TestAppContext) {
         let (view, cx, _) = open(cx, "settings-page");
@@ -1381,9 +1375,7 @@ mod tests {
         assert!(view.update(cx, |o, _| o.desk.is_none()));
     }
 
-    // Each setting reaches the code it is meant to change: tab width and text length shape what is
-    // typed, line numbers narrow the gutter, and with reloading off a script changed on disk waits
-    // for an answer instead of replacing the code.
+    // the tab width, default text length, line numbers and reload settings each change how the editor behaves
     #[gpui::test]
     fn settings_reach_the_editor(cx: &mut TestAppContext) {
         let (view, cx, path) = open(cx, "settings-reach");

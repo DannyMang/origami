@@ -662,7 +662,7 @@ mod tests {
         knobs(line, at).map_or(vec![], |k| k.3.into_iter().map(|k| (k.label, k.value)).collect())
     }
 
-    // A number that is one side of a sum, difference, product or division is not a plain value and gets no drag control.
+    // a number that is part of a sum or product in the code gets no drag control
     #[test]
     fn sums_are_not_values() {
         for line in [
@@ -675,9 +675,8 @@ mod tests {
         assert_eq!(labels("a.pos(-0.5, 0.2)", 3), [("0".into(), -0.5), ("1".into(), 0.2)]);
     }
 
-    // Pointing at a value offers the right drag controls (one per number in a call, a colour and strength
-    // for colours, points for curves) that write back in the script's own form, named for what each
-    // number means, while names, keyframes and values that follow another clip offer none.
+    // pointing at a value in the code offers the right drag controls, named for what each number means,
+    // and names, keyframes and linked values offer none
     #[test]
     fn finds() {
         let named = |line: &str| {
@@ -766,8 +765,7 @@ mod tests {
         found
     }
 
-    // Drag controls stop at sensible limits, a trim never going past the clip's length or crossing its
-    // other end and sliders staying inside their range, and values with no known range get no slider.
+    // drag controls stop at sensible limits: a trim never passes the clip's length or its own other end
     #[test]
     fn bounds() {
         for free in ["a.for(5)", "a.at(2)", "a.shift(-1)", "a.loop(3)", "a.trim(0, 9)", "a.fade(1)"] {
@@ -785,9 +783,8 @@ mod tests {
         assert_eq!((part(&pushed[0]), print("displace", &pushed, 0, 80.)), (0.5, "80".into()));
     }
 
-    // On the curve pad, dragging a point moves it, clicking empty space adds one and double-clicking a
-    // point removes it, each rewriting the curve in the script, and a drag let go outside the window
-    // ends there as one undo step.
+    // on the colour curve pad, dragging moves a point, clicking adds one and double-clicking removes one,
+    // and a drag let go outside the window is one undo step
     #[gpui::test]
     fn pad(cx: &mut gpui::TestAppContext) {
         use gpui::{Modifiers, MouseButton, point};

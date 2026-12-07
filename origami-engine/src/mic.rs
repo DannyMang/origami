@@ -155,8 +155,7 @@ mod tests {
         }
     }
 
-    // When the disk fills up part way through a recording, only the sound that reached the file is
-    // counted, recording stops there, and the finished file says exactly how much sound it holds.
+    // when the disk fills up during a voice recording, the recording stops and the saved file is still playable
     #[test]
     fn full_disk_cuts_the_take() {
         let path = std::env::temp_dir().join("origami-mic-test.wav");

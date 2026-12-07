@@ -461,10 +461,8 @@ mod tests {
         }
     }
 
-    // Split, duplicate, copy, cut, paste and delete rewrite the script the way you would by hand and leave
-    // the clips at the right times, a split cutting where the frame on screen starts, to the millisecond
-    // unless a frame needs more decimals and with a note when that is not the playhead, while a clip that
-    // cannot be changed safely leaves the script alone with a note saying why.
+    // split, duplicate, copy, cut, paste and delete change the script the way you would by hand and keep clip times,
+    // and a clip that cannot be changed safely is left alone with a reason
     #[gpui::test]
     fn shapes(cx: &mut TestAppContext) {
         let (view, cx) = open(cx, "shapes");
@@ -697,8 +695,7 @@ mod tests {
         }
     }
 
-    // A script reloaded from disk while the clip menu is open, after an edit made in another program,
-    // should close the menu, so its commands cannot land on whichever clip now has the old number.
+    // the clip menu closes when another program changes the script, so its commands cannot hit the wrong clip
     #[gpui::test]
     fn reload_closes_menu(cx: &mut TestAppContext) {
         let (view, cx) = open(cx, "reload");
@@ -716,9 +713,8 @@ mod tests {
         assert_eq!(view.update(cx, |o, _| (o.menu, o.lines.len())), ("", src.lines().count() - 1));
     }
 
-    // The right-click menu on a timeline clip and its shortcut keys make the same undoable edits, Escape
-    // or a click elsewhere closes the menu, dragging a clip sideways shifts it, the keys change nothing in
-    // keyboard mode, and while text is selected in the script they act on the text instead.
+    // right-clicking a clip opens a menu whose items and shortcut keys make the same undoable edits,
+    // and escape or a click elsewhere closes it
     #[gpui::test]
     fn menu(cx: &mut TestAppContext) {
         let (view, cx) = open(cx, "menu");

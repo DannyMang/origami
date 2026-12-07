@@ -62,8 +62,7 @@ pub fn latest() -> Option<Option<Update>> {
 mod tests {
     use super::*;
 
-    // A release counts as an update only when its version is higher than the running one, trailing zeros
-    // not counting.
+    // a release counts as an update only when its version number is higher than the running one
     #[test]
     fn compares() {
         assert!(newer("v0.2.0", "0.1.0"));
@@ -79,10 +78,8 @@ mod tests {
         assert!(!newer("junk", "0.1.0"));
     }
 
-    // The feed names the newest version as plain numbers, an address on origami.video to get it from
-    // and, if it likes, the oldest version still supported; a feed with a lookalike or climbing address, a
-    // version with words in it or no JSON at all reads as not checked rather than as up to date, and a
-    // minimum that is not plain numbers or is above the newest version is ignored.
+    // the update feed is trusted only with a plain version number and a download address on the official site,
+    // and anything else counts as could not check
     #[test]
     fn reads() {
         let feed = |s: &str| read(s.as_bytes());

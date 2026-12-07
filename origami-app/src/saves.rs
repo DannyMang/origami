@@ -737,9 +737,7 @@ mod tests {
     use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, point};
     use std::{fs, path::PathBuf};
 
-    // Versions read back newest first and grouped by day after a restart; one numeric call changed on a
-    // named clip reads as the clip and setting, any other change as its first changed line, the first
-    // save and a restore by name.
+    // the version list shows newest first, grouped by day, each with a short description of what changed
     #[test]
     fn lists_by_day() {
         let (first, script) = shelf("list");
@@ -808,8 +806,8 @@ mod tests {
         );
     }
 
-    // Against the code on screen, lines only in the old version show as removed, lines added since show
-    // with their line number, and long unchanged runs fold away leaving three lines around each change.
+    // comparing an old version with the current code marks removed and added lines,
+    // and folds away long unchanged stretches
     #[test]
     fn marks_changes() {
         let now: Vec<String> = (1..=17).map(|n| format!("line {n}")).collect();
@@ -857,9 +855,8 @@ mod tests {
         (view, cx, path)
     }
 
-    // Restoring a version keeps the unsaved code on screen as a version first, writes the old version
-    // into the script and saves it as a new version on top named after the one restored, keeps the list
-    // open, and cmd+Z brings back the code that was on screen.
+    // restoring an old version first keeps the unsaved code on screen as a version,
+    // and cmd+z brings that code back
     #[gpui::test]
     fn restores_as_a_new_save(cx: &mut TestAppContext) {
         let (view, cx, path) = open(cx, "restore", &[&["a", "b", "c"], &["A", "b", "c"], &["A", "b", "C"]]);
@@ -896,9 +893,8 @@ mod tests {
         assert_eq!(fs::read_to_string(&path).unwrap(), "A\nmine\nC\n");
     }
 
-    // A script changed by another program while the code on screen is unsaved keeps the other program's
-    // text as a version marked changed on disk, so keeping mine over it and saving again soon after
-    // still leaves a way back to it.
+    // when another program changes the script while you have unsaved edits, its text is kept as a version,
+    // so keeping your own edits still leaves a way back
     #[gpui::test]
     fn keeps_what_changed_on_disk(cx: &mut TestAppContext) {
         let (view, cx, path) = open(cx, "disk", &[&["a", "b"]]);
@@ -923,8 +919,7 @@ mod tests {
         );
     }
 
-    // A version or a version list still loading when another script opens never lands in that
-    // script's history list.
+    // a version list still loading when another project opens never shows up under that project
     #[gpui::test]
     fn keeps_versions_with_their_script(cx: &mut TestAppContext) {
         let (view, cx, path) = open(cx, "mine", &[&["a"], &["b"], &["c"]]);
@@ -947,8 +942,7 @@ mod tests {
         assert_eq!(shown, Some((2, None, true)));
     }
 
-    // The clear button and :history clear both ask first, cancel keeps every version, and remove
-    // deletes them all from the script's history.
+    // clearing the version history asks first: cancel keeps every version, remove deletes them all
     #[gpui::test]
     fn clears_by_command_and_click(cx: &mut TestAppContext) {
         let (view, cx, _) = open(cx, "clear", &[&["a"], &["b"], &["c"]]);
@@ -986,9 +980,7 @@ mod tests {
         assert!(!cx.has_pending_prompt());
     }
 
-    // :history, cmd+Y, File > History, j k enter esc and ]c [c reach the same states as clicking the
-    // history button, a version, the arrows and back, while a : command typed over the list stays a
-    // command; r and Restore this version restore the same text.
+    // browsing, comparing and restoring versions works the same from the keyboard as from clicking
     #[gpui::test]
     fn keys_match_clicks(cx: &mut TestAppContext) {
         let ten = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"];

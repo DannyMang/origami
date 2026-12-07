@@ -148,8 +148,7 @@ impl Origami {
 
 #[cfg(test)]
 mod tests {
-    // The furthest the script can scroll should count only visible lines, so folded (hidden) lines
-    // never let you scroll past the end.
+    // the code cannot scroll past its end, counting only lines that are not folded away
     #[test]
     fn floor() {
         let folded = [false, false, true, true, false, false];
@@ -160,8 +159,7 @@ mod tests {
         assert_eq!(super::floor(&[], 36), 0);
     }
 
-    // Working out folds should take moments on 100,000 lines that each open a bracket, and folding
-    // every brace of a deep nest should hide everything inside the outermost one.
+    // folding stays fast on a hundred thousand lines, and folding everything hides all but the outermost line
     #[gpui::test]
     fn huge_scripts_fold_quickly(cx: &mut gpui::TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| crate::fresh(cx.focus_handle(), vec![]));
@@ -180,8 +178,8 @@ mod tests {
         });
     }
 
-    // A clip's code runs from the call that makes it down through the calls chained onto it and any
-    // brackets they open, so a clip used further down marks only the lines of that use.
+    // a clip's code runs from where it is made through everything chained onto it,
+    // so a later use of the clip marks only its own lines
     #[gpui::test]
     fn clips_mark_their_whole_call(cx: &mut gpui::TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| crate::fresh(cx.focus_handle(), vec![]));

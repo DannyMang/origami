@@ -631,9 +631,7 @@ mod tests {
         offers(&lines, (lines.len() - 1, col), &dir).1.into_iter().map(|o| o.0).collect()
     }
 
-    // Autocomplete should offer only what makes sense where you are typing: methods that suit the kind
-    // of clip, clip names, properties that can be followed, and nothing inside comments, strings or
-    // numbers.
+    // autocomplete offers only what fits where you are typing, and nothing inside comments, quoted text or numbers
     #[test]
     fn names() {
         assert_eq!(at("clip.te"), ["temperature"]);
@@ -684,8 +682,7 @@ mod tests {
         }
     }
 
-    // Inside a file path, autocomplete should offer the matching files and folders, and after font:
-    // the fonts installed on this Mac by name.
+    // inside a file path autocomplete offers matching files and folders, and for a font it offers the installed fonts
     #[test]
     fn paths() {
         assert_eq!(at("video(\"ma"), ["main.rs"]);
@@ -696,9 +693,7 @@ mod tests {
         assert!(at("text(\"a\", { font: \"").len() > 20 && at("text(\"a\", { font: \"../").contains(&"src/".to_string()));
     }
 
-    // The suggestion list should open below the line being typed when it fits, above it otherwise,
-    // and show fewer rows rather than reach past the top of the window or the status bar, never
-    // covering the line itself.
+    // the suggestion list opens below the line when it fits and above otherwise, never running off the window
     #[test]
     fn list_stays_in_the_window() {
         for (y, row, h, offers) in [
@@ -716,8 +711,7 @@ mod tests {
         assert_eq!(room(700., 22., 900., 39), (false, 8));
     }
 
-    // Accepting a suggestion should replace the part already typed and leave the cursor in the right
-    // place.
+    // accepting a suggestion replaces what was typed and leaves the text cursor in the right place
     #[test]
     fn accept() {
         assert_eq!(fill("  clip.te", 7, 9, "temperature", "("), ("  clip.temperature(".into(), 19));
@@ -730,8 +724,7 @@ mod tests {
         );
     }
 
-    // Typing a name in a script of 100,000 variables should offer the matching ones, in order, in
-    // moments.
+    // autocomplete stays fast in a script with a hundred thousand names
     #[test]
     fn many_names_offer_quickly() {
         let start = std::time::Instant::now();

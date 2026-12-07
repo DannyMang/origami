@@ -1008,8 +1008,8 @@ pub mod tests {
         })
     }
 
-    // While another program is in front and nothing plays, the decoder kept waiting for the next frame is stopped,
-    // and while Origami's own window is in front it stays.
+    // when another app is in front and nothing is playing, the hidden video reader shuts down,
+    // and while origami is in front it keeps running
     #[gpui::test]
     fn decoders_stop_in_the_background(cx: &mut TestAppContext) {
         let media = env::temp_dir().join("origami-away-test.mp4");
@@ -1038,7 +1038,8 @@ pub mod tests {
         assert!((0..500).any(gone));
     }
 
-    // Playing after a video's file was deleted stops the playhead where it stands with a note naming the clip's line instead of sending it to the end, a file renamed while it plays goes on playing, and a seek after that stops the same way.
+    // playing a video moves the playhead; if its file was deleted, play stops in place and names the missing file,
+    // and a file renamed while it plays keeps playing
     #[gpui::test]
     fn lost_files_stop_playback_in_place(cx: &mut TestAppContext) {
         let media = env::temp_dir().join("origami-lost-test.mp4");
@@ -1074,8 +1075,8 @@ pub mod tests {
         assert_eq!(played(cx), (1., false, lost));
     }
 
-    // After ten seconds paused with Origami's window in front, the decoder of a video whose clips have all
-    // ended before the playhead is stopped and the one under the playhead stays.
+    // after ten seconds paused, videos that ended before the playhead stop being read,
+    // and the one under the playhead stays ready
     #[gpui::test]
     fn paused_decoders_stop_behind_the_playhead(cx: &mut TestAppContext) {
         let dir = scratch("rest");
@@ -1111,7 +1112,8 @@ pub mod tests {
         assert_eq!(count(&b), 1);
     }
 
-    // The program is the command-line tool when it is started under the name origami, in any folder, or when its first word is one of the tool's commands.
+    // the program runs as the command-line tool when started as origami or with a tool command,
+    // and as the desktop app otherwise
     #[test]
     fn named() {
         let tool = |args: &[&str]| crate::tool(args.iter().map(|a| a.as_ref()));

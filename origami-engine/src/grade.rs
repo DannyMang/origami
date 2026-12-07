@@ -244,8 +244,7 @@ mod tests {
         luma(pipe(&with(json))([0.5; 3]))
     }
 
-    // A grade with every setting left at its default should do nothing at all: no colour table is
-    // built and the picture is untouched.
+    // a colour grade with every setting at its default leaves the picture untouched
     #[test]
     fn defaults_are_identity() {
         assert!(lut(&Grade::default()).is_none());
@@ -257,8 +256,7 @@ mod tests {
         );
     }
 
-    // Each colour slider should push the picture the way its name says: more exposure is brighter,
-    // more temperature is warmer, zero saturation is grey, and so on.
+    // each colour slider moves the picture the way its name says: exposure brightens, temperature warms, and so on
     #[test]
     fn sliders_move_the_right_way() {
         for k in ["exposure", "highlights", "shadows", "whites", "blacks"] {
@@ -280,9 +278,8 @@ mod tests {
         assert!(run(r#"{"fadedFilm":50}"#, [0.; 3])[0] > 0. && run(r#"{"fadedFilm":50}"#, [1.; 3])[0] < 1.);
     }
 
-    // A colour table saved as a .cube file should read back the same and is read once however its path
-    // is spelled, a size so large that its cube overflows is refused, a look at strength 0 should change
-    // nothing, at 100 should apply in full, and a file edited afterwards should grade with its new table.
+    // a .cube look file loads correctly, .look() at strength 0 changes nothing and at 100 applies fully,
+    // and editing the file changes the colours
     #[test]
     fn cube_round_trips_and_look_blends() {
         let lut = Lut::bake(5, |[r, g, b]| [b, r * 0.5, g * g]);
@@ -311,9 +308,7 @@ mod tests {
         assert_ne!(super::lut(&look(100.)).unwrap(), was);
     }
 
-    // Applying a colour table to a whole picture should give exactly the bytes that sampling the
-    // table at each pixel gives, for any table and any pixel, keep each pixel's alpha and leave
-    // nothing of the picture it writes over.
+    // grading a whole picture gives exactly the colours the look says for every pixel and keeps transparency
     #[test]
     fn applying_matches_sampling() {
         let mut seed = 7u64;

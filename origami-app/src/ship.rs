@@ -491,12 +491,8 @@ pub mod tests {
 
     pub static ONE: Mutex<()> = Mutex::new(());
 
-    // The export dialog opens on the project's name with the format, quality and audio choice Settings
-    // names (H.264 at High with audio unless changed), Enter exports what was picked (here
-    // ProRes at twice the size, only the selected clip, as a .mov) and the next opening remembers the file
-    // and format but not a size the dialog does not offer, Esc closes it without exporting, and exporting
-    // onto a file that already exists asks first, Cancel leaving the dialog open and the file alone, Keep
-    // Both saving the new export beside it with a number and Replace writing over it.
+    // the export dialog starts from the defaults in settings, enter exports what was picked, escape cancels,
+    // and exporting onto an existing file asks whether to cancel, keep both or replace
     #[gpui::test]
     fn exports_what_is_picked(cx: &mut gpui::TestAppContext) {
         let _one = ONE.lock();
@@ -567,9 +563,7 @@ pub mod tests {
         assert!(fs::metadata(&out).unwrap().modified().unwrap() > before);
     }
 
-    // A script that cannot be worked out, opened after another one, shows and exports nothing of the other
-    // script: its timeline is empty and Export says there is nothing to export instead of writing the other
-    // script's film under this one's name.
+    // a broken project opened after a working one exports nothing, rather than the previous project's video
     #[gpui::test]
     fn exports_nothing_of_another_script(cx: &mut gpui::TestAppContext) {
         let _one = ONE.lock();
@@ -606,8 +600,7 @@ pub mod tests {
         assert!(!dir.join("stale.mp4").exists());
     }
 
-    // Opening another script while the Export dialog is open closes the dialog, so Enter cannot export the
-    // new script under the name and folder the dialog picked for the old one.
+    // opening another project closes the export dialog, so enter cannot export it under the old name
     #[gpui::test]
     fn opening_another_script_closes_export(cx: &mut gpui::TestAppContext) {
         let _one = ONE.lock();
@@ -637,10 +630,8 @@ pub mod tests {
         assert!(!dir.join("a").join("a.mp4").exists());
     }
 
-    // A remembered destination shipped inside a downloaded project, such as a web address in its
-    // .origami folder, or choices remembered for another script under the same name, are ignored and
-    // the dialog offers the file next to the script, and a remembered size or quality the dialog does
-    // not offer opens on the default one instead.
+    // a remembered export destination that is a web address or belongs to another project is ignored,
+    // and a remembered size the dialog does not offer falls back to the default
     #[gpui::test]
     fn ignores_a_remembered_web_address(cx: &mut gpui::TestAppContext) {
         let dir = env::temp_dir().join("origami-ship-test").join("far");
@@ -683,8 +674,7 @@ pub mod tests {
         fs::remove_file(&kept).unwrap();
     }
 
-    // In a window too short for the export dialog, 420 or 681 points tall, its Cancel and Export buttons
-    // stay inside the window and the choices above them scroll, while a taller window shows it all.
+    // in a short window the export dialog's cancel and export buttons stay visible and the options scroll
     #[gpui::test]
     fn buttons_stay_in_a_short_window(cx: &mut gpui::TestAppContext) {
         let _one = ONE.lock();

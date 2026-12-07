@@ -633,9 +633,8 @@ mod tests {
     use origami_lang::status;
     use std::time::Instant;
 
-    // Slow and very fast motion with sound, a fade longer than its clip and layers too small to see export
-    // and play, two exports at once neither disturb each other nor leave files behind, and a failing export
-    // says what failed and, when a clip caused it, on which line, keeping the file that was there.
+    // extreme speeds, overlong fades and invisible layers export fine, two exports at once do not clash,
+    // and a failed export names the script line and keeps the old file
     #[test]
     fn exports_odd_timelines() {
         let _tidy = TIDY.write();
@@ -704,10 +703,7 @@ mod tests {
         assert_eq!(e, "nothing to export: the timeline is empty");
     }
 
-    // Export options should change only what they say: a range starts on its first frame and keeps its
-    // length, a size such as 1080p sets the short side, also of an upright frame, and scales the whole
-    // frame but never past 16384 on a side and refuses, naming its line, a clip it would draw past that,
-    // audio can be left out, and each format writes its codec.
+    // export options do what they say: a time range, an output size like 1080p, no audio, and the chosen format
     #[test]
     fn exports_with_options() {
         let _tidy = TIDY.read();
@@ -772,8 +768,7 @@ mod tests {
         assert!(e.starts_with("line 2: A would be drawn over 16384 pixels on a side"), "{e}");
     }
 
-    // A clip that starts on a timeline frame after lengths such as 0.1 + 0.2, which add up to a hair
-    // more than 0.3 in floating point, should show from that frame in the preview and the export.
+    // a clip that follows lengths like 0.1 + 0.2 seconds starts on the right frame in the preview and the export
     #[test]
     fn clips_meet_on_the_frame() {
         let _tidy = TIDY.read();
@@ -791,9 +786,7 @@ mod tests {
         assert!(px[9 * 64 * 36 + 18 * 64 + 32] > 200 && shown > 200);
     }
 
-    // A clip trimmed so its media runs out a little before the clip ends, a slowed-down clip and a
-    // clip at a lower frame rate than the timeline should hold their last picture to the end of the
-    // clip, in the preview and in the export, instead of flashing black.
+    // a clip whose video runs out slightly early holds its last picture instead of flashing black
     #[test]
     fn ends_hold_the_last_frame() {
         let _tidy = TIDY.read();
@@ -817,9 +810,8 @@ mod tests {
         assert!(shown.iter().chain(&made).all(|v| *v > 200), "{shown:?} {made:?}");
     }
 
-    // A fading solid colour, a sped-up still and a film shorter than its clip look the same frame by
-    // frame in the export as in the preview, and sound that starts part-way through its fade in is as
-    // loud as it is at that moment when played from the start.
+    // fades, sped-up stills and short videos look the same in the export as in the preview,
+    // and a sound's fade-in is just as loud when playback starts in the middle of it
     #[test]
     fn exports_match_the_preview() {
         let _tidy = TIDY.read();
@@ -864,7 +856,7 @@ mod tests {
         assert!((late / whole - 1.).abs() < 0.1, "{whole} {late}");
     }
 
-    // An export stops on the line of a clip that the timeline's size draws under 64 million pixels but the export's larger size draws over it.
+    // an export at a larger size refuses a clip that would become too big to draw, naming its script line
     #[test]
     fn refuses_layers_too_large_at_the_export_size() {
         let dir = scratch("hold");
@@ -883,7 +875,7 @@ mod tests {
         );
     }
 
-    // A star that stands still exports, white in its middle and black beside it as the preview shows it.
+    // a star() that does not move exports looking like it does in the preview
     #[test]
     fn still_stars_export() {
         let _tidy = TIDY.read();
@@ -898,8 +890,7 @@ mod tests {
         assert!(px[18 * 64 + 32] > 200 && px[0] < 50, "{} {}", px[18 * 64 + 32], px[0]);
     }
 
-    // AV1 films, 8 and 10-bit, in Matroska and 4:4:4, export whole and in part, each frame as bright
-    // as the preview shows it.
+    // av1 videos export, whole or as a time range, as bright as the preview shows them
     #[test]
     fn av1_exports_match_the_preview() {
         let _tidy = TIDY.read();
@@ -928,9 +919,8 @@ mod tests {
         }
     }
 
-    // An export onto a file the script reads, spelled another way (different case, a detour through ..,
-    // a symlink), is refused and leaves the file whole, and a link or a named pipe planted at the
-    // destination is replaced, not written through.
+    // an export never overwrites a file the script reads, however the path is spelled,
+    // and never writes through a link sitting at the output path
     #[test]
     fn keeps_sources_safe() {
         let _tidy = TIDY.read();
@@ -959,8 +949,8 @@ mod tests {
         assert!(fs::metadata(dir.join("pipe.mp4")).unwrap().is_file());
     }
 
-    // Shapes, lines and text too large to draw, directly or through a scale or keyed scale, should
-    // stop the script with an error on their line instead of taking all memory.
+    // shapes, lines and text far too large to draw stop the script with an error on their line
+    // instead of eating memory
     #[test]
     fn refuses_huge_layers() {
         let dir = scratch("huge");
@@ -978,7 +968,7 @@ mod tests {
         }
     }
 
-    // An export whose ffmpeg makes no progress should be stopped and reported instead of running forever.
+    // an export that stops making progress is cancelled with an error instead of running forever
     #[test]
     fn stops_a_stalled_export() {
         let _tidy = TIDY.read();
@@ -992,7 +982,7 @@ mod tests {
         assert_eq!(e, format!("export of {out} stopped: ffmpeg made no progress for 5 seconds"));
     }
 
-    // An export whose ffmpeg goes on reporting the same moment while it takes no more frames, as when a sound stops arriving, is stopped and reported, while one whose sound arrives slowly but steadily finishes.
+    // an export stuck at one moment is cancelled with an error, while a slow but steady one finishes
     #[test]
     fn stops_an_export_stuck_at_one_moment() {
         let _tidy = TIDY.read();
@@ -1029,9 +1019,7 @@ mod tests {
         assert_eq!(export(12), Ok(Ok(())));
     }
 
-    // An export's ffmpeg should be killed, and the hidden file it was writing and its temporary folder
-    // removed, soon after its tie to the program is cut, which the system does when the program dies, even
-    // by force quit.
+    // if the app is force quit during an export, the export stops and its half-written files are cleaned up
     #[test]
     fn dies_with_the_program() {
         let part = scratch("tether").join(".00ff.it's \"$HOME\" $(x).mp4");
@@ -1050,8 +1038,7 @@ mod tests {
         assert!(gone);
     }
 
-    // Halting, which the app does as it quits, should leave neither the hidden file a running export was
-    // writing nor its temporary folder by the time it returns, since the app may be gone a moment later.
+    // quitting the app during an export leaves no half-written file or temporary folder behind
     #[test]
     fn halting_leaves_nothing() {
         let _tidy = TIDY.write();
@@ -1081,8 +1068,7 @@ mod tests {
         });
     }
 
-    // A sound that starts late should come with the silence before it: the export's sound starts at 0
-    // and lasts the whole timeline, and playback hears the sound at its time instead of straight away.
+    // a sound placed late on the timeline plays at its time, with silence before it, in the export and in playback
     #[test]
     fn late_sounds_keep_their_silence() {
         let _tidy = TIDY.read();
@@ -1164,8 +1150,7 @@ mod tests {
         }
     }
 
-    // A layer at an odd pixel lands on that very pixel in the export, as in the preview, not one up and to
-    // the left where ffmpeg's overlay would round it.
+    // a layer placed on an odd pixel lands on exactly that pixel in the export, as in the preview
     #[test]
     fn odd_places_stay_put() {
         let _tidy = TIDY.read();
@@ -1196,8 +1181,7 @@ mod tests {
         );
     }
 
-    // A montage of hundreds of cuts exports every frame, instead of failing because ffmpeg cannot start a
-    // decoder for every cut at once.
+    // a montage of hundreds of cuts exports every frame
     #[test]
     fn many_cuts_export() {
         let _tidy = TIDY.read();
@@ -1211,7 +1195,7 @@ mod tests {
         assert_eq!(origami_lang::output(ffmpeg().args(args)).unwrap().stdout.len(), 64 * 36 * 900);
     }
 
-    // A long cut list is decoded a few films at a time and still exports the pictures and sound of one ffmpeg decoding them all.
+    // a long list of cuts is exported in pieces, with the same pictures and sound as exporting it in one go
     #[test]
     fn long_cut_lists_export_in_pieces() {
         let _tidy = TIDY.read();
@@ -1243,8 +1227,7 @@ mod tests {
         }
     }
 
-    // A montage of hundreds of cuts that each have sound exports with its sound, though ffmpeg then
-    // holds more files open than the 256 an app is given at first.
+    // a montage of hundreds of cuts with sound exports with its sound
     #[test]
     fn many_sounding_cuts_export() {
         let _tidy = TIDY.read();
@@ -1259,8 +1242,7 @@ mod tests {
         assert!(pcm.len() > 8000 * 2 * 29 && pcm.chunks_exact(2).filter(|s| s[1] as i8 > 8).count() > 8000);
     }
 
-    // A sound at its own speed is heard where it sits on the timeline, in the export and in playback,
-    // to the millisecond instead of a fiftieth of a second early.
+    // a sound is heard at exactly its place on the timeline, to the millisecond, in the export and in playback
     #[test]
     fn sounds_land_on_time() {
         let _tidy = TIDY.read();
@@ -1282,8 +1264,8 @@ mod tests {
         assert_eq!((made, played), (vec![750, 1750], vec![750, 1750]));
     }
 
-    // The command a dry run prints should name layer pictures that are there to be read when it is run
-    // later, and a timeline that needs none, such as a plain film, should leave no temporary folder behind.
+    // the command printed by --dry-run works when run later,
+    // and a dry run that needs no temporary files leaves none
     #[test]
     fn dry_runs_keep_only_what_they_name() {
         let _tidy = TIDY.write();
@@ -1306,8 +1288,7 @@ mod tests {
         assert_eq!((bare, kept), (0, (1, true)));
     }
 
-    // Each export's temporary folder is a new one that only its owner can open, never a folder or link
-    // that already had its name.
+    // each export's temporary folder is brand new and private, never one that someone else planted
     #[test]
     fn rooms_are_private_and_new() {
         use std::os::unix::fs::PermissionsExt;
@@ -1323,8 +1304,7 @@ mod tests {
         assert_eq!((dir != taken, mode, kept), (true, 0o700, (true, 0)));
     }
 
-    // A video whose every frame became unreadable after the script was read floods ffmpeg's error output,
-    // and its export should end at once with ffmpeg's own error instead of waiting forever on a full pipe.
+    // a video that became unreadable makes its export fail quickly with an error instead of hanging
     #[test]
     fn unreadable_video_fails_at_once() {
         let _tidy = TIDY.read();
@@ -1347,8 +1327,7 @@ mod tests {
         assert!(e.starts_with(&format!("export of {out} failed: ")), "{e}");
     }
 
-    // A still image named with a frame number pattern, such as a%d.png, shows that very file in the
-    // export, the preview and the timeline thumbnail, at its own size, not a numbered neighbour like a1.png.
+    // an image named like a%d.png shows that very file in the export, the preview and the thumbnail
     #[test]
     fn numbered_names_show_their_own_picture() {
         let _tidy = TIDY.read();

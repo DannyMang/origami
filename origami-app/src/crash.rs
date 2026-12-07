@@ -132,11 +132,8 @@ mod tests {
     use gpui::TestAppContext;
     use std::time::Instant;
 
-    // A crash with unsaved changes should keep the code on screen in Origami's own folder under a name
-    // made from the script's path, replacing a link there instead of writing through it, and log the
-    // panic; opening the script again should bring that code back with the keep mine / use disk bar,
-    // while a link there, code kept for another script under the same name or a .recovered file
-    // shipped beside the script is never read.
+    // a crash with unsaved changes keeps the code and offers it back when the project is opened again,
+    // and recovery files planted by someone else are never read
     #[gpui::test]
     fn crash_keeps_unsaved(cx: &mut TestAppContext) {
         let dir = crate::tests::scratch("crash");
@@ -179,8 +176,7 @@ mod tests {
         assert!(!view.update(cx, |o, _| o.dirty) && spare(&script).exists());
     }
 
-    // Unsaved code is copied to Origami's own folder each time it changes, so a force quit or power cut
-    // leaves it for the next open, and the copy is removed once nothing is left unsaved.
+    // unsaved code is backed up every time it changes, and the backup is removed once everything is saved
     #[test]
     fn minds_unsaved() {
         let dir = crate::tests::scratch("mind");
@@ -197,8 +193,7 @@ mod tests {
         assert_eq!(fs::read_to_string(&script).unwrap(), "a\n");
     }
 
-    // Quitting while another program holds the script's history lock gives up within a quarter of a
-    // second, and the version it could not write is written by the next drain.
+    // quitting does not hang when another program holds the version history, and the missed version is saved later
     #[gpui::test]
     fn quits_past_a_held_history(cx: &mut TestAppContext) {
         let dir = crate::tests::scratch("quit");

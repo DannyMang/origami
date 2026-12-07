@@ -3,11 +3,8 @@ use std::{
     process::{self, Command},
 };
 
-// The origami command evaluates a script in its helper process, reading media it has not seen before,
-// and prints exactly the timeline or the error that evaluating it in-process gives, and a script that
-// fills memory, hands back a timeline too big to read or nests brackets so deep behind a quote mark in
-// a pattern that reading it crashes the helper is stopped with a plain error instead of taking the
-// Mac's memory, and reading a large timeline with a bad clip stays small in the app.
+// the origami command reads a script and prints its timeline or its error, and a script that
+// uses too much memory or is absurdly nested is stopped with a plain error
 #[test]
 fn scripts_run_in_a_helper() {
     let dir = env::temp_dir().join(format!("origami-engine-helper-{}", process::id()));
@@ -82,8 +79,7 @@ stack(cat(t, rect(300, 80, { radius: 9 }).for(1).loop(2)), tag, line(0, 0, 1, 1)
     let _ = fs::remove_dir_all(&dir);
 }
 
-// A still written onto a picture or video the script reads, or through a link to one, is refused naming
-// the line that reads it and leaves the file whole, while a still onto a new name is written.
+// origami frame refuses to write a still over a file the script reads, and writes it under a new name
 #[test]
 fn frames_keep_sources_safe() {
     let dir = env::temp_dir().join(format!("origami-engine-frame-{}", process::id()));
@@ -129,7 +125,7 @@ fn frames_keep_sources_safe() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-// A path that is not valid text, as a shell can pass, gives a plain error instead of a crash.
+// a script path that is not valid text gives a plain error instead of a crash
 #[test]
 fn odd_paths_are_errors() {
     use std::{ffi::OsStr, os::unix::ffi::OsStrExt};

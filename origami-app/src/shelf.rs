@@ -527,10 +527,8 @@ pub mod tests {
         Some(lines.iter().map(|l| l.to_string()).collect())
     }
 
-    // A save keeps a version and a save with nothing new keeps none; saves within a minute of the last
-    // one that touch the same lines fold into it and show the net change, other lines or a later save
-    // start a new version, folding back to the earlier text drops it, and every version reads back
-    // exactly after a restart.
+    // every save is kept as a version, quick saves to the same lines merge into one,
+    // and all versions read back exactly after a restart
     #[test]
     fn keeps_each_save() {
         let (first, script) = shelf("keep");
@@ -562,8 +560,8 @@ pub mod tests {
         assert_eq!(texts(&again)[3], owned(&["x", "BBB"]));
     }
 
-    // Random pairs of scripts diff into the fewest removed and added lines with every line of both kept in
-    // order, and two scripts too far apart to compare line by line show as one replaced block.
+    // comparing two versions shows the fewest added and removed lines,
+    // and two very different versions show as one replaced block
     #[test]
     fn diffs_are_shortest() {
         fn roll(seed: &mut u64, n: u64) -> u64 {
@@ -599,8 +597,8 @@ pub mod tests {
         assert!(ordered(&ops, 1 << 20, 2) && ops.len() == (1 << 20) + 2);
     }
 
-    // Everything from the last week is kept, then the last version of each hour for a month, then the
-    // last of each day for a year, and nothing older; a restart thins the saved list the same way.
+    // version history keeps everything for a week, then one per hour for a month, one per day for a year,
+    // and nothing older
     #[test]
     fn thins_with_age() {
         let (h, d) = (3600, 86400);
@@ -641,10 +639,7 @@ pub mod tests {
         assert_eq!(texts(&again)[0], owned(&["2"]));
     }
 
-    // A torn write at the end of the history, garbage in the middle and rows with impossible times or
-    // time zones are skipped: the readable versions still read back, a version whose stored change is
-    // damaged or whose chain of changes is too long to rebuild quickly is refused, and saves after a
-    // restart keep working.
+    // a damaged version history still shows every version that can be read, and saving keeps working
     #[test]
     fn skips_damage() {
         let (first, script) = shelf("torn");
@@ -683,8 +678,7 @@ pub mod tests {
         assert_eq!((long.read(&e), start.elapsed() < Duration::from_secs(1)), (None, true));
     }
 
-    // Two windows saving the same script never fold over or cut off each other's versions: every save
-    // from either reads back exactly, in order.
+    // two windows saving the same script never lose or overwrite each other's versions
     #[test]
     fn shares_a_script() {
         let (one, script) = shelf("share");
@@ -702,8 +696,7 @@ pub mod tests {
         assert_eq!(texts(&one), want);
     }
 
-    // A fold that cannot rewrite the history, as in a read-only folder, changes nothing: the save still
-    // goes through, and every kept version reads back once the history can be written again.
+    // when the version history cannot be rewritten, the save still goes through and no version is lost
     #[test]
     fn survives_a_failed_fold() {
         let (first, _) = shelf("fold");
@@ -721,8 +714,7 @@ pub mod tests {
         );
     }
 
-    // A log and an index cut short at any byte, either one ahead of the other, keep exactly the versions
-    // stored whole in both, and those and every save after the cut read back exactly.
+    // a version history cut off mid-write at any point keeps every complete version, and later saves still work
     #[test]
     fn survives_a_power_cut() {
         let (first, script) = shelf("power");
@@ -759,8 +751,7 @@ pub mod tests {
         }
     }
 
-    // A history folder that records another script's path lists nothing for this script and takes none
-    // of its saves, while an empty record is claimed again by the next save.
+    // a version history that belongs to another script is never shown for this one or written to by it
     #[test]
     fn keeps_to_its_own_script() {
         let (first, script) = shelf("owner");
@@ -780,8 +771,7 @@ pub mod tests {
         assert_eq!(texts(&first), [owned(&["a"]), owned(&["c"])]);
     }
 
-    // A link or a pipe planted where the history lives is replaced, never followed or opened, and the
-    // history carries on in a real folder of its own.
+    // a link or pipe planted where the version history lives is replaced, never followed or written through
     #[test]
     fn refuses_links() {
         let (first, script) = shelf("links");

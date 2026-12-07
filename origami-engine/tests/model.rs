@@ -5,9 +5,8 @@ use std::{
     process::{self, Command},
 };
 
-// The origami command waits for a model's film before it writes a frame or an export, so the picture
-// holds the model and not its placeholder. With no plugin installed it stops and says where to get it,
-// and a model the plugin cannot draw stops it with the plugin's words on the model's line.
+// origami frame and origami render wait for a model() to finish rendering, say where to get the
+// 3d plugin when it is missing, and show the plugin's error on the model's script line
 #[test]
 fn frames_and_exports_wait_for_models() {
     let dir = env::temp_dir().join(format!("origami-engine-model-cli-{}", process::id()));

@@ -45,9 +45,8 @@ fn turned(jpeg: &[u8]) -> Vec<u8> {
     [&jpeg[..2], exif, &jpeg[2..]].concat()
 }
 
-// A HEIC picture, the tiled kind phones write, and a JPEG turned on its side by its EXIF tag are each read
-// at their upright size, drawn the right way up in the preview and exported with the same picture, and a
-// dry run names a layer file that is there to be read, while an upright JPEG is read as before.
+// heic photos and jpegs rotated by their camera tag show the right way up at the right size,
+// in the preview and in the export
 #[test]
 fn pictures_macos_reads_show_and_export() {
     let dir = env::temp_dir().join(format!("origami-engine-pictures-{}", process::id()));
@@ -107,9 +106,8 @@ fn pictures_macos_reads_show_and_export() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-// Once origami.lock knows an upright JPEG, drawing and exporting it start only the command and its script
-// helper, never the picture reader, and when the file gains a turn tag the next read of the script marks it
-// for the reader, which is then started to draw it.
+// an ordinary jpeg is drawn without starting the extra picture reader,
+// which is only used once the jpeg is rotated
 #[test]
 fn upright_jpegs_start_no_reader() {
     let dir = env::temp_dir().join(format!("origami-engine-upright-{}", process::id()));

@@ -115,8 +115,7 @@ mod tests {
         s.split(' ').filter(|l| !l.is_empty()).map(String::from).collect()
     }
 
-    // Changes to different lines should merge with nothing to review; changes to the same or
-    // neighbouring lines should keep both sides, mine first, and say where they are.
+    // changes to different lines merge silently; changes to the same lines keep both sides, mine first, for review
     #[test]
     fn merges_three_ways() {
         let run = |base, mine, theirs| {
@@ -138,9 +137,8 @@ mod tests {
         assert_eq!(run("a b", "", "a b c"), ("a b c".into(), vec![(0, 0, 3)]));
     }
 
-    // A script changed on disk while the code has unsaved edits should take the disk's changes to other
-    // lines, show both sides where the same line changed, refuse edits until each is settled, start
-    // over from the unsaved code when the disk changes again, and end on the side that was accepted.
+    // a script changed on disk while you have unsaved edits merges in its other lines,
+    // shows both sides where the same line changed, and ends on the side you accept
     #[gpui::test]
     fn disk_changes_merge_into_unsaved_code(cx: &mut TestAppContext) {
         let (view, cx) = window(cx, "merge", "color(\"#000\").for(1)\n// b\n// c\n// d\n");
@@ -173,8 +171,7 @@ mod tests {
         });
     }
 
-    // A conflict whose own side is empty, from unsaved code that deleted a line the disk changed, marks the
-    // script unsaved and stays open when the disk changes again, so keeping mine still saves the deletion.
+    // a conflict where you deleted a line that changed on disk stays open, and keeping yours saves the deletion
     #[gpui::test]
     fn conflicts_stay_unsaved(cx: &mut TestAppContext) {
         let (view, cx) = window(cx, "merge-gone", "color(\"#000\").for(1)\n// b\n// c\n");

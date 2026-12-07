@@ -202,7 +202,7 @@ impl Origami {
 mod tests {
     use super::MOST;
 
-    // A trim written with divisions and sums that stays inside the file gets no warning that the file is too short.
+    // a trim written with sums and divisions that stays inside the file gets no warning that the file is too short
     #[gpui::test]
     fn sums_are_not_flagged(cx: &mut gpui::TestAppContext) {
         let clip = crate::tests::scratch("lint-sums").join("v.mp4");
@@ -212,9 +212,7 @@ mod tests {
         assert_eq!(view.update(cx, |o, _| o.issues().len()), 0);
     }
 
-    // Warnings on lines of tens of thousands of brackets should take moments and stop at the first
-    // few hundred, still naming each unclosed call, counting columns past wide letters and keeping
-    // the script's error.
+    // warnings on enormous lines of brackets stay fast and stop after the first few hundred
     #[gpui::test]
     fn huge_lines_lint_quickly(cx: &mut gpui::TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| {

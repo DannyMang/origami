@@ -462,8 +462,7 @@ pub fn cast<'a>(
 mod tests {
     use super::*;
 
-    // A footprint that lies wholly on one colour, or wholly on clear pixels, is known without sampling.
-    // One that crosses the edge of the colour, or hangs over the edge of the picture, is not.
+    // in 3d, areas of a picture that are one flat colour or fully see-through are recognised so they draw quickly
     #[test]
     fn flat_regions_are_known() {
         let px: Vec<u8> = (0..64 * 64)
@@ -477,7 +476,7 @@ mod tests {
         assert_eq!(mips.flat((2., 32.), (4., 4.)), None);
     }
 
-    // Each step up the depth pyramid keeps the nearest of the depths under it, also along an odd edge.
+    // when a 3d model is looked at coarsely, each area counts as being as close as its closest point
     #[test]
     fn pyramids_keep_the_nearest() {
         let far: Vec<u16> = (0..7 * 5).map(|i| (i * 7919 % 251) as u16 * 200).collect();
@@ -490,7 +489,7 @@ mod tests {
         assert_eq!(d.up.len(), 3);
     }
 
-    // A shadow asked for beside a picture is none at all, and near or on it is what sampling the picture there gives.
+    // a clip casts no shadow beyond its own edges, and its shadow matches how see-through it is at each spot
     #[test]
     fn shadows_end_at_the_picture() {
         let px: Vec<u8> = (0..48 * 32).flat_map(|i| [9, 8, 7, (i * 5 % 256) as u8]).collect();
@@ -503,8 +502,7 @@ mod tests {
         assert!(mips.cover((-200., 5.), 1.) == 0. && mips.cover((20., 12.), 1.) > 0.);
     }
 
-    // A text of one space is a picture with no width: turned in 3D it draws nothing instead of stopping
-    // Origami with a division by zero.
+    // a text(' ') rotated in 3d draws nothing instead of crashing
     #[test]
     fn empty_pictures_turn_in_3d() {
         let dir = crate::tests::scratch("empty-3d");
