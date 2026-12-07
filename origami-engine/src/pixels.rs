@@ -1,9 +1,16 @@
 use crate::{fx, lut::spread};
-use std::thread;
+use std::{sync::Arc, thread};
 
 pub fn spin((x, y): (f64, f64), k: f64, deg: f64) -> (f64, f64) {
     let (s, c) = deg.to_radians().sin_cos();
     (k * (x * c - y * s), k * (x * s + y * c))
+}
+
+fn lit(row: &[u8]) -> Option<(usize, usize)> {
+    let any = |b: &[u8]| b.chunks_exact(4).fold(0, |m, p| m | u32::from_le_bytes([p[0], p[1], p[2], p[3]])) >> 24 > 0;
+    let (a, z) = (row.chunks(64).position(any)?, row.chunks(64).rposition(any)?);
+    let at = |n: usize| row[n * 64..].chunks_exact(4).take(16);
+    Some((a * 16 + at(a).position(|p| p[3] > 0)?, z * 16 + at(z).rposition(|p| p[3] > 0)?))
 }
 
 pub fn blit(
@@ -38,9 +45,8 @@ pub fn blit(
     let inked = |v: f64| {
         let rows = [0, 1].map(|o| v.floor() as i64 + o - part[1] as i64);
         let rows = rows.into_iter().filter(|r| (0..part[3] as i64).contains(r));
-        let rows = rows.map(|r| src[r as usize * part[2] * 4..][..part[2] * 4].chunks_exact(4));
-        let first = rows.clone().filter_map(|mut r| r.position(|p| p[3] > 0)).min()?;
-        let last = rows.filter_map(|mut r| r.rposition(|p| p[3] > 0)).max()?;
+        let rows = rows.filter_map(|r| lit(&src[r as usize * part[2] * 4..][..part[2] * 4]));
+        let (first, last) = rows.reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))?;
         let at = |u: usize| x0 + cols.partition_point(|c| *c < (part[0] + u) as f64 - 1.);
         Some((at(first), at(last + 2)))
     };
@@ -80,6 +86,28 @@ pub fn blit(
     } else {
         spread(rows, pw * 4, paint)
     }
+}
+
+pub fn crop(px: Arc<Vec<u8>>, (w, h): (usize, usize)) -> (Arc<Vec<u8>>, [usize; 4]) {
+    let (rows, whole) = (px.chunks_exact(w.max(1) * 4), |r: Option<&[u8]>| {
+        r.and_then(lit) == Some((0, w.saturating_sub(1)))
+    });
+    if whole(rows.clone().next()) && whole(rows.clone().last()) {
+        return (px, [0, 0, w, h]);
+    }
+    let rows: Vec<_> = rows.map(lit).collect();
+    let (top, low) = match (rows.iter().position(Option::is_some), rows.iter().rposition(Option::is_some)) {
+        (Some(top), Some(low)) => (top, low + 1),
+        _ => return (Arc::new(vec![]), [0; 4]),
+    };
+    let (left, right) = rows.iter().flatten().fold((w, 0), |b, e| (b.0.min(e.0), b.1.max(e.1 + 1)));
+    if [left, top, right, low] == [0, 0, w, h] {
+        return (px, [0, 0, w, h]);
+    }
+    let cut = px[top * w * 4..low * w * 4]
+        .chunks_exact(w * 4)
+        .flat_map(|row| &row[left * 4..right * 4]);
+    (Arc::new(cut.copied().collect()), [left, top, right - left, low - top])
 }
 
 pub fn straight(mut px: Vec<u8>) -> Vec<u8> {

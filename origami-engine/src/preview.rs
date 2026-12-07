@@ -1,10 +1,10 @@
 use crate::{
-    cast::{Depth, Mips, Sheet, cast},
+    cast::{Depth, Mips, Sheet, cast, halve},
     fx, grade,
     lut::spread,
     memo::{films, key, memo},
     model::{Film, SIDE, deep, film, lights, lit, shade, view},
-    pixels::{blit, nudge, spin, straight},
+    pixels::{blit, crop, nudge, spin, straight},
     place::{alpha, frozen, grown, live, part, place, plain, seat},
     shade::{Lamp, Lens, Map, inked},
     shape,
@@ -13,7 +13,7 @@ use crate::{
     timing::{index, seam, stamp},
 };
 use lru::LruCache;
-use origami_lang::{Clip, Kind, Part, Timeline, Val, ffmpeg, ffprobe, literal, output, picture, start, watch};
+use origami_lang::{Clip, Fx, Kind, Part, Timeline, Val, ffmpeg, ffprobe, literal, output, picture, start, watch};
 use std::{
     collections::HashMap,
     ffi::{c_char, c_void},
@@ -41,6 +41,7 @@ type Key = (String, usize, usize);
 type Px = Arc<Vec<u8>>;
 type Layer = (Px, (usize, usize), (i64, i64), [usize; 4]);
 type Laid = Arc<(Vec<Glyph>, usize, usize)>;
+type Held = (Vec<Clip>, Option<Px>, (String, Px, [usize; 4]));
 type Flat3<'a> = (&'a Clip, f64, f64, bool, Arc<Mips>, (f64, f64), f64, Option<Arc<Depth>>);
 
 type Info = (
@@ -468,7 +469,7 @@ pub struct Preview {
     texts: HashMap<String, Laid>,
     was: (HashMap<String, Option<Px>>, HashMap<String, Laid>),
     mips: [HashMap<usize, Arc<Mips>>; 2],
-    groups: [HashMap<(u32, (usize, usize), u64), (Vec<Clip>, Px)>; 2],
+    groups: [HashMap<(u32, (usize, usize), u64), Held>; 2],
     depths: [HashMap<usize, Arc<Depth>>; 2],
     spare: Vec<Vec<u8>>,
     stamps: HashMap<String, (Option<(u64, SystemTime)>, Option<bool>)>,
@@ -868,7 +869,7 @@ impl Preview {
         self.frames.get(&(key.clone(), k)).cloned()
     }
 
-    fn layer(&mut self, c: &Clip, t: f64, tl: &Timeline, size: (usize, usize), k: f64) -> Option<Layer> {
+    fn layer(&mut self, c: &Clip, t: f64, tl: &Timeline, size: (usize, usize), k: f64, q: f64) -> Option<Layer> {
         let (tw, th, x, y) = place(c, (size.0 as f64, size.1 as f64), k);
         let (cut, tw, th, fps) = (part(c, (tw, th, x, y), size), tw as usize, th as usize, tl.fps);
         let len = cut[2] * cut[3] * 4;
@@ -877,25 +878,49 @@ impl Preview {
             let (key, cast) = ((c.id, size, k.to_bits()), || {
                 tl.clips.iter().filter(|m| m.into == c.id && m.video && live(m, t))
             });
-            let [now, was] = &mut self.groups;
-            let still = self.look.is_none() && cast().all(frozen) && (now.len() + 1) * size.0 * size.1 * 4 <= 1 << 27;
-            let old = now.remove(&key).or_else(|| was.remove(&key));
-            let (of, px) = old.filter(|(of, _)| still && of.iter().eq(cast())).unwrap_or_else(|| {
+            let (now, at) = (fx::now(&c.fx, i), (x as i64, y as i64));
+            let mark = format!("{:?}{:?}{now:?}", c.grade, c.grade.as_ref().map(grade::files));
+            let [held, was] = &mut self.groups;
+            let still = self.look.is_none() && cast().all(frozen) && (held.len() + 1) * size.0 * size.1 * 4 <= 1 << 27;
+            let old = held
+                .remove(&key)
+                .or_else(|| was.remove(&key))
+                .filter(|o| still && o.0.iter().eq(cast()));
+            let raw = match old {
+                Some(old) if old.2.0 == mark => {
+                    let (px, cut) = (old.2.1.clone(), old.2.2);
+                    self.groups[0].insert(key, old);
+                    return Some((px, size, at, cut));
+                }
+                old => old.and_then(|o| o.1),
+            };
+            let raw = raw.unwrap_or_else(|| {
                 let mut px = vec![0; size.0 * size.1 * 4];
                 self.draw(&mut px, tl, t, size, k, c.id);
-                (cast().filter(|_| still).cloned().collect(), Arc::new(straight(px)))
+                Arc::new(straight(px))
             });
-            if still {
-                self.groups[0].insert(key, (of, px.clone()));
+            let px = c.grade.as_ref().map_or(raw.clone(), |g| grade::paint(g, raw.clone(), size, vec![]));
+            let px = fx::paint(&now, px, size, k);
+            if !still {
+                return Some((px, size, at, [0, 0, size.0, size.1]));
             }
-            let px = c.grade.as_ref().map_or(px.clone(), |g| grade::paint(g, px, size, vec![]));
-            let px = fx::paint(&fx::now(&c.fx, i), px, size, k);
-            return Some((px, size, (x as i64, y as i64), [0, 0, size.0, size.1]));
+            let (px, cut) = if c.depth.is_none() {
+                crop(px, size)
+            } else {
+                (px, [0, 0, size.0, size.1])
+            };
+            let raw = (now != c.fx).then_some(raw);
+            self.groups[0].insert(key, (cast().cloned().collect(), raw, (mark, px.clone(), cut)));
+            return Some((px, size, at, cut));
         }
         let now = fx::now(&c.fx, i);
         let (fixed, done) = (!now.is_empty() && now == c.fx && c.kind != Kind::Video, |base: &str| {
             format!("{base}|{:?}{:?}|{k}|{now:?}", c.grade, c.grade.as_ref().map(grade::files))
         });
+        let tone = c
+            .grade
+            .as_ref()
+            .filter(|g| g.vignette.is_none() && matches!(c.kind, Kind::Rect | Kind::Line | Kind::Path | Kind::Star));
         let (px, base) = match c.kind {
             Kind::Video => {
                 let tries = [self.fast, false];
@@ -914,15 +939,23 @@ impl Preview {
                 (if lean.0 > 0. { Arc::new(nudge(&px, tw, lean)) } else { px }, base)
             }
             _ => {
+                let ink = || {
+                    let [r, g, b, a] = rgba(&c.color);
+                    tone.and_then(grade::lut).map_or([r, g, b, a], |l| {
+                        let [r, g, b] = l.sample([r, g, b].map(|v| v as f64 / 255.)).map(|v| (v as f32 * 255.) as u8);
+                        [r, g, b, a]
+                    })
+                };
                 let base = match c.kind {
                     Kind::Image => {
                         self.renew(&c.src);
                         format!("{}|{tw}x{th}", c.src)
                     }
                     _ => format!(
-                        "{}|{}|{}|{}|{}|{}|{:?}|{:?}|{:?}|{tw}x{th}|{cut:?}",
+                        "{}|{}|{:?}|{}|{}|{}|{}|{:?}|{:?}|{:?}|{tw}x{th}|{cut:?}",
                         c.src,
                         c.color,
+                        tone.map(|g| (g, grade::files(g))),
                         c.font,
                         c.background,
                         c.align,
@@ -939,23 +972,49 @@ impl Preview {
                 let make = || match c.kind {
                     Kind::Image => still(&c.src, tw, th, c.native).map(Arc::new),
                     Kind::Text | Kind::Color => Some(Arc::new(shape::image(c, (size.0 as f64, size.1 as f64), k, i).0)),
-                    _ => (len > 0).then(|| Arc::new(shape::cut(c, (size.0 as f64, size.1 as f64), k, i, cut))),
+                    _ => (len > 0).then(|| Arc::new(shape::cut(c, (size.0 as f64, size.1 as f64), k, i, cut, ink()))),
                 };
                 (kept(&mut self.stills, &mut self.was.0, base.clone(), make)?, base)
             }
         };
-        let graded = c.grade.as_ref().map(|g| (g, format!("{base}|{g:?}{:?}", grade::files(g))));
+        let graded = c
+            .grade
+            .as_ref()
+            .filter(|_| tone.is_none())
+            .map(|g| (g, format!("{base}|{g:?}{:?}", grade::files(g))));
         let px = match &graded {
             Some((g, key)) => kept(&mut self.stills, &mut self.was.0, key.clone(), || {
                 Some(grade::paint(g, px, (cut[2], cut[3]), reuse(&mut self.spare, len)))
             })?,
             None => px,
         };
-        let px = match (now.is_empty() || px.len() < tw * th * 4, c.kind != Kind::Video || c.step > 0.) {
+        let blur = now
+            .iter()
+            .map(|f| if let Fx::Blur(r) = f { r.at(0) * k } else { 0. })
+            .fold(0., f64::max);
+        let n = match px.len() >= len {
+            true => (1. / q)
+                .log2()
+                .min((blur / 2.).log2())
+                .floor()
+                .clamp(0., (tw.min(th) as f64).log2().floor().max(0.)) as usize,
+            false => 0,
+        };
+        let shrink = |px: Px| (0..n).fold(px, |px, l| Arc::new(halve(&px, (tw.div_ceil(1 << l), th.div_ceil(1 << l))).0));
+        let (k, tw, th, len, cut) = match n {
+            0 => (k, tw, th, len, cut),
+            _ => {
+                let (w, h) = (tw.div_ceil(1 << n), th.div_ceil(1 << n));
+                (k / (1 << n) as f64, w, h, w * h * 4, [0, 0, w, h])
+            }
+        };
+        self.rough |= n > 0;
+        let px = match (now.is_empty() || px.len() < len, c.kind != Kind::Video || c.step > 0.) {
             (true, _) => px,
             (false, true) => {
-                let px = kept(&mut self.stills, &mut self.was.0, done(&base), || {
-                    Some(fx::paint(&now, px, (tw, th), k))
+                let key = if n > 0 { format!("{}|{n}", done(&base)) } else { done(&base) };
+                let px = kept(&mut self.stills, &mut self.was.0, key, || {
+                    Some(fx::paint(&now, shrink(px), (tw, th), k))
                 })?;
                 if fixed {
                     self.stills.remove(&base);
@@ -965,7 +1024,7 @@ impl Preview {
                 }
                 px
             }
-            (false, false) => fx::paint(&now, px, (tw, th), k),
+            (false, false) => fx::paint(&now, shrink(px), (tw, th), k),
         };
         (px.len() >= len).then_some((px, (tw, th), (x as i64, y as i64), cut))
     }
@@ -975,8 +1034,27 @@ impl Preview {
         let mul = c.blend == "multiply";
         let mid = |tw, th| seat(c, (w, h), (tw as f64, th as f64), i);
         if c.kind != Kind::Text || c.parts.is_empty() && c.shown == Val::Fixed(1.) {
-            if let Some((px, (sw, sh), _, cut)) = self.layer(c, t, tl, (pw, ph), k) {
-                blit(out, (pw, ph), &px, (sw, sh), q, turn, mid(sw, sh), a, mul, cut);
+            let small = self.live && c.kind != Kind::Group && c.fx.iter().any(|f| matches!(f, Fx::Blur(_)));
+            if let Some((px, (sw, sh), _, cut)) = self.layer(c, t, tl, (pw, ph), k, if small { q } else { 1. }) {
+                let (tw, th) = match small {
+                    true => {
+                        let (tw, th, ..) = place(c, (w, h), k);
+                        (tw as usize, th as usize)
+                    }
+                    false => (sw, sh),
+                };
+                blit(
+                    out,
+                    (pw, ph),
+                    &px,
+                    (sw, sh),
+                    q * tw as f64 / sw as f64,
+                    turn,
+                    mid(tw, th),
+                    a,
+                    mul,
+                    cut,
+                );
             }
             return;
         }
@@ -1106,7 +1184,7 @@ impl Preview {
                     }
                     _ => 1.,
                 };
-                let got = self.layer(c, at, tl, ((size.0 * fine) as usize, (size.1 * fine) as usize), k * fine);
+                let got = self.layer(c, at, tl, ((size.0 * fine) as usize, (size.1 * fine) as usize), k * fine, 1.);
                 got.map(|(px, s, ..)| (px, s, (s.0 as f64 / fine, s.1 as f64 / fine), fine))
             };
             if let Some((px, s, tile, fine)) = got
@@ -1266,7 +1344,7 @@ impl Preview {
         open.then_some(())?;
         flat.src = name(&file);
         let (_, i, rate) = Self::cell(&flat, t, tl.fps, size, false);
-        let px = self.layer(&flat, t, tl, size, k)?.0;
+        let px = self.layer(&flat, t, tl, size, k, 1.)?.0;
         let mut read = |(src, (w, h)): &(String, (usize, usize))| self.video((src.clone(), *w, *h), i, rate);
         let far = read(&sides[0])?;
         let shades = maps.iter().zip(&sides[1..]).map(|(n, side)| Some((*n, read(side)?)));
@@ -1372,7 +1450,7 @@ impl Preview {
             self.moved(out, c, t, tl, (pw, ph), k, i, a);
             return;
         }
-        let Some((px, _, (x, y), [left, top, sw, sh])) = self.layer(c, t, tl, (pw, ph), k) else {
+        let Some((px, _, (x, y), [left, top, sw, sh])) = self.layer(c, t, tl, (pw, ph), k, 1.) else {
             return;
         };
         let (x, y) = (x.saturating_add(left as i64), y.saturating_add(top as i64));
@@ -2398,6 +2476,64 @@ mod tests {
         }
     }
 
+    // A merged group whose members do not change keeps its finished picture cut to what it draws, and draws the same as a group redrawn every frame.
+    #[test]
+    fn still_groups_keep_only_what_they_draw() {
+        let group = |fx: &str| Clip {
+            id: 7,
+            w: 64,
+            h: 36,
+            rotate: Val::Frames(1, vec![0., 20., 45.]),
+            ..clip("group", fx)
+        };
+        let dot = Clip {
+            into: 7,
+            w: 10,
+            h: 6,
+            ..clip("rect", r#","radius":2"#)
+        };
+        let ghost = Clip {
+            into: 7,
+            opacity: Val::Frames(1, vec![0.; 3]),
+            ..clip("rect", "")
+        };
+        for fx in ["", r#","fx":[{"blur":3}]"#] {
+            let draw = |more: Vec<Clip>| {
+                let (tl, mut pv) = (
+                    timeline(4, (64, 36), 1., [vec![group(fx), dot.clone()], more].concat()),
+                    Preview::default(),
+                );
+                let px = [0, 1, 2].map(|i| pv.frame(&tl, i as f64 / 4., (64, 36)));
+                (px, pv.groups[0].values().map(|g| g.2.1.len()).max())
+            };
+            let ((kept, small), (fresh, none)) = (draw(vec![]), draw(vec![ghost.clone()]));
+            assert!(kept == fresh && kept[0] != kept[1] && small < Some(64 * 36 * 2) && none.is_none());
+        }
+    }
+
+    // While playing, a blurred clip drawn at a fraction of its size is blurred at that size and marked rough, close to the exact picture a still frame draws.
+    #[test]
+    fn small_blurs_play_at_their_drawn_size() {
+        let c = Clip {
+            w: 200,
+            h: 100,
+            scale: Val::Frames(1, vec![1., 0.2]),
+            fx: vec![Fx::Blur(Val::Fixed(12.))],
+            ..clip("rect", "")
+        };
+        let tl = timeline(30, (320, 180), 1., vec![c]);
+        let exact = Preview::default().frame(&tl, 1. / 30., (320, 180));
+        let mut pv = Preview {
+            live: true,
+            ..Preview::default()
+        };
+        let played = pv.frame(&tl, 1. / 30., (320, 180));
+        let (rough, small) = (pv.rough, pv.stills.values().flatten().any(|p| p.len() == 50 * 25 * 4));
+        pv.live = false;
+        let near = exact.iter().zip(&played).all(|(a, b)| a.abs_diff(*b) < 32);
+        assert!(rough && small && near && exact != played && pv.frame(&tl, 1. / 30., (320, 180)) == exact && !pv.rough);
+    }
+
     // A shape far larger than the frame keeps only the part of its picture that can show, and draws the same as from its whole picture.
     #[test]
     fn shapes_keep_what_shows() {
@@ -2416,6 +2552,39 @@ mod tests {
         };
         let ((cut, most), (whole, all)) = (draw(&wedge), draw(&turned));
         assert!(cut == whole && cut[0] != cut[1] && most <= Some(68 * 40 * 4) && all > Some(190 * 100 * 4));
+    }
+
+    // A shape under a colour grade is drawn straight in its graded colour, giving the same picture as grading its drawn pixels.
+    #[test]
+    fn graded_shapes_match_their_graded_pixels() {
+        let shapes = [
+            clip("rect", r#","radius":8"#),
+            clip("line", r#","ends":[0.2,0.8,0.7,0.3]"#),
+            Clip {
+                size: 0.,
+                ..clip("path", r#","points":[[0.1,0.2],[0.8,0.3],[0.4,0.9]]"#)
+            },
+            Clip {
+                h: 40,
+                radius: 4.,
+                ..clip("star", "")
+            },
+        ];
+        let grades = [
+            r##"{"duotone":["#ff5c8a","#ff5c8a"]}"##,
+            r#"{"contrast":40,"saturation":30,"exposure":0.5}"#,
+            r#"{"curve":{"luma":[[0,0.2],[1,0.7]]}}"#,
+        ];
+        for (c, g) in shapes.iter().flat_map(|c| grades.map(|g| (c, g))) {
+            let graded = Clip {
+                grade: serde_json::from_str(g).ok(),
+                ..c.clone()
+            };
+            let (tl, mut pv) = (timeline(30, (200, 100), 1., vec![]), Preview::default());
+            let (plain, ..) = pv.layer(c, 0., &tl, (200, 100), 1., 1.).unwrap();
+            let (got, (w, h), ..) = pv.layer(&graded, 0., &tl, (200, 100), 1., 1.).unwrap();
+            assert_eq!(*got, *grade::paint(graded.grade.as_ref().unwrap(), plain, (w, h), vec![]));
+        }
     }
 
     // The preview should keep only the text and shape pictures the last frame drew, so a long run of

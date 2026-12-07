@@ -35,7 +35,7 @@ fn even(base: &[u8], wide: usize, l: usize, was: &[Option<bool>], (w, h): (usize
     out
 }
 
-fn halve(px: &[u8], (w, h): (usize, usize)) -> (Vec<u8>, usize, usize) {
+pub(crate) fn halve(px: &[u8], (w, h): (usize, usize)) -> (Vec<u8>, usize, usize) {
     let (nw, nh) = (w.div_ceil(2), h.div_ceil(2));
     let mut out = vec![0; nw * nh * 4];
     let fill = |from: usize, rows: &mut [u8]| {
