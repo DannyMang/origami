@@ -427,3 +427,19 @@ fn opens_a_script_once_it_may_be_read(cx: &mut TestAppContext) {
     let shown = view.update(cx, |o, _| (o.err.clone(), o.lines.clone(), o.dirty, o.past.len()));
     assert_eq!(shown, (String::new(), vec![src.trim().to_string()], false, 0));
 }
+
+// opening another project closes the find bar and forgets what was being searched for
+#[gpui::test]
+fn another_project_closes_the_find_bar(cx: &mut TestAppContext) {
+    let dir = folder("find");
+    fs::write(dir.join("other.js"), "color(\"#405060\").for(2)\n").unwrap();
+    let (view, cx) = open(cx, &dir, "color(\"#203040\").for(5)\n");
+    cx.simulate_keystrokes("cmd-f c o l");
+    let found = |o: &Origami| (o.finding.clone(), o.hits().len());
+    assert_eq!(view.update(cx, |o, _| found(o)), (Some("col".into()), 1));
+    view.update(cx, |o, cx| o.open(dir.join("other.js"), cx));
+    assert!(until(&view, cx, |o| !o.reading && o.tl.duration == 2.));
+    assert_eq!(view.update(cx, |o, _| found(o)), (None, 0));
+    cx.simulate_keystrokes("cmd-f");
+    assert_eq!(view.update(cx, |o, _| found(o)), (Some(String::new()), 0));
+}
