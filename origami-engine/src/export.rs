@@ -1,5 +1,5 @@
 use crate::place::{place, plain};
-use crate::preview::{Preview, lead, learn, recheck, warm};
+use crate::preview::{Preview, head, lead, learn, recheck, warm};
 use crate::{
     grade,
     lut::Lut,
@@ -242,13 +242,15 @@ fn graph(
             }
             (None, Kind::Video | Kind::Sound) if video && c.video || part.is_none() && c.audio && c.gain > 0. => {
                 let (at, slack) = (c.src_in + skip * c.speed, lead(&c.src));
-                let lead = slack.min(at);
-                if slack > 0. {
+                let whole = at < head(&c.src);
+                let lead = if whole { at } else { slack.min(at) };
+                if slack > 0. || whole {
                     cut = format!("trim=start={}:duration={},", lead - 2e-5, len * c.speed);
                 }
+                if !whole {
+                    ins.extend(own(&["-ss", &(at - lead).to_string()]));
+                }
                 ins.extend(own(&[
-                    "-ss",
-                    &(at - lead).to_string(),
                     "-t",
                     &(len * c.speed + lead + slack).to_string(),
                     "-protocol_whitelist",
