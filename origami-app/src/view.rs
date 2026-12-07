@@ -704,7 +704,7 @@ impl Origami {
 
     pub fn scans(&self) -> Rc<Scans> {
         let (mut hash, seek) = (DefaultHasher::new(), self.seeker.as_ref().map(|s| s.as_str()));
-        let script = (&self.lines, &self.folded, self.bad, &self.err);
+        let script = (&self.lines, &self.folded, self.bad, &self.err, self.dirty);
         (script, self.rev, Arc::as_ptr(&self.tl), seek, &self.finding, self.modes).hash(&mut hash);
         let mut kept = self.scans.borrow_mut();
         if kept.0 != hash.finish() {

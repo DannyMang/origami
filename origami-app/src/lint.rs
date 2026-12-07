@@ -71,7 +71,8 @@ impl Origami {
             out.extend(found.iter().take(MOST - out.len()).cloned());
         }
         let (mut open, mut seat): (Vec<char>, Vec<(usize, usize, usize)>) = (vec![], vec![]);
-        for (row, line) in self.lines.iter().enumerate() {
+        let loose = if self.bad == 0 || self.dirty { &self.lines[..] } else { &[] };
+        for (row, line) in loose.iter().enumerate() {
             let (mut quote, mut last, mut name) = (None, ' ', 0);
             for (col, c) in line.chars().enumerate() {
                 match (quote, c) {
@@ -212,6 +213,36 @@ mod tests {
         assert_eq!(view.update(cx, |o, _| o.issues().len()), 0);
     }
 
+    // when a saved script has a mistake, the line the message names is the only one underlined, whether
+    // a bracket was left open or there is one too many
+    #[gpui::test]
+    fn the_named_line_is_the_one_underlined(cx: &mut gpui::TestAppContext) {
+        let dir = crate::tests::scratch("lint-named");
+        let rows = [
+            "stack(",
+            "  color(\"#203040\").for(2),",
+            "  text(\"a\").for(1),",
+            "  text(\"b\").for(1),",
+            ")",
+        ];
+        let marked = |cx: &mut gpui::TestAppContext, name: &str, src: String| {
+            let path = dir.join(name);
+            std::fs::write(&path, &src).unwrap();
+            let (view, cx) = cx.add_window_view(|_, cx| {
+                let mut app = crate::fresh(cx.focus_handle(), vec![]);
+                (app.script, app.lines) = (path.clone(), src.lines().map(String::from).collect());
+                app.took(origami_lang::eval(&path, false, origami_engine::footprint), cx);
+                app
+            });
+            view.update(cx, |o, _| (o.err.clone(), o.issues().iter().map(|i| i.row + 1).collect::<Vec<_>>()))
+        };
+        let open = marked(cx, "open.js", rows[..4].join("\n"));
+        assert_eq!(open, ("line 4: SyntaxError: abrupt end".into(), vec![4]));
+        let shut = marked(cx, "shut.js", rows.join("\n").replace("for(1),", "for(1)),"));
+        assert_eq!(shut.0, "line 4: SyntaxError: expected token ';', got ')' in expression statement");
+        assert_eq!(shut.1, [4]);
+    }
+
     // warnings on enormous lines of brackets stay fast and stop after the first few hundred
     #[gpui::test]
     fn huge_lines_lint_quickly(cx: &mut gpui::TestAppContext) {
@@ -222,7 +253,7 @@ mod tests {
                 "(\\\"".repeat(50_000),
                 "(/*".repeat(50_000),
             ];
-            (app.lines, app.bad, app.err) = (lines.into(), 1, "wrong".into());
+            (app.lines, app.bad, app.err, app.dirty) = (lines.into(), 1, "wrong".into(), true);
             app
         });
         view.update(cx, |o, _| {
