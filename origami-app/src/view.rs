@@ -13,8 +13,8 @@ use crate::{
     words::mark,
 };
 use gpui::{
-    App, Bounds, ClipboardItem, Context, Div, DragMoveEvent, ExternalPaths, FontWeight, HighlightStyle, IntoElement, KeyDownEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, Path, PathBuilder, Pixels, Render,
+    App, Bounds, ClipboardItem, Context, Div, DragMoveEvent, ElementInputHandler, ExternalPaths, FontWeight, HighlightStyle, IntoElement,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, Path, PathBuilder, Pixels, Render,
     ScrollWheelEvent, Stateful, Styled, StyledImage, StyledText, Window, canvas, deferred, div, img, point, prelude::*, px, relative, rgb,
     rgba,
 };
@@ -713,6 +713,10 @@ impl Origami {
         let active = focus.map_or(0, |c| c.line as usize);
         let outline = focus.filter(|c| self.sel == Some(c.z)).map_or(vec![], |c| self.outline(c));
         let caret = self.cursor;
+        let (keys, me) = (self.focus.clone(), cx.entity());
+        let hear = move |at: Bounds<Pixels>, _: (), window: &mut Window, cx: &mut App| {
+            window.handle_input(&keys, ElementInputHandler::new(at, me.clone()), cx)
+        };
         let span = self.chosen();
         let state = match (self.dirty, self.rifts.len()) {
             (_, 1) => "1 conflict".into(),
@@ -885,6 +889,7 @@ impl Origami {
                         .w(px(2.))
                         .h(px(self.row() * 0.72))
                         .bg(rgb(BLUE))
+                        .child(canvas(|_, _, _| (), hear.clone()).size_full())
                 }))
                 .child(
                     div()
@@ -1270,6 +1275,7 @@ impl Render for Origami {
             self.prefs.spot = Some((f32::from(at.x), f32::from(at.y)));
         }
         self.veil(window);
+        self.heard = self.focus.is_focused(window) && self.field();
         if self.desk.is_some() {
             return self.settings(cx);
         }

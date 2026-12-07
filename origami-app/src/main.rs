@@ -9,6 +9,7 @@ mod feel;
 mod fold;
 mod full;
 mod graph;
+mod input;
 mod keys;
 mod knob;
 mod land;
@@ -39,8 +40,8 @@ mod web;
 mod words;
 
 use gpui::{
-    App, AppContext, Application, Bounds, Context, FocusHandle, Pixels, Point, RenderImage, TitlebarOptions, Window, WindowBounds,
-    WindowOptions, point, px, size,
+    App, AppContext, Application, Bounds, Context, FocusHandle, Keystroke, Pixels, Point, RenderImage, TitlebarOptions, Window,
+    WindowBounds, WindowOptions, point, px, size,
 };
 use image::{Frame, RgbaImage};
 use mouse::Grab;
@@ -220,6 +221,9 @@ struct Origami {
     deaf: bool,
     moved: feel::Moved,
     keyed: bool,
+    heard: bool,
+    struck: Option<Keystroke>,
+    marked: String,
     focus: FocusHandle,
 }
 
@@ -814,6 +818,9 @@ fn fresh(focus: FocusHandle, recent: Vec<PathBuf>) -> Origami {
         deaf: false,
         moved: None,
         keyed: false,
+        heard: false,
+        struck: None,
+        marked: String::new(),
         focus,
     }
 }

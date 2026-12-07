@@ -6,8 +6,8 @@ use crate::{
     view::DOCS,
 };
 use gpui::{
-    Action, App, ClipboardItem, Context, Div, KeyBinding, KeyDownEvent, Keystroke, Menu, MenuItem, OsAction, PathPromptOptions,
-    PromptButton, PromptLevel, Window, actions, prelude::*,
+    Action, App, Bounds, ClipboardItem, Context, Div, ElementInputHandler, KeyBinding, KeyDownEvent, Keystroke, Menu, MenuItem, OsAction,
+    PathPromptOptions, Pixels, PromptButton, PromptLevel, Window, actions, canvas, prelude::*, px, size,
 };
 use std::{
     ffi::OsStr,
@@ -250,7 +250,13 @@ impl Origami {
             this.key(&KeyDownEvent { keystroke, is_held: false }, window, cx);
             cx.stop_propagation();
         };
+        let (focus, me) = (self.focus.clone(), cx.entity());
+        let hear = move |_: Bounds<Pixels>, _: (), window: &mut Window, cx: &mut App| {
+            let near = Bounds::new(window.mouse_position(), size(px(0.), px(20.)));
+            window.handle_input(&focus, ElementInputHandler::new(near, me), cx);
+        };
         root.track_focus(&self.focus)
+            .children(self.heard.then(|| canvas(|_, _, _| (), hear).absolute()))
             .capture_any_mouse_down(cx.listener(|this, _, _, _| this.keyed = false))
             .on_action(cx.listener(|this, _: &Close, window, cx| this.leave(window, cx)))
             .on_action(|_: &Minimize, window, _| window.minimize_window())

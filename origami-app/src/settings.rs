@@ -38,12 +38,12 @@ const QUALITIES: [(usize, &str); 4] = [(0, "Auto"), (1, "Full"), (2, "Half"), (3
 #[derive(Default)]
 pub struct Page {
     pub pane: usize,
-    query: String,
+    pub query: String,
     changed: bool,
     pub hearing: Option<&'static str>,
-    clash: Option<(&'static str, String, &'static str)>,
+    pub clash: Option<(&'static str, String, &'static str)>,
     said: &'static str,
-    port: Option<String>,
+    pub port: Option<String>,
     open: &'static str,
     devices: Vec<String>,
     held: (u64, u64, usize),

@@ -1,4 +1,4 @@
-use crate::{Mode, Origami, knob::close};
+use crate::{Mode, Origami, input::text, knob::close};
 use gpui::{ClipboardItem, Context, KeyDownEvent, Keystroke, Window};
 use origami_engine::{Opts, shell};
 use origami_lang::Clip;
@@ -53,9 +53,12 @@ impl Origami {
     }
 
     pub fn typed(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        match self.desk.is_none() && self.prefs.orphan(&e.keystroke) {
-            true => cx.stop_propagation(),
-            false => self.key(e, window, cx),
+        if self.desk.is_none() && self.prefs.orphan(&e.keystroke) {
+            cx.stop_propagation();
+        } else if self.heard && self.field() && text(&e.keystroke) {
+            self.struck = Some(e.keystroke.clone());
+        } else {
+            self.key(e, window, cx);
         }
     }
 

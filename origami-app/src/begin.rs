@@ -13,7 +13,7 @@ use std::{
 };
 
 pub struct Begin {
-    name: String,
+    pub name: String,
     dir: PathBuf,
     folders: Vec<String>,
     note: String,
