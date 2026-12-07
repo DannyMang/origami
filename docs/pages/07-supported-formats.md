@@ -17,7 +17,7 @@ These work in `video`, in the preview and in exports:
 
 in MP4, MOV, MKV, WebM, MTS, TS, MPG, AVI, FLV and WMV files.
 
-Transparency stored in HEVC or VP9 video is dropped: the clip shows solid.
+Transparency stored in ProRes 4444 video is kept: what lies under the clip shows through. Transparency stored in HEVC or VP9 video is dropped: the clip shows solid.
 
 AV1 video is decoded by the Mac's own AV1 hardware where it takes the film, which is 8-bit and 10-bit 4:2:0 on an M3 or later chip, and by dav1d everywhere else: on M1 and M2 Macs and for 4:4:4 films. The M1 and M2 path has not been run on those Macs.
 

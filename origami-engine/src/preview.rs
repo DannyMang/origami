@@ -171,8 +171,8 @@ pub fn probe(path: &str) -> Info {
         let (n, d) = rate.split_once('/').unwrap_or_default();
         let num = |s: &str| s.parse::<f64>().ok().filter(|n| n.is_finite()).unwrap_or(0.);
         let (n, d, tb, zero) = (num(n), num(d), tb.map_or(0., num), num(zero));
-        let (ts, vfr) = (matches!(format, "mpegts" | "mpeg"), real != rate && tb > 0.);
-        let packets: Vec<Option<(f64, bool)>> = match ts || vfr {
+        let (ts, vfr, flv) = (matches!(format, "mpegts" | "mpeg"), real != rate && tb > 0., format == "flv");
+        let packets: Vec<Option<(f64, bool)>> = match ts || vfr || flv {
             true => ask(path, "packet=pts,flags")
                 .lines()
                 .map(|l| {
@@ -195,8 +195,13 @@ pub fn probe(path: &str) -> Info {
         };
         let (lead, down) = flags(codec, pix, codec == "av1" && *AV1);
         let start = first.parse().ok().filter(|f: &f64| f.is_finite()).map_or(0., |f| f - zero);
-        let stamps = if ts { vec![] } else { stamps };
-        let info = (lead, down, n, d, num(dur), tb, late, start, stamps.into(), ts);
+        let stamps = if ts || !vfr { vec![] } else { stamps };
+        let ends = |pick: fn(f64, f64) -> f64| packets.iter().flatten().map(|s| s.0).reduce(pick);
+        let dur = match (flv, ends(f64::min), ends(f64::max)) {
+            (true, Some(a), Some(b)) if tb > 0. && n > 0. => (b - a) / tb + d / n,
+            _ => num(dur),
+        };
+        let info = (lead, down, n, d, dur, tb, late, start, stamps.into(), ts);
         (info, if text.is_empty() { AGAIN } else { u32::MAX })
     };
     let known = || {
@@ -218,9 +223,11 @@ pub fn probe(path: &str) -> Info {
 
 fn lands(src: &str, at: f64, start: f64) -> f64 {
     let make = || {
-        let args = ["-hide_banner", "-ss", &at.to_string(), "-i", src, "-map", "0:v:0", "-frames:v", "1"];
-        let mut cmd = ffmpeg();
-        cmd.args(args).args(["-vf", "showinfo", "-f", "null", "-"]);
+        let ((seek, cut), mut cmd) = (seek(src, at), ffmpeg());
+        cmd.arg("-hide_banner")
+            .args(seek)
+            .args(["-i", src, "-map", "0:v:0", "-frames:v", "1"]);
+        cmd.args(["-vf", &format!("{cut}showinfo"), "-f", "null", "-"]);
         let finite = |pts: &str| pts.parse::<f64>().ok().filter(|p| p.is_finite());
         let pts = memo(key(&cmd, src), || {
             let (text, ok) = output(&mut cmd).map_or_else(|_| (vec![], false), |o| (o.stderr, o.status.success()));
@@ -229,7 +236,7 @@ fn lands(src: &str, at: f64, start: f64) -> f64 {
             (pts.unwrap_or_default().into(), ok && pts.is_some_and(|p| finite(p).is_some()))
         });
         let pts = finite(&pts);
-        (at.max(start) + pts.unwrap_or(0.), if pts.is_none() { AGAIN } else { u32::MAX })
+        (pts.map_or(at.max(start), |p| at + p), if pts.is_none() { AGAIN } else { u32::MAX })
     };
     let key = (src.to_string(), at.to_bits());
     let known = || {
@@ -305,6 +312,32 @@ fn study(mut new: Vec<String>) {
     }
 }
 
+pub fn head(src: &str) -> f64 {
+    match Path::new(src).is_file() && ask(src, "format=format_name").trim() == "flv" {
+        true => probe(src).7 + 0.14,
+        false => 0.,
+    }
+}
+
+fn seek(src: &str, at: f64) -> (Vec<String>, String) {
+    match at < head(src) {
+        true => (vec![], format!("trim=start={at},setpts=PTS-{at}/TB,")),
+        false => (vec!["-ss".into(), at.to_string()], String::new()),
+    }
+}
+
+pub fn flat(src: &str) -> String {
+    let told = if Path::new(src).is_file() {
+        ask(src, "stream=codec_name,pix_fmt")
+    } else {
+        String::new()
+    };
+    match told.trim().split_once(',') {
+        Some(("hevc", pix)) if !pix.is_empty() => format!("format={pix},"),
+        _ => String::new(),
+    }
+}
+
 pub fn lead(src: &str) -> f64 {
     match Path::new(src).is_file().then(|| probe(src)) {
         Some((_, _, n, d, .., late, _, _, true)) if n > 0. => late as f64 * d / n,
@@ -332,11 +365,11 @@ fn still(path: &str, w: usize, h: usize, native: bool) -> Option<Vec<u8>> {
 
 pub fn thumb(path: &str, t: f64, w: usize, h: usize, native: bool) -> Option<Vec<u8>> {
     let from = |path: &str| {
-        let ((lead, down, ..), at) = (probe(path), t.to_string());
-        let vf = sized(down, w, h);
+        let ((lead, down, ..), (seek, cut)) = (probe(path), seek(path, t));
+        let (vf, seek): (_, Vec<&str>) = (cut + &sized(down, w, h), seek.iter().map(String::as_str).collect());
         let grab = |seek: &[&str]| raw(&[lead, seek, literal(path), &["-i", path, "-vf", &vf]].concat(), w * h * 4);
         match t > 0. {
-            true => grab(&["-skip_frame", "nokey", "-ss", &at]).or_else(|| grab(&["-ss", &at])),
+            true => grab(&[&["-skip_frame", "nokey"], &seek[..]].concat()).or_else(|| grab(&seek)),
             false => grab(&[]),
         }
     };
@@ -714,7 +747,7 @@ impl Preview {
                 for (end, side) in [(&ours, 0x1002), (&theirs, 0x1001)] {
                     unsafe { setsockopt(end.as_raw_fd(), 0xffff, side, (&raw const PIPE).cast(), 4) };
                 }
-                let args = ["-ss", &at.to_string(), "-i", &key.0];
+                let (seek, cut) = seek(&key.0, at);
                 let cores = thread::available_parallelism().map_or(1, usize::from);
                 let share = (self.shown > 2 && from == k).then(|| (cores / (self.shown - 1)).max(1).to_string());
                 let (grid, pix) = match far(&key.0) {
@@ -723,7 +756,7 @@ impl Preview {
                 };
                 let out = [
                     "-vf",
-                    &format!("{pick},{grid}"),
+                    &format!("{cut}{pick},{grid}"),
                     "-thread_queue_size",
                     "1",
                     "-fps_mode",
@@ -740,7 +773,8 @@ impl Preview {
                         .args(share.iter().flat_map(|n| ["-threads", n.as_str()]))
                         .args(lead)
                         .args(lean(&key.0))
-                        .args(args)
+                        .args(seek)
+                        .args(["-i", &key.0])
                         .args(out)
                         .stdin(Stdio::null())
                         .stdout(OwnedFd::from(theirs))
@@ -1445,7 +1479,8 @@ impl Preview {
         }
         let t = held(c, t);
         let i = ((t - c.start) * tl.fps as f64).round() as usize;
-        let (a, solid) = ((alpha(c, t) * c.opacity.at(i)).clamp(0., 1.), c.kind == Kind::Video);
+        let solid = c.kind == Kind::Video && !probe(&c.src).1.starts_with("premultiply");
+        let a = (alpha(c, t) * c.opacity.at(i)).clamp(0., 1.);
         if !plain(c) {
             self.moved(out, c, t, tl, (pw, ph), k, i, a);
             return;
@@ -2368,6 +2403,47 @@ mod tests {
                 .collect();
             assert!(px.len() == frames * 64 * 36 && wrong.is_empty(), "{file} {trim} {wrong:?}");
         }
+    }
+
+    // an flv film shows and sounds from its first frame to its last in the preview and in an export, both
+    // hold its last picture to the end of the clip, and a thumbnail from its first moments has a picture.
+    #[test]
+    fn flash_video_plays_from_the_start() {
+        let _tidy = TIDY.read();
+        let dir = scratch("flash");
+        let lum = "if(between(Y,60,119),16+8*(N-25*floor(N/25)),255*random(1))";
+        let src = format!("color=black:s=320x180:r=30:d=2,format=yuv444p,geq=lum='{lum}':cb=128:cr=128");
+        let codec = ["-c:v", "h264_videotoolbox", "-allow_sw", "1", "-bf", "3", "-g", "24", "-c:a", "aac"];
+        let more = [&["-f", "lavfi", "-i", "sine=d=2", "-shortest", "-pix_fmt", "yuv420p"], &codec[..]].concat();
+        film(&dir.join("a.flv"), &src, &more);
+        for (trim, first, frames) in [("", 0, 61), (".trim(0.1, 1.5)", 3, 42)] {
+            fs::write(dir.join("edit.js"), format!("settings({{ size: [64, 36] }})\nvideo('a.flv'){trim}")).unwrap();
+            let tl = origami_lang::eval(&dir.join("edit.js"), true, crate::footprint).unwrap();
+            let out = dir.join("out.mp4").to_string_lossy().to_string();
+            crate::render(&tl, &out, &Default::default(), |_| {}).unwrap();
+            let args = ["-v", "error", "-i", &out, "-f", "rawvideo", "-pix_fmt", "gray", "-"];
+            let px = output(ffmpeg().args(args)).unwrap().stdout;
+            let mut played = Preview::default();
+            let wrong: Vec<usize> = (0..px.len() / (64 * 36))
+                .filter(|k| {
+                    let (made, meant) = (px[k * 64 * 36 + 18 * 64 + 32], ((k + first).min(59) % 25 * 8 * 255 / 219) as u8);
+                    let [a, b] = [
+                        played.frame(&tl, *k as f64 / 30., (64, 36)),
+                        Preview::default().frame(&tl, *k as f64 / 30., (64, 36)),
+                    ];
+                    [a[(18 * 64 + 32) * 4], b[(18 * 64 + 32) * 4], meant]
+                        .iter()
+                        .any(|p| p.abs_diff(made) > 4)
+                })
+                .collect();
+            let pcm = output(ffmpeg().args(["-v", "error", "-i", &out, "-f", "f32le", "-"]))
+                .unwrap()
+                .stdout;
+            let loud = |part: &[u8]| part.chunks_exact(4).any(|s| f32::from_le_bytes(s.try_into().unwrap()).abs() > 0.05);
+            let heard = pcm.chunks(pcm.len() / 8 + 1).all(loud);
+            assert!(px.len() == frames * 64 * 36 && wrong.is_empty() && heard, "{trim} {wrong:?}");
+        }
+        assert!(thumb(&dir.join("a.flv").to_string_lossy(), 0.1, 64, 36, false).is_some());
     }
 
     // A clip that is not text is drawn as itself even when its internals carry text-only motion and a
