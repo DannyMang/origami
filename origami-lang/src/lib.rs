@@ -2519,15 +2519,18 @@ stack(trail, text('a').for(90).pos(trail.pos.x, trail.pos.y).parent(trail), text
         );
     }
 
-    // a clip slowed below a thousandth of its speed or made over a thousand times louder is refused on its
-    // line
+    // a clip slowed below a thousandth of its speed, made over a thousand times louder or given a volume
+    // below zero is refused on its line
     #[test]
     fn crawling_and_deafening_clips_are_refused() {
         let dir = scratch("crawl");
         for (odd, says) in [
             ("speed(1e-6)", "line 2: b has a time or speed out of range"),
             ("volume(2 ** 32)", "line 2: b is over a thousand times louder: lower its volume"),
-            ("volume(-1e12)", "line 2: b is over a thousand times louder: lower its volume"),
+            (
+                "volume(-1)",
+                "line 2: volume takes a number from 0 to 1000: 0 is silent, 1 leaves it as it is",
+            ),
         ] {
             assert_eq!(fails(&dir, &format!("text('a')\ntext('b').for(1).{odd}")), says);
         }

@@ -136,7 +136,10 @@
       must(x > 0, 'speed takes a number above 0')
       return { ...d, speed: d.speed * x }
     },
-    volume: (d, x) => ({ ...d, gain: d.gain * x }),
+    volume: (d, x) => {
+      must(x >= 0, 'volume takes a number from 0 to 1000: 0 is silent, 1 leaves it as it is')
+      return { ...d, gain: d.gain * x }
+    },
     mute: d => ({ ...d, gain: 0 }),
     fade: (d, a, b = a) => {
       must([a, b].every(x => Number.isFinite(x) && x >= 0), 'fade takes seconds, 0 or more')

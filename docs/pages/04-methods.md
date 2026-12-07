@@ -68,9 +68,9 @@ This is not `settings({ fps })`, which sets the frame rate of the whole video.
 
 ## volume
 
-Scales loudness: 1 leaves it as it is, 0.5 is half, 2 is double.
+Scales loudness: 1 leaves it as it is, 0.5 is half, 2 is double, 0 is silent.
 
-Range: -1000 to 1000. A volume outside it is an error on the clip's line.
+Range: 0 to 1000. A volume outside it is an error on the clip's line.
 
 ```origami
 settings({ size: [640, 360] })
