@@ -2397,7 +2397,11 @@ mod tests {
                 .stdout;
             let loud = |part: &[u8]| part.chunks_exact(4).any(|s| f32::from_le_bytes(s.try_into().unwrap()).abs() > 0.05);
             let heard = pcm.chunks(pcm.len() / 8 + 1).all(loud);
-            assert!(px.len() == frames * 64 * 36 && wrong.is_empty() && heard, "{trim} {wrong:?}");
+            assert!(
+                px.len() == frames * 64 * 36 && wrong.is_empty() && heard,
+                "{trim} {} {wrong:?} {heard}",
+                px.len() / (64 * 36)
+            );
         }
         assert!(thumb(&dir.join("a.flv").to_string_lossy(), 0.1, 64, 36, false).is_some());
     }
