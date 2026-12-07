@@ -260,8 +260,8 @@ mod tests {
                 "settings({ fps: 30, preview: \"half\" /* (was 60 */ })",
             ),
             (
-                "settings({ fps: 30, note: \"it\\\"s (fine\" })",
-                "settings({ fps: 30, note: \"it\\\"s (fine\", preview: \"half\" })",
+                "settings({ fps: 30, size: [64, \"it\\\"s (fine\".length * 4] })",
+                "settings({ fps: 30, size: [64, \"it\\\"s (fine\".length * 4], preview: \"half\" })",
             ),
             (
                 "// settings({ fps: 60 })\nsettings({ fps: 30 })",
