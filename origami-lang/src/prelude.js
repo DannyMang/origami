@@ -4,7 +4,7 @@
   let L = {}, code = '', at = 0, N = 0, P = [], Q = new Map(), D = 0, W = [1, 1], note, nested = [0, 0]
   const M = new Map(), R = new Map(), V = new Map(), U = new Map(), reads = ['x', 'y', 'scale', 'rotate', 'opacity', 'depth', 'rotateX', 'rotateY'], even = n => Math.round(n / 2) * 2
   const digits = /^\d+$/, hue = /^#?([\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/i, share = /^[\d.]+%$/, written = 'keys are written keys([0, 0], ["50%", 1], [-0.5, 0])', named = /(?:const|let|var)\s+(\w+)\s*=/, made = 'video sound image model text captions caption color', bare = 'keys rect line path star camera light empty add mul cat stack settings delay bezier'
-  const DAY = 86400, run = Symbol(), calm = Symbol(), late = Symbol()
+  const DAY = 86400, run = Symbol(), calm = Symbol(), late = Symbol(), wait = Symbol()
   const lined = (say, n = at) => n ? `line ${n}: ${say}` : say
   const here = () => +(new Error().stack?.match(/script:(\d+):/)?.[1] ?? 0)
   const must = (ok, say) => { if (!ok) throw new Error(lined(say)) }
@@ -407,7 +407,9 @@
       at = n
       must(typeof v === 'function', 'delay is written delay(t => t * 90, 0.3), a function of time and the seconds it waits')
       fin('delay', s)
-      return Object.assign((t, d, T) => v(t - s, d, T - s), v?.[late] && { [run]: (n, d, from, lag = []) => v[run](n, d, from, [...lag, s]), [late]: true })
+      if (v[late]) return Object.assign((t, d, T) => v(t - s, d, T - s), { [run]: (n, d, from, lag = []) => v[run](n, d, from, [...lag, s]), [late]: true })
+      const [f, w] = v[wait] ? [v[wait][0], v[wait][1] + s] : [v, s]
+      return Object.assign((t, d, T) => f(Math.max(t - w, 0), d, T - Math.min(t, w)), { [wait]: [f, w] })
     }),
     settings: line(n => (o = {}) => {
       at = n

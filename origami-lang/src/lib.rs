@@ -1265,7 +1265,7 @@ stack(...all.flatMap((k, i) => [k, slow(k)].map(v => {
     #[test]
     fn motion_round_trip() {
         let t = tl("text('ab cd\\nef').for(1).pos(null, t => t)
-  .each('word', (i, n) => ({ opacity: delay(t => t, i), x: n }))
+  .each('word', (i, n) => ({ opacity: delay(t => t, i / 4), x: n }))
   .shown(0.5).scale(2).scale(t => t).rotate(90)");
         let c = &t.clips[0];
         let names: Vec<_> = c.vals().map(|v| v.0).collect();
@@ -2082,6 +2082,17 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
             fails(&dir, src.replace("i.png", "none.png").as_str()),
             "line 4: image(\"none.png\") points to a file that does not exist"
         );
+    }
+
+    // A function of time held back with delay holds the number it gives at time 0 until the delay is over, as delayed
+    // keys hold their first value, instead of being asked for times before 0.
+    #[test]
+    fn delayed_functions_hold_their_start() {
+        let t = tl(
+            "settings({ fps: 4 })\nconst f = t => 0.25 + t\nstack(text('a').opacity(delay(f, 0.5)), text('b').opacity(delay(delay(f, -0.25), 0.5))).for(1)",
+        );
+        assert_eq!(t.clips[0].opacity, Val::Frames(3, vec![0.25, 0.25, 0.25, 0.5]));
+        assert_eq!(t.clips[1].opacity, Val::Frames(3, vec![0.25, 0.25, 0.5, 0.75]));
     }
 
     // A delay of something that is not a function of time and a shutter that is not a number are refused on their line.
