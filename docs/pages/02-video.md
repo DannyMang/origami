@@ -75,6 +75,8 @@ stack(
 
 Loads every caption from an .srt file. The file can be up to 16 MB and 262,144 lines.
 
+A caption written on several lines in the file shows on several lines. Style marks in the file, `<i>`, `<b>`, `<u>`, `<font>` and position marks like `{\an8}`, are left out: every caption shows as plain words.
+
 ```origami
 stack(
   video("clips/waterfall.mp4").trim(0, 3),

@@ -2309,15 +2309,24 @@ stack(trail, text('a').for(90).pos(trail.pos.x, trail.pos.y).parent(trail), text
     }
 
     // captions() shows every subtitle at its times, even with windows line endings, extra blank lines or
-    // odd spacing
+    // odd spacing, keeps the line breaks inside a subtitle and leaves out its italic, colour and
+    // position marks
     #[test]
     fn captions_read_every_cue() {
         let dir = scratch("cues");
-        let srt = "\u{feff}1\r\n00:00:01,000 --> 00:00:02,000 \r\nhello\r\n\r\n\r\n2\r\n00:00:02,500 --> 00:00:03,000 X1:10 X2:60 Y1:5 Y2:9\r\nwide\r\n\r\n3\r\n00:00:03.500-->00:00:04,000\r\ntwo\r\nlines\r\n";
+        let srt = "\u{feff}1\r\n00:00:01,000 --> 00:00:02,000 \r\nhello\r\n\r\n\r\n2\r\n00:00:02,500 --> 00:00:03,000 X1:10 X2:60 Y1:5 Y2:9\r\nwide\r\n\r\n3\r\n00:00:03.500-->00:00:04,000\r\ntwo\r\nlines\r\n\r\n4\r\n00:00:05,000 --> 00:00:06,000\r\n{\\an8}<i>a < b</i> <font color=\"#ff0000\">red</font> <3\r\n";
         fs::write(dir.join("a.srt"), srt).unwrap();
         let t = run(&dir, "captions('a.srt')").unwrap();
         let cues: Vec<_> = t.clips.iter().map(|c| (c.src.as_str(), c.start, c.end)).collect();
-        assert_eq!(cues, [("hello", 1., 2.), ("wide", 2.5, 3.), ("two lines", 3.5, 4.)]);
+        assert_eq!(
+            cues,
+            [
+                ("hello", 1., 2.),
+                ("wide", 2.5, 3.),
+                ("two\nlines", 3.5, 4.),
+                ("a < b red <3", 5., 6.)
+            ]
+        );
     }
 
     // a montage that cuts one new file 200 times opens about as fast as a single clip of it
