@@ -491,7 +491,7 @@
   const cut = (d, t, n, out) => {
     if (!d.matte) return
     const [m, how] = d.matte, id = ++N, k = out.length
-    place(m, t + (m.at ?? 0) + m.shift, n, out, id)
+    place(m, t + (m.at ?? 0) + m.shift, n, out, id, t + n)
     out.slice(k).forEach(c => c.gain = 0)
     return [id, how]
   }

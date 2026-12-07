@@ -1563,6 +1563,24 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
         assert_eq!(span, [(Kind::Rect, 1.5, 2.5, 0.), (Kind::Text, 1., 4., 2.)]);
     }
 
+    // a matte that lasts longer than the clip it cuts ends with that clip, so it never makes the video
+    // longer
+    #[test]
+    fn mattes_end_with_their_clip() {
+        let t = tl("cat(text('a').for(1).matte(rect(9, 9).for(5)), text('b').for(1).matte(stack(rect(9, 9).for(5)).shift(0.5)))");
+        let span: Vec<_> = t.clips.iter().map(|c| (c.kind, c.start, c.end)).collect();
+        assert_eq!(
+            span,
+            [
+                (Kind::Rect, 0., 1.),
+                (Kind::Text, 0., 1.),
+                (Kind::Rect, 1.5, 2.),
+                (Kind::Text, 1., 2.)
+            ]
+        );
+        assert_eq!(t.duration, 2.);
+    }
+
     // an effect value too big or too small to draw is moved to the nearest allowed value, with a note
     // naming its line
     #[test]
