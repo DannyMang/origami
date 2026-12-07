@@ -36,6 +36,8 @@ PNG, JPEG, HEIC (iPhone photos), AVIF, JPEG XL, WebP, TIFF and more work: see [S
 
 Draws text, centered. Options: size, color.
 
+Options go in braces after the words. A name Origami does not know, such as `colour` for `color`, is an error on its line that says which option it most likely meant. The same holds for every call that takes options, `settings` included.
+
 ```origami
 settings({ size: [640, 360] })
 text("summer 2026", { size: 96, color: "#ffcc00" }).for(3)

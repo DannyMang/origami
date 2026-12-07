@@ -19,6 +19,20 @@
     return fit(k, v, lo, hi)
   }
   const opts = (k, o, names) => names.forEach(n => fin(`${k} ${n}`, o[n] ?? 0))
+  const gap = (a, b) => {
+    let row = [...Array(b.length + 1).keys()]
+    for (let i = 1; i <= a.length; i++) row = row.reduce((r, v, j) => [...r, j ? Math.min(v + 1, r[j - 1] + 1, row[j - 1] + (a[i - 1] !== b[j - 1])) : i], [])
+    return row[b.length]
+  }
+  const picks = (k, o, names) => {
+    must(o && typeof o === 'object' && !Array.isArray(o), `${k} takes options written in braces: ${names.join(', ')}`)
+    for (const n of Object.keys(o)) {
+      if (names.includes(n)) continue
+      const [far, near] = names.map(m => [gap(n.toLowerCase(), m.toLowerCase()), m]).sort((x, y) => x[0] - y[0])[0]
+      must(false, `${k} has no option "${n}": ${far <= Math.min(2, near.length / 2) ? `did you mean ${near}?` : `it takes ${names.join(', ')}`}`)
+    }
+    return o
+  }
   const dotted = (k, p) => must(__dots(p), `${k} takes points of two numbers, like [[0, 0], [0.5, 0.6], [1, 1]]`)
   const vets = {
     look: (p, k = 100) => fin('look', k),
@@ -28,17 +42,19 @@
     },
     wheel: (n, o) => {
       must(typeof n === 'string' && o, 'wheel takes "shadows", "midtones" or "highlights" first, like wheel("midtones", { hue: 40, amount: 0.4 })')
-      opts('wheel', o, ['hue', 'amount', 'luma'])
+      opts('wheel', picks('wheel', o, ['hue', 'amount', 'luma']), ['hue', 'amount', 'luma'])
     },
-    vignette: o => opts('vignette', o, ['amount', 'midpoint', 'roundness', 'feather']),
-    hslSecondary: ({ key, correction = {} }) => {
-      opts('hslSecondary', key, ['range', 'soft'])
-      opts('hslSecondary', correction, ['exposure', 'temperature', 'tint', 'contrast', 'saturation'])
+    vignette: o => opts('vignette', picks('vignette', o, ['amount', 'midpoint', 'roundness', 'feather']), ['amount', 'midpoint', 'roundness', 'feather']),
+    hslSecondary: o => {
+      const { key, refine = {}, correction = {} } = picks('hslSecondary', o, ['key', 'refine', 'correction'])
+      opts('hslSecondary', picks('hslSecondary key', key, ['color', 'range', 'soft']), ['range', 'soft'])
+      picks('hslSecondary refine', refine, ['denoise', 'blur'])
+      opts('hslSecondary', picks('hslSecondary correction', correction, ['exposure', 'temperature', 'tint', 'contrast', 'saturation', 'sharpen']), ['exposure', 'temperature', 'tint', 'contrast', 'saturation'])
     },
   }
   const hues = ['hueVsSat', 'hueVsHue', 'hueVsLuma', 'lumaVsSat', 'satVsSat'], tints = ['shadowTint', 'highlightTint'], dials = ['temperature', 'tint', 'saturation', 'exposure', 'contrast', 'highlights', 'shadows', 'whites', 'blacks', 'fadedFilm', 'vibrance', 'tintBalance']
   for (const k of hues) vets[k] = p => dotted(k, p)
-  for (const k of tints) vets[k] = o => opts(k, o, ['hue', 'amount'])
+  for (const k of tints) vets[k] = o => opts(k, picks(k, o, ['hue', 'amount']), ['hue', 'amount'])
   const paint = c => {
     must(hue.test(c), `${JSON.stringify(c)} is not a colour: write hex, like "#ffffff" or "#ffffff80", and click it for the colour wheel`)
     return c
@@ -93,7 +109,8 @@
   }
   const lone = () => ({ ...base, src: '', video: false, audio: false, home: at, id: ++N })
   const lit = o => {
-    must(typeof o === 'object' && ['parallel', 'spot', 'point'].includes(o.kind ?? 'parallel'), 'light is written light({ kind: "spot", color: "#ffffff", power: 1, cone: 45, inner: 30, shadow: true }), with kind "parallel", "spot" or "point"')
+    must(o && typeof o === 'object' && ['parallel', 'spot', 'point'].includes(o.kind ?? 'parallel'), 'light is written light({ kind: "spot", color: "#ffffff", power: 1, cone: 45, inner: 30, shadow: true }), with kind "parallel", "spot" or "point"')
+    picks('light', o, ['kind', 'color', 'power', 'cone', 'inner', 'shadow', 'darkness', 'diffusion'])
     must(!o.shadow || o.kind !== 'point', 'a point light casts no shadows: make it a spot')
     return {
       kind: 'light', lamp: o.kind ?? 'parallel', color: paint(o.color ?? '#ffffff'), power: fin('power', o.power ?? 1, 0), size: o.kind === 'spot' ? fin('cone', o.cone ?? 45, 1, 170) : 0,
@@ -200,7 +217,7 @@
       return {
         ...d,
         parts: m.map((w, i) => {
-          const o = f(i, m.length), from = to + n(d.src.slice(past, w.index)), v = (k, z) => anim(`each ${k}`, o[k] ?? z)
+          const o = picks('each', f(i, m.length), ['opacity', 'x', 'y', 'scale', 'rotate']), from = to + n(d.src.slice(past, w.index)), v = (k, z) => anim(`each ${k}`, o[k] ?? z)
           ;[to, past] = [from + n(w[0]), w.index + w[0].length]
           return { from, to, opacity: v('opacity', 1), x: v('x', 0), y: v('y', 0), scale: v('scale', 1), rotate: v('rotate', 0) }
         }),
@@ -227,16 +244,25 @@
       return fx(d, { levels: [b, fin('levels white', white, Math.round(b * 100 + 1) / 100, 1), channel === 'alpha'] })
     },
     noise: (d, amount, seed = 0) => fx(d, { noise: [fin('noise', amount, 0, 1), anim('noise', seed)] }),
-    fractal: (d, o = {}) => fx(d, { fractal: { scale: fin('fractal scale', o.scale ?? 100, 1), seed: anim('fractal seed', o.seed ?? 0) } }),
-    roughen: (d, o = {}) => fx(d, {
-      roughen: {
-        border: fin('roughen border', o.border ?? 8, 0), scale: fin('roughen scale', o.scale ?? 100, 1), sharp: fin('roughen sharpness', o.sharpness ?? 1, 0),
-        seed: anim('roughen seed', o.seed ?? 0),
-      },
-    }),
-    displace: (d, o = {}) => fx(d, {
-      displace: { amount: anim('displace amount', o.amount ?? 50), size: fin('displace size', o.size ?? 100, 1), seed: anim('displace seed', o.seed ?? 0) },
-    }),
+    fractal: (d, o = {}) => {
+      picks('fractal', o, ['scale', 'seed'])
+      return fx(d, { fractal: { scale: fin('fractal scale', o.scale ?? 100, 1), seed: anim('fractal seed', o.seed ?? 0) } })
+    },
+    roughen: (d, o = {}) => {
+      picks('roughen', o, ['border', 'scale', 'sharpness', 'seed'])
+      return fx(d, {
+        roughen: {
+          border: fin('roughen border', o.border ?? 8, 0), scale: fin('roughen scale', o.scale ?? 100, 1), sharp: fin('roughen sharpness', o.sharpness ?? 1, 0),
+          seed: anim('roughen seed', o.seed ?? 0),
+        },
+      })
+    },
+    displace: (d, o = {}) => {
+      picks('displace', o, ['amount', 'size', 'seed'])
+      return fx(d, {
+        displace: { amount: anim('displace amount', o.amount ?? 50), size: fin('displace size', o.size ?? 100, 1), seed: anim('displace seed', o.seed ?? 0) },
+      })
+    },
     merge: d => {
       must(d.kids, 'merge is for a stack or cat')
       return { ...d, kind: 'group', src: '', video: true, audio: false, label: 'group' }
@@ -306,6 +332,7 @@
   const words = (k, size, pos) => leaf((s, o = {}) => {
     must(s != null && (s.$ || !['object', 'function'].includes(typeof s)), `${k} is written ${k}("hello", { size: 72, color: "#ffffff" })`)
     if (typeof o !== 'object') throw new Error(lined(`options are written { size: 72, color: "#ffffff" }`))
+    picks(k, o, ['size', 'color', 'font', 'background', 'align'])
     if (!['left', 'center', 'right'].includes(o.align ?? 'center')) throw new Error(lined(`align is "left", "center" or "right"`))
     must(Number.isFinite(o.size ?? size) && (o.size ?? size) >= 0, 'size takes a number, 0 or more')
     return {
@@ -313,9 +340,10 @@
       background: o.background == null ? o.background : paint(o.background), align: o.align,
     }
   })
-  const shape = (kind, n, how, make) => leaf((...a) => {
+  const shape = (kind, n, how, names, make) => leaf((...a) => {
     const o = a[n] ?? {}
     if (!(a.length >= n && a.slice(0, n).every(Number.isFinite)) || typeof o !== 'object') throw new Error(lined(`${kind} is written ${how}`))
+    picks(kind, o, names)
     return { kind, src: '', video: true, audio: false, color: paint(o.color ?? '#ffffff'), label: kind, ...make(a, o) }
   })
   const group = (cat, k) => line(n => (...kids) => {
@@ -419,6 +447,7 @@
     }),
     settings: line(n => (o = {}) => {
       at = n
+      picks('settings', o, Object.keys(S))
       must(o.fps === undefined || Number.isInteger(o.fps) && o.fps > 0 && o.fps <= 240, 'fps takes a whole number from 1 to 240')
       must(o.size == null || Array.isArray(o.size) && o.size.length === 2 && o.size.every(v => v >= 1 && v <= 16384), 'size is written [1920, 1080], two numbers from 1 to 16384')
       if (o.size?.some(v => v % 2)) note ??= lined(`size [${o.size.join(', ')}] is rounded to [${o.size.map(even).join(', ')}], video files need even numbers`)
@@ -442,9 +471,10 @@
       must(typeof c === 'string', 'color is written color("#203040")')
       return { kind: 'color', src: paint(c), video: true, audio: false, label: c }
     }),
-    rect: shape('rect', 2, 'rect(400, 120, { color: "#0008", radius: 12 })', ([w, h], o) => ({ w: Math.max(1, Math.round(w)), h: Math.max(1, Math.round(h)), radius: fin('radius', o.radius ?? 0) })),
-    line: shape('line', 4, 'line(0.1, 0.5, 0.9, 0.5, { color: "#ffffff", width: 4 })', (a, o) => ({ ends: a.slice(0, 4), size: fin('width', o.width ?? 4) })),
+    rect: shape('rect', 2, 'rect(400, 120, { color: "#0008", radius: 12 })', ['color', 'radius'], ([w, h], o) => ({ w: Math.max(1, Math.round(w)), h: Math.max(1, Math.round(h)), radius: fin('radius', o.radius ?? 0) })),
+    line: shape('line', 4, 'line(0.1, 0.5, 0.9, 0.5, { color: "#ffffff", width: 4 })', ['color', 'width'], (a, o) => ({ ends: a.slice(0, 4), size: fin('width', o.width ?? 4) })),
     path: leaf((p, o = {}) => {
+      picks('path', o, ['color', 'curve', 'width', 'closed', 'dash', 'dashOffset'])
       must(Array.isArray(p) && typeof o === 'object' && p.length > (o.width ? 1 : 2) && p.every(q => Array.isArray(q) && q.length === 2), 'path is written path([[0.2, 0.2], [0.8, 0.3], [0.5, 0.8]], { color: "#ffffff", curve: true }), or with a width to draw the line through its points')
       must(p.length <= 1e4, `path has ${p.length} points, over 10000: use fewer points`)
       must(o.dash == null || o.width && Array.isArray(o.dash) && o.dash.length === 2 && o.dash.every(v => v > 0), 'dash is written { width: 4, dash: [12, 8] }, a dash and a gap above 0')
@@ -453,18 +483,20 @@
         size: fin('width', o.width ?? 0, 0), closed: !!o.closed, dash: o.dash && [...o.dash.map(v => fin('dash', v, 0.5)), anim('dashOffset', o.dashOffset ?? 0)],
       }
     }),
-    star: shape('star', 3, 'star(5, 80, 35, { color: "#ffffff" })', ([n, outer, inner]) => {
+    star: shape('star', 3, 'star(5, 80, 35, { color: "#ffffff" })', ['color'], ([n, outer, inner]) => {
       must(Number.isInteger(n) && n > 1 && n <= 100 && outer >= 1 && inner >= 0, 'star takes its points, from 2 to 100, then its outer and inner radius, like star(5, 80, 35)')
       return { w: Math.round(outer * 2), h: Math.round(outer * 2), size: n, radius: inner }
     }),
     camera: leaf((o = {}) => {
       must(typeof o === 'object', 'camera is written camera({ lens: 35, aperture: 300, focus: 1.2 })')
+      picks('camera', o, ['lens', 'aperture', 'focus'])
       const lens = fin('lens', o.lens ?? 50, 1, 1000)
       return { kind: 'camera', src: '', video: false, audio: false, label: 'camera', size: lens, depth: -lens / 36, aperture: fin('aperture', o.aperture ?? 0, 0), focus: o.focus == null ? null : anim('focus', o.focus) }
     }),
     model: leaf((p, o = {}) => {
       must(!/\.blend$/i.test(p), 'model() reads .glb, .gltf, .fbx and .obj files: export this one from Blender as glTF')
       must(typeof p === 'string' && /\.(glb|gltf|fbx|obj)$/i.test(p) && typeof o === 'object', 'model is written model("case.glb", { light: "studio.exr", unit: 1 }), with a .glb, .gltf, .fbx or .obj file')
+      picks('model', o, ['light', 'unit', 'animation'])
       must(o.animation === undefined || typeof o.animation === 'string' && o.animation, 'animation takes the name of one of the model\'s animations, like "Run"')
       must(o.unit === undefined || o.unit > 0 && o.unit <= 1e6, 'unit takes a number above 0, the frame widths one metre spans')
       return { kind: 'model', src: __file(p, 'model', at), video: true, audio: false, label: stem(p), depth: 0, size: o.unit ?? 0, animation: o.animation, light: o.light == null ? '' : __file(o.light, 'light', at) }

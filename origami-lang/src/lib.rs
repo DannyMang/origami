@@ -1949,8 +1949,8 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
         }
     }
 
-    // names every javascript object has are not accepted as an ease or a way to split text, and a setting
-    // given as undefined changes nothing
+    // names every javascript object has are not accepted as an ease, a way to split text or a setting,
+    // and a setting given as undefined changes nothing
     #[test]
     fn inherited_names_are_not_choices() {
         let dir = scratch("choices");
@@ -1970,10 +1970,12 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
             let e = fails(&dir, &format!("text('z')\n{src}"));
             assert!(e.starts_with(&format!("line 2: {says}")), "{src}: {e}");
         }
-        let t = tl(
-            "settings({ fps: 24 })\nsettings({ fps: undefined, preview: undefined, proxy: undefined, ['__proto__']: { fps: 5 }, constructor: 1 })\ntext('a')",
-        );
+        let t = tl("settings({ fps: 24 })\nsettings({ fps: undefined, preview: undefined, proxy: undefined })\ntext('a')");
         assert_eq!((t.fps, t.preview.as_str(), t.proxy), (24, "auto", true));
+        for odd in ["['__proto__']: { fps: 5 }", "constructor: 1"] {
+            let e = fails(&dir, &format!("settings({{ {odd} }})\ntext('a')"));
+            assert!(e.starts_with("line 1: settings has no option"), "{odd}: {e}");
+        }
     }
 
     // calling origami's hidden helper functions with odd arguments gives a plain error on the script's
@@ -2172,6 +2174,102 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
         ] {
             assert!(fails(&dir, src).starts_with(says), "{src}");
         }
+    }
+
+    // an option whose name is misspelt or does not exist, such as colour for color, is refused on its
+    // line with the name it most likely meant, instead of being ignored
+    #[test]
+    fn unknown_options_name_their_line() {
+        let dir = scratch("options");
+        for (call, says) in [
+            (
+                "text('a', { colour: '#ff0000' })",
+                "text has no option \"colour\": did you mean color?",
+            ),
+            ("caption('a', { sise: 40 })", "caption has no option \"sise\": did you mean size?"),
+            (
+                "text('a', { radius: 4 })",
+                "text has no option \"radius\": it takes size, color, font, background, align",
+            ),
+            (
+                "text('a', null)",
+                "text takes options written in braces: size, color, font, background, align",
+            ),
+            ("rect(9, 9, { raduis: 4 })", "rect has no option \"raduis\": did you mean radius?"),
+            (
+                "line(0, 0, 1, 1, { size: 4 })",
+                "line has no option \"size\": it takes color, width",
+            ),
+            (
+                "path([[0, 0], [1, 0], [1, 1]], { curved: true })",
+                "path has no option \"curved\": did you mean curve?",
+            ),
+            ("camera({ lense: 35 })", "camera has no option \"lense\": did you mean lens?"),
+            (
+                "light({ colour: '#ffffff' })",
+                "light has no option \"colour\": did you mean color?",
+            ),
+            (
+                "settings({ frames: 24 })",
+                "settings has no option \"frames\": it takes fps, size, preview, proxy, shutter",
+            ),
+            (
+                "text('a').each('char', () => ({ alpha: 1 }))",
+                "each has no option \"alpha\": it takes opacity, x, y, scale, rotate",
+            ),
+            (
+                "text('a').each('char', () => 1)",
+                "each takes options written in braces: opacity, x, y, scale, rotate",
+            ),
+            (
+                "text('a').roughen({ sharp: 2 })",
+                "roughen has no option \"sharp\": it takes border, scale, sharpness, seed",
+            ),
+            ("text('a').fractal(5)", "fractal takes options written in braces: scale, seed"),
+            (
+                "text('a').displace({ ammount: 5 })",
+                "displace has no option \"ammount\": did you mean amount?",
+            ),
+            (
+                "text('a').vignette({ amont: 1 })",
+                "vignette has no option \"amont\": did you mean amount?",
+            ),
+            (
+                "text('a').vignette()",
+                "vignette takes options written in braces: amount, midpoint, roundness, feather",
+            ),
+            ("text('a').shadowTint(5)", "shadowTint takes options written in braces: hue, amount"),
+            (
+                "text('a').wheel('midtones', { lum: 1 })",
+                "wheel has no option \"lum\": did you mean luma?",
+            ),
+            (
+                "text('a').hslSecondary({ key: { colour: '#fff' } })",
+                "hslSecondary key has no option \"colour\": did you mean color?",
+            ),
+            (
+                "text('a').hslSecondary({})",
+                "hslSecondary key takes options written in braces: color, range, soft",
+            ),
+            (
+                "text('a').hslSecondary()",
+                "hslSecondary takes options written in braces: key, refine, correction",
+            ),
+        ] {
+            assert_eq!(fails(&dir, &format!("text('z')\n{call}")), format!("line 2: {says}"), "{call}");
+        }
+        let known = "settings({ fps: 24, size: [64, 36], preview: 'full', proxy: false, shutter: 180 })
+            stack(
+              text('a', { size: 40, color: '#fff', background: '#000', align: 'left' }).each('word', () => ({ opacity: 1, x: 0, y: 0, scale: 1, rotate: 0 })),
+              rect(9, 9, { color: '#fff', radius: 2 }).fractal({ scale: 50, seed: 1 }).roughen({ border: 4, scale: 50, sharpness: 2, seed: 1 }),
+              line(0, 0, 1, 1, { color: '#fff', width: 2 }).displace({ amount: 5, size: 50, seed: 1 }),
+              star(5, 20, 10, { color: '#fff' }).vignette({ amount: 1, midpoint: 50, roundness: 0, feather: 50 }).wheel('midtones', { hue: 40, amount: 0.4, luma: 0.1 }),
+              path([[0, 0], [1, 0], [1, 1]], { color: '#fff', curve: true, width: 4, closed: true, dash: [4, 4], dashOffset: 1 }).shadowTint({ hue: 1, amount: 1 }),
+              color('#000').hslSecondary({ key: { color: '#fff', range: 20, soft: 10 }, refine: { denoise: 1, blur: 1 }, correction: { exposure: 0, temperature: 0, tint: 0, contrast: 0, saturation: 0, sharpen: 1 } }),
+              camera({ lens: 35, aperture: 1, focus: 1 }),
+              light({ kind: 'spot', color: '#fff', power: 1, cone: 45, inner: 30, shadow: true, darkness: 1, diffusion: 0 }),
+            )";
+        assert!(run(&dir, known).is_ok(), "{:?}", run(&dir, known).err());
     }
 
     // text() or caption() with nothing to say, or given something that is not words or a number, is
