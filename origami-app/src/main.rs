@@ -82,6 +82,7 @@ enum Asset {
 
 struct Origami {
     script: PathBuf,
+    titled: PathBuf,
     lines: Vec<String>,
     mtime: Option<SystemTime>,
     tl: Arc<Timeline>,
@@ -693,6 +694,7 @@ impl Origami {
 fn fresh(focus: FocusHandle, recent: Vec<PathBuf>) -> Origami {
     Origami {
         script: PathBuf::new(),
+        titled: PathBuf::new(),
         lines: vec![],
         mtime: None,
         tl: Arc::default(),

@@ -1280,6 +1280,11 @@ impl Render for Origami {
             self.prefs.window = (f32::from(seen.width), f32::from(seen.height));
             self.prefs.spot = Some((f32::from(at.x), f32::from(at.y)));
         }
+        if self.titled != self.script {
+            self.titled.clone_from(&self.script);
+            let dir = place(&self.script).1;
+            window.set_window_title(if dir.is_empty() { "origami" } else { &dir });
+        }
         self.veil(window);
         self.heard = self.focus.is_focused(window) && self.field();
         if self.desk.is_some() {

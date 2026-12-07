@@ -443,3 +443,15 @@ fn another_project_closes_the_find_bar(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("cmd-f");
     assert_eq!(view.update(cx, |o, _| found(o)), (Some(String::new()), 0));
 }
+
+// the window is named after the project folder, so the Window menu lists the project and not the app
+#[gpui::test]
+fn the_window_is_named_after_the_project(cx: &mut TestAppContext) {
+    let (dir, next) = (folder("named"), folder("renamed"));
+    fs::write(next.join("edit.js"), "color(\"#405060\").for(2)\n").unwrap();
+    let (view, cx) = open(cx, &dir, "color(\"#203040\").for(5)\n");
+    assert_eq!(cx.window_title().as_deref(), Some("origami-basics-named-test"));
+    view.update(cx, |o, cx| o.open(next.join("edit.js"), cx));
+    assert!(until(&view, cx, |o| !o.reading && o.tl.duration == 2.));
+    assert_eq!(cx.window_title().as_deref(), Some("origami-basics-renamed-test"));
+}
