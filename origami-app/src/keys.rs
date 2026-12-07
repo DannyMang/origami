@@ -1,7 +1,7 @@
 use crate::{Mode, Origami, input::text, knob::close};
 use gpui::{ClipboardItem, Context, KeyDownEvent, Keystroke, Window};
 use origami_engine::{Opts, shell};
-use origami_lang::Clip;
+use origami_lang::{Clip, Kind};
 use std::{
     env, fs, mem,
     process::Command,
@@ -52,7 +52,11 @@ pub fn rewrite(lines: &mut [String], line: u32, op: &str, arg: impl Fn(&str) -> 
 
 impl Origami {
     pub fn code(&self, c: &Clip, a: f64, b: f64) -> String {
-        let src = |t: f64| stamp(c.src_in + (t.clamp(c.start, c.end) - c.start) * c.speed);
+        let (a, b) = (a.clamp(c.start, c.end), b.clamp(c.start, c.end));
+        if !matches!(c.kind, Kind::Video | Kind::Sound) {
+            return format!("{}.for({})", c.label, ((b - a) * 100.).round() / 100.);
+        }
+        let src = |t: f64| stamp(c.src_in + (t - c.start) * c.speed);
         format!("{}.trim(\"{}\", \"{}\")", c.label, src(a), src(b))
     }
 
@@ -452,6 +456,21 @@ mod tests {
             o.key(&KeyDownEvent { keystroke, is_held: false }, window, cx);
             assert_eq!(o.cursor, None);
         });
+    }
+
+    // the status line describes a clip the way the script writes it: a title by how long it lasts,
+    // a video by the part of its file that plays
+    #[gpui::test]
+    fn clips_are_described_as_written(cx: &mut gpui::TestAppContext) {
+        crate::tests::film(
+            &env::temp_dir().join("origami-described-test.mp4"),
+            "color=red:s=64x36:r=30:d=4",
+            &[],
+        );
+        let src = "const v = video(\"origami-described-test.mp4\")\nconst title = text(\"hi\").for(2.5)\ncat(v.trim(1, 3), title)";
+        let (view, _) = crate::tests::window(cx, "described", src);
+        let said = view.update(cx, |o, _| o.tl.clips.iter().map(|c| o.code(c, c.start, c.end)).collect::<Vec<_>>());
+        assert_eq!(said, ["v.trim(\"0:01.00\", \"0:03.00\")", "title.for(2.5)"]);
     }
 
     // starting an export while one is running says so instead of starting a second,
