@@ -321,7 +321,7 @@ fn graph(
         }
         if part.is_none() && c.audio && c.gain > 0. {
             let mut s = format!(
-                "[{n}:a]{}asetpts=PTS-STARTPTS,{},volume={},aresample=48000,aformat=channel_layouts=stereo",
+                "[{n}:a]{}asetpts=PTS-STARTPTS,{},volume='{}*if(eq(nb_channels,1),sqrt(2),1)',aresample=48000,aformat=channel_layouts=stereo",
                 cut.replace("trim", "atrim"),
                 tempo(c.speed),
                 c.gain
@@ -1102,6 +1102,31 @@ mod tests {
         let made = heard(own(&["-i", &out, "-f", "f32le", "-ar", "48000", "-ac", "2", "-"]));
         let played = heard(audio_args(&tl, 0., 48000, 1.));
         assert_eq!((made, played), ((30, true, true), (30, true, true)));
+    }
+
+    // a mono sound is as loud in each ear as in its file, in an export and when played, and a stereo sound
+    // is left alone.
+    #[test]
+    fn mono_sounds_keep_their_loudness() {
+        let _tidy = TIDY.read();
+        let dir = scratch("mono");
+        for (file, ears) in [("m.wav", "1"), ("s.wav", "2")] {
+            film(&dir.join(file), "sine=d=2", &["-ac", ears]);
+        }
+        let peak = |args: Vec<String>| {
+            let pcm = origami_lang::output(ffmpeg().args(["-v", "error"]).args(args)).unwrap().stdout;
+            let loud = pcm.chunks_exact(4).map(|s| f32::from_le_bytes(s.try_into().unwrap()).abs());
+            (loud.fold(0., f32::max) * 1000.).round() as i32
+        };
+        for (file, kept) in [("m.wav", 125), ("s.wav", 88)] {
+            let src = format!("settings({{ size: [64, 36] }})\nstack(color('#203040').for(1), sound('{file}').trim(0, 1))");
+            let tl = script(&dir, &src);
+            let out = dir.join("out.mp4").to_string_lossy().to_string();
+            render(&tl, &out, &Opts::default(), |_| {}).unwrap();
+            let made = peak(own(&["-i", &out, "-f", "f32le", "-"]));
+            let played = peak(audio_args(&tl, 0., 48000, 1.));
+            assert!((made - kept).abs() < 4 && (played - kept).abs() < 2, "{file} {made} {played}");
+        }
     }
 
     // A layer at an odd pixel lands on that very pixel in the export, as in the preview, not one up and to
