@@ -49,7 +49,7 @@ const CHORDS: [&str; 14] = [
     "alt-cmd-]",
 ];
 
-pub const STARTER: &str = "stack(\n  cat(\n    color(\"#282c33\").for(5),\n  ),\n  text(\"hello origami\"),\n)\n";
+pub const STARTER: &str = "stack(\n  cat(\n    color(\"ffffff\").for(5),\n  ),\n)\n";
 
 pub static ARRIVED: Mutex<Option<PathBuf>> = Mutex::new(None);
 
