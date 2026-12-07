@@ -1719,6 +1719,22 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
         assert_eq!(tl(&fine).clips.len(), 1);
     }
 
+    // A method called on nothing at the top of a script is named on its own line, not on the last line that made a
+    // clip. A value read from nothing keeps its line, and when two later calls could each be the one, no line is named.
+    #[test]
+    fn calls_on_nothing_name_their_line() {
+        let said = |rest: &str| {
+            fails(
+                &scratch("nothing"),
+                &format!("const a = text('x').for(1)\n\nconst b = null\n{rest}\na"),
+            )
+        };
+        let what = "TypeError: cannot convert 'null' or 'undefined' to object";
+        assert_eq!(said("\nconst c = b.foo()"), format!("line 5: {what}"));
+        assert_eq!(said("b.foo\nMath.sin(1)"), format!("line 4: {what}"));
+        assert_eq!(said("b.foo()\nMath.sin(1)"), what);
+    }
+
     // A script that reaches past the clip functions to name a web address or a file it never opened, to
     // read a device, a pipe, a huge file (the script itself included) or captions with too many lines,
     // to hand over values that would hang or crash the app or a timeline too big to read safely, or to
