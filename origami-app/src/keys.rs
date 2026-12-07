@@ -2,7 +2,11 @@ use crate::{Mode, Origami, input::text, knob::close};
 use gpui::{ClipboardItem, Context, KeyDownEvent, Keystroke, Window};
 use origami_engine::{Opts, shell};
 use origami_lang::Clip;
-use std::{env, fs, mem, process::Command};
+use std::{
+    env, fs, mem,
+    process::Command,
+    time::{Duration, Instant},
+};
 
 pub fn stamp(t: f64) -> String {
     let c = (t * 100.).round() as u64;
@@ -188,7 +192,16 @@ impl Origami {
             (true, _) => return cx.propagate(),
             (_, "escape") if self.cursor.is_some() && !self.rifts.is_empty() => (self.cursor, self.anchor) = (None, None),
             _ if self.cursor.is_some() => {
+                let (at, steps, gap) = (self.cursor, self.past.len(), k == "space" || k == " ");
+                let fast = |since: Instant| since.elapsed() < Duration::from_secs(1);
+                let joins = self.anchor.is_none() && self.run.is_some_and(|r| (Some(r.0), r.1) == (at, steps) && fast(r.2));
                 self.draft(|this| this.edit(&k, key.modifiers.shift));
+                let (letter, wrote) = (k.chars().count() == 1 && !k.contains(char::is_whitespace), self.past.len() > steps);
+                if wrote && letter && joins {
+                    self.past.pop();
+                }
+                let runs = wrote && (letter || gap);
+                self.run = self.cursor.filter(|_| runs).map(|c| (c, self.past.len(), Instant::now()));
                 self.suggest(&k);
             }
             (_, "escape") if self.full => self.fullscreen(),
