@@ -24,7 +24,7 @@ use std::{
     env, fs,
     io::{self, Read, Seek, SeekFrom, Write},
     mem,
-    os::unix::{fs::MetadataExt, process::ExitStatusExt},
+    os::unix::{ffi::OsStrExt, fs::MetadataExt, process::ExitStatusExt},
     panic,
     path::{Path, PathBuf},
     pin::pin,
@@ -275,7 +275,7 @@ fn host(args: &[JsValue], cx: &mut Context, name: &str, find: Find, f: impl FnOn
     let out = match ST.with_borrow(|st| find(&st.0, &path)) {
         Some(file) => {
             READ.with_borrow_mut(|r| r.push((line, file.clone())));
-            f(&path, &file).map_err(|e| anyhow!("line {line}: {call}(\"{path}\"): {e}"))
+            reading(&file, || f(&path, &file)).map_err(|e| anyhow!("line {line}: {call}(\"{path}\"): {e}"))
         }
         None => Err(Error::Missing { call, path, line }.into()),
     };
@@ -640,6 +640,22 @@ fn heft(pid: u32) -> u64 {
     }
 }
 
+fn reading<T>(path: &Path, read: impl FnOnce() -> T) -> T {
+    let tell = || {
+        if SERVING.load(Relaxed) {
+            let _ = send(&mut io::stdout().lock(), &[&[0], path.as_os_str().as_bytes()].concat());
+        }
+    };
+    tell();
+    let got = read();
+    tell();
+    got
+}
+
+fn named(path: &Path) -> String {
+    path.file_name().unwrap_or_default().to_string_lossy().into()
+}
+
 fn send(w: &mut impl Write, data: &[u8]) -> io::Result<()> {
     w.write_all(&(data.len() as u64).to_le_bytes())?;
     w.write_all(data)?;
@@ -691,14 +707,16 @@ type Head = (Result<(usize, Vec<usize>, Vec<(u32, PathBuf)>), Vec<String>>, Opti
 fn answer(cx: &mut Context, job: &[u8], measure: Measure) -> Vec<u8> {
     let (script, relock, src): (PathBuf, bool, Option<String>) = serde_json::from_slice(job).unwrap_or_default();
     BUSY.store(false, Relaxed);
-    let got = half(cx, &script, relock, src.as_deref(), measure);
-    let fail = got.as_ref().err().and_then(|e| uncaught(e, src.is_none()));
-    let (head, out, kept): (Head, _, _) = match got {
-        Ok((out, kept, files)) => ((Ok((out.len(), kept.iter().map(Vec::len).collect(), files)), fail), out, kept),
-        Err(e) => ((Err(e.chain().map(|c| c.to_string()).collect()), fail), String::new(), vec![]),
+    let (head, out, kept): (Head, _, _) = match half(cx, &script, relock, src.as_deref(), measure) {
+        Ok((out, kept, files)) => ((Ok((out.len(), kept.iter().map(Vec::len).collect(), files)), None), out, kept),
+        Err(e) => {
+            let chain = e.chain().map(|c| c.to_string()).collect();
+            let fail = uncaught(&e, src.is_none()).or_else(|| e.downcast().ok());
+            ((Err(chain), fail), String::new(), vec![])
+        }
     };
     let head = serde_json::to_vec(&head).unwrap_or_default();
-    let mut reply = [&(head.len() as u64).to_le_bytes()[..], &head, out.as_bytes()].concat();
+    let mut reply = [&[1][..], &(head.len() as u64).to_le_bytes(), &head, out.as_bytes()].concat();
     reply.extend(kept.iter().flatten().flat_map(|f| f.to_le_bytes()));
     reply
 }
@@ -738,11 +756,17 @@ fn crashed() -> anyhow::Error {
 }
 
 fn wait(h: &Helper) -> Result<Vec<u8>> {
-    let (from, mut since, mut busy) = (Instant::now(), Instant::now(), false);
+    let (from, mut since, mut busy, mut held) = (Instant::now(), Instant::now(), false, vec![]);
     loop {
         match h.2.recv_timeout(Duration::from_millis(100)) {
-            Ok(f) if !f.is_empty() => return Ok(f),
-            Ok(_) => busy = true,
+            Ok(f) => match f.split_first() {
+                None => busy = true,
+                Some((0, path)) => match held.iter().position(|h| h == path) {
+                    Some(i) => drop(held.remove(i)),
+                    None => held.push(path.to_vec()),
+                },
+                Some((_, reply)) => return Ok(reply.to_vec()),
+            },
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return Err(crashed()),
         }
@@ -751,7 +775,16 @@ fn wait(h: &Helper) -> Result<Vec<u8>> {
         }
         let over = since.elapsed() > LIMIT * 3;
         if over && !mem::take(&mut busy) || from.elapsed() > LIMIT * 30 {
-            bail!("script took too long: stopped after {} seconds", from.elapsed().as_secs())
+            let secs = from.elapsed().as_secs();
+            let Some(path) = held.first() else {
+                bail!("script took too long: stopped after {secs} seconds")
+            };
+            let why = format!("has not been read after {secs} seconds: macOS may be waiting for you to allow access to its folder");
+            return Err(Error::Unread {
+                name: named(Path::new(std::ffi::OsStr::from_bytes(path))),
+                why,
+            }
+            .into());
         }
         if over {
             since = Instant::now();
@@ -899,10 +932,16 @@ fn half(cx: &mut Context, script: &Path, relock: bool, src: Option<&str>, measur
     let lock = dir.join("origami.lock");
     let old: Lock = Some(&lock)
         .filter(|l| fs::symlink_metadata(l).is_ok_and(|m| m.is_file()))
-        .and_then(|l| load(l).ok())
+        .and_then(|l| reading(l, || load(l)).ok())
         .and_then(|b| serde_json::from_str(&b).ok())
         .unwrap_or_default();
-    let text = src.map_or_else(|| load(&script).map_err(|e| anyhow!("{}: {e}", script.display())), |s| Ok(s.into()))?;
+    let text = match src {
+        Some(s) => s.into(),
+        None => reading(&script, || load(&script)).map_err(|e| Error::Unread {
+            name: named(&script),
+            why: format!("could not be read: {e}"),
+        })?,
+    };
     nested(&text, false)?;
     let run = |cx: &mut Context, code: &str| cx.eval(Source::from_bytes(code)).map_err(js);
     let set = |cx: &mut Context, k: JsString, v: JsValue| cx.register_global_property(k, v, Attribute::all()).map_err(js);
@@ -928,7 +967,8 @@ fn half(cx: &mut Context, script: &Path, relock: bool, src: Option<&str>, measur
         missed.sort();
         missed.dedup();
         let probe = |part: &[(String, PathBuf)]| {
-            let known = |(rel, path): &(String, PathBuf)| Some((rel.clone(), scan(path, old.get(rel), relock, rel).ok()?));
+            let known =
+                |(rel, path): &(String, PathBuf)| Some((rel.clone(), reading(path, || scan(path, old.get(rel), relock, rel)).ok()?));
             part.iter().filter_map(known).collect::<Vec<_>>()
         };
         let probed = thread::scope(|s| {
@@ -1800,7 +1840,7 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
         std::os::unix::fs::symlink("/dev/zero", dir.join("zero.js")).unwrap();
         assert_eq!(
             eval(&dir.join("zero.js"), false, size).unwrap_err().to_string(),
-            "/dev/zero: not a plain file"
+            "zero could not be read: not a plain file"
         );
     }
 
@@ -1991,8 +2031,24 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
         assert_eq!(tl("text('a').for(4)").duration, 4.);
     }
 
-    // a script runner that uses too much memory, dies or never answers is stopped with a message, and an
-    // updated app asks to be restarted
+    // a script that may not be read is reported by its name, and runs once reading it is allowed
+    #[test]
+    fn unreadable_scripts_say_so() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("sealed");
+        let file = dir.join("edit.js");
+        fs::write(&file, "text('a').for(3)").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+        let e = eval(&file, false, size).unwrap_err();
+        assert_eq!(e.to_string(), "edit.js could not be read: Permission denied (os error 13)");
+        assert!(matches!(e.downcast_ref(), Some(Error::Unread { .. })));
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(eval(&file, false, size).unwrap().duration, 3.);
+    }
+
+    // a script runner that uses too much memory, dies or never answers is stopped with a message, one stuck
+    // opening a file is reported as that file not being read instead of a slow script, and an updated app
+    // asks to be restarted
     #[test]
     fn stuck_helpers_are_stopped() {
         let run = |sh: &str| {
@@ -2005,11 +2061,17 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
         let fat = "exec /usr/bin/perl -e '$x = \"a\" x 4e8; sleep 60'";
         assert_eq!(run(fat), "script used too much memory: stopped at 256 MB");
         assert_eq!(run("exit 3"), crashed().to_string());
-        let lie = "printf '\\012\\0\\0\\0\\0\\0\\0\\0\\377\\0\\0\\0\\0\\0\\0\\0{}'; exec sleep 60";
+        let lie = "printf '\\013\\0\\0\\0\\0\\0\\0\\0\\001\\377\\0\\0\\0\\0\\0\\0\\0{}'; exec sleep 60";
         assert_eq!(run(lie), crashed().to_string());
         let from = Instant::now();
         assert_eq!(run("exec sleep 60"), "script took too long: stopped after 6 seconds");
         assert!(from.elapsed() < Duration::from_secs(8));
+        let note = |name: &str| format!("printf '\\{:03o}\\0\\0\\0\\0\\0\\0\\0\\0/a/{name}'", name.len() + 4);
+        let waits = "has not been read after 6 seconds: macOS may be waiting for you to allow access to its folder";
+        let later = format!("{0}; {0}; {1}; {0}; {0}; exec sleep 60", note("edit.js"), note("v.mp4"));
+        assert_eq!(run(&later), format!("v.mp4 {waits}"));
+        let read = format!("{0}; {0}; exec sleep 60", note("edit.js"));
+        assert_eq!(run(&read), "script took too long: stopped after 6 seconds");
         BUILT.set(None).unwrap();
         assert_eq!(fresh().err().unwrap().to_string(), "Origami was updated: restart it to run scripts");
     }

@@ -175,6 +175,7 @@ struct Origami {
     pace: f64,
     lag: i32,
     reading: bool,
+    retry: Option<Instant>,
     boot: Option<(Instant, bool)>,
     clash: bool,
     agreed: Vec<String>,
@@ -329,6 +330,7 @@ impl Origami {
         let disk: Vec<String> = read.as_deref().unwrap_or_default().lines().map(String::from).collect();
         let mine: Vec<String> = self.mine().cloned().collect();
         let (differs, read) = (disk != mine, read.ok());
+        self.dirty &= !(self.fresh && mine.is_empty());
         if differs || self.fresh {
             if (self.drag.is_some() || self.slip.is_some()) && !self.fresh && self.lines != self.base {
                 self.past.push(mem::take(&mut self.base));
@@ -373,7 +375,9 @@ impl Origami {
             }
         }
         self.hem();
-        if std::mem::take(&mut self.fresh) && self.prefs.fold {
+        let fresh = self.fresh;
+        self.fresh &= self.sealed;
+        if fresh && self.prefs.fold {
             self.fold_all(true);
         }
         let (script, path) = (self.script.clone(), self.script.clone());
@@ -412,6 +416,8 @@ impl Origami {
 
     fn took(&mut self, tl: anyhow::Result<Timeline>, cx: &mut Context<Self>) {
         self.reading = false;
+        let unread = |e: &anyhow::Error| matches!(e.downcast_ref(), Some(origami_lang::Error::Unread { .. }));
+        self.retry = tl.as_ref().err().filter(|e| unread(e)).map(|_| Instant::now());
         match tl {
             Ok(mut tl) => {
                 if tl.preview == "auto" {
@@ -561,8 +567,9 @@ impl Origami {
             }
         }
         let mtime = fs::metadata(&self.script).and_then(|m| m.modified()).ok();
-        if mtime != self.mtime && !self.reading {
-            self.mtime = mtime;
+        let again = self.retry.is_some_and(|r| r.elapsed() > Duration::from_secs(1));
+        if (mtime != self.mtime || again) && !self.reading {
+            (self.mtime, self.retry) = (mtime, None);
             self.load(cx);
         }
     }
@@ -778,6 +785,7 @@ fn fresh(focus: FocusHandle, recent: Vec<PathBuf>) -> Origami {
         pace: 1.,
         lag: 0,
         reading: false,
+        retry: None,
         boot: None,
         clash: false,
         agreed: vec![],
