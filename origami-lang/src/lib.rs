@@ -2119,6 +2119,17 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
         }
     }
 
+    // A text or caption given nothing to say is refused on its line instead of drawing the word undefined.
+    #[test]
+    fn texts_with_no_words_name_their_line() {
+        let dir = scratch("no-words");
+        assert_eq!(
+            fails(&dir, "color('#203040')\ntext()"),
+            "line 2: text is written text(\"hello\", { size: 72, color: \"#ffffff\" })"
+        );
+        assert!(fails(&dir, "caption(undefined, { size: 30 })").starts_with("line 1: caption is written caption(\"hello\""));
+    }
+
     // A delay of something that is not a function of time and a shutter that is not a number are refused on their line.
     #[test]
     fn odd_delays_and_shutters_name_their_line() {

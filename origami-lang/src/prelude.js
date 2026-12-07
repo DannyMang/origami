@@ -300,7 +300,8 @@
     must(kind === 'sound' ? m.audio : kind === 'image' ? m.video && m.dur <= 0.04 : m.video || m.audio, `${kind}("${p}") cannot be read as ${kind === 'image' ? 'a still image' : kind}`)
     return { kind, src: m.path, w: m.w, h: m.h, native: m.native, label: stem(p), ...pick(m) }
   })
-  const words = (size, pos) => leaf((s, o = {}) => {
+  const words = (k, size, pos) => leaf((s, o = {}) => {
+    must(s != null, `${k} is written ${k}("hello", { size: 72, color: "#ffffff" })`)
     if (typeof o !== 'object') throw new Error(lined(`options are written { size: 72, color: "#ffffff" }`))
     if (!['left', 'center', 'right'].includes(o.align ?? 'center')) throw new Error(lined(`align is "left", "center" or "right"`))
     must(Number.isFinite(o.size ?? size) && (o.size ?? size) >= 0, 'size takes a number, 0 or more')
@@ -426,8 +427,8 @@
     video: file('video', m => ({ video: m.video, audio: m.audio, out: m.dur, total: m.dur })),
     sound: file('sound', m => ({ video: false, audio: m.audio, out: m.dur, total: m.dur })),
     image: file('image', () => ({ video: true, audio: false })),
-    text: words(72),
-    caption: words(44, [null, 0.84]),
+    text: words('text', 72),
+    caption: words('caption', 44, [null, 0.84]),
     captions: line(n => p => pile(JSON.parse(__read(p, 'captions', n)).map(([row, b]) => {
       const [cue, a, z, s] = b.match(/^(\S+?)[ \t]*-->[ \t]*(\S+)[^\n]*\n([\s\S]+)/m) ?? [], t = x => T(x.replace(',', '.'))
       at = n
