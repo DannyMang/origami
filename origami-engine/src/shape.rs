@@ -256,7 +256,7 @@ mod tests {
     use super::*;
     use crate::tests::clip;
 
-    // A dashed line thousands of pixels wide is drawn in moments, because each dash visits only the pixels it can reach.
+    // a very thick dashed line thousands of pixels wide draws in moments
     #[test]
     fn wide_dashes_draw_quickly() {
         let from = std::time::Instant::now();
@@ -264,7 +264,7 @@ mod tests {
         assert!(from.elapsed().as_secs() < 5 && cover[1500 * 3000 + 1500] > 0.);
     }
 
-    // A dash offset too large to count dashes from draws no dashes instead of counting them without end.
+    // an absurdly large dash offset draws no dashes instead of hanging
     #[test]
     fn huge_dash_offsets_end() {
         let line = [(0., 2.), (100., 2.)];
@@ -272,7 +272,7 @@ mod tests {
         assert!(stroke(&line, (100, 4), 1., 1., Some([12., 8., 30.])).iter().any(|v| *v == 1.));
     }
 
-    // Any part of a shape drawn on its own is the same as that part of the whole shape.
+    // drawing just the visible part of a shape looks the same as that part of the whole shape
     #[test]
     fn parts_match_the_whole() {
         let bent = clip("path", r#","points":[[0.1,0.2],[0.8,0.3],[0.4,0.9]],"dash":[9,5,2]"#);
@@ -295,8 +295,7 @@ mod tests {
         }
     }
 
-    // A rectangle should fill its whole box, with the corners cut away when a radius is set, and
-    // should shrink correctly when drawn for the smaller preview.
+    // a rect() fills its whole box, with corners cut away when it has a radius, also at the smaller preview size
     #[test]
     fn rect_covers_inside_its_corners() {
         let (px, w, h) = image(&clip("rect", r#","radius":8"#), (200., 100.), 1., 0);
@@ -318,8 +317,7 @@ mod tests {
         assert!((sum(&clip("rect", "")) - 800.).abs() < 1e-9 && (sum(&clip("rect", r#","radius":8"#)) - 800. + cut).abs() < 2.);
     }
 
-    // A path fills the inside of its points and nothing outside, and when its points move over time
-    // its box is big enough for every frame while each frame draws the shape where it is then.
+    // a filled path() covers the inside of its points and nothing outside, and follows its points as they move
     #[test]
     fn path_fills_where_its_points_are() {
         let filled = |more: &str| Clip {
@@ -340,8 +338,7 @@ mod tests {
         assert_eq!((at(0, 20), at(0, 100), at(1, 20), at(1, 100)), (128, 0, 0, 128));
     }
 
-    // A line should be drawn from one end to the other at the right thickness, with nothing drawn away
-    // from it.
+    // a line() is drawn from one end to the other at the right thickness and nowhere else
     #[test]
     fn line_runs_between_its_ends() {
         let c = clip("line", r#","ends":[0.2,0.8,0.7,0.3]"#);
@@ -357,9 +354,7 @@ mod tests {
         assert_eq!((w, h, px[3], px[(3 * w + 40) * 4 + 3]), (86, 6, 0, 128));
     }
 
-    // A path with a width is drawn as a line through its points instead of being filled: shown draws
-    // only the first part of its length, dashes leave gaps that slide along with the offset, and a
-    // star fills out to its points and in to its inner radius between them.
+    // an outlined path() can be partly drawn or dashed, with dashes that slide, and a star() has the right shape
     #[test]
     fn strokes_follow_their_points() {
         let line = |more: &str| clip("path", &format!(r#","points":[[0.1,0.5],[0.9,0.5]]{more}"#));
@@ -387,8 +382,7 @@ mod tests {
         assert_eq!((w, h, on(20, 20), on(20, 10), on(27, 8), on(1, 1)), (40, 40, 128, 128, 0, 0));
     }
 
-    // A colour clip scaled to a quarter and placed sits where a rect the size of the frame would, alone, with an effect
-    // or with keys on its scale, instead of filling the frame.
+    // a colour clip that is scaled and placed sits where a frame-sized rectangle would, instead of filling the frame
     #[test]
     fn colour_clips_scale_and_move() {
         let dir = crate::tests::scratch("colour-scale");

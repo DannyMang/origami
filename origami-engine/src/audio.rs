@@ -178,8 +178,7 @@ mod tests {
         }
     }
 
-    // Read sixty times a second for ten seconds, the play clock points at every frame of a 24, 30 or 60 fps
-    // project in turn, whether the sound device takes 512, 1024 or 4096 samples at a time.
+    // during playback the playhead visits every frame in turn at 24, 30 and 60 fps, whatever the sound device
     #[test]
     fn clock_points_at_every_frame() {
         for (step, fps) in [512, 1024, 4096].into_iter().flat_map(|s| [24., 30., 60.].map(|f| (s, f))) {
@@ -195,10 +194,8 @@ mod tests {
         }
     }
 
-    // Read every millisecond for a minute while the device hands over sound up to four milliseconds late
-    // and stops two seconds before the end, the play clock never steps back, never jumps by more than the
-    // lateness, never passes the sound handed over, and is never ahead of real time nor further behind it
-    // than the lateness until the stop.
+    // the playhead never moves backwards, never jumps, and never runs ahead of the sound being heard,
+    // even when the sound device is a little late
     #[test]
     fn clock_stays_with_the_sound() {
         for step in [512, 1024, 4096] {
@@ -220,9 +217,8 @@ mod tests {
         }
     }
 
-    // A player makes no sound and keeps its clock still until it is told to play, then plays with a clock
-    // that keeps moving between the sound device's hand-overs, and letting go of it returns at once instead
-    // of waiting for ffmpeg and the sound device to close.
+    // playback stays silent with a still playhead until play is pressed, then the playhead moves smoothly,
+    // and stopping playback is instant
     #[test]
     fn players_start_silent_and_let_go_at_once() {
         let dir = scratch("player");
@@ -249,8 +245,7 @@ mod tests {
         assert!(from.elapsed() < Duration::from_millis(10));
     }
 
-    // A player whose sound device refuses the stream ends its ffmpeg and collects it, so a failed play
-    // leaves no dead ffmpeg behind for as long as the app stays open.
+    // when the sound device refuses to play, no stray background process is left running
     #[test]
     fn refused_streams_leave_no_ffmpeg_behind() {
         let dir = scratch("refused");

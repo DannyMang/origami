@@ -239,9 +239,7 @@ mod tests {
         eye(&timeline(30, (1920, 1080), 1., vec![]), 0., 0., FRAME, None)
     }
 
-    // With no camera a clip at depth 0 lands exactly where it does flat, the way After Effects' default
-    // 50mm camera sits 2666.67 pixels back from a 1920 wide frame, and a clip twice as far from the
-    // camera is drawn half as big. A centered clip has its middle, not its corner, where it is put.
+    // without a camera, a clip at depth 0 sits exactly where it would in 2d, and twice as far away it is half as big
     #[test]
     fn the_default_camera_leaves_depth_zero_alone() {
         let e = rest();
@@ -263,9 +261,7 @@ mod tests {
         assert_eq!(crate::place::place(&middle, FRAME, 1.), (40., 20., 460., 530.));
     }
 
-    // Turning follows After Effects: a positive X rotation brings the top edge toward the viewer, a
-    // positive Y rotation brings the right edge toward the viewer and Z turns clockwise, with Z applied
-    // first and X last.
+    // 3d rotations turn clips in the same directions as after effects
     #[test]
     fn rotations_turn_the_way_after_effects_does() {
         let (e, flat) = (rest(), clip("rect", r#","depth":0"#));
@@ -285,8 +281,7 @@ mod tests {
         assert!(near(seen(&e, &both, (40., 10.)), (960., 540., e.zoom + 20.)));
     }
 
-    // A clip keeps its place while its parent rests, follows the parent as it moves, and turns and
-    // scales about the point the parent is at, with the nearest parent applied first.
+    // a clip attached to a parent moves, turns and scales along with its parent
     #[test]
     fn children_ride_their_parents() {
         let e = rest();
@@ -308,9 +303,8 @@ mod tests {
         assert!(near(child(two), (1152., 1020., e.zoom)));
     }
 
-    // A camera looks from where it is put: moved right the picture slides left, a longer lens draws
-    // everything larger, aimed at a point it puts that point in the middle of the frame without
-    // tilting sideways, and it focuses where it is told through the opening it is given.
+    // a camera shows the scene from where it is placed: moving it right slides the picture left,
+    // a longer lens zooms in, and aiming it centres its target
     #[test]
     fn cameras_look_from_where_they_are() {
         let flat = Clip {
@@ -351,9 +345,7 @@ mod tests {
         assert!((open.soft(7680.) - 3.832).abs() < 1e-2);
     }
 
-    // The blur is as strong as After Effects makes it. Measured off a 1920 wide composition with a
-    // 50 mm camera: an aperture of 530.3 px focused 4466.7 px away smears a layer 2666.7 px away
-    // across a 24 px square, and 1195.3 px across 52. Twice the opening blurs twice as much.
+    // depth of field blur is as strong as after effects makes it, and doubling the aperture doubles the blur
     #[test]
     fn blur_is_as_strong_as_after_effects() {
         let shot = |aperture: f64| Eye {

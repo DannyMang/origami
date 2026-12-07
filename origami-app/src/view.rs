@@ -13,8 +13,8 @@ use crate::{
     words::mark,
 };
 use gpui::{
-    App, Bounds, ClipboardItem, Context, Div, DragMoveEvent, ExternalPaths, FontWeight, HighlightStyle, IntoElement, KeyDownEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, Path, PathBuilder, Pixels, Render,
+    App, Bounds, ClipboardItem, Context, Div, DragMoveEvent, ElementInputHandler, ExternalPaths, FontWeight, HighlightStyle, IntoElement,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, Path, PathBuilder, Pixels, Render,
     ScrollWheelEvent, Stateful, Styled, StyledImage, StyledText, Window, canvas, deferred, div, img, point, prelude::*, px, relative, rgb,
     rgba,
 };
@@ -277,6 +277,7 @@ impl Origami {
             _ => None,
         };
         div()
+            .debug_selector(move || format!("clip-{z}"))
             .absolute()
             .top(px(3.))
             .bottom(px(3.))
@@ -453,7 +454,10 @@ impl Origami {
                     .flex()
                     .text_size(px(16.))
                     .child(self.tool("|\u{25c0}", cx, |t, _, _| t.step(-1.)))
-                    .child(self.tool(if self.player.is_some() { "||" } else { "\u{25b6}" }, cx, |t, _, _| t.toggle()))
+                    .child(
+                        self.tool(if self.player.is_some() { "||" } else { "\u{25b6}" }, cx, |t, _, _| t.toggle())
+                            .debug_selector(|| "play".into()),
+                    )
                     .child(self.tool("\u{25b6}|", cx, |t, _, _| t.step(1.)))
                     .child(self.recorder(cx)),
             )
@@ -615,6 +619,7 @@ impl Origami {
             .child(label(String::new()))
             .child(
                 div()
+                    .debug_selector(|| "ruler".into())
                     .flex_1()
                     .overflow_hidden()
                     .children(ticks.map(|t| mark(t, format!("{}:{:02}", t as u64 / 60, t as u64 % 60))))
@@ -713,6 +718,10 @@ impl Origami {
         let active = focus.map_or(0, |c| c.line as usize);
         let outline = focus.filter(|c| self.sel == Some(c.z)).map_or(vec![], |c| self.outline(c));
         let caret = self.cursor;
+        let (keys, me) = (self.focus.clone(), cx.entity());
+        let hear = move |at: Bounds<Pixels>, _: (), window: &mut Window, cx: &mut App| {
+            window.handle_input(&keys, ElementInputHandler::new(at, me.clone()), cx)
+        };
         let span = self.chosen();
         let state = match (self.dirty, self.rifts.len()) {
             (_, 1) => "1 conflict".into(),
@@ -756,6 +765,7 @@ impl Origami {
                 }))
                 .child(format!("{:>3}", i + 1));
             div()
+                .debug_selector(move || format!("line-{}", i + 1))
                 .h(px(self.row()))
                 .flex()
                 .items_center()
@@ -885,6 +895,7 @@ impl Origami {
                         .w(px(2.))
                         .h(px(self.row() * 0.72))
                         .bg(rgb(BLUE))
+                        .child(canvas(|_, _, _| (), hear.clone()).size_full())
                 }))
                 .child(
                     div()
@@ -1270,6 +1281,7 @@ impl Render for Origami {
             self.prefs.spot = Some((f32::from(at.x), f32::from(at.y)));
         }
         self.veil(window);
+        self.heard = self.focus.is_focused(window) && self.field();
         if self.desk.is_some() {
             return self.settings(cx);
         }
@@ -1529,7 +1541,7 @@ impl Render for Origami {
 mod tests {
     use std::{fs, rc::Rc};
 
-    // The app's own font is built in, and its letters are exactly as wide as the code pane counts them.
+    // the built-in code font has the letter width the editor assumes, so the text cursor lines up with the text
     #[test]
     fn built_in_font_fits() {
         let face = &super::faces()[0];
@@ -1542,8 +1554,7 @@ mod tests {
         assert_eq!((word(table(b"hmtx")), word(table(b"head") + 18)), (606, 1000));
     }
 
-    // A waveform drawn again in the same place with the same bars reuses the shape built for it, while
-    // a new place builds a new one and at most 64 shapes are kept.
+    // a waveform that has not moved is not rebuilt on every redraw, and only a limited number are kept
     #[gpui::test]
     fn waves_keep_their_shape(cx: &mut gpui::TestAppContext) {
         let dir = std::env::temp_dir().join("origami-waves-test");
@@ -1574,8 +1585,8 @@ mod tests {
         assert_eq!((zoomed[0], zoomed[98]), (first + 1, 64));
     }
 
-    // At every window size and pane width the app allows, the timeline bar's three groups sit side by
-    // side inside the bar without overlapping, and at the default size the transport is centred in it.
+    // at every allowed window and panel size the timeline toolbar's groups sit side by side without overlapping,
+    // and the play controls are centred at the default size
     #[gpui::test]
     fn toolbar_fits(cx: &mut gpui::TestAppContext) {
         let path = std::env::temp_dir().join("origami-toolbar-test.js");
@@ -1614,8 +1625,7 @@ mod tests {
         assert!(((mid.0 + mid.1) / 2. - pane / 2.).abs() < 1., "{mid:?} {pane}");
     }
 
-    // The :help panel stays inside the window with a margin around it, at the default size and at the
-    // smallest one, so none of its lines are cut off at the sides.
+    // the help panel stays inside the window with a margin, at the default and the smallest window size
     #[gpui::test]
     fn help_fits(cx: &mut gpui::TestAppContext) {
         let (view, cx) = cx.add_window_view(|window, cx| {
@@ -1638,8 +1648,7 @@ mod tests {
         }
     }
 
-    // When an export ends while the script has an error, the status bar says how the export went
-    // beside the error instead of showing the error alone.
+    // when an export finishes while the script has an error, the status bar shows the export result too
     #[gpui::test]
     fn export_result_shows_beside_an_error(cx: &mut gpui::TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| crate::fresh(cx.focus_handle(), vec![]));
@@ -1655,9 +1664,7 @@ mod tests {
         assert_eq!(said, ((true, Some(done.clone())), None, done));
     }
 
-    // Thumbnails shown lately are kept, but ones not shown since the timeline last held 500 are let go,
-    // so zooming and scrolling across many clips for hours does not keep growing memory, while a sound's
-    // waveform, which takes long to read, stays.
+    // thumbnails not shown recently are let go so memory does not keep growing, while waveforms are kept
     #[gpui::test]
     fn thumbnails_stay_bounded(cx: &mut gpui::TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| crate::fresh(cx.focus_handle(), vec![]));
@@ -1682,9 +1689,7 @@ mod tests {
         assert!(held <= 1002 && kept, "{held}");
     }
 
-    // The code pane's folds, lint and search hits should be worked out once and kept while nothing
-    // they depend on changes, and worked out again when the script, a fold, the error or the search
-    // does.
+    // folds, warnings and search matches in the code update when the script, a fold, the error or the search changes
     #[gpui::test]
     fn scans_follow_the_script(cx: &mut gpui::TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| {
@@ -1706,8 +1711,7 @@ mod tests {
         });
     }
 
-    // Warnings kept line by line between edits should match warnings worked out afresh after a
-    // line changes, a line is added above the others and a new timeline gives a file's length.
+    // warnings remembered between edits always match warnings worked out from scratch
     #[gpui::test]
     fn kept_warnings_match_fresh(cx: &mut gpui::TestAppContext) {
         let path = std::env::temp_dir().join("origami-kept-warnings-test.js");
@@ -1744,7 +1748,7 @@ mod tests {
         });
     }
 
-    // Pressing anywhere along a lane crowded with clips picks up the clip drawn at that spot.
+    // pressing on a timeline row crowded with clips picks up the clip drawn at that spot
     #[gpui::test]
     fn crowded_lanes_pick_the_pressed_clip(cx: &mut gpui::TestAppContext) {
         use gpui::{Modifiers, MouseButton, point, px, size};
@@ -1765,8 +1769,7 @@ mod tests {
         }
     }
 
-    // The code pane should build a frame quickly, at the start and scrolled sideways, for a huge
-    // line with an error, a search match in every other column or a token in every column.
+    // the code editor stays fast on one enormous line, with an error, many search matches or many words
     #[gpui::test]
     fn huge_lines_draw_quickly(cx: &mut gpui::TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| crate::fresh(cx.focus_handle(), vec![]));
@@ -1795,8 +1798,7 @@ mod tests {
         });
     }
 
-    // A file held over the timeline sits in the first lane of its kind that is free for its whole
-    // length, behind the clips already there, and gets a lane of its own when none is.
+    // a file held over the timeline previews in the first free row of its kind, or in a new row when none is free
     #[test]
     fn held_files_take_the_first_free_lane() {
         let path = std::env::temp_dir().join("origami-pack-test.js");

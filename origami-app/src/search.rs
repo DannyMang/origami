@@ -70,7 +70,7 @@ impl Origami {
 
 #[cfg(test)]
 mod tests {
-    // Searching a line of 400,000 letters should find every match at its column in moments.
+    // searching a line of four hundred thousand letters finds every match quickly
     #[gpui::test]
     fn long_lines_search_quickly(cx: &mut gpui::TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| crate::fresh(cx.focus_handle(), vec![]));

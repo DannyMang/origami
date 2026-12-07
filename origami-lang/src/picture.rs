@@ -171,9 +171,8 @@ mod tests {
     use crate::{ffmpeg, status, tests::scratch};
     use std::fs;
 
-    // A JPEG with an EXIF turn is read at its upright size with its corners where the tag puts them, an
-    // upright JPEG is left for ffmpeg, a half see-through picture keeps its own colour and alpha, a picture
-    // is scaled to the size asked for, and a file cut short or that is no picture gives nothing.
+    // a photo taken sideways is shown upright, a see-through picture keeps its colour, and a broken
+    // picture gives nothing
     #[test]
     fn pictures_are_read_upright() {
         let dir = scratch("picture");

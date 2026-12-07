@@ -118,7 +118,7 @@ mod tests {
         key(Command::new(dir.join("tool")).arg("-i"), &dir.join("a.mp4").to_string_lossy())
     }
 
-    // An answer worth keeping is asked for once and then remembered; one that is not is asked for again.
+    // what was learned about a media file is remembered, so the file is only examined once
     #[test]
     fn kept_answers_are_not_asked_twice() {
         let dir = scratch("memo-hit");
@@ -133,8 +133,7 @@ mod tests {
         assert_eq!([ask(false), ask(true), ask(true)], ["1", "2", "2"]);
     }
 
-    // A media file that was replaced, a different ffmpeg, a missing file and a path that is not
-    // absolute should all be asked about afresh instead of answered from memory.
+    // a media file that was replaced or deleted is examined again instead of trusting what was remembered
     #[test]
     fn changed_files_and_tools_ask_again() {
         let dir = scratch("memo-miss");
@@ -150,7 +149,7 @@ mod tests {
         assert!(asked(&dir).is_none() && key(&Command::new(dir.join("tool")), "tool").is_none());
     }
 
-    // A cache file that is garbage, cut short or the wrong shape should count as empty.
+    // a damaged cache file on disk is treated as empty instead of crashing
     #[test]
     fn broken_cache_files_are_ignored() {
         let mut memo = read(r#"[["a","1"],["b","2"]]"#);
@@ -168,8 +167,7 @@ mod tests {
         }
     }
 
-    // The cache file should stay under its size limit by dropping the answers used longest ago, and
-    // should come back in the same order.
+    // the cache file on disk stays under its size limit by forgetting what was used longest ago
     #[test]
     fn old_answers_are_dropped_at_the_limit() {
         let mut memo = Memo::unbounded();

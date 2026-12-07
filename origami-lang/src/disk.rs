@@ -51,11 +51,10 @@ pub fn load(path: &Path) -> io::Result<String> {
 mod tests {
     use super::*;
     use crate::{output, status, tests::scratch};
-    use std::{io::Read, os::unix::fs::MetadataExt, process::Command};
+    use std::{os::unix::fs::MetadataExt, process::Command};
 
-    // A save writes a hidden file beside the old one and moves it into place, keeping the old file's
-    // permissions and extended attributes; a read-only file is left as it was, a link or pipe in its place
-    // is replaced instead of written through, and a save that fails leaves no hidden file behind.
+    // saving swaps in a whole new file: permissions and file tags are kept, a read-only file is left as it
+    // was, a link is replaced instead of written through, and a failed save leaves nothing behind
     #[test]
     fn saves_whole_files() {
         use std::os::unix::fs::PermissionsExt;
@@ -87,41 +86,5 @@ mod tests {
         assert!(save(&file, "c").is_err());
         let names: Vec<_> = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
         assert_eq!(names.len(), 2);
-    }
-
-    // A save writes a whole new file and swaps it in, so the old file is never cut short and nothing is
-    // left beside it, keeps the file's permissions, replaces a link instead of writing through it, and
-    // refuses a read-only file, a folder or a missing folder, leaving each as it was.
-    #[test]
-    fn saves_by_swapping_in_a_whole_file() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = scratch("swap");
-        let path = dir.join("edit.js");
-        fs::write(&path, "old\n").unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
-        let mut held = fs::File::open(&path).unwrap();
-        save(&path, "new\n").unwrap();
-        let mut was = String::new();
-        held.read_to_string(&mut was).unwrap();
-        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(
-            (was.as_str(), fs::read_to_string(&path).unwrap().as_str(), mode),
-            ("old\n", "new\n", 0o640)
-        );
-        fs::write(dir.join("keep.js"), "k\n").unwrap();
-        fs::remove_file(&path).unwrap();
-        std::os::unix::fs::symlink(dir.join("keep.js"), &path).unwrap();
-        save(&path, "mine\n").unwrap();
-        assert_eq!(fs::read_to_string(dir.join("keep.js")).unwrap(), "k\n");
-        assert!(!path.is_symlink() && fs::read_to_string(&path).unwrap() == "mine\n");
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
-        fs::create_dir(dir.join("folder.js")).unwrap();
-        for p in [path.clone(), dir.join("folder.js"), dir.join("gone/edit.js")] {
-            assert!(save(&p, "lost\n").is_err(), "{}", p.display());
-        }
-        assert_eq!(fs::read_to_string(&path).unwrap(), "mine\n");
-        let mut left: Vec<_> = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
-        left.sort();
-        assert_eq!(left, ["edit.js", "folder.js", "keep.js"]);
     }
 }

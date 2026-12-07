@@ -282,8 +282,8 @@ mod tests {
         mpsc,
     };
 
-    // A program Origami starts may hold thousands of open files instead of the 256 an app opened from
-    // Finder is given, so ffmpeg can open every sounding cut of a long montage.
+    // programs origami starts may open thousands of files at once, so a long montage with many sounds
+    // still exports
     #[test]
     fn started_programs_get_room_for_files() {
         let said = output(Command::new("/bin/sh").args(["-c", "ulimit -n"])).unwrap().stdout;
@@ -291,8 +291,8 @@ mod tests {
         assert!(most.as_ref().map_or(true, |n| *n >= ROOM), "{most:?}");
     }
 
-    // The plugin beside the program wins over the one Settings installs, which is used when it is the only
-    // one, and a folder of that name or nothing at all counts as no plugin.
+    // the 3d plugin shipped beside the app is used before the one installed from settings, and a folder
+    // with its name is not a plugin
     #[test]
     fn the_plugin_beside_the_program_wins() {
         let dir = crate::tests::scratch("plugin-find");
@@ -309,8 +309,8 @@ mod tests {
         assert_eq!(found(&exe, &home), Some(exe.join("origami-3d")));
     }
 
-    // A program that sends nothing for too long is stopped and the call says so, while one that keeps
-    // talking may run longer than that.
+    // a program that prints nothing for too long is stopped with a message, while one that keeps printing
+    // may run on
     #[test]
     fn silent_programs_are_stopped() {
         let from = Instant::now();
@@ -321,8 +321,8 @@ mod tests {
         assert_eq!(output(Command::new("/bin/sh").args(["-c", chat])).unwrap().stdout.len(), 16);
     }
 
-    // Reading a short program's output should end when that program ends, however many long-lived
-    // programs other threads start at the same moment.
+    // reading a short program's output ends when it ends, even while many long-running programs are being
+    // started
     #[test]
     fn output_ends_beside_long_lived_programs() {
         let round = |_| {
@@ -349,8 +349,8 @@ mod tests {
         assert!((0..12).all(round));
     }
 
-    // A playlist, known by its name or its first bytes, is refused before ffmpeg or ffprobe starts, while
-    // films, files not made yet and named pipes are passed on unread.
+    // playlist files, known by their name or their first bytes, are refused before ffmpeg or ffprobe ever
+    // opens them
     #[test]
     fn playlists_never_reach_ffmpeg() {
         let dir = env::temp_dir().join("origami-lang-lists");
@@ -383,8 +383,7 @@ mod tests {
         assert!(playable(&dir.join("pipe.m3u8")).is_ok() && playable(&dir.join("new.m3u8")).is_ok());
     }
 
-    // A still image whose path holds one frame number pattern such as %d or %03d is read as that very
-    // file, while other names, films and pictures that ffmpeg never reads as numbered files are left alone.
+    // a picture named like a%d.png is opened as that exact file, not as a numbered run of frames
     #[test]
     fn numbered_names_are_read_as_named() {
         let none: &[&str] = &["-pattern_type", "none"];
@@ -406,8 +405,7 @@ mod tests {
         }
     }
 
-    // A missing ffmpeg or ffprobe should say in plain words how to install it, and any other missing
-    // program should keep the system's own error.
+    // when ffmpeg or ffprobe is not installed, the error says how to install it
     #[test]
     fn missing_tool_says_how_to_install() {
         let said = |p: &str| start(&mut Command::new(p)).unwrap_err().to_string();
@@ -418,9 +416,8 @@ mod tests {
         assert_eq!(absent(OsStr::new("ffprobe")), Some(format!("ffprobe {fix}")));
     }
 
-    // A copy next to the program wins over PATH, PATH is searched in order skipping relative entries and
-    // files that cannot be run, the usual install folders are tried when PATH is bare, and a tool found
-    // nowhere points at the Homebrew folder, never at a bare name.
+    // ffmpeg is looked for beside the app first, then in the system's search path in order, then in the
+    // usual install folders
     #[test]
     fn finds_tools_in_order() {
         let dir = env::temp_dir().join("origami-lang-tools");

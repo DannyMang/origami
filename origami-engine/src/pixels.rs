@@ -159,9 +159,7 @@ pub fn nudge(px: &[u8], w: usize, (fx, fy): (f64, f64)) -> Vec<u8> {
 mod tests {
     use super::*;
 
-    // A sidecar picture is shifted by the drawn size of one full-size pixel, which is more than a
-    // pixel when the clip is drawn larger than its file: whole pixels should be carried and the rest
-    // blended, holding the edges, and nothing should move when there is nothing to shift.
+    // a picture shifted by a fraction of a pixel is blended smoothly, and one shifted by nothing is unchanged
     #[test]
     fn nudges_by_any_amount() {
         let px: Vec<u8> = (0..12).flat_map(|i| [i as u8 * 20; 4]).collect();
@@ -175,7 +173,7 @@ mod tests {
         assert_eq!([at(&tiny, 0, 0), at(&tiny, 3, 2)], [30, 220]);
     }
 
-    // A layer with clear margins, whole or cut down to a part, lands exactly as it does when every pixel under it is worked out.
+    // a layer with see-through edges looks exactly the same whether or not its empty edges are skipped
     #[test]
     fn clear_margins_change_nothing() {
         let mut src = vec![0; 9 * 7 * 4];
@@ -202,8 +200,8 @@ mod tests {
         }
     }
 
-    // A layer drawn on whole pixels shows its own pixels, blends its half-clear ones, leaves the picture
-    // under its clear ones as it was, and multiplies into the picture when blended so.
+    // a layer placed on whole pixels keeps its exact colours, blends where it is half see-through,
+    // and darkens what is under it in multiply blend mode
     #[test]
     fn whole_pixel_layers_keep_their_pixels() {
         let src = [[10, 20, 30, 255], [0, 0, 0, 0], [200, 100, 50, 128], [40, 80, 120, 255]].concat();

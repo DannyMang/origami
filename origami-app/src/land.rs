@@ -139,8 +139,7 @@ mod tests {
     use origami_lang::Kind;
     use std::fs;
 
-    // Dropped files are named after themselves without clashing with the script's own names, the
-    // language's calls or JavaScript's words, so a file called new.mp3 or text.png still runs.
+    // a dropped file gets a name in the script from its file name that never clashes with existing or reserved names
     #[test]
     fn names_stay_clear() {
         let lines = vec!["const drums = sound(\"a.mp3\")".to_string()];
@@ -159,11 +158,8 @@ mod tests {
         );
     }
 
-    // Files held over the timeline are read once for their real lengths before they are let go, and a
-    // file it cannot use turns the marker red; sound, video, a picture and captions dropped at a time
-    // all run at that time, the picture for as long as new text stays, files beside the script are
-    // written relative to it and others by their full path, and a file the timeline cannot use is left
-    // out and named.
+    // sound, video, picture and caption files dropped on the timeline start at the time they were dropped,
+    // and a file that cannot be used is skipped and named
     #[gpui::test]
     fn dropped_files_play_where_dropped(cx: &mut gpui::TestAppContext) {
         let (dir, away) = (scratch("land"), scratch("land-away"));

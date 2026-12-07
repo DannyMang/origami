@@ -1,4 +1,4 @@
-use crate::{Mode, Origami, knob::close};
+use crate::{Mode, Origami, input::text, knob::close};
 use gpui::{ClipboardItem, Context, KeyDownEvent, Keystroke, Window};
 use origami_engine::{Opts, shell};
 use origami_lang::Clip;
@@ -53,9 +53,12 @@ impl Origami {
     }
 
     pub fn typed(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        match self.desk.is_none() && self.prefs.orphan(&e.keystroke) {
-            true => cx.stop_propagation(),
-            false => self.key(e, window, cx),
+        if self.desk.is_none() && self.prefs.orphan(&e.keystroke) {
+            cx.stop_propagation();
+        } else if self.heard && self.field() && text(&e.keystroke) {
+            self.struck = Some(e.keystroke.clone());
+        } else {
+            self.key(e, window, cx);
         }
     }
 
@@ -401,7 +404,7 @@ mod tests {
         time::{Duration, Instant},
     };
 
-    // Time labels should carry rounding into the minutes instead of showing 60 seconds.
+    // time labels roll over into minutes instead of showing 60 seconds
     #[test]
     fn stamps_carry() {
         assert_eq!(
@@ -410,7 +413,7 @@ mod tests {
         );
     }
 
-    // Escape closes whichever popup menu is open, the microphone list or the add menu as well as a clip's.
+    // escape closes whichever popup menu is open
     #[gpui::test]
     fn escape_closes_any_menu(cx: &mut gpui::TestAppContext) {
         let (view, cx) = crate::tests::window(cx, "menus", "stack(color('#203040').for(1))");
@@ -424,8 +427,7 @@ mod tests {
         }
     }
 
-    // Escape takes the caret out of the code while a change from disk still waits for an answer, so the
-    // keyboard is not left with a caret that no key can move.
+    // escape takes the text cursor out of the code while a change from disk still waits for an answer
     #[gpui::test]
     fn escape_leaves_the_code_during_a_conflict(cx: &mut gpui::TestAppContext) {
         let (view, cx) = crate::tests::window(cx, "rift-escape", "stack(color('#203040').for(1))");
@@ -439,8 +441,8 @@ mod tests {
         });
     }
 
-    // Exporting while an export runs should say so instead of starting a second render, and halting
-    // (as on quit or a crash) should stop a running export's ffmpeg at once.
+    // starting an export while one is running says so instead of starting a second,
+    // and a running export stops promptly when the app quits
     #[gpui::test]
     fn one_export_at_a_time(cx: &mut gpui::TestAppContext) {
         let _one = crate::ship::tests::ONE.lock();
@@ -475,10 +477,8 @@ mod tests {
         assert!(stuck.join().unwrap().is_err() && from.elapsed() < Duration::from_secs(10));
     }
 
-    // `:export` onto a file that already exists, here footage the script does not read, asks the Export
-    // dialog's question first, Cancel leaving the file alone and Keep Both exporting beside it,
-    // `:export --dry-run` asks the same before replacing an export.sh, a new name exports at once, and
-    // while the script has an error `:export` first warns that it exports the last version that worked.
+    // the export command asks before replacing an existing file, offering cancel, keep both or replace,
+    // and warns first when the script has an error
     #[gpui::test]
     fn export_command_asks_before_replacing(cx: &mut gpui::TestAppContext) {
         let _one = crate::ship::tests::ONE.lock();
@@ -522,8 +522,7 @@ mod tests {
         assert_eq!(run(cx, "export late.mp4", "Export"), (broken, Some(late)));
     }
 
-    // `:export --dry-run` in a folder that cannot be written to says it could not write export.sh
-    // instead of saying it wrote it.
+    // a dry-run export into a folder that cannot be written says it failed instead of claiming success
     #[gpui::test]
     fn dry_run_says_when_it_fails(cx: &mut gpui::TestAppContext) {
         use std::os::unix::fs::PermissionsExt;
@@ -549,7 +548,7 @@ mod tests {
         );
     }
 
-    // One-key shortcuts moved to other keys in Settings still leave their old keys typing into the code.
+    // after single-key shortcuts are moved in settings, their old keys still type letters into the code
     #[gpui::test]
     fn moved_keys_still_type(cx: &mut gpui::TestAppContext) {
         let (view, cx) = crate::tests::window(cx, "moved", "stack()");
@@ -571,8 +570,7 @@ mod tests {
         assert_eq!(view.update(cx, |o, _| o.lines.clone()), ["stack(s xt)"]);
     }
 
-    // Arrow, tab and delete keys pressed while typing a : command or a / search leave the typed text as it
-    // is instead of adding their names to it.
+    // arrow, tab and delete keys pressed while typing a command do not add their names to it
     #[gpui::test]
     fn command_line_ignores_named_keys(cx: &mut gpui::TestAppContext) {
         let (view, cx) = crate::tests::window(cx, "named", "stack(color(\"#203040\").for(4))");
@@ -583,8 +581,7 @@ mod tests {
         assert_eq!(view.update(cx, |o, _| (o.t, o.note.clone())), (2., String::new()));
     }
 
-    // Clicking the timecode should copy a time that, pasted into .at(...), starts on the frame shown,
-    // even at high frame rates.
+    // clicking the timecode copies a time that lands on the frame shown, even at high frame rates
     #[gpui::test]
     fn copies_the_frame_shown(cx: &mut gpui::TestAppContext) {
         let src = "settings({ fps: 120 })\nstack(color(\"#203040\").for(4))";

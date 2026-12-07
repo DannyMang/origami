@@ -6,8 +6,8 @@ use crate::{
     view::DOCS,
 };
 use gpui::{
-    Action, App, ClipboardItem, Context, Div, KeyBinding, KeyDownEvent, Keystroke, Menu, MenuItem, OsAction, PathPromptOptions,
-    PromptButton, PromptLevel, Window, actions, prelude::*,
+    Action, App, Bounds, ClipboardItem, Context, Div, ElementInputHandler, KeyBinding, KeyDownEvent, Keystroke, Menu, MenuItem, OsAction,
+    PathPromptOptions, Pixels, PromptButton, PromptLevel, Window, actions, canvas, prelude::*, px, size,
 };
 use std::{
     ffi::OsStr,
@@ -250,7 +250,13 @@ impl Origami {
             this.key(&KeyDownEvent { keystroke, is_held: false }, window, cx);
             cx.stop_propagation();
         };
+        let (focus, me) = (self.focus.clone(), cx.entity());
+        let hear = move |_: Bounds<Pixels>, _: (), window: &mut Window, cx: &mut App| {
+            let near = Bounds::new(window.mouse_position(), size(px(0.), px(20.)));
+            window.handle_input(&focus, ElementInputHandler::new(near, me), cx);
+        };
         root.track_focus(&self.focus)
+            .children(self.heard.then(|| canvas(|_, _, _| (), hear).absolute()))
             .capture_any_mouse_down(cx.listener(|this, _, _, _| this.keyed = false))
             .on_action(cx.listener(|this, _: &Close, window, cx| this.leave(window, cx)))
             .on_action(|_: &Minimize, window, _| window.minimize_window())
@@ -476,8 +482,8 @@ mod tests {
         (view, cx, path)
     }
 
-    // A file handed over by Finder arrives as a file URL whose spaces and accents should decode to the real
-    // path; Open Recent lists the recent scripts that still exist, and every editing item carries a shortcut.
+    // a file opened from finder with spaces or accents in its name resolves to the right path,
+    // and open recent lists only projects that still exist
     #[test]
     fn urls_and_menus() {
         let film = local("file:///Users/me/My%20Films/caf%C3%A9.js");
@@ -500,9 +506,7 @@ mod tests {
         assert_eq!(chords, keys);
     }
 
-    // A shortcut the window already handles must not also fire its menu item: cmd+z undoes one step and cmd+v
-    // pastes once whether pressed or picked from the menu, and every editing shortcut and f are used up by the
-    // window, so macOS never hands them to the menu bar as well.
+    // a shortcut that also has a menu item acts once, not twice: cmd+z undoes one step and cmd+v pastes once
     #[gpui::test]
     fn menu_keys_fire_once(cx: &mut TestAppContext) {
         let (view, cx, _) = project(cx, "keys-once");
@@ -528,8 +532,7 @@ mod tests {
         assert_eq!(state(cx).0, "xyxy");
     }
 
-    // A shortcut in the settings file that gpui reads as two keys, one of them not a key, is left unbound
-    // instead of stopping Origami from opening.
+    // a broken shortcut in the settings file is ignored instead of stopping the app from opening
     #[gpui::test]
     fn odd_saved_keys_are_skipped(cx: &mut TestAppContext) {
         let mut prefs = Prefs::default();
@@ -539,8 +542,7 @@ mod tests {
         assert_eq!(bound, 0);
     }
 
-    // On the launch screen the editing, save and export items are disabled and their keys do nothing, while
-    // cmd+n still opens the new project dialog.
+    // on the launch screen the editing, save and export menu items are off, and cmd+n still starts a new project
     #[gpui::test]
     fn launch_menus(cx: &mut TestAppContext) {
         cx.update(install);
@@ -557,8 +559,8 @@ mod tests {
         assert!(view.update(cx, |o, _| o.begin.is_some()));
     }
 
-    // Quitting with cmd+q or :q while an export runs should ask first and keep the app and the export on
-    // Cancel; with unsaved changes cmd+w asks about those first, and Save writes them before the export question.
+    // quitting while an export runs asks first, and cancel keeps both the app and the export going;
+    // unsaved changes are asked about before that
     #[gpui::test]
     fn quit_asks_while_exporting(cx: &mut TestAppContext) {
         let (view, cx, path) = project(cx, "quit-export");
@@ -589,8 +591,7 @@ mod tests {
         assert!(view.update(cx, |o, _| o.export.is_some() && !o.dirty));
     }
 
-    // Asking to quit a second time while the export question is still open should not ask it again, and
-    // once it is answered with Cancel a later cmd+q asks afresh.
+    // pressing cmd+q again while the quit question is open does not ask twice
     #[gpui::test]
     fn quit_asks_once(cx: &mut TestAppContext) {
         let (view, cx, _) = project(cx, "quit-once");
@@ -607,9 +608,8 @@ mod tests {
         cx.simulate_prompt_answer("Cancel");
     }
 
-    // Being told to quit without a prompt, as from the Dock or at logout, should keep unsaved code in
-    // Origami's own folder for the next open, while a quit that chose to discard the changes should keep nothing,
-    // not even the copy made while typing.
+    // a forced quit keeps unsaved code for the next launch,
+    // while choosing to discard changes on quit keeps nothing
     #[gpui::test]
     fn forced_quit_keeps_unsaved(cx: &mut TestAppContext) {
         let (view, cx, path) = project(cx, "forced-quit");
@@ -631,9 +631,8 @@ mod tests {
         assert!(!fs::read_to_string(path).unwrap().contains("// mine"));
     }
 
-    // Opening another script from Open Recent, the Open dialog or Finder with unsaved changes should ask first:
-    // Cancel keeps the edits, Discard opens the other script and leaves the file on disk as it was, and a
-    // file that is not a .js script, or a script that cannot be read as text, is refused and left as it was.
+    // opening another project with unsaved changes asks first: cancel keeps the edits, discard opens the other one,
+    // and a file that is not a readable script is refused
     #[gpui::test]
     fn opening_keeps_unsaved(cx: &mut TestAppContext) {
         let (view, cx, path) = project(cx, "open-unsaved");
@@ -673,9 +672,8 @@ mod tests {
         assert_eq!(fs::read(&latin).unwrap(), bytes);
     }
 
-    // A save that cannot be written, here onto a read-only script, keeps the code on screen marked unsaved
-    // and says why, Save on the unsaved changes question then stays instead of opening another script, and
-    // once the file can be written again cmd+s saves it and takes the message away.
+    // a save that fails keeps the code on screen as unsaved and says why,
+    // and cmd+s works again once the file can be written
     #[gpui::test]
     fn failed_save_stays_unsaved(cx: &mut TestAppContext) {
         use std::os::unix::fs::PermissionsExt;
@@ -704,9 +702,8 @@ mod tests {
         assert_eq!(shown(cx), (path, false, String::new()));
     }
 
-    // Check for Updates says when it could not check instead of claiming the newest version; when Origami
-    // opens, an ordinary update or a failed check asks nothing and a failed check keeps the update already
-    // known, while a version below the feed's minimum is told so, Download opening the feed's address.
+    // check for updates says when it could not check instead of claiming you are up to date,
+    // and a version that is no longer supported is told to download the new one
     #[gpui::test]
     fn offers_updates(cx: &mut TestAppContext) {
         let (view, cx, _) = project(cx, "offer");

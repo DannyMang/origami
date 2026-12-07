@@ -160,14 +160,8 @@ mod tests {
     use gpui::{Modifiers, TestAppContext, VisualTestContext};
     use std::{env, fs, sync::Arc};
 
-    // The pencil button after the T button arms the shape tool. While it is armed, clicks in the picture
-    // drop points and clicks beside it do nothing, escape throws the points away, enter after two or more
-    // writes them as an open line with a width, and clicking the first point after three or more writes
-    // the shape into the script as one undo step, disarms the tool and lights the new lines for two
-    // seconds. Double-clicking the shape's name outlines it on the picture
-    // until escape, and once the shape is in the timeline also moves the playhead to where it first
-    // appears, as does a double or triple click anywhere else in its definition. A name that is neither
-    // a shape nor in the timeline does nothing.
+    // the pencil tool drops a point per click in the picture; enter makes a line, clicking the first point closes it,
+    // escape cancels, and the shape is written into the script as one undo step
     #[gpui::test]
     fn draws(cx: &mut TestAppContext) {
         let path = env::temp_dir().join("origami-quill-test.js");
@@ -264,8 +258,7 @@ mod tests {
         assert_eq!(view.update(cx, |o, _| o.lines.clone()), lines);
     }
 
-    // A shape drawn with the pen is written as a named path above the script's last statement, three
-    // points to a line and rounded to three decimals, and a second shape gets its own name.
+    // a drawn shape is written into the script under its own name above the last line, and a second shape gets another
     #[test]
     fn lands_above_the_last_statement() {
         let mut lines: Vec<String> = "const a = color(\"#000\")\n\nstack(\n  a,\n)".lines().map(String::from).collect();
