@@ -489,10 +489,10 @@ pub fn render(tl: &Timeline, out: &str, o: &Opts, mut progress: impl FnMut(f64))
     let (k, size) = sized(tl, o);
     if let Some(c) = tl.clips.iter().find(|c| {
         let (w, h, ..) = place(c, (size.0 as f64, size.1 as f64), k);
-        w.max(h) > 16384. || (w + 128.) * (h + 128.) >= (1 << 28) as f64
+        w.max(h) > 16384. || w * h > 64e6_f64.max((size.0 * size.1) as f64) || (w + 128.) * (h + 128.) >= (1 << 28) as f64
     }) {
         bail!(
-            "line {}: {} would be drawn over 16384 pixels on a side or 268 million in all at this export size: export at a smaller size or lower its size or scale",
+            "line {}: {} would be drawn over 16384 pixels on a side or 64 million in all at this export size: export at a smaller size or lower its size or scale",
             c.line,
             c.name()
         );
@@ -560,8 +560,16 @@ pub fn render(tl: &Timeline, out: &str, o: &Opts, mut progress: impl FnMut(f64))
             drop(say);
         }
         if let Some(mut pipe) = pipe {
-            let (send, take) = mpsc::sync_channel::<Vec<u8>>(1);
-            s.spawn(move || take.iter().try_for_each(|px| pipe.write_all(&px).ok()));
+            let ((send, take), idle) = (mpsc::sync_channel::<Vec<u8>>(1), beat.clone());
+            s.spawn(move || {
+                loop {
+                    match take.recv_timeout(STALL / 2) {
+                        Ok(px) if pipe.write_all(&px).is_err() => break,
+                        Err(RecvTimeoutError::Disconnected) => break,
+                        _ => drop(idle.send(())),
+                    }
+                }
+            });
             s.spawn(move || {
                 let (mut pv, fps) = (Preview::default(), tl.fps as f64);
                 (pv.room, pv.wait) = (hold(tl, size, k), true);
@@ -570,9 +578,14 @@ pub fn render(tl: &Timeline, out: &str, o: &Opts, mut progress: impl FnMut(f64))
                     .try_for_each(|k| send.send(pv.frame(tl, k as f64 / fps, size)).ok())
             });
         }
+        let mut at = String::new();
         for line in BufReader::new(child.stdout.take().unwrap()).lines().map_while(Result::ok) {
+            let Some(us) = line.strip_prefix("out_time_us=").filter(|us| *us != at || *us == "N/A") else {
+                continue;
+            };
             let _ = beat.send(());
-            if let Some(us) = line.strip_prefix("out_time_us=").and_then(|v| v.parse::<f64>().ok()) {
+            at = us.to_string();
+            if let Ok(us) = us.parse::<f64>() {
                 progress(films + (1. - films) * (us / 1e6 / (to - from)).clamp(0., 1.));
             }
         }
@@ -848,17 +861,21 @@ mod tests {
         assert!((late / whole - 1.).abs() < 0.1, "{whole} {late}");
     }
 
-    // An export stops on the line of a clip whose picture has more pixels than ffmpeg can hold, instead of failing inside ffmpeg.
+    // An export stops on the line of a clip that the timeline's size draws under 64 million pixels but the export's larger size draws over it.
     #[test]
-    fn refuses_layers_ffmpeg_cannot_hold() {
+    fn refuses_layers_too_large_at_the_export_size() {
         let dir = scratch("hold");
-        let src = "settings({ size: [64, 36] })\nstack(color('#000').for(1), rect(16384, 16384).for(1))";
+        let src = "settings({ size: [64, 36] })\nstack(color('#000').for(1), rect(4100, 4100).for(1))";
         fs::write(dir.join("edit.js"), src).unwrap();
         let tl = origami_lang::eval(&dir.join("edit.js"), false, footprint).unwrap();
-        let e = render(&tl, &dir.join("out.mp4").to_string_lossy(), &Opts::default(), |_| {}).unwrap_err();
+        let opts = Opts {
+            height: 72,
+            ..Opts::default()
+        };
+        let e = render(&tl, &dir.join("out.mp4").to_string_lossy(), &opts, |_| {}).unwrap_err();
         assert!(
             e.to_string()
-                .starts_with("line 2: rect would be drawn over 16384 pixels on a side or 268 million in all"),
+                .starts_with("line 2: rect would be drawn over 16384 pixels on a side or 64 million in all"),
             "{e}"
         );
     }
@@ -970,6 +987,43 @@ mod tests {
         let out = dir.join("out.mp4").to_string_lossy().to_string();
         let e = render(&tl, &out, &Opts::default(), |_| {}).unwrap_err().to_string();
         assert_eq!(e, format!("export of {out} stopped: ffmpeg made no progress for 5 seconds"));
+    }
+
+    // An export whose ffmpeg goes on reporting the same moment while it takes no more frames, as when a sound stops arriving, is stopped and reported, while one whose sound arrives slowly but steadily finishes.
+    #[test]
+    fn stops_an_export_stuck_at_one_moment() {
+        let _tidy = TIDY.read();
+        let dir = scratch("stuck");
+        film(&dir.join("s.wav"), "sine=d=12", &["-ac", "2"]);
+        let mut tl = script(
+            &dir,
+            "settings({ size: [64, 36] })\nstack(rect(64, 36).opacity(0.5).for(12), sound('s.wav'))",
+        );
+        let (fifo, wav) = (dir.join("late.wav"), fs::read(dir.join("s.wav")).unwrap());
+        assert!(status(Command::new("mkfifo").arg(&fifo)).unwrap().success());
+        tl.clips[1].src = fifo.to_string_lossy().to_string();
+        let out = dir.join("out.mp4").to_string_lossy().to_string();
+        let export = |seconds: usize| {
+            let (wav, fifo, (hold, held)) = (wav.clone(), fifo.clone(), mpsc::channel::<()>());
+            thread::spawn(move || {
+                let mut f = fs::OpenOptions::new().write(true).open(fifo).unwrap();
+                for (i, part) in wav.chunks(wav.len().div_ceil(12)).take(seconds).enumerate() {
+                    thread::sleep(Duration::from_millis(if i < 7 { 0 } else { 1000 }));
+                    let _ = f.write_all(part);
+                }
+                if seconds < 12 {
+                    let _ = held.recv();
+                }
+            });
+            let (tl, out, (tell, told)) = (tl.clone(), out.clone(), mpsc::channel());
+            thread::spawn(move || tell.send(render(&tl, &out, &Opts::default(), |_| {}).map_err(|e| e.to_string())));
+            let got = told.recv_timeout(Duration::from_secs(30));
+            drop(hold);
+            got
+        };
+        let stuck = format!("export of {out} stopped: ffmpeg made no progress for 5 seconds");
+        assert_eq!(export(7), Ok(Err(stuck)));
+        assert_eq!(export(12), Ok(Ok(())));
     }
 
     // An export's ffmpeg should be killed, and the hidden file it was writing and its temporary folder

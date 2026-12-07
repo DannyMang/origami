@@ -600,9 +600,20 @@ impl Origami {
                 .zip(mark('b'))
                 .filter(|_| self.prefs.looping)
                 .unwrap_or((0., self.tl.duration));
-            if t < b && !player.as_ref().is_some_and(Player::done) {
+            let done = player.as_ref().is_some_and(Player::done);
+            if t < b && !done {
                 self.t = (t * self.fps()).round() / self.fps();
                 self.sync(t);
+            } else if done && t == *t0 {
+                let gone = self
+                    .tl
+                    .clips
+                    .iter()
+                    .find(|c| matches!(c.kind, Kind::Video | Kind::Sound) && !Path::new(&c.src).is_file());
+                self.note = gone.map_or("the sound could not be read, so playback stopped".into(), |c| {
+                    format!("line {}: {} is missing, so playback stopped", c.line, c.name())
+                });
+                self.player = None;
             } else if self.prefs.looping {
                 self.t = a;
                 self.play();
@@ -1018,6 +1029,42 @@ pub mod tests {
             count() == 0
         };
         assert!((0..500).any(gone));
+    }
+
+    // Playing after a video's file was deleted stops the playhead where it stands with a note naming the clip's line instead of sending it to the end, a file renamed while it plays goes on playing, and a seek after that stops the same way.
+    #[gpui::test]
+    fn lost_files_stop_playback_in_place(cx: &mut TestAppContext) {
+        let media = env::temp_dir().join("origami-lost-test.mp4");
+        let make = || film(&media, "color=red:s=64x36:r=30:d=4", &["-f", "lavfi", "-i", "anullsrc", "-t", "4"]);
+        make();
+        let (view, cx) = window(cx, "lost", "stack(video(\"origami-lost-test.mp4\"))");
+        let tick = |cx: &mut VisualTestContext| {
+            view.update_in(cx, |o, window, cx| o.tick(window, cx));
+            cx.run_until_parked();
+        };
+        let played = |cx: &mut VisualTestContext| {
+            tick(cx);
+            tick(cx);
+            thread::sleep(Duration::from_millis(400));
+            tick(cx);
+            view.update(cx, |o, _| (o.t, o.player.is_some(), std::mem::take(&mut o.note)))
+        };
+        let lost = "line 1: origami-lost-test is missing, so playback stopped".to_string();
+        tick(cx);
+        fs::remove_file(&media).unwrap();
+        tick(cx);
+        view.update(cx, |o, _| o.toggle());
+        assert_eq!(played(cx), (0., false, lost.clone()));
+        make();
+        tick(cx);
+        view.update(cx, |o, _| o.toggle());
+        let (t, playing, _) = played(cx);
+        assert!(t > 0. && playing);
+        fs::rename(&media, media.with_extension("moved")).unwrap();
+        let (later, still, _) = played(cx);
+        assert!(later > t && still);
+        view.update(cx, |o, _| o.seek(1.));
+        assert_eq!(played(cx), (1., false, lost));
     }
 
     // After ten seconds paused with Origami's window in front, the decoder of a video whose clips have all
