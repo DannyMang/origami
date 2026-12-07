@@ -220,7 +220,8 @@ fn graph(
         );
         let n = inputs(&ins);
         let (tw, th, x, y) = place(c, size, k);
-        let solid = c.kind == Kind::Color && text::rgba(&c.src)[3] == 255 && c.fade == (0., 0.);
+        let solid =
+            c.kind == Kind::Color && text::rgba(&c.src)[3] == 255 && c.fade == (0., 0.) && (tw, th, x, y) == (size.0, size.1, 0., 0.);
         let (video, mut cut) = (video && tw >= 1. && th >= 1., String::new());
         let layer = match c.kind {
             Kind::Image if video && c.native => picture(&c.src, tw as usize, th as usize).map(|px| ("image", px)),

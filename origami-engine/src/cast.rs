@@ -117,7 +117,7 @@ impl Mips {
     fn flat(&self, (u, v): (f64, f64), (ru, rv): (f64, f64)) -> Option<&[u8]> {
         let l = ((ru.max(rv) * 2.).ceil() as usize).next_power_of_two().trailing_zeros() as usize;
         let ((px, same, w, h), l, (sw, sh)) = (&self.0[l.min(self.0.len() - 1)], l.min(self.0.len() - 1), self.size());
-        let edge = |a: f64, n: usize| ((a.max(0.) as usize) >> l).min(n - 1);
+        let edge = |a: f64, n: usize| ((a.max(0.) as usize) >> l).min(n.saturating_sub(1));
         let ((x0, x1), (y0, y1)) = ((edge(u - ru, *w), edge(u + ru, *w)), (edge(v - rv, *h), edge(v + rv, *h)));
         let (at, inked) = (|x: usize, y: usize| &px[(y * w + x) * 4..][..4], (*same.get(y0 * w + x0)?)?);
         let whole = u >= ru && v >= rv && u + ru <= sw && v + rv <= sh && ((x1 + 1) << l) as f64 <= sw && ((y1 + 1) << l) as f64 <= sh;

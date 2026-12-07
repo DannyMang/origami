@@ -4,7 +4,7 @@
   let L = {}, code = '', at = 0, N = 0, P = [], Q = new Map(), D = 0, W = [1, 1], note, nested = [0, 0]
   const M = new Map(), R = new Map(), V = new Map(), U = new Map(), reads = ['x', 'y', 'scale', 'rotate', 'opacity', 'depth', 'rotateX', 'rotateY'], even = n => Math.round(n / 2) * 2
   const digits = /^\d+$/, hue = /^#?([\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/i, share = /^[\d.]+%$/, written = 'keys are written keys([0, 0], ["50%", 1], [-0.5, 0])', named = /(?:const|let|var)\s+(\w+)\s*=/, made = 'video sound image model text captions caption color', bare = 'keys rect line path star camera light empty add mul cat stack settings delay bezier'
-  const DAY = 86400, run = Symbol(), calm = Symbol(), late = Symbol()
+  const DAY = 86400, run = Symbol(), calm = Symbol(), late = Symbol(), wait = Symbol()
   const lined = (say, n = at) => n ? `line ${n}: ${say}` : say
   const here = () => +(new Error().stack?.match(/script:(\d+):/)?.[1] ?? 0)
   const must = (ok, say) => { if (!ok) throw new Error(lined(say)) }
@@ -123,8 +123,10 @@
     __proto__: null,
     trim: (d, a, b) => {
       must(!d.kids, 'trim works on one clip, not a stack or cat: trim the clips inside')
-      const top = d.total ? Math.ceil(d.total * 1e3) / 1e3 : DAY, i = Math.max(0, Math.min(span('trim', a), top - 0.04))
-      return { ...d, in: i, out: d.kind === 'model' && b == null ? null : Math.min(Math.max(b == null ? d.out : span('trim', b), i + 0.04), top) }
+      const top = d.total ? Math.ceil(d.total * 1e3) / 1e3 : DAY, s = span('trim', a), e = b == null ? d.out : span('trim', b), i = Math.max(0, Math.min(s, top - 0.04))
+      must(b == null || e > Math.max(s, 0), `trim(${s}, ${e}) ends at or before its start: write the start first, like trim(1, 4)`)
+      must(s < top, `trim starts ${s} seconds in, but ${d.label} is only ${top} seconds long`)
+      return { ...d, in: i, out: d.kind === 'model' && b == null ? null : Math.min(Math.max(e, i + 0.04), top) }
     },
     for: (d, s) => ({ ...d, dur: span('for', s, true) }),
     at: (d, t) => ({ ...d, at: span('at', t) }),
@@ -298,7 +300,8 @@
     must(kind === 'sound' ? m.audio : kind === 'image' ? m.video && m.dur <= 0.04 : m.video || m.audio, `${kind}("${p}") cannot be read as ${kind === 'image' ? 'a still image' : kind}`)
     return { kind, src: m.path, w: m.w, h: m.h, native: m.native, label: stem(p), ...pick(m) }
   })
-  const words = (size, pos) => leaf((s, o = {}) => {
+  const words = (k, size, pos) => leaf((s, o = {}) => {
+    must(s != null, `${k} is written ${k}("hello", { size: 72, color: "#ffffff" })`)
     if (typeof o !== 'object') throw new Error(lined(`options are written { size: 72, color: "#ffffff" }`))
     if (!['left', 'center', 'right'].includes(o.align ?? 'center')) throw new Error(lined(`align is "left", "center" or "right"`))
     must(Number.isFinite(o.size ?? size) && (o.size ?? size) >= 0, 'size takes a number, 0 or more')
@@ -407,7 +410,9 @@
       at = n
       must(typeof v === 'function', 'delay is written delay(t => t * 90, 0.3), a function of time and the seconds it waits')
       fin('delay', s)
-      return Object.assign((t, d, T) => v(t - s, d, T - s), v?.[late] && { [run]: (n, d, from, lag = []) => v[run](n, d, from, [...lag, s]), [late]: true })
+      if (v[late]) return Object.assign((t, d, T) => v(t - s, d, T - s), { [run]: (n, d, from, lag = []) => v[run](n, d, from, [...lag, s]), [late]: true })
+      const [f, w] = v[wait] ? [v[wait][0], v[wait][1] + s] : [v, s]
+      return Object.assign((t, d, T) => f(Math.max(t - w, 0), d, T - Math.min(t, w)), { [wait]: [f, w] })
     }),
     settings: line(n => (o = {}) => {
       at = n
@@ -422,8 +427,8 @@
     video: file('video', m => ({ video: m.video, audio: m.audio, out: m.dur, total: m.dur })),
     sound: file('sound', m => ({ video: false, audio: m.audio, out: m.dur, total: m.dur })),
     image: file('image', () => ({ video: true, audio: false })),
-    text: words(72),
-    caption: words(44, [null, 0.84]),
+    text: words('text', 72),
+    caption: words('caption', 44, [null, 0.84]),
     captions: line(n => p => pile(JSON.parse(__read(p, 'captions', n)).map(([row, b]) => {
       const [cue, a, z, s] = b.match(/^(\S+?)[ \t]*-->[ \t]*(\S+)[^\n]*\n([\s\S]+)/m) ?? [], t = x => T(x.replace(',', '.'))
       at = n
@@ -543,8 +548,10 @@
       return !row ? head : below ? `line ${row}: ${name} is defined below, on line ${below}; a clip can only follow one defined above it` : `line ${row}: ${head}`
     }
     const [, slip, spot] = head.match(/^(SyntaxError: .*) at line (\d+), col \d+$/) ?? []
+    const rows = code.split('\n'), stale = /^TypeError: cannot convert/.test(head) && /^\s*at <main>/.test(stack[0]) && !/[.[]\s*$/.test([...rows[n - 1] ?? ''].slice(0, col - 1).join(''))
+    const threw = stale ? only(rows.flatMap((s, i) => i + 1 >= n && /\.\s*[\w$]+\s*\(/.test(i + 1 > n ? s : [...s].slice(col).join('')) ? [i + 1] : [])) : n
     const spins = /iteration loops/.test(top) && stack[0]?.includes('(script:')
-    const row = /\bline \d/.test(head) && !slip ? 0 : /unterminated string/.test(head) ? loose() : /abrupt end/.test(head) ? tail() : spot ?? (spins ? only(lines(s => /(?<![.\w$])(for|while|do)(?![\w$])/.test(s))) : n)
+    const row = /\bline \d/.test(head) && !slip ? 0 : /unterminated string/.test(head) ? loose() : /abrupt end/.test(head) ? tail() : spot ?? (spins ? only(lines(s => /(?<![.\w$])(for|while|do)(?![\w$])/.test(s))) : threw)
     const odd = head === 'TypeError: not a callable function' && [...code.split('\n')[n - 1] ?? ''].slice(0, col - 1).join('').match(/\.\s*([\w$]+)\s*$/)?.[1]
     const what = odd ? `${odd} is not a clip method: check the spelling, or the script may need a newer Origami` : slip ?? head
     return row ? `line ${row}: ${what}` : what

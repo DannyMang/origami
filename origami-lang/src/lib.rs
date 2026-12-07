@@ -1265,7 +1265,7 @@ stack(...all.flatMap((k, i) => [k, slow(k)].map(v => {
     #[test]
     fn motion_round_trip() {
         let t = tl("text('ab cd\\nef').for(1).pos(null, t => t)
-  .each('word', (i, n) => ({ opacity: delay(t => t, i), x: n }))
+  .each('word', (i, n) => ({ opacity: delay(t => t, i / 4), x: n }))
   .shown(0.5).scale(2).scale(t => t).rotate(90)");
         let c = &t.clips[0];
         let names: Vec<_> = c.vals().map(|v| v.0).collect();
@@ -1719,6 +1719,22 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
         assert_eq!(tl(&fine).clips.len(), 1);
     }
 
+    // A method called on nothing at the top of a script is named on its own line, not on the last line that made a
+    // clip. A value read from nothing keeps its line, and when two later calls could each be the one, no line is named.
+    #[test]
+    fn calls_on_nothing_name_their_line() {
+        let said = |rest: &str| {
+            fails(
+                &scratch("nothing"),
+                &format!("const a = text('x').for(1)\n\nconst b = null\n{rest}\na"),
+            )
+        };
+        let what = "TypeError: cannot convert 'null' or 'undefined' to object";
+        assert_eq!(said("\nconst c = b.foo()"), format!("line 5: {what}"));
+        assert_eq!(said("b.foo\nMath.sin(1)"), format!("line 4: {what}"));
+        assert_eq!(said("b.foo()\nMath.sin(1)"), what);
+    }
+
     // A script that reaches past the clip functions to name a web address or a file it never opened, to
     // read a device, a pipe, a huge file (the script itself included) or captions with too many lines,
     // to hand over values that would hang or crash the app or a timeline too big to read safely, or to
@@ -2066,6 +2082,52 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
             fails(&dir, src.replace("i.png", "none.png").as_str()),
             "line 4: image(\"none.png\") points to a file that does not exist"
         );
+    }
+
+    // A function of time held back with delay holds the number it gives at time 0 until the delay is over, as delayed
+    // keys hold their first value, instead of being asked for times before 0.
+    #[test]
+    fn delayed_functions_hold_their_start() {
+        let t = tl(
+            "settings({ fps: 4 })\nconst f = t => 0.25 + t\nstack(text('a').opacity(delay(f, 0.5)), text('b').opacity(delay(delay(f, -0.25), 0.5))).for(1)",
+        );
+        assert_eq!(t.clips[0].opacity, Val::Frames(3, vec![0.25, 0.25, 0.25, 0.5]));
+        assert_eq!(t.clips[1].opacity, Val::Frames(3, vec![0.25, 0.25, 0.5, 0.75]));
+    }
+
+    // A trim that ends at or before its start, or starts past the end of its file, is refused on its line instead of
+    // leaving a clip one frame long.
+    #[test]
+    fn backward_and_late_trims_name_their_line() {
+        let dir = media("late-trim");
+        for (src, says) in [
+            ("video('v.mp4')\n  .trim(5, 2)", "line 2: trim(5, 2) ends at or before its start"),
+            (
+                "video('v.mp4').trim(1, '0:01')",
+                "line 1: trim(1, 1) ends at or before its start: write the start first, like trim(1, 4)",
+            ),
+            (
+                "sound('a.wav').trim(100, 200)",
+                "line 1: trim starts 100 seconds in, but a is only 2 seconds long",
+            ),
+            (
+                "video('v.mp4').trim(2)",
+                "line 1: trim starts 2 seconds in, but v is only 2 seconds long",
+            ),
+        ] {
+            assert!(fails(&dir, src).starts_with(says), "{src}");
+        }
+    }
+
+    // A text or caption given nothing to say is refused on its line instead of drawing the word undefined.
+    #[test]
+    fn texts_with_no_words_name_their_line() {
+        let dir = scratch("no-words");
+        assert_eq!(
+            fails(&dir, "color('#203040')\ntext()"),
+            "line 2: text is written text(\"hello\", { size: 72, color: \"#ffffff\" })"
+        );
+        assert!(fails(&dir, "caption(undefined, { size: 30 })").starts_with("line 1: caption is written caption(\"hello\""));
     }
 
     // A delay of something that is not a function of time and a shutter that is not a number are refused on their line.

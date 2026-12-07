@@ -43,7 +43,7 @@ pub fn place(c: &Clip, (w, h): (f64, f64), k: f64) -> (f64, f64, f64, f64) {
             let (_, tw, th) = text::glyphs(c, k, false);
             spot(c, (w, h), (tw as f64, th as f64))
         }
-        Kind::Rect | Kind::Line | Kind::Path | Kind::Star => {
+        Kind::Color | Kind::Rect | Kind::Line | Kind::Path | Kind::Star => {
             let (tw, th) = shape::extent(c, (w, h), k);
             spot(c, (w, h), (tw as f64, th as f64))
         }
