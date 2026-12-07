@@ -1,5 +1,5 @@
 use crate::place::{place, plain};
-use crate::preview::{Preview, head, lead, learn, recheck, warm};
+use crate::preview::{Preview, flat, head, lead, learn, recheck, warm};
 use crate::{
     grade,
     lut::Lut,
@@ -283,15 +283,15 @@ fn graph(
                     format!("[b{b0}]drawbox=w=iw:h=ih:{fill}:t=fill:{on}{shade}[b{}]", b0 + 1)
                 }
                 false => {
-                    let (pad, pace) = match c.kind {
+                    let (flat, pad, pace) = match c.kind {
                         Kind::Video => {
                             let held = format!("trim=duration={},tpad=stop=2:stop_mode=clone,", len * c.speed);
-                            (format!("tpad=stop=-1:stop_mode=clone,{held}"), c.speed)
+                            (flat(&c.src), format!("tpad=stop=-1:stop_mode=clone,{held}"), c.speed)
                         }
-                        _ => (String::new(), 1.),
+                        _ => (String::new(), String::new(), 1.),
                     };
                     let at = c.start + skip;
-                    let mut s = format!("[{n}:v]{cut}{pad}setpts=(PTS-STARTPTS)/{pace}+{at}/TB+1e-6,scale={tw}:{th}");
+                    let mut s = format!("[{n}:v]{flat}{cut}{pad}setpts=(PTS-STARTPTS)/{pace}+{at}/TB+1e-6,scale={tw}:{th}");
                     if lut.is_some() || mask.is_some() {
                         s += ",format=bgra";
                     }
@@ -1102,6 +1102,40 @@ mod tests {
         let made = heard(own(&["-i", &out, "-f", "f32le", "-ar", "48000", "-ac", "2", "-"]));
         let played = heard(audio_args(&tl, 0., 48000, 1.));
         assert_eq!((made, played), ((30, true, true), (30, true, true)));
+    }
+
+    // a see-through prores 4444 film lets the colour under it show, and a see-through hevc film shows solid,
+    // the same in the preview and in an export.
+    #[test]
+    fn see_through_films_match_the_preview() {
+        let _tidy = TIDY.read();
+        let dir = scratch("sheer");
+        let src = "color=red@0.3:s=320x180:r=30:d=1,format=bgra";
+        film(
+            &dir.join("p.mov"),
+            src,
+            &["-c:v", "prores_ks", "-profile:v", "4", "-pix_fmt", "yuva444p10le"],
+        );
+        film(
+            &dir.join("h.mov"),
+            src,
+            &["-c:v", "hevc_videotoolbox", "-alpha_quality", "0.75", "-tag:v", "hvc1"],
+        );
+        for (file, red, blue) in [("p.mov", 76, 178), ("h.mov", 235, 0)] {
+            let tl = script(
+                &dir,
+                &format!("settings({{ size: [64, 36] }})\nstack(color('#00f').for(1), video('{file}'))"),
+            );
+            let out = dir.join("out.mp4").to_string_lossy().to_string();
+            render(&tl, &out, &Opts::default(), |_| {}).unwrap();
+            let args = ["-v", "error", "-i", &out, "-f", "rawvideo", "-pix_fmt", "bgra", "-"];
+            let made = origami_lang::output(ffmpeg().args(args)).unwrap().stdout;
+            let shown = Preview::default().frame(&tl, 0.5, (64, 36));
+            let at = |px: &[u8]| [px[(18 * 64 + 32) * 4 + 2], px[(18 * 64 + 32) * 4], px[(18 * 64 + 32) * 4 + 3]];
+            let near = |px: [u8; 3]| px[0].abs_diff(red) < 24 && px[1].abs_diff(blue) < 24 && px[2] == 255;
+            let (made, shown) = (at(&made[15 * 64 * 36 * 4..]), at(&shown));
+            assert!(near(made) && near(shown), "{file} {made:?} {shown:?}");
+        }
     }
 
     // a mono sound is as loud in each ear as in its file, in an export and when played, and a stereo sound

@@ -326,6 +326,18 @@ fn seek(src: &str, at: f64) -> (Vec<String>, String) {
     }
 }
 
+pub fn flat(src: &str) -> String {
+    let told = if Path::new(src).is_file() {
+        ask(src, "stream=codec_name,pix_fmt")
+    } else {
+        String::new()
+    };
+    match told.trim().split_once(',') {
+        Some(("hevc", pix)) if !pix.is_empty() => format!("format={pix},"),
+        _ => String::new(),
+    }
+}
+
 pub fn lead(src: &str) -> f64 {
     match Path::new(src).is_file().then(|| probe(src)) {
         Some((_, _, n, d, .., late, _, _, true)) if n > 0. => late as f64 * d / n,
@@ -1467,7 +1479,8 @@ impl Preview {
         }
         let t = held(c, t);
         let i = ((t - c.start) * tl.fps as f64).round() as usize;
-        let (a, solid) = ((alpha(c, t) * c.opacity.at(i)).clamp(0., 1.), c.kind == Kind::Video);
+        let solid = c.kind == Kind::Video && !probe(&c.src).1.starts_with("premultiply");
+        let a = (alpha(c, t) * c.opacity.at(i)).clamp(0., 1.);
         if !plain(c) {
             self.moved(out, c, t, tl, (pw, ph), k, i, a);
             return;
