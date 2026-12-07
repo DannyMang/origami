@@ -84,7 +84,7 @@ stack(
 
 ## color
 
-Fills the frame with a color.
+Fills the frame with a color. `scale` and `pos` size and place it like a `rect` the size of the frame.
 
 ```origami
 settings({ size: [640, 360] })

@@ -148,6 +148,7 @@ pub fn extent(c: &Clip, (w, h): (f64, f64), k: f64) -> (usize, usize) {
             ((x1 - x0) * w + 2. + c.size * k, (y1 - y0) * h + 2. + c.size * k)
         }
         Kind::Line => ((x2 - x1).abs() * w + c.size * k, (y2 - y1).abs() * h + c.size * k),
+        Kind::Color => (w, h),
         _ => (c.w as f64 * k, c.h as f64 * k),
     };
     let side = |v: f64| (v * c.scale.max()).ceil().max(1.) as usize;
@@ -157,7 +158,10 @@ pub fn extent(c: &Clip, (w, h): (f64, f64), k: f64) -> (usize, usize) {
 pub fn image(c: &Clip, size: (f64, f64), k: f64, i: usize) -> (Vec<u8>, usize, usize) {
     match c.kind {
         Kind::Text => text::raster(c, k),
-        Kind::Color => (text::flat(&c.src, (size.0 * size.1) as usize), size.0 as usize, size.1 as usize),
+        Kind::Color => {
+            let (tw, th) = extent(c, size, k);
+            (text::flat(&c.src, tw * th), tw, th)
+        }
         _ => {
             let (tw, th) = extent(c, size, k);
             (cut(c, size, k, i, [0, 0, tw, th], rgba(&c.color)), tw, th)
@@ -381,5 +385,25 @@ mod tests {
         let (px, w, h) = image(&star, (200., 100.), 1., 0);
         let on = |x: usize, y: usize| px[(y * w + x) * 4 + 3];
         assert_eq!((w, h, on(20, 20), on(20, 10), on(27, 8), on(1, 1)), (40, 40, 128, 128, 0, 0));
+    }
+
+    // A colour clip scaled to a quarter and placed sits where a rect the size of the frame would, alone, with an effect
+    // or with keys on its scale, instead of filling the frame.
+    #[test]
+    fn colour_clips_scale_and_move() {
+        let dir = crate::tests::scratch("colour-scale");
+        let frame = |made: &str, then: &str| {
+            let src = format!("settings({{ size: [64, 36] }})\nstack(color('#203040'), {made}{then}).for(1)");
+            crate::Preview::default().frame(&crate::tests::script(&dir, &src), 0., (64, 36))
+        };
+        for then in [
+            ".scale(0.25).pos(0.5, 0.25)",
+            ".scale(0.25).pos(0.5, 0.25).blur(0)",
+            ".scale(keys([0, 0.25], [1, 0.125])).pos(0.5, 0.25)",
+        ] {
+            let px = frame("color('#ff0000')", then);
+            assert_eq!(px.chunks_exact(4).filter(|p| p[..3] == [0, 0, 255]).count(), 16 * 9, "{then}");
+            assert!(px == frame("rect(64, 36, { color: '#ff0000' })", then), "{then}");
+        }
     }
 }
