@@ -274,6 +274,8 @@ impl Origami {
         }
         if self.turning.is_some() && self.past.last() == Some(&self.lines) {
             self.past.pop();
+        } else if matches!(self.turning, Some(crate::knob::Turn::Shade | crate::knob::Turn::Hue)) {
+            self.stash();
         }
         (self.scrubbing, self.pull, self.picking, self.turning, self.held, self.push) = (false, None, None, None, None, None);
         self.orbit = None;
