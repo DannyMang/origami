@@ -317,9 +317,10 @@ impl Origami {
             })
             .children((wide > 5.).then(|| {
                 div()
+                    .debug_selector(move || format!("label-{z}"))
                     .absolute()
                     .top(px(3.))
-                    .left(px(4.))
+                    .left(px(4. + ((self.pan - a).max(0.) / per) as f32))
                     .px_1()
                     .rounded(px(3.))
                     .bg(rgba(BG << 8 | 0xd9))

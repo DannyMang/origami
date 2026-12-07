@@ -455,3 +455,20 @@ fn the_window_is_named_after_the_project(cx: &mut TestAppContext) {
     assert!(until(&view, cx, |o| !o.reading && o.tl.duration == 2.));
     assert_eq!(cx.window_title().as_deref(), Some("origami-basics-renamed-test"));
 }
+
+// a clip's name stays readable on the timeline when the view is zoomed in and scrolled past its start
+#[gpui::test]
+fn a_clip_keeps_its_name_when_its_start_scrolls_away(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx, &folder("label"), "text(\"hello\").for(20)\n");
+    tick(&view, cx);
+    let edge = cx.debug_bounds("clip-0").unwrap().left();
+    let gap = cx.debug_bounds("label-0").unwrap().left() - edge;
+    view.update(cx, |o, cx| {
+        (o.zoom, o.pan) = (4., 10.);
+        cx.notify();
+    });
+    tick(&view, cx);
+    let (clip, label) = (cx.debug_bounds("clip-0").unwrap(), cx.debug_bounds("label-0").unwrap());
+    assert!(clip.left() < edge - px(100.), "the clip did not scroll: {clip:?}");
+    assert!((label.left() - edge - gap).abs() < px(1.), "{label:?} is not at {edge:?}");
+}
