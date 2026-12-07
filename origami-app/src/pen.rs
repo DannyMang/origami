@@ -56,9 +56,7 @@ mod tests {
     use gpui::{Modifiers, TestAppContext, VisualTestContext, point};
     use std::{env, fs, mem, sync::Arc};
 
-    // Text placed with the type tool is written as one new call at the playhead and the clicked spot,
-    // rounded to three decimals, inside the script's stack when it ends in one and otherwise wrapping the
-    // last clip or cat in a stack, and is reported by where the call starts on its line.
+    // text added with the type tool is written into the script at the playhead time and the clicked spot
     #[test]
     fn lands() {
         let on = |src: &str, t: f64, at: (f64, f64)| {
@@ -86,10 +84,8 @@ mod tests {
         assert_eq!(on("", 2., (0.5, 0.5)), "text(\"text\").at(2).for(3).pos(0.5, 0.5)");
     }
 
-    // The T button beside the speed button, t and escape arm and disarm the type tool, and while it is
-    // armed, in mouse and keyboard mode alike, a click in the picture adds a text clip there at the
-    // playhead whose words are typed on the picture, enter keeping them so one undo removes the whole
-    // clip and escape removing it, while a click beside the picture or t on the launch screen does nothing.
+    // the t button or t key turns the type tool on; a click in the picture adds a text you type right there,
+    // enter keeps it as one undo step and escape removes it
     #[gpui::test]
     fn types(cx: &mut TestAppContext) {
         let path = env::temp_dir().join("origami-pen-test.js");

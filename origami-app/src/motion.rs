@@ -920,8 +920,8 @@ stack(shot, title.shift(1), tag, note, text(\"inline\").for(2))";
         edit(src, row, Kind::Text, name, |_| new.into())
     }
 
-    // A keys(...) expression reads into its separate keys, with each time placed in seconds, and writes
-    // back exactly as it was, while anything that is not a plain list of keys is not read as keys.
+    // a list of keyframes in the script is read into separate keyframes and written back unchanged,
+    // and anything more complicated is left alone
     #[test]
     fn reads_and_writes_keys() {
         let src = "keys([0, 0], [0.9, 1, \"slowOut\"], [-0.6, 1], [\"100%\", 0, bezier(0.3, 0, 0.6, 1)])";
@@ -946,9 +946,8 @@ stack(shot, title.shift(1), tag, note, text(\"inline\").for(2))";
         }
     }
 
-    // Dragging a key in the Motion tab changes its time and value, snaps to whole frames, keeps the way
-    // its time is written (seconds, from the end, or percent) and never passes the keys beside it or the
-    // start, with values rounded and kept within what each property allows.
+    // dragging a keyframe changes its time and value, snaps to whole frames,
+    // and never passes its neighbours or the start
     #[test]
     fn moves_a_key() {
         let mut k = keys("keys([0, 0], [0.9, 1, \"slowOut\"], [-0.6, 1], [\"100%\", 0])");
@@ -978,9 +977,8 @@ stack(shot, title.shift(1), tag, note, text(\"inline\").for(2))";
         );
     }
 
-    // Clicking the key diamond adds a key at the playhead or removes the one already there, turning the
-    // property back into a plain number when the last key goes, and changing an animated value updates
-    // the key at the playhead or adds one, while an unanimated value is simply set.
+    // clicking the keyframe diamond adds a keyframe at the playhead or removes the one there,
+    // and changing an animated value updates or adds a keyframe
     #[test]
     fn toggles_a_key_at_the_playhead() {
         assert_eq!(toggle("", 1.5, 0.5, 4., 30.), "keys([1.5, 0.5])");
@@ -994,9 +992,8 @@ stack(shot, title.shift(1), tag, note, text(\"inline\").for(2))";
         assert_eq!(assign("null", 3.9, 0.2, 4., 30.), "0.2");
     }
 
-    // Changing a property in the Motion tab edits the matching call in the clip's script, or adds the
-    // call when it is missing, without disturbing the rest, and leaves a script too unusual to edit
-    // safely unchanged.
+    // changing a property in the motion tab edits that setting in the clip's code or adds it,
+    // and code too unusual to edit safely is left unchanged
     #[test]
     fn patches_the_chain() {
         let row = |s: &str, n: usize| s.lines().nth(n).unwrap().to_string();
@@ -1030,8 +1027,8 @@ stack(shot, title.shift(1), tag, note, text(\"inline\").for(2))";
         assert_eq!(set("text(\"a\").pos()", 0, "y", "0.6"), "text(\"a\").pos(null, 0.6)");
     }
 
-    // Changing text size, colour, font or background in the Motion tab should update the options
-    // written in the script, whether they sit on one line or several.
+    // changing a text's size, colour, font or background updates its options in the script,
+    // whether they are written on one line or several
     #[test]
     fn rewrites_text_options() {
         let row = |s: &str, n: usize| s.lines().nth(n).unwrap().to_string();
@@ -1066,8 +1063,7 @@ stack(shot, title.shift(1), tag, note, text(\"inline\").for(2))";
         assert_eq!(set("\u{feff}text(\"a\")", 0, "x", "0.5"), "\u{feff}text(\"a\").pos(0.5)");
     }
 
-    // Picking the default font should take the font out of a text's options and leave the rest as
-    // written, dropping the braces when nothing else is in them.
+    // picking the default font removes the font from a text's options and keeps the rest
     #[test]
     fn removes_a_font() {
         let cut = |src: &str| omit(src, 0, Kind::Text, "font");
@@ -1088,8 +1084,7 @@ stack(shot, title.shift(1), tag, note, text(\"inline\").for(2))";
         assert!(cut("text(\"a\")").is_none() && cut("text(\"a\", { size: 9 })").is_none() && cut("text(\"a\", look)").is_none());
     }
 
-    // Changing a rectangle's or line's width, height, radius or colour should update its numbers and
-    // options in the script.
+    // changing a rectangle's or line's width, height, corner radius or colour updates it in the script
     #[test]
     fn rewrites_shapes() {
         let src =
@@ -1139,8 +1134,8 @@ stack(shot, title.at(1), tag, twin, text(\"inline\"))";
         TIED.lines().take(row).map(|l| l.len() + 1).sum()
     }
 
-    // The app should recognise when a property follows another clip's, with an optional offset or
-    // multiplier, and treat anything more complicated as not a connection.
+    // a property that follows another clip's property is recognised, with an optional offset or multiplier,
+    // and anything more complicated is not treated as a link
     #[test]
     fn reads_links() {
         let l = |clip: &str, attr, wire| Link {
@@ -1187,10 +1182,8 @@ stack(shot, title.at(1), tag, twin, text(\"inline\"))";
         assert_eq!(name("const k = () => text(\"a\")", 0, Kind::Text), None);
     }
 
-    // Connecting a property to another clip's writes the reference into the script or refuses with a
-    // reason when the other clip comes later, has no name or the property cannot follow, changing a
-    // connected value rewrites only its offset or multiplier, and breaking a connection writes the
-    // current value back as a plain number.
+    // linking a property to another clip writes the link into the script or refuses with a reason,
+    // and breaking a link writes the current value back as a plain number
     #[test]
     fn connects_and_breaks() {
         let row = |s: &str, n: usize| s.lines().nth(n).unwrap().to_string();
@@ -1233,8 +1226,8 @@ stack(shot, title.at(1), tag, twin, text(\"inline\"))";
         );
     }
 
-    // Dragging a curve handle in the graph view should be stored as a bezier ease, and reading that
-    // ease back should put the handle where it was.
+    // dragging a curve handle in the graph is saved as a custom easing curve,
+    // and reading it back puts the handle where it was
     #[test]
     fn handles_round_trip() {
         let (a, b) = ((1., 0.2), (3., 0.6));
@@ -1253,8 +1246,7 @@ stack(shot, title.at(1), tag, twin, text(\"inline\"))";
         assert_eq!(bent("", false, a, (3., 0.2), (0., 5.)), "bezier(0.33, 0.33, 0, 0.67)");
     }
 
-    // After a long run of Motion tab edits to one script, the script should still run and give the
-    // values that were set.
+    // after many motion tab edits in a row the script still runs and has the values that were set
     #[test]
     fn rewrites_still_evaluate() {
         let mut src = SRC.to_string();

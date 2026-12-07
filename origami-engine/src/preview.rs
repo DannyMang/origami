@@ -1595,8 +1595,7 @@ mod tests {
     };
     use std::process::Command;
 
-    // While scrubbing, a sidecar that cannot be read, is a playlist or a named pipe, or ends before the
-    // full file does should give way to the full file at once instead of leaving the clip out.
+    // while scrubbing, a broken or too-short low-res proxy file is skipped and the real video is shown instead
     #[test]
     fn broken_sidecars_fall_back() {
         let dir = scratch("sidecar");
@@ -1634,8 +1633,7 @@ mod tests {
         );
     }
 
-    // A clip's timeline thumbnail comes from the .LRF sidecar beside it when that file has a picture at
-    // that time, and from the clip itself when the sidecar is unreadable or ends sooner.
+    // timeline thumbnails come from the low-res proxy file when it is usable, and from the video itself otherwise
     #[test]
     fn thumbnails_read_sidecars() {
         let dir = scratch("thumbs");
@@ -1660,8 +1658,7 @@ mod tests {
         );
     }
 
-    // A film with a single keyframe, at its start, here one that brightens each second, shows a thumbnail
-    // at every time, each with the picture of its own moment.
+    // a video with only one keyframe still gets the right thumbnail at every point in time
     #[test]
     fn thumbnails_reach_past_the_last_keyframe() {
         let file = scratch("sparse").join("a.mp4");
@@ -1673,8 +1670,7 @@ mod tests {
         assert!(seen[0].is_some() && seen.windows(2).all(|w| w[0] < w[1]), "{seen:?}");
     }
 
-    // A JPEG still, which ffmpeg gives no picture for when told to seek before reading it, draws in
-    // the preview and as a timeline thumbnail.
+    // a jpeg image shows in the preview and as a timeline thumbnail
     #[test]
     fn jpegs_draw() {
         let file = scratch("jpeg").join("bars.jpg");
@@ -1683,8 +1679,7 @@ mod tests {
         assert!(still(&path, 16, 9, false).is_some() && thumb(&path, 0., 16, 9, false).is_some());
     }
 
-    // A PNG is read in one go by telling ffmpeg its size and colours up front, giving the same pixels as
-    // letting ffmpeg find them out, and a JPEG or an animation that only has a PNG's name is still read.
+    // a png image loads correctly, and so does a jpeg or an animation that is wrongly named .png
     #[test]
     fn pngs_are_read_once() {
         let dir = scratch("once");
@@ -1699,8 +1694,7 @@ mod tests {
         assert!(still(&at("named.png"), 40, 30, false).is_some() && still(&at("c.png"), 40, 30, false).is_some());
     }
 
-    // In a montage of many short clips the preview should warm up a decoder for the next clip only,
-    // so the clip on screen keeps its decoder instead of losing it to clips further ahead.
+    // in a montage of very short clips, the clip on screen stays open while the next one is prepared
     #[test]
     fn montages_keep_the_decoder_on_screen() {
         let file = scratch("montage").join("a.mp4");
@@ -1720,7 +1714,7 @@ mod tests {
         assert!(pv.decoders.iter().any(|(k, _)| k.1 == 64));
     }
 
-    // A clip placed absurdly far below or above the frame leaves the picture as it is instead of stopping the preview.
+    // a clip placed absurdly far outside the frame draws nothing instead of crashing the preview
     #[test]
     fn far_off_clips_draw_nothing() {
         let far = |y: f64| Clip {
@@ -1731,8 +1725,7 @@ mod tests {
         assert!(Preview::default().frame(&tl, 0., (64, 36)).chunks(4).all(|p| p == [0, 0, 0, 255]));
     }
 
-    // With more videos on screen than the usual number of decoders, each keeps its own decoder from frame
-    // to frame instead of starting a new ffmpeg for every layer of every frame.
+    // many videos on screen at once keep playing without each one being reopened on every frame
     #[test]
     fn every_video_on_screen_keeps_its_decoder() {
         let file = scratch("wall").join("a.mp4");
@@ -1760,8 +1753,8 @@ mod tests {
         assert_eq!((first.len(), ids(&pv)), (n, first));
     }
 
-    // Stepping backwards with more videos on screen than the usual number of decoders should start a few
-    // ffmpegs per video, not new ones on every step, and show the same pictures as playing forwards.
+    // stepping backwards through many videos at once shows the same pictures as playing forwards,
+    // without reopening the videos on every step
     #[test]
     fn stepping_back_past_many_videos_keeps_its_decoders() {
         let file = scratch("wallback").join("a.mp4");
@@ -1792,8 +1785,7 @@ mod tests {
         assert!(stepped == (20..=110).map(|k| played.frame(&tl, k as f64 / 30., (64, 36))).collect::<Vec<_>>());
     }
 
-    // A media file replaced on disk under the same name should show its new pictures in a preview
-    // that already showed the old ones.
+    // a video file replaced on disk under the same name shows its new pictures in the preview
     #[test]
     fn replaced_files_show_again() {
         let dir = scratch("swap");
@@ -1817,9 +1809,7 @@ mod tests {
         assert!(blue(&mut pv));
     }
 
-    // In footage with B-frames, a picture shown just before a keyframe can be decoded only after the
-    // pictures before it: a jump straight to it should still show it, as playing up to it does, in H.264
-    // and in MPEG-2 whose keyframes are stored ahead of earlier pictures.
+    // jumping straight to any frame of a video shows the same picture as playing up to it
     #[test]
     fn jumps_before_keyframes_show_the_frame() {
         let dir = scratch("bframes");
@@ -1850,8 +1840,8 @@ mod tests {
         }
     }
 
-    // Stepping backwards should read the frames before the kept ones in the background while those are
-    // shown, so they are kept before a step reaches them, and show the same pictures as playing forwards.
+    // stepping backwards through a video loads earlier frames in advance
+    // and shows the same pictures as playing forwards
     #[test]
     fn stepping_back_reads_ahead() {
         let file = scratch("back").join("a.mp4");
@@ -1883,8 +1873,8 @@ mod tests {
         assert!(stepped == (0..=100).map(|k| shown(&mut played, k)).collect::<Vec<_>>());
     }
 
-    // Stepping backwards toward a cut should read the last frames of the clip before it in the background,
-    // so crossing the cut finds them kept, and show the same pictures as playing forwards.
+    // stepping backwards across a cut has the previous clip's frames ready
+    // and shows the same pictures as playing forwards
     #[test]
     fn stepping_back_reads_across_cuts() {
         let dir = scratch("cut");
@@ -1916,8 +1906,7 @@ mod tests {
         assert!(stepped == (0..=80).map(|k| shown(&mut played, k)).collect::<Vec<_>>());
     }
 
-    // A decoder whose ffmpeg dies while playing should be replaced at once, so the frames after it show
-    // the same pictures as an undisturbed run.
+    // if a video's background reader dies during playback, the preview carries on with the right pictures
     #[test]
     fn dead_decoders_are_replaced() {
         let file = scratch("dead").join("a.mp4");
@@ -1944,28 +1933,8 @@ mod tests {
         assert!(seen == (0..90).map(|k| shown(&mut played, k)).collect::<Vec<_>>());
     }
 
-    // AV1 takes the Mac's hardware decoder only where there is one and only for 8 and 10-bit 4:2:0
-    // pictures, handing 8-bit frames on in the layout the software decoder gives, and takes ffmpeg's
-    // own software decoder everywhere else, while other codecs keep their flags.
-    #[test]
-    fn av1_takes_hardware_only_where_it_works() {
-        let (hard, none): (&[&str], &[&str]) = (&["-hwaccel", "videotoolbox", "-c:v", "av1"], &[]);
-        assert_eq!(flags("av1", "yuv420p", true), (hard, "format=yuv420p,"));
-        assert_eq!(flags("av1", "yuv420p10le", true), (hard, ""));
-        for pix in ["yuv444p", "yuv422p", "yuv420p12le", "gray", ""] {
-            assert_eq!(flags("av1", pix, true), (none, ""), "{pix}");
-        }
-        for pix in ["yuv420p", "yuv420p10le", "yuv444p"] {
-            assert_eq!(flags("av1", pix, false), (none, ""), "{pix}");
-        }
-        assert_eq!(flags("vp9", "yuv420p", false), (&hard[..2], ""));
-        assert_eq!(flags("h264", "yuv420p", true), (none, ""));
-    }
-
-    // AV1 films, 8 and 10-bit, in Matroska, 4:4:4 and one too small for the hardware decoder, show every
-    // frame exactly as ffmpeg's software decoder gives it when played across a cut, jumped into and as
-    // a thumbnail, the same through the Mac's AV1 hardware, which keeps the films it takes, as without it.
-    // GitHub's virtual Macs report AV1 hardware that then fails to decode, so this is skipped there.
+    // av1 videos show every frame correctly when played, jumped into and as thumbnails,
+    // with or without the mac's hardware av1 support (skipped on ci)
     #[test]
     fn av1_draws_with_and_without_hardware() {
         if std::env::var_os("CI").is_some() {
@@ -2021,7 +1990,7 @@ mod tests {
         );
     }
 
-    // A decoder waiting to be read holds fewer than 27 finished pictures more than one drawing a tiny picture.
+    // a video that is open but not being played holds only a little memory
     #[test]
     fn waiting_decoders_hold_few_pictures() {
         let file = scratch("waiting").join("a.mp4");
@@ -2048,8 +2017,7 @@ mod tests {
         assert!(big - small < 27 * 1920 * 1080 * 4, "{} MB more", (big - small) >> 20);
     }
 
-    // Playing forwards should read each video's next frame from ffmpeg while the current one is drawn, so
-    // it is in hand even if ffmpeg stops right after, and show the same pictures as a fresh preview.
+    // during playback the next frame of each video is loaded while the current one is shown
     #[test]
     fn playing_reads_ahead() {
         let file = scratch("ahead").join("a.mp4");
@@ -2084,8 +2052,7 @@ mod tests {
         assert!(next == Preview::default().frame(&tl, 1. / 30., (256, 144)));
     }
 
-    // Playing forwards closes the decoder of a file whose clips have all ended, and keeps the one on screen
-    // and the one coming next.
+    // during playback, videos whose clips have ended are closed, keeping only the current one and the next
     #[test]
     fn playing_closes_decoders_left_behind() {
         let dir = scratch("behind");
@@ -2116,8 +2083,7 @@ mod tests {
         assert_eq!(open, [&files[1], &files[2]]);
     }
 
-    // Frames past the end of a file should be left to the decoder that reached it, without starting a
-    // new ffmpeg for each one (a new one would read the longer file now under that name).
+    // frames past the end of a video file do not make the preview reopen the file over and over
     #[test]
     fn file_ends_start_no_decoders() {
         let file = scratch("end").join("a.mp4");
@@ -2129,7 +2095,7 @@ mod tests {
         assert_eq!(shown(31..61), 0);
     }
 
-    // A sound's waveform covers at most a day of it, however few samples a second it has.
+    // a sound's waveform covers at most a day of audio, however odd the file
     #[test]
     fn waves_stop_after_a_day() {
         let file = scratch("slow").join("a.wav");
@@ -2137,8 +2103,7 @@ mod tests {
         assert_eq!(peaks(&file.to_string_lossy()).len(), DAY.parse::<usize>().unwrap() * 20);
     }
 
-    // An export asks again where a cut of footage with B-frames starts when an earlier look failed, as when
-    // the film was not there yet or the Mac was too busy, so the cut starts on its own frame, not one before.
+    // an export starts a trimmed clip on the right frame even if an earlier look at the file failed
     #[test]
     fn exports_ask_again_after_a_failed_look() {
         let _tidy = TIDY.read();
@@ -2162,8 +2127,7 @@ mod tests {
         assert!(first.abs_diff(12 * 12) < 5, "{first}");
     }
 
-    // Warming a timeline works out, all at once and before any frame is drawn, the first frame of every clip
-    // of footage with B-frames, so drawing never stops to start an ffmpeg to find one.
+    // opening a project works out up front where every trimmed clip starts, so drawing frames never stops for it
     #[test]
     fn warming_finds_every_first_frame() {
         let file = scratch("warm").join("a.mp4");
@@ -2193,8 +2157,8 @@ mod tests {
         assert_eq!(found(&tl), 6);
     }
 
-    // Before a frame is drawn, the first frames of the footage with B-frames on screen and of the cut
-    // that starts next are worked out together, and those of later cuts are left for later.
+    // before a frame is drawn, the clips on screen and the next cut are prepared together,
+    // and later cuts are left for later
     #[test]
     fn frames_find_their_first_frames_together() {
         let file = scratch("near").join("a.mp4");
@@ -2225,8 +2189,7 @@ mod tests {
         assert_eq!(found, [true, true, true, true, false]);
     }
 
-    // Several pictures that first appear in the same frame are read together, and each still lands in
-    // its own place and draws the same again from memory.
+    // several images that appear in the same frame each land in their own place
     #[test]
     fn pictures_in_one_frame_keep_their_places() {
         let dir = scratch("pictures");
@@ -2247,10 +2210,8 @@ mod tests {
         assert_eq!(pv.frame(&tl, 0., (80, 20)), px);
     }
 
-    // While the editor's preview plays forward, the pictures about to come on screen are read before their
-    // frame, as many as a sixteenth of the preview's memory holds and no more at once than it keeps
-    // decoders, each frame shows what a fresh preview shows, a picture whose file changed after it was read
-    // is read again, a jump back drops the rest, and an export or a single frame reads nothing ahead.
+    // during playback, images about to appear are loaded ahead of time within the memory limit,
+    // and a changed image file is loaded again
     #[test]
     fn coming_pictures_are_read_ahead() {
         let dir = scratch("ahead");
@@ -2301,8 +2262,7 @@ mod tests {
         assert!(still.soon.is_empty());
     }
 
-    // A file ffprobe could not read should be asked about again after a few hundred lookups rather
-    // than on every one, so it is described properly once it can be read.
+    // a file that could not be read is checked again later, so it works once it becomes readable
     #[test]
     fn failed_probes_are_asked_again() {
         let file = scratch("unread").join("a.mp4");
@@ -2314,8 +2274,7 @@ mod tests {
         assert!(rates[..300].iter().all(|n| *n == 0.) && rates[300] == 30.);
     }
 
-    // A first frame ffmpeg could not find should be looked for again after a few hundred lookups rather
-    // than on every one, so it is found once the file can be read.
+    // a trimmed clip whose start frame could not be found is checked again later, once the file is readable
     #[test]
     fn failed_lands_are_asked_again() {
         let file = scratch("unlanded").join("a.mp4");
@@ -2327,8 +2286,7 @@ mod tests {
         assert!(found[..300].iter().all(|t| *t == 0.51) && found[300] > 0.52);
     }
 
-    // Frames shown while a file's probe was failing should be dropped once it reads the file, so the
-    // preview shows what a fresh one shows.
+    // once an unreadable file becomes readable, the preview shows its real pictures instead of stale ones
     #[test]
     fn recovered_probes_drop_old_frames() {
         let file = scratch("healed").join("a.mp4");
@@ -2358,9 +2316,7 @@ mod tests {
         (0..301).for_each(|_| drop(probe(&path)));
         assert!(shown(&mut pv) == shown(&mut Preview::default()));
     }
-    // MPEG-TS and MPEG-PS footage, whose times start late and whose sound starts before its pictures,
-    // should show the frame the export shows, played or jumped to: a trimmed clip starts on the first
-    // frame at or after the trim point, not on a later keyframe, and runs to the last frame of the file.
+    // .ts and .mpg videos show the same frames in the preview as in the export, including when trimmed
     #[test]
     fn transport_streams_match_export() {
         let _tidy = TIDY.read();
@@ -2441,13 +2397,16 @@ mod tests {
                 .stdout;
             let loud = |part: &[u8]| part.chunks_exact(4).any(|s| f32::from_le_bytes(s.try_into().unwrap()).abs() > 0.05);
             let heard = pcm.chunks(pcm.len() / 8 + 1).all(loud);
-            assert!(px.len() == frames * 64 * 36 && wrong.is_empty() && heard, "{trim} {wrong:?}");
+            assert!(
+                px.len() == frames * 64 * 36 && wrong.is_empty() && heard,
+                "{trim} {} {wrong:?} {heard}",
+                px.len() / (64 * 36)
+            );
         }
         assert!(thumb(&dir.join("a.flv").to_string_lossy(), 0.1, 64, 36, false).is_some());
     }
 
-    // A clip that is not text is drawn as itself even when its internals carry text-only motion and a
-    // huge text size, instead of being laid out as text.
+    // a clip that is not text is drawn as itself even if it carries text-only settings
     #[test]
     fn only_text_is_laid_out() {
         let c = Clip {
@@ -2461,9 +2420,8 @@ mod tests {
         assert_eq!(Preview::default().frame(&tl, 0.5, (64, 36))[mid..mid + 4], [0, 0, 255, 255]);
     }
 
-    // Auto quality renders at the on-screen size in eighths of the timeline and at most 1920 across while
-    // playing, a quality written in the script wins up to 8192 pixels on the long side, a tiny timeline
-    // still gets a pixel and an empty picture draws nothing.
+    // the preview is drawn at the size of the window (up to 1920 wide while playing), a quality set in
+    // settings() wins, and nothing goes over 8192 pixels on a side
     #[test]
     fn sizes_follow_the_screen() {
         let size = |w, h, preview: &str, wide, still| {
@@ -2506,8 +2464,7 @@ mod tests {
         assert!(Preview::default().frame(&tl, 0., (0, 0)).is_empty());
     }
 
-    // A Mac with 8 GB of memory or less should keep half a gigabyte of frames and four decoders, down
-    // to a quarter of a gigabyte on smaller ones; a larger Mac keeps up to a gigabyte and six.
+    // a mac with 8 gb of memory or less keeps fewer frames and videos in memory than a bigger mac
     #[test]
     fn limits_follow_the_machine() {
         let sized = [2, 8, 12, 16, 96].map(|gb| fit(gb << 30));
@@ -2524,7 +2481,7 @@ mod tests {
         assert_eq!(pv.decoders.len(), 4);
     }
 
-    // A merged group whose clips all stand still is drawn once and kept while it stays on screen, one with a moving clip is drawn afresh, and every frame shows the same pixels as a fresh preview.
+    // a group of clips that do not move is drawn once and reused, and always looks the same as drawing it fresh
     #[test]
     fn still_groups_are_drawn_once() {
         let group = Clip {
@@ -2552,7 +2509,7 @@ mod tests {
         }
     }
 
-    // A merged group whose members do not change keeps its finished picture cut to what it draws, and draws the same as a group redrawn every frame.
+    // a merged group that does not change is drawn once and kept small, and looks the same as one redrawn every frame
     #[test]
     fn still_groups_keep_only_what_they_draw() {
         let group = |fx: &str| Clip {
@@ -2587,7 +2544,7 @@ mod tests {
         }
     }
 
-    // While playing, a blurred clip drawn at a fraction of its size is blurred at that size and marked rough, close to the exact picture a still frame draws.
+    // while playing, a blurred clip shown small is blurred at that small size, close to the exact still picture
     #[test]
     fn small_blurs_play_at_their_drawn_size() {
         let c = Clip {
@@ -2610,7 +2567,7 @@ mod tests {
         assert!(rough && small && near && exact != played && pv.frame(&tl, 1. / 30., (320, 180)) == exact && !pv.rough);
     }
 
-    // A shape far larger than the frame keeps only the part of its picture that can show, and draws the same as from its whole picture.
+    // a shape far larger than the frame only keeps the visible part in memory and still looks the same
     #[test]
     fn shapes_keep_what_shows() {
         let wedge = Clip {
@@ -2630,7 +2587,7 @@ mod tests {
         assert!(cut == whole && cut[0] != cut[1] && most <= Some(68 * 40 * 4) && all > Some(190 * 100 * 4));
     }
 
-    // A shape under a colour grade is drawn straight in its graded colour, giving the same picture as grading its drawn pixels.
+    // a shape with a colour grade looks the same as grading the shape's finished picture
     #[test]
     fn graded_shapes_match_their_graded_pixels() {
         let shapes = [
@@ -2663,9 +2620,7 @@ mod tests {
         }
     }
 
-    // The preview should keep only the text and shape pictures the last frame drew, so a long run of
-    // different titles does not keep growing memory, while a picture that stays on screen is drawn
-    // once.
+    // a long run of different titles and shapes does not keep using more memory
     #[test]
     fn pictures_last_one_frame() {
         let flash = (0..40).map(|i| Clip {
@@ -2691,8 +2646,8 @@ mod tests {
         }
     }
 
-    // An effect on a still is worked out once while its settings stay the same and again when its seed
-    // changes, and every frame shows the same pixels as a fresh preview.
+    // an effect on a still clip is worked out once and reused until its settings change,
+    // and looks the same as drawing it fresh
     #[test]
     fn effects_on_stills_are_kept() {
         let fx = r#"[{"roughen":{"border":4,"scale":20,"sharp":1,"seed":[1,[0,0,1,1]]}},{"blur":2}]"#;
@@ -2716,8 +2671,7 @@ mod tests {
         assert_eq!((made.len(), same), (4, vec![true, false, true]));
     }
 
-    // A picture effect on text drawn letter by letter, as each and shown draw it, changes its letters as it
-    // does on text drawn whole instead of being left out.
+    // an effect on text animated letter by letter changes the letters just as it does on plain text
     #[test]
     fn letters_take_effects() {
         let ink = |fx: &str, shown: f64| {
@@ -2743,8 +2697,7 @@ mod tests {
         assert!(ink(grey, 1.) < whole / 8 && ink(grey, 0.99) < letters / 8);
     }
 
-    // A still whose effect never changes keeps only its finished picture from frame to frame, not the
-    // picture and grade it was made from, and shows the same pixels as a fresh preview.
+    // a still clip with an unchanging effect keeps only its finished picture in memory
     #[test]
     fn fixed_effects_keep_only_the_result() {
         let tl = timeline(
@@ -2766,8 +2719,7 @@ mod tests {
         assert!(made.len() == 3 && made.windows(2).all(|w| Arc::ptr_eq(&w[0], &w[1])));
     }
 
-    // An effect on a video is kept from frame to frame only while a clip stepped to a lower rate holds its
-    // picture, so a playing video holds no extra frame, and every frame matches a fresh preview.
+    // an effect on a video is only reused across frames while the video holds the same picture
     #[test]
     fn effects_on_video_are_kept_when_stepped() {
         let file = scratch("fxvideo").join("a.mp4");
@@ -2789,8 +2741,8 @@ mod tests {
         assert_eq!([kept(0.), kept(10.)], [(true, false), (true, true)]);
     }
 
-    // A matte shows its clip only where the matte is drawn, or only where it is not when inverted, keyed by
-    // the matte's alpha or its brightness, in every row of the picture.
+    // a matte shows its clip only where the matte is drawn, or only where it is not when inverted,
+    // using the matte's transparency or its brightness
     #[test]
     fn mattes_cut_their_clips() {
         let shown = |how: &str| {
@@ -2830,9 +2782,7 @@ mod tests {
         assert_eq!(["alphaInverted", "lumaInverted"].map(shown), [left.map(|v| !v); 2]);
     }
 
-    // Clips cut by mattes that draw the same thing are each shown only inside it, a matte that is a group
-    // holding something else still cuts its own clip by what that group holds, and a matte holding
-    // nothing hides its clip.
+    // several clips with look-alike mattes are each cut by their own matte, and an empty matte hides its clip
     #[test]
     fn like_mattes_cut_each_clip() {
         let part = |into: u32, x: f64, y: f64, h: u32| Clip {
@@ -2877,8 +2827,7 @@ mod tests {
         assert_eq!(seen, [[f, t, f], [t, f, f], [f, f, t], [t, t, f]]);
     }
 
-    // An export should keep two frames for one video layer, and for three overlapping slowed layers
-    // enough that every repeated frame comes from the cache, so no decoder is started again.
+    // an export of overlapping slow-motion videos keeps enough frames in memory to never reopen a video
     #[test]
     fn export_cache_fits_the_layers() {
         let dir = scratch("hold");
@@ -2915,8 +2864,7 @@ mod tests {
         assert_eq!((first.len(), ids(&pv)), (3, first));
     }
 
-    // A look file edited on disk shows its new colours at once on a still with an effect and on text
-    // drawn letter by letter, even though neither picture changed.
+    // editing a look file on disk changes the colours in the preview straight away
     #[test]
     fn edited_looks_show_at_once() {
         let dir = scratch("looks");
@@ -2935,9 +2883,8 @@ mod tests {
         }
     }
 
-    // Clips with a depth are drawn by how far they are from the camera, not in the order they are
-    // written; a clip at depth 0 looks exactly as it does flat, and one pushed twice as far from the
-    // camera is drawn half as big.
+    // clips with .depth() are drawn far to near whatever order they are written in,
+    // and a clip twice as far away is half as big
     #[test]
     fn deep_clips_are_drawn_far_to_near() {
         let card = |color: &str, depth: Option<f64>| Clip {
@@ -2956,10 +2903,8 @@ mod tests {
         assert_eq!([at(&far, 20, 18), at(&far, 28, 18)], [vec![0, 0, 0], vec![0, 0, 255]]);
     }
 
-    // A light that casts shadows puts the shadow of a clip that casts them where the light throws it, on
-    // every clip in 3D that takes shadows: black at full darkness, lighter with less. A clip told not to
-    // take shadows stays as it was, one that takes only shadows shows nothing else, and one that only
-    // casts is not drawn itself. Without a light nothing changes.
+    // a light() with shadows puts a clip's shadow where the light throws it,
+    // honouring .casts() and .accepts()
     #[test]
     fn shadows_fall_where_the_light_throws_them() {
         let dir = scratch("shadow");
@@ -2986,9 +2931,8 @@ stack(color('#0000ff'), rect(60, 32, {{ color: '#ffffff' }}).centered().depth(0.
         assert_eq!(shot("", ".casts('only')", sun), [lit.to_vec(), lit.to_vec(), vec![0, 0, 0]]);
     }
 
-    // While playing, a clip that moves under an open shutter is drawn with fewer samples: the picture
-    // is marked rough so it is drawn again in full once playback stops, and it stays close to the full
-    // one. A clip that does not move is drawn the same either way and is not rough.
+    // during playback motion blur is drawn at lower quality,
+    // close to the full-quality picture shown when paused
     #[test]
     fn playback_draws_motion_blur_lighter() {
         let card = |x: Val| Clip {

@@ -275,8 +275,7 @@ pub fn paint(fx: &[Fx], mut px: Arc<Vec<u8>>, size: (usize, usize), k: f64) -> A
 mod tests {
     use super::*;
 
-    // A blur gives the pixels of blurring every row and then every column three times over with running
-    // sums, also for radii that reach past the picture's edges.
+    // .blur() gives the same picture it always has, including when the blur is wider than the picture
     #[test]
     fn blurs_rows_then_columns() {
         let alpha = |i: usize| {
@@ -303,8 +302,7 @@ mod tests {
         );
     }
 
-    // A pixel's depth counts the steps to the nearest clear pixel or the picture's edge, 1 straight and the
-    // square root of 2 diagonally, up to the given most.
+    // the roughen effect knows how far each pixel is from the edge of its shape
     #[test]
     fn depth_counts_steps_to_clear_pixels() {
         let px: Vec<u8> = (0..30).flat_map(|i| [0, 0, 0, if i == 14 { 0 } else { 255 }]).collect();
@@ -314,8 +312,7 @@ mod tests {
         assert_eq!(depth(&[0, 0, 0, 255].repeat(400), (20, 20), 3.)[210], 3.);
     }
 
-    // A blur far wider than its picture, even an endless one, finishes at once as the blur as wide as the
-    // picture.
+    // an absurdly large or endless .blur() finishes at once instead of hanging
     #[test]
     fn huge_blurs_stop_at_the_picture_size() {
         let px = Arc::new((0..48).map(|i| (i * 37 % 256) as u8).collect::<Vec<_>>());
@@ -323,7 +320,7 @@ mod tests {
         assert!(at(1e15) == at(4.) && at(f64::INFINITY) == at(4.) && at(4.) != at(3.));
     }
 
-    // Effects on a picture with no width or no height give it back as it was instead of stopping.
+    // effects on a picture with no width or height do nothing instead of crashing
     #[test]
     fn empty_pictures_pass_through() {
         let all = r#"[{"lens":30},{"blur":4},{"levels":[0.1,0.9,false]},{"noise":[0.2,1]},{"fractal":{"scale":50,"seed":1}},

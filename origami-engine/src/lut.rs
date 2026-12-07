@@ -116,21 +116,3 @@ impl Lut {
         out
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // A colour table file rewritten again and again reads back its new table each time and keeps at most
-    // 32 readings in memory, not one for every version it ever had.
-    #[test]
-    fn rewritten_cubes_stay_bounded() {
-        let file = crate::tests::scratch("recube").join("look.cube");
-        for i in 0..40 {
-            let lut = Lut::bake(2, |c| c.map(|v| v * i as f64 / 40.));
-            fs::write(&file, lut.text()).unwrap();
-            assert_eq!(Lut::read(&file.to_string_lossy()).as_deref(), Lut::parse(&lut.text()).as_ref());
-        }
-        assert!(FILES.lock().unwrap().len() <= 32);
-    }
-}

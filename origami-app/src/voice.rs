@@ -318,9 +318,8 @@ mod tests {
         lines.join("\n").replace("const voice_1 = sound(\"voice/take-1.wav\")", "DEF")
     }
 
-    // A recorded voice take should be added to the script as a named sound and placed at the time
-    // recording started, whatever shape the end of the script has and whatever its comments hold, and
-    // outside a group whose own calls (mute, volume, speed, fade) would change how it plays.
+    // a recorded voice take is added to the script as a named sound at the time recording started,
+    // whatever shape the script has
     #[test]
     fn places() {
         assert_eq!(after("stack(shot, title)", 0.), "DEF\nstack(shot, title, voice_1)");
@@ -387,9 +386,8 @@ mod tests {
         assert_eq!(lines, ["stack(cat(a, b), c.at(2)) // x"]);
     }
 
-    // Stopping a recording should add the take to the script and save it, undo should remove it,
-    // cancelling should delete the unused audio file without touching earlier takes, and a recording
-    // that stopped by itself because its file could not be written keeps what was recorded and says so.
+    // stopping a recording adds the take and saves, undo removes it,
+    // and cancelling deletes the unused sound file without touching earlier takes
     #[gpui::test]
     fn takes(cx: &mut gpui::TestAppContext) {
         let dir = std::env::temp_dir().join("origami-voice-test");
@@ -480,8 +478,7 @@ mod tests {
         assert_eq!(files(), ["take-1.wav"]);
     }
 
-    // A take number whose file name is already a link, even one leading nowhere, is skipped so a failed
-    // recording never deletes the link.
+    // a take file name that is already a link is skipped, so a failed recording never deletes the link
     #[test]
     fn skips_linked_takes() {
         let dir = crate::tests::scratch("voice-link");

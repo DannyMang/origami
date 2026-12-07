@@ -310,10 +310,8 @@ mod tests {
     use gpui::{Modifiers, MouseExitEvent, TestAppContext, VisualTestContext, point, px};
     use std::{env, fs, sync::Arc};
 
-    // The speech bubble opens the list, its first row arms a comment at the playhead and a click in the
-    // picture pins it there, as the bubble beside T and the pen does, typed words with enter keep it on disk, a click on its row goes back to its
-    // frame and shows the pin, the circle checks it off and the cross deletes it while the list stays open,
-    // and esc drops a comment being typed.
+    // a comment can be pinned to a spot on the picture at the playhead, typed and saved,
+    // then jumped to, checked off or deleted from the comment list
     #[gpui::test]
     fn comments_pin_to_the_picture(cx: &mut TestAppContext) {
         let path = env::temp_dir().join("origami-comment-test.js");
@@ -379,9 +377,8 @@ mod tests {
         assert!(view.update(cx, |o, _| o.writing.is_none()));
     }
 
-    // The c key arms commenting in mouse and vim keys and again disarms it, the pointer becomes a
-    // teardrop only over the picture while armed and goes back to normal when it leaves the window or
-    // another app comes forward, and a c typed into a comment is a letter.
+    // the c key turns comment mode on and off, the pointer changes only over the picture,
+    // and a c typed inside a comment is just a letter
     #[gpui::test]
     fn c_key_arms_the_comment_cursor(cx: &mut TestAppContext) {
         let (view, cx) = crate::tests::window(cx, "comment-key", "color(\"#203040\").for(4)");
@@ -415,8 +412,7 @@ mod tests {
         assert_eq!(view.update(cx, |o, _| o.comments[0].text.clone()), "cut");
     }
 
-    // With commenting armed and the pointer resting on the picture, the Export dialog, the New project
-    // dialog or the help opened over it gives back the normal pointer, and the teardrop returns once it closes.
+    // while comment mode is on, a dialog opened over the picture shows the normal pointer until it closes
     #[gpui::test]
     fn dialogs_give_the_pointer_back(cx: &mut TestAppContext) {
         let (view, cx) = crate::tests::window(cx, "comment-dialog", "color(\"#203040\").for(4)");
@@ -447,8 +443,7 @@ mod tests {
         }
     }
 
-    // A checked-off comment leaves the picture, comes back when its row in the list is clicked, and leaves
-    // again at the next click anywhere.
+    // a checked-off comment leaves the picture and shows again only while it is picked in the list
     #[gpui::test]
     fn done_comments_show_only_when_picked(cx: &mut TestAppContext) {
         let (view, cx) = crate::tests::window(cx, "comment-done", "color(\"#203040\").for(4)");
@@ -473,8 +468,7 @@ mod tests {
         assert_eq!(pins(cx), (0, true));
     }
 
-    // A long comment wraps inside its box, which grows taller instead of wider, and near the bottom of the
-    // picture it grows upward so its last line stays level with the pin.
+    // a long comment wraps and grows taller instead of wider, growing upward near the bottom of the picture
     #[gpui::test]
     fn long_comments_wrap(cx: &mut TestAppContext) {
         let (view, cx) = crate::tests::window(cx, "comment-long", "color(\"#203040\").for(4)");

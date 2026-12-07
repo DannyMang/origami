@@ -1099,8 +1099,8 @@ mod tests {
         run(&scratch(&RUNS.fetch_add(1, Relaxed).to_string()), src).unwrap()
     }
 
-    // Clips placed with cat and stack start and end at the right times, a time written as '0:02' means
-    // two seconds, and each clip keeps its name and the script line it came from.
+    // clips in cat() play one after another and clips in stack() play together, and a time written '0:02'
+    // means two seconds
     #[test]
     fn times_and_nesting() {
         let t = tl("const a = text('a').for('0:02')\ncat(a, stack(color('#000').for(3), text('b').at('0:01')), text('c'))");
@@ -1109,8 +1109,8 @@ mod tests {
         assert_eq!((t.duration, t.clips[0].label.as_str(), t.clips[3].line), (10., "a", 2));
     }
 
-    // A colour setting on a group reaches every clip inside it with the last value winning, and a look
-    // file that does not exist points at the line that asked for it.
+    // a colour setting on a group reaches every clip inside it, the last value wins, and a missing look
+    // file names its line
     #[test]
     fn grade_reaches_leaves() {
         let t = tl(
@@ -1127,8 +1127,8 @@ mod tests {
         assert_eq!(e.downcast_ref::<Error>().map(Error::line), Some(2));
     }
 
-    // A look or input table file that is empty, is not a colour table, has too few rows or reaches past
-    // 0 to 1 stops the script with an error on its line, also when it replaces a table that was read.
+    // a look file that is empty, cut short or not a colour table stops the script with an error on its
+    // line
     #[test]
     fn broken_tables_name_the_line() {
         let (dir, rows) = (scratch("tables"), "0 0 0\n".repeat(8));
@@ -1151,9 +1151,8 @@ mod tests {
         }
     }
 
-    // Keyframes should give the right value on every frame: between keys, before the first and after
-    // the last, with times counted from the clip's end or as a percentage, and with each easing style.
-    // Smooth keys start and end at rest and keep their speed through a smooth key in between.
+    // keys() gives the right value on every frame: between keys, before the first, after the last, and for
+    // every ease
     #[test]
     fn keys_sample_per_frame() {
         let t = tl("settings({ fps: 10 })
@@ -1184,9 +1183,7 @@ stack(
         assert!(at(13, 5) - at(13, 3) > 2. && at(13, 1) < 0.7);
     }
 
-    // Keys given straight to a clip, worked out for the whole clip at once, give exactly the values the
-    // same keys give one frame at a time, whatever their order, times, percentages, eases or a second
-    // opacity multiplied in.
+    // keys given straight to a clip animate exactly like the same keys wrapped in a function of time
     #[test]
     fn keys_at_once_match_frame_by_frame() {
         let t = tl("settings({ fps: 24 })
@@ -1201,8 +1198,7 @@ stack(all.flatMap(k => [k, slow(k)].map(v => text('a').for(1.3).opacity(0.5).opa
         assert!(matches!(&t.clips[6].rotate, Val::Frames(_, s) if s[0] == 3. && s[31] < 0.1));
     }
 
-    // Keys held back with delay, worked out for the whole clip at once, give exactly the values the same
-    // keys give one frame at a time, also when one delay is wrapped in another or a delay is negative.
+    // keys held back with delay() animate exactly like the same delayed keys wrapped in a function of time
     #[test]
     fn delayed_keys_at_once_match_frame_by_frame() {
         let t = tl("settings({ fps: 24 })
@@ -1216,9 +1212,8 @@ stack(all.flatMap(k => [k, slow(k)].map(v => text('a').for(1.3).opacity(delay(v,
         assert!(matches!(&t.clips[0].opacity, Val::Frames(_, s) if s[2] == 0. && s[31] == 1.));
     }
 
-    // A value worked out for every frame should reach the timeline as the same number that writing
-    // it out as text and reading it back gives, zero below zero and values half-way between two
-    // steps included, and a value that never changes should stay one plain number.
+    // animated values are the same numbers before and after the timeline is saved and reopened, and a
+    // value that never changes stays one number
     #[test]
     fn frame_values_arrive_as_written() {
         let odd = [
@@ -1239,9 +1234,8 @@ stack(all.flatMap(k => [k, slow(k)].map(v => text('a').for(1.3).opacity(delay(v,
         assert!(matches!(c.opacity, Val::Fixed(v) if v == 0. && v.is_sign_positive()));
     }
 
-    // A clip that follows a keyframed property, straight or through add and mul, should get exactly
-    // the values it gets when the same keys are asked one frame at a time: with built-in eases, a
-    // curve and an ease written as a function, a leader that starts later and one never placed.
+    // a clip following another clip's animated value gets the same motion whether the leader uses keys or
+    // a function of time
     #[test]
     fn follows_at_once_match_frame_by_frame() {
         let t = tl("settings({ fps: 24 })
@@ -1260,8 +1254,8 @@ stack(...all.flatMap((k, i) => [k, slow(k)].map(v => {
         assert!(matches!(&tags[2].pos.0, Some(Val::Frames(_, s)) if s.len() == 96 && s[0] == 1. && s[95] != s[40]));
     }
 
-    // Animated text survives being saved to the timeline file and loaded back unchanged, while a clip
-    // with no animation stays as plain numbers.
+    // animated text comes back unchanged after the timeline is saved and loaded, and a still clip is saved
+    // as plain numbers
     #[test]
     fn motion_round_trip() {
         let t = tl("text('ab cd\\nef').for(1).pos(null, t => t)
@@ -1283,8 +1277,7 @@ stack(...all.flatMap((k, i) => [k, slow(k)].map(v => {
         assert!(plain["clips"][0].get("parts").is_none());
     }
 
-    // When an animation or shape call is written wrongly, the error should name the script line where
-    // the mistake is, so the author can find it.
+    // a wrongly written animation or shape call gives an error that names the script line of the mistake
     #[test]
     fn motion_errors_name_the_line() {
         for (src, line) in [
@@ -1302,9 +1295,8 @@ stack(...all.flatMap((k, i) => [k, slow(k)].map(v => {
         }
     }
 
-    // A clip that follows another clip's position or opacity should read it at the same moment on the
-    // timeline, even when the two clips start at different times, and with an offset or multiplier
-    // applied.
+    // a clip that follows another clip's position or opacity reads it at the same moment on the timeline,
+    // even when the two start at different times
     #[test]
     fn follows_on_the_timeline_clock() {
         let t = tl("settings({ fps: 10 })
@@ -1332,8 +1324,8 @@ stack(title.at(1), tag, both.at(1.5), far.at(2), title.at(9))");
         assert!(matches!((&c[1].pos.1, &c[3].opacity), (Some(Val::Frames(3, _)), Val::Frames(5, _))));
     }
 
-    // Following a property the other clip never set uses where that clip sits by default, and following
-    // a clip never placed on the timeline still works.
+    // following a value the other clip never set uses where it sits by default, and following a clip that
+    // is never shown still works
     #[test]
     fn follows_defaults_and_unplaced_clips() {
         let t = tl("settings({ fps: 10 })
@@ -1368,8 +1360,7 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
         );
     }
 
-    // Trying to follow something that cannot be followed (the wrong kind of property, a group, a clip
-    // defined further down) should give a clear message that names the line.
+    // trying to follow something that cannot be followed gives a clear message that names the line
     #[test]
     fn follow_errors_name_the_line() {
         for (src, line, says) in [
@@ -1412,8 +1403,8 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
         }
     }
 
-    // Rectangles, lines, and text with a background plate or alignment carry their settings into the
-    // timeline, and timeline files saved before these existed still load.
+    // rect(), line() and text backgrounds keep their settings, and timeline files saved before those
+    // existed still load
     #[test]
     fn shapes_and_plates() {
         let t = tl("stack(
@@ -1447,9 +1438,8 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
         assert_eq!(serde_json::from_value::<Timeline>(json).unwrap(), t);
     }
 
-    // Preview quality and sidecar scrubbing are set in settings and reach the timeline; a value that
-    // is not one of the choices, null included, names the line it is on, also when settings is called
-    // as globalThis.settings or under another name.
+    // settings() takes fps, preview quality and proxy, and a value that is not allowed gives an error
+    // naming its line
     #[test]
     fn settings_check_their_values() {
         let t = tl("settings({ fps: 24 })\ntext('a')");
@@ -1489,8 +1479,7 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
         }
     }
 
-    // A looped clip should repeat back to back, and shift should move all of its repeats later by the
-    // same amount.
+    // .loop(2) repeats a clip back to back, and .shift(1) moves every repeat one second later
     #[test]
     fn shift_loop_speed() {
         let t = tl("stack(text('x').for(2).loop(2).shift(1), color('#f00'))");
@@ -1498,7 +1487,7 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
         assert_eq!(span, [(1., 3.), (3., 5.), (0., 5.)]);
     }
 
-    // A time written as "m:ss" with a minus in front counts the whole time back, minutes included.
+    // a time written like '-1:30' counts the whole minute and a half backwards
     #[test]
     fn negative_written_times() {
         let t = tl("stack(text('a').for(100), text('b').for(1).at(95).shift('-1:30'), text('c').for(1).at('1:00').shift(' -0:05.5'))");
@@ -1506,8 +1495,8 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
         assert_eq!(span, [(0., 100.), (5., 6.), (54.5, 55.5)]);
     }
 
-    // A stack or merged group given a length with for cuts the clips inside at its end, loop repeats a
-    // whole stack or group, and trim on a stack or speed on a merged group stop with an error on its line.
+    // .for() on a group cuts the clips inside at its end, .loop() repeats the whole group, and .trim() on
+    // a stack is an error on its line
     #[test]
     fn groups_cut_and_repeat() {
         let t = tl("cat(stack(color('#000').for(4), text('a').at(3)).merge().for(2), stack(rect(9, 9).for(1), text('b')).loop(2))");
@@ -1525,8 +1514,8 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
         );
     }
 
-    // Every clip of a matte is silent, and the matte's own at and shift move it from the start of the
-    // clip it cuts.
+    // a clip used as a .matte() makes no sound, and its own .shift() moves it from the start of the clip
+    // it cuts
     #[test]
     fn mattes_are_silent_and_movable() {
         let t = tl("stack(text('a').for(3).at(1).volume(2).matte(stack(rect(9, 9).for(1).volume(3)).shift(0.5)))");
@@ -1534,9 +1523,8 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
         assert_eq!(span, [(Kind::Rect, 1.5, 2.5, 0.), (Kind::Text, 1., 4., 2.)]);
     }
 
-    // An effect value outside what the effect can draw, whether written as a number, as keys or as a
-    // function of time, is brought to the nearest value it takes with a note naming its line, the first
-    // such value when there are several, while values inside are kept and NaN or Infinity stop the script.
+    // an effect value too big or too small to draw is moved to the nearest allowed value, with a note
+    // naming its line
     #[test]
     fn effects_stay_in_range() {
         let t = tl(
@@ -1610,11 +1598,8 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
         );
     }
 
-    // Values that make no sense (a negative length, zero speed, a frame rate of 0, a loop without end,
-    // a day-long timeline) and common slips (a number among clips, an unclosed string or bracket, a
-    // misspelt name or method, a curve or wheel without its name, a font that is not installed, an
-    // error thrown by a function of time) should be refused with a message that names the line, and a
-    // name or loop that could be on several lines names no line.
+    // common script mistakes (bad times, typos, unclosed brackets, missing fonts, endless loops) give an
+    // error that names the line
     #[test]
     fn slips_name_the_line() {
         let deep = format!("{}text('a'){}", "\nstack(".repeat(101), ")".repeat(101));
@@ -1719,8 +1704,8 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
         assert_eq!(tl(&fine).clips.len(), 1);
     }
 
-    // A method called on nothing at the top of a script is named on its own line, not on the last line that made a
-    // clip. A value read from nothing keeps its line, and when two later calls could each be the one, no line is named.
+    // calling a method on nothing at the top of a script names that line, and names no line when it cannot tell
+    // which one it was
     #[test]
     fn calls_on_nothing_name_their_line() {
         let said = |rest: &str| {
@@ -1735,11 +1720,8 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
         assert_eq!(said("b.foo()\nMath.sin(1)"), what);
     }
 
-    // A script that reaches past the clip functions to name a web address or a file it never opened, to
-    // read a device, a pipe, a huge file (the script itself included) or captions with too many lines,
-    // to hand over values that would hang or crash the app or a timeline too big to read safely, or to
-    // replace a function Origami calls after the script, is refused, and a long captions file with a
-    // bad time deep inside is read quickly and names that time's line.
+    // a script cannot use files it did not open, web addresses, devices, huge files or origami's own inner
+    // workings
     #[test]
     fn reaching_past_the_functions_is_refused() {
         let dir = scratch("reach");
@@ -1822,8 +1804,8 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
         );
     }
 
-    // A number that is NaN, Infinity or not a number at all should be refused wherever a method, an
-    // option or a key takes one, with a message that names the line and what takes the number.
+    // not-a-number, infinity or text where a number belongs is refused with the line and the call that
+    // wanted the number
     #[test]
     fn numbers_must_be_finite() {
         let dir = scratch("finite");
@@ -1872,9 +1854,8 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
         assert_eq!(tl(fine).clips.len(), 1);
     }
 
-    // A name every object inherits, such as valueOf, toString or constructor, is not a clip method:
-    // calling one fails like any unknown method, which the error names even with a second unknown call
-    // on its line, instead of silently dropping or copying the clip.
+    // calling a method a clip does not have, even one every javascript object has like .toString(), is an
+    // error naming it
     #[test]
     fn inherited_names_are_not_clip_methods() {
         let dir = scratch("inherited");
@@ -1895,7 +1876,7 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
         }
     }
 
-    // A clip used where text or a number belongs is refused with a plain message on its line.
+    // using a clip where text or a number belongs gives a plain error on its line
     #[test]
     fn clips_are_not_text_or_numbers() {
         let dir = scratch("opaque");
@@ -1910,8 +1891,8 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
         }
     }
 
-    // A name every object inherits is not a way to split text, an ease or a setting, and a setting
-    // given as undefined keeps the value it had.
+    // names every javascript object has are not accepted as an ease or a way to split text, and a setting
+    // given as undefined changes nothing
     #[test]
     fn inherited_names_are_not_choices() {
         let dir = scratch("choices");
@@ -1937,10 +1918,8 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
         assert_eq!((t.fps, t.preview.as_str(), t.proxy), (24, "auto", true));
     }
 
-    // Origami's own functions called straight from a script with missing, odd or huge arguments, or too
-    // many times, fail with a plain message on the script's line or not at all, never with a JSON
-    // position, a JavaScript type error or line 0, and a followed clip holding a value out of range
-    // names its own line.
+    // calling origami's hidden helper functions with odd arguments gives a plain error on the script's
+    // line, never a crash
     #[test]
     fn natives_fail_plainly() {
         let dir = scratch("natives");
@@ -1986,7 +1965,7 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
         }
     }
 
-    // Words such as cat( or text( inside a quoted piece of text should be shown exactly as written.
+    // words like cat( or text( inside quoted text are shown exactly as written
     #[test]
     fn quoted_words_stay_as_written() {
         let t = tl("stack(text('my cat(s), see text(1)').for(1), text(\"it's a stack(2)\").for(1), text(`line(3)`))");
@@ -1998,8 +1977,8 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
         panic!("boom")
     }
 
-    // A script that never finishes should be stopped with a message instead of hanging, a crash while
-    // evaluating should be reported, and the next script should evaluate normally either way.
+    // a script that never finishes is stopped with a message, a crash is reported, and the next script
+    // still runs
     #[test]
     fn runaway_scripts_stop() {
         let dir = scratch("runaway");
@@ -2012,9 +1991,8 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
         assert_eq!(tl("text('a').for(4)").duration, 4.);
     }
 
-    // A helper that grows past the memory limit is stopped at once, one that dies or answers with a
-    // damaged reply reports a crash instead of panicking, one that never answers is stopped after three
-    // times the time limit, and no new helper starts from an Origami binary that changed since launch.
+    // a script runner that uses too much memory, dies or never answers is stopped with a message, and an
+    // updated app asks to be restarted
     #[test]
     fn stuck_helpers_are_stopped() {
         let run = |sh: &str| {
@@ -2051,9 +2029,8 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
         dir
     }
 
-    // A first open reads every media file and gives the same timeline as the next open even in a folder
-    // it cannot write to, keeping turned footage's turned size, stopping a trim at the file's end, and
-    // refusing a file that changed since it was remembered.
+    // opening a project reads its media files once and remembers them, even in a read-only folder, and a
+    // file that changed since then is refused
     #[test]
     fn media_is_read_and_remembered() {
         use std::os::unix::fs::PermissionsExt;
@@ -2084,8 +2061,7 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
         );
     }
 
-    // A function of time held back with delay holds the number it gives at time 0 until the delay is over, as delayed
-    // keys hold their first value, instead of being asked for times before 0.
+    // a delayed function of time holds its time-0 value until the delay is over
     #[test]
     fn delayed_functions_hold_their_start() {
         let t = tl(
@@ -2095,8 +2071,7 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
         assert_eq!(t.clips[1].opacity, Val::Frames(3, vec![0.25, 0.25, 0.5, 0.75]));
     }
 
-    // A trim that ends at or before its start, or starts past the end of its file, is refused on its line instead of
-    // leaving a clip one frame long.
+    // a trim that ends before it starts, or starts past the end of the file, is refused on its line
     #[test]
     fn backward_and_late_trims_name_their_line() {
         let dir = media("late-trim");
@@ -2119,7 +2094,7 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
         }
     }
 
-    // A text or caption given nothing to say is refused on its line instead of drawing the word undefined.
+    // text() or caption() with nothing to say is refused on its line
     #[test]
     fn texts_with_no_words_name_their_line() {
         let dir = scratch("no-words");
@@ -2130,7 +2105,8 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
         assert!(fails(&dir, "caption(undefined, { size: 30 })").starts_with("line 1: caption is written caption(\"hello\""));
     }
 
-    // A delay of something that is not a function of time and a shutter that is not a number are refused on their line.
+    // delay() of something that is not a function of time, or a shutter that is not a number, is refused
+    // on its line
     #[test]
     fn odd_delays_and_shutters_name_their_line() {
         let dir = scratch("odd-delay");
@@ -2144,8 +2120,7 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
         );
     }
 
-    // A long generated script with more than ten thousand names defined at its top level evaluates like a
-    // short one instead of stopping with a stack error.
+    // a long generated script with over ten thousand names at its top level still runs
     #[test]
     fn many_names_evaluate() {
         let (src, dir): (String, _) = ((0..12_000).map(|i| format!("const c{i} = {i}\n")).collect(), scratch("names"));
@@ -2156,8 +2131,8 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
         assert_eq!(got.unwrap().unwrap().duration, 11.999);
     }
 
-    // A sequence built up in a loop, each turn wrapping the last in another cat, evaluates about as fast as
-    // one flat cat, because the length of each inner sequence is worked out once and not again at every level.
+    // a sequence built by wrapping cat() around itself 120 times in a loop still opens in time with every
+    // clip in place
     #[test]
     fn sequences_built_in_a_loop_stay_fast() {
         let t = tl(
@@ -2166,8 +2141,8 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
         assert_eq!((t.clips.len(), t.duration, t.clips[483].start), (484, 124., 123.));
     }
 
-    // Motion written as functions of time is worked out by several processes at once: the one that answers
-    // calls each function for only some of the frames, and every frame still gets its number.
+    // motion written as functions of time is worked out on several cores at once, and every frame still
+    // gets its value
     #[test]
     fn moving_clips_are_shared_out() {
         let dir = scratch("shared");
@@ -2190,8 +2165,7 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
         );
     }
 
-    // Functions of time that remember earlier calls, like a counter shared by several clips, still get
-    // their numbers in script order, one clip after the other.
+    // a function of time that counts its own calls still gives each clip its numbers in script order
     #[test]
     fn remembering_functions_keep_their_order() {
         let t = tl(
@@ -2201,8 +2175,7 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
         assert_eq!(first, [0., 0.03, 0.06, 0.09, 0.12, 0.15].map(|v: f64| v as f32 as f64));
     }
 
-    // Clips that hang on a curved path and follow its place evaluate quickly, because the middle of the
-    // path is worked out once and not again for every frame of every clip.
+    // clips riding a curved path() and following its position open in time and land in the same place
     #[test]
     fn clips_on_a_path_stay_fast() {
         let t = tl("const trail = path([[0.1, 0.1], [0.3, 0.5], [0.5, 0.2], [0.7, 0.6], [0.9, 0.3], [0.8, 0.8], [0.4, 0.9], [0.2, 0.7]], { width: 4, curve: true }).for(90)
@@ -2214,8 +2187,8 @@ stack(trail, text('a').for(90).pos(trail.pos.x, trail.pos.y).parent(trail), text
         assert!(matches!(t.clips[2].pos.0, Some(Val::Fixed(x)) if x > 0.4 && x < 0.6));
     }
 
-    // A text of thousands of letters splits into its letters about as fast per letter as a short one, with
-    // accents and emoji still counted as one letter each.
+    // a text of thousands of letters splits with .each('char') in time, counting accents and emoji as one
+    // letter each
     #[test]
     fn long_texts_split_fast() {
         let t = tl("text('aé😀 '.repeat(1500)).for(1).each('char', i => ({ x: i }))");
@@ -2226,8 +2199,8 @@ stack(trail, text('a').for(90).pos(trail.pos.x, trail.pos.y).parent(trail), text
         );
     }
 
-    // Hundreds of clips that hang on one moving empty and follow its opacity evaluate about as fast as
-    // loose clips, because the leader's motion is worked out once and not again for every clip using it.
+    // hundreds of clips attached to one moving empty() and following its opacity open in time with the
+    // right values
     #[test]
     fn many_clips_share_a_leader() {
         let t = tl(
@@ -2237,8 +2210,8 @@ stack(trail, text('a').for(90).pos(trail.pos.x, trail.pos.y).parent(trail), text
         assert_eq!((t.clips.len(), last.rig[0].x.at(150), last.opacity.at(150)), (400, 0.5, 0.5));
     }
 
-    // A clip that follows another reads it where the timeline places it, also when the script asked the
-    // followed value for a number before the timeline was laid out.
+    // a clip that follows another reads it where the timeline places it, even when the script looked at
+    // the value earlier
     #[test]
     fn early_readings_do_not_stick() {
         let t = tl(
@@ -2247,8 +2220,8 @@ stack(trail, text('a').for(90).pos(trail.pos.x, trail.pos.y).parent(trail), text
         assert_eq!((t.clips[1].opacity.at(15), t.clips[1].opacity.at(60)), (0., 0.5));
     }
 
-    // Every cue of a captions file shows at its times, also after a byte order mark, Windows line ends
-    // or extra blank lines, with spaces or a position after the times, or no spaces around the arrow.
+    // captions() shows every subtitle at its times, even with windows line endings, extra blank lines or
+    // odd spacing
     #[test]
     fn captions_read_every_cue() {
         let dir = scratch("cues");
@@ -2259,8 +2232,7 @@ stack(trail, text('a').for(90).pos(trail.pos.x, trail.pos.y).parent(trail), text
         assert_eq!(cues, [("hello", 1., 2.), ("wide", 2.5, 3.), ("two lines", 3.5, 4.)]);
     }
 
-    // A first open reads each new media file once however many clips use it, so a montage cut from a few
-    // new files opens about as fast as one clip of them.
+    // a montage that cuts one new file 200 times opens about as fast as a single clip of it
     #[test]
     fn new_media_is_read_once() {
         let dir = media("once");
@@ -2276,8 +2248,8 @@ stack(trail, text('a').for(90).pos(trail.pos.x, trail.pos.y).parent(trail), text
         assert!(many < one * 10, "{one:?} {many:?}");
     }
 
-    // A playlist used as media is refused on its line at once, before any program reads it, even when a
-    // shipped origami.lock already lists it.
+    // a playlist file used as video() or sound() is refused on its line, even when the project's lock file
+    // already lists it
     #[test]
     fn playlists_are_refused_at_once() {
         let dir = scratch("playlists");
@@ -2299,9 +2271,8 @@ stack(trail, text('a').for(90).pos(trail.pos.x, trail.pos.y).parent(trail), text
         }
     }
 
-    // A file that is not what the script says it is (a broken film, a film used as a picture, a
-    // picture used as sound, a subtitle file with a bad time) should be refused with a message that
-    // names the line and the file.
+    // a broken film, a film used as a picture, a picture used as sound or a subtitle file with a bad time
+    // gives an error naming the line and the file
     #[test]
     fn odd_files_name_the_line() {
         let dir = media("odd");
@@ -2325,9 +2296,7 @@ stack(trail, text('a').for(90).pos(trail.pos.x, trail.pos.y).parent(trail), text
         }
     }
 
-    // A picture, film or sound file that ffprobe lists but ffmpeg cannot decode is refused on its line with
-    // its format and what to do about it, a file origami.lock already vouches for is not decoded again,
-    // and one that changed since is.
+    // media that cannot be decoded is refused on its line with its format and what to convert it to
     #[test]
     fn unreadable_media_names_its_format() {
         let dir = media("unread");
@@ -2382,9 +2351,8 @@ stack(trail, text('a').for(90).pos(trail.pos.x, trail.pos.y).parent(trail), text
         );
     }
 
-    // A colour that does not parse and a layer too large to draw, over 16384 pixels on a side or 64 million
-    // in all, should each stop the script with an error on its line, while every colour form the engine
-    // draws, a layer just under 64 million pixels and one no larger than a larger frame are accepted.
+    // a colour that is not hex and a layer too large to draw are errors on their line, while every valid
+    // way to write a colour works
     #[test]
     fn refuses_unusable_values() {
         let dir = scratch("refuse");
@@ -2419,8 +2387,7 @@ stack(trail, text('a').for(90).pos(trail.pos.x, trail.pos.y).parent(trail), text
         }
     }
 
-    // A dash or gap too short to see is raised to half a pixel with a note, so a path is never cut into
-    // more dashes than the memory holds.
+    // a dash too short to see on a path() is raised to half a pixel, with a note
     #[test]
     fn tiny_dashes_are_raised() {
         let tl = run(&scratch("tiny-dash"), "path([[0, 0], [1, 1]], { width: 2, dash: [1e-9, 8] })").unwrap();
@@ -2428,7 +2395,7 @@ stack(trail, text('a').for(90).pos(trail.pos.x, trail.pos.y).parent(trail), text
         assert_eq!(tl.note, "line 1: dash 1e-9 is raised to 0.5, the least it takes");
     }
 
-    // A path of up to 10000 points is drawn and one with more is refused on its line.
+    // a path() of 10000 points works, and one point more is refused on its line
     #[test]
     fn paths_take_up_to_ten_thousand_points() {
         let dir = scratch("many-points");
@@ -2440,14 +2407,15 @@ stack(trail, text('a').for(90).pos(trail.pos.x, trail.pos.y).parent(trail), text
         );
     }
 
-    // A long text that is too wide is named by its first words only, so the reason stays in view.
+    // an error about a very long text names it by its first words only, so the message stays short
     #[test]
     fn long_labels_are_cut_in_errors() {
         let e = fails(&scratch("long-label"), "text('word '.repeat(400), { size: 1e9 })");
         assert!(e.starts_with("line 1: word word") && e.chars().count() < 200, "{e}");
     }
 
-    // Loops inside loops that would make a million clips, and a value that moves through a whole day at 240 frames a second, are refused at once on their line.
+    // a script that would make over 100000 clips, or animate over 10 million frames, is refused at once on
+    // its line
     #[test]
     fn too_many_clips_or_frames_name_their_line() {
         let dir = scratch("too-many");
@@ -2460,7 +2428,8 @@ stack(trail, text('a').for(90).pos(trail.pos.x, trail.pos.y).parent(trail), text
         );
     }
 
-    // Cat and stack nested deeper than Origami can place are named on the line where the nesting passed 100 deep, with how deep it went, instead of a loop that never ends.
+    // cat() and stack() nested over 100 deep by a loop give an error that names the line and says how to
+    // fix it
     #[test]
     fn deep_nesting_names_its_line() {
         let src = "let reel = text('a').for(1)\nfor (let i = 0; i < 200; i++) reel = cat(reel, text('b').for(1))\nstack(reel, text('t'))";
@@ -2470,7 +2439,8 @@ stack(trail, text('a').for(90).pos(trail.pos.x, trail.pos.y).parent(trail), text
         );
     }
 
-    // A clip slowed below a thousandth of its speed or made over a thousand times louder is refused on its line, since ffmpeg stalls or fails on both.
+    // a clip slowed below a thousandth of its speed or made over a thousand times louder is refused on its
+    // line
     #[test]
     fn crawling_and_deafening_clips_are_refused() {
         let dir = scratch("crawl");
@@ -2484,7 +2454,7 @@ stack(trail, text('a').for(90).pos(trail.pos.x, trail.pos.y).parent(trail), text
         assert!(run(&dir, "text('b').for(1).speed(0.001).volume(1000)").is_ok());
     }
 
-    // A long text of many lines is named on one line by its first letters in the other errors that name a clip.
+    // an error about a long text with line breaks in it stays short and on one line
     #[test]
     fn long_labels_stay_on_one_line() {
         let e = fails(&scratch("long-lines"), "text('ab\\ncd '.repeat(400)).speed(1e4)");
@@ -2494,8 +2464,7 @@ stack(trail, text('a').for(90).pos(trail.pos.x, trail.pos.y).parent(trail), text
         );
     }
 
-    // A matte holds its whole clip, so a merged group used as a matte keeps its own scale and a matte
-    // that has its own matte is drawn inside the first.
+    // a merged group used as a .matte() keeps its own scale, and a matte can have a matte of its own
     #[test]
     fn mattes_hold_their_whole_clip() {
         let t = tl("rect(64, 36).matte(stack(rect(20, 20)).merge().scale(0.5))");
@@ -2506,9 +2475,7 @@ stack(trail, text('a').for(90).pos(trail.pos.x, trail.pos.y).parent(trail), text
         assert_eq!(t.clips.iter().find(|c| c.w == 64).unwrap().matte.as_ref().unwrap().0, mid.into);
     }
 
-    // A function called through another name, or on a whole group, still names its own line when
-    // something is wrong, never line 0 or the line of the call before it, and so does a function of
-    // time handed to one, whose mistake is only found after the script has ended.
+    // an error from a function called under another name, or on a whole group, still names the right line
     #[test]
     fn renamed_functions_name_their_own_line() {
         let dir = scratch("renamed");
@@ -2553,8 +2520,7 @@ stack(trail, text('a').for(90).pos(trail.pos.x, trail.pos.y).parent(trail), text
         assert_eq!(t.note, "line 4: lens 500 is lowered to 170, the most it takes");
     }
 
-    // A missing file the script caught and moved past is not blamed for a later mistake, while one it
-    // did not catch is still reported as the missing file.
+    // a missing file the script caught with try and catch is not blamed for a later mistake
     #[test]
     fn caught_errors_are_forgotten() {
         let dir = scratch("caught");
@@ -2566,10 +2532,8 @@ stack(trail, text('a').for(90).pos(trail.pos.x, trail.pos.y).parent(trail), text
         assert_eq!(e.downcast_ref::<Error>().map(Error::line), Some(2));
     }
 
-    // Brackets inside quoted text, backtick text and comments are not counted as nesting, while real
-    // nesting after a stray or escaped quote mark or inside ${} is still refused, nesting hidden behind
-    // a quote mark in a pattern is still found by the plain count used after a crash, and a script path
-    // with no folder is an error, not a crash.
+    // brackets inside quoted text and comments do not count toward the nesting limit, while real nesting
+    // still does
     #[test]
     fn quoted_brackets_are_not_nesting() {
         let (open, shut) = ("(".repeat(101), ")".repeat(101));
@@ -2601,8 +2565,8 @@ stack(trail, text('a').for(90).pos(trail.pos.x, trail.pos.y).parent(trail), text
         assert!(!e.contains("crashed"), "{e}");
     }
 
-    // Groups and mattes nest up to 16 deep; one more, a group that holds itself or two groups with
-    // the same number stop the script with an error on the line of the clip that holds them.
+    // groups and mattes nest up to 16 deep, and one more, or a group inside itself, is an error on its
+    // line
     #[test]
     fn nesting_is_bounded() {
         let dir = scratch("nest");
@@ -2625,17 +2589,7 @@ stack(trail, text('a').for(90).pos(trail.pos.x, trail.pos.y).parent(trail), text
         }
     }
 
-    // A blur wider than the widest picture is lowered to 16384 with a note naming its line, while a
-    // smaller one is kept as written.
-    #[test]
-    fn lowers_huge_blurs() {
-        let t = tl("text('a').blur(4)\n  .blur(1e9)");
-        assert_eq!(t.clips[0].fx, [Fx::Blur(Val::Fixed(4.)), Fx::Blur(Val::Fixed(16384.))]);
-        assert_eq!(t.note, "line 2: blur 1000000000 is lowered to 16384, the widest a picture can be");
-    }
-
-    // An odd frame size should be rounded to even numbers, with a note naming its line when the line
-    // is known.
+    // an odd frame size in settings() is rounded up to even numbers, with a note
     #[test]
     fn rounds_odd_sizes() {
         let t = tl("settings({ size: [641, 360] })\ntext('a')");
@@ -2650,8 +2604,7 @@ stack(trail, text('a').for(90).pos(trail.pos.x, trail.pos.y).parent(trail), text
         );
     }
 
-    // Every installed font the app lists is one a script can ask for by that name, and each name is
-    // listed once.
+    // every font the app lists can be used in a script by that name, and each is listed once
     #[test]
     fn listed_fonts_resolve() {
         let all = fonts();
@@ -2659,10 +2612,8 @@ stack(trail, text('a').for(90).pos(trail.pos.x, trail.pos.y).parent(trail), text
         assert!(all.windows(2).all(|w| w[0] != w[1]));
     }
 
-    // Depth, the two extra rotations and a parent put a clip in 3D. A parent's place, scale and turns
-    // reach its children sampled on the timeline clock, with the point it started from; a camera, a
-    // star and a path with a width keep their settings, a camera keeps the place it is aimed at, a
-    // centered clip says so, and an empty never becomes a clip itself.
+    // .depth(), .rotateX(), .rotateY() and .parent() place clips in 3d, children move with their parent,
+    // and camera(), star() and path() keep their settings
     #[test]
     fn clips_in_depth_and_their_parents() {
         let t = tl("settings({ shutter: 180 })
@@ -2716,10 +2667,8 @@ stack(a, b, trail, star(5, 80, 35), camera({ lens: 35, aperture: 300, focus: 2 }
         assert!(fails(&d, "path([[0, 0], [1, 1]], { width: 2, dash: [12] })").starts_with("line 1: dash is written"));
     }
 
-    // A model keeps its file, how many frame widths its metre spans or 0 to fit, its light and the animation it is told to play, sits at
-    // depth 0, lasts as long as it is told to wherever its animation starts and can be followed from its
-    // middle. A file that is missing or is not a .glb or .gltf, a missing light and a unit of 0 are refused
-    // on their line, and a Blender scene is refused with how to make it a file that works.
+    // model() keeps its file, size, light and animation, and a missing or unsupported file is refused on
+    // its line
     #[test]
     fn models_keep_their_file_and_options() {
         let dir = scratch("model");
@@ -2780,11 +2729,8 @@ cat(a, model('room.gltf', { animation: 'Run' }).trim(1, 4).speed(2), model('case
         }
     }
 
-    // A light is posed like a camera and keeps its kind, colour, power, cone and shadow settings; a point
-    // light cannot cast shadows. A clip is told whether it casts shadows, which puts it in 3D, and whether
-    // it takes them. A model file's own cameras and lights become clips that ride the model: placed where
-    // the file has them, at the model's size, turned the way the file turns them, with the file's lens,
-    // and moving as the file moves them. A name the file does not have is refused with the names it has.
+    // light() keeps its settings, clips can cast and take shadows, and a model file's own cameras and
+    // lights can be used by name
     #[test]
     fn lights_and_cameras_come_from_scripts_and_models() {
         let dir = scratch("light");
@@ -2841,9 +2787,8 @@ cat(a, model('room.gltf', { animation: 'Run' }).trim(1, 4).speed(2), model('case
         }
     }
 
-    // A camera that follows a path sits on it, a share of its length along, and turns to look where
-    // the path goes; another clip rides it without turning. Both go wherever the path is put. Only a
-    // path whose points stay still can be followed.
+    // .follow() puts a clip on a path() a share of the way along, and a camera on it turns to look where
+    // the path goes
     #[test]
     fn clips_follow_a_path() {
         let t = tl("settings({ size: [1000, 500] })

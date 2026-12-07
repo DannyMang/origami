@@ -198,12 +198,8 @@ mod tests {
     use super::*;
     use std::env;
 
-    // cmd+n on the launch screen opens the new project dialog instead of a system panel, in Movies/Origami
-    // the first time: typing names the project and the dialog says where it will be created, but only
-    // once it has a name, picking a folder in the list moves into it,
-    // Enter makes the folder with the starter script and opens it, the next opening starts in the folder
-    // last used, a name that already holds a script or a link where the script would go is refused without
-    // writing through the link, and Esc closes the dialog.
+    // cmd+n asks for a name and a folder, creates the project there and opens it,
+    // and refuses a name that already holds a project
     #[gpui::test]
     fn names_and_places_a_project(cx: &mut gpui::TestAppContext) {
         let dir = fs::canonicalize(env::temp_dir()).unwrap().join("origami-begin-test");

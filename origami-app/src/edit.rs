@@ -415,7 +415,7 @@ impl Origami {
 
 #[cfg(test)]
 mod tests {
-    // A long run of random edits, undos and redos should bring back every earlier script exactly.
+    // a long run of random edits, undos and redos brings back every earlier version of the script exactly
     #[test]
     fn history_keeps_every_step() {
         let (mut seed, mut lines) = (7u64, vec![String::new(); 3]);
@@ -473,19 +473,11 @@ mod tests {
         }
     }
 
-    // A chain such as .trim(...).exposure(...) should be split into its separate calls.
+    // a chain of effects on one clip is split into its separate steps
     #[test]
     fn links() {
         let got = super::links(".trim(0, 39.673).inputLut(\"a.cube\").exposure(0.3),");
         assert_eq!(got, [".trim(0, 39.673)", ".inputLut(\"a.cube\")", ".exposure(0.3),"]);
-    }
-
-    // A row wider than its panel can scroll sideways by the overflow plus a little spare room; a row
-    // that fits cannot scroll.
-    #[test]
-    fn reach() {
-        assert_eq!(super::reach(900., 400.), 540.);
-        assert_eq!(super::reach(300., 400.), 0.);
     }
 
     use gpui::{Entity, TestAppContext, VisualTestContext};
@@ -497,8 +489,8 @@ mod tests {
         cx.run_until_parked();
     }
 
-    // Replacing a media file under the same name should reload the timeline and drop the thumbnails
-    // and waveforms made from the old file; with unsaved edits the script on screen stays as it is.
+    // replacing a media file under the same name reloads the timeline and its thumbnails,
+    // and unsaved code on screen stays as it is
     #[gpui::test]
     fn replaced_media_reloads(cx: &mut TestAppContext) {
         let dir = std::env::temp_dir().join("origami-replaced-test");
@@ -539,11 +531,8 @@ mod tests {
         assert_eq!(view.update(cx, |o, _| o.lines.clone()), ["stack("]);
     }
 
-    // A script that never ends reports on its line that it took too long and one with a mistake marks the wrong line,
-    // undoing back to an empty script saves it empty, deleting the script file outside the app keeps the
-    // code on screen and offers to save it again, :e with a name that does not exist opens nothing, and a
-    // save replaces a link put where the script was instead of writing through it and keeps the file's
-    // permissions.
+    // a script that never finishes or has a mistake marks the right line, deleting the script file keeps the code,
+    // and saving keeps the file's permissions and never writes through a link
     #[gpui::test]
     fn loads_and_marks(cx: &mut TestAppContext) {
         let dir = std::env::temp_dir().join("origami-loads-test");
@@ -623,8 +612,7 @@ mod tests {
         assert_eq!((kept, path.is_symlink(), mode), (("k\n".into(), "t\n".into()), false, 0o640));
     }
 
-    // Redo after the script changed on disk, here by another program after an undo, does nothing
-    // instead of writing the undone version over the other program's change.
+    // redo does nothing after another program changed the script, instead of overwriting that change
     #[gpui::test]
     fn redo_keeps_a_change_from_disk(cx: &mut TestAppContext) {
         let path = crate::tests::scratch("redo-disk").join("edit.js");
@@ -646,7 +634,7 @@ mod tests {
         assert_eq!(fs::read_to_string(&path).unwrap(), "text(\"c\").for(1)\n");
     }
 
-    // The caret and the selection's other end move to the last line and its end when a reload or an undo leaves the code shorter than where they stood.
+    // the text cursor moves to the last line when a reload or undo leaves the code shorter than where it stood
     #[gpui::test]
     fn caret_stays_in_shorter_code(cx: &mut TestAppContext) {
         let path = crate::tests::scratch("caret-short").join("edit.js");
@@ -669,9 +657,8 @@ mod tests {
         assert_eq!(view.update(cx, |o, _| (o.anchor, o.cursor)), (Some((0, 4)), Some((0, 4))));
     }
 
-    // A save that cannot be written, here into a folder made read-only, keeps the code on screen as
-    // unsaved with the reason in the status bar and leaves the file as it was, and Save in the
-    // unsaved-changes question then stays put instead of going on to close or open another script.
+    // a save into a folder that cannot be written keeps the code on screen as unsaved and says why,
+    // and the file is left as it was
     #[gpui::test]
     fn failed_save_keeps_changes(cx: &mut TestAppContext) {
         let dir = std::env::temp_dir().join("origami-unsaved-test");

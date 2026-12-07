@@ -155,9 +155,8 @@ mod tests {
     use gpui::{Modifiers, MouseButton, point};
     use origami_engine::footprint;
 
-    // While the playhead is dragged along the ruler the preview comes from the camera's .LRF sidecar and
-    // the full picture replaces it once the button is let go, unless proxy: false in settings turns the
-    // sidecar off.
+    // while scrubbing, the preview uses the camera's small preview file and returns to the full picture on release,
+    // unless that is turned off in the script
     #[gpui::test]
     fn proxies(cx: &mut gpui::TestAppContext) {
         let dir = crate::tests::scratch("proxy");
@@ -203,9 +202,7 @@ mod tests {
         cx.simulate_mouse_up(point(px(x), px(y)), MouseButton::Left, Modifiers::default());
     }
 
-    // Picking a preview quality adds or updates the settings line at the top of the script, keeping the
-    // other settings, takes the entry out again for auto, and the rewritten script loads with the chosen
-    // quality.
+    // picking a preview quality adds or updates the settings line at the top of the script and keeps the others
     #[test]
     fn rewrites_settings() {
         let tuned = |text: &str, to: &str| tuned(text, to).unwrap();
@@ -233,9 +230,8 @@ mod tests {
         assert_eq!((tl.preview.as_str(), tl.proxy, tl.size), ("half", true, (1920, 1080)));
     }
 
-    // The quality menu should edit the settings call the script really runs, keep comments and the
-    // rest of the call as written, and leave a script it cannot safely rewrite untouched instead of
-    // crashing: an unfinished settings(, or settings given something other than { ... }.
+    // the quality menu edits the settings the script really uses, keeps comments,
+    // and leaves a script it cannot safely rewrite untouched
     #[test]
     fn finds_the_real_settings() {
         let stack = "stack(color(\"#203040\").for(4))";
@@ -306,9 +302,7 @@ mod tests {
         }
     }
 
-    // The preview row in the "more" menu of the timeline bar rewrites and saves the script with one click
-    // per choice, each click one step of undo, and leaves a settings call it cannot rewrite alone with a
-    // note.
+    // each preview quality choice in the menu rewrites and saves the script as one undo step
     #[gpui::test]
     fn picks(cx: &mut gpui::TestAppContext) {
         let path = std::env::temp_dir().join("origami-tune-test.js");

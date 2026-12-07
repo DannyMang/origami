@@ -474,8 +474,7 @@ mod tests {
         view.update(cx, |o, _| o.note.split(':').next().unwrap_or_default().to_string())
     }
 
-    // A frame for an agent is at most about 960 wide and never less than one pixel high, so a very wide and
-    // flat video still gives a picture instead of stopping Origami.
+    // a picture sent to an ai assistant is scaled down but never to nothing, even for a very wide flat video
     #[test]
     fn frames_keep_a_pixel() {
         assert_eq!(
@@ -484,12 +483,8 @@ mod tests {
         );
     }
 
-    // Every tool should answer over real HTTP from the open project and leave its caller's name, cut to 32
-    // letters and among the last 8 callers, for the Settings page, while a file another account owns is not
-    // opened, a request from a web page is refused, a program opening many connections gets only 16 held, and
-    // Connect copies its command only once the server listens and before that says no agent can connect.
-    // The user's comments come with the clips on screen and, when not done, their frame with the spot ringed,
-    // and checking one off shows in the app.
+    // an ai assistant connected to the app can read the open project, its timeline, frames and comments,
+    // while web pages, other people's files and floods of connections are refused
     #[gpui::test]
     fn agent_reads_the_open_project(cx: &mut TestAppContext) {
         cx.update(crate::menu::install);

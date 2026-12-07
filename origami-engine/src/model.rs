@@ -563,7 +563,7 @@ mod tests {
         (a.0 - b.0).abs() < 1e-6 && (a.1 - b.1).abs() < 1e-6 && (a.2 - b.2).abs() < 1e-6
     }
 
-    // A model that lasts a whole day is refused with the frames it would take, before its millions of camera views are worked out and held in memory.
+    // a model() that lasts a whole day is refused with a clear message instead of eating memory
     #[test]
     fn day_long_models_are_refused() {
         let long = Clip {
@@ -575,11 +575,8 @@ mod tests {
         assert_eq!(film(&tl, &tl.clips[0]), Film::Failed(said.into()));
     }
 
-    // With no camera a model with a unit of 1 that is one metre wide at depth 0 spans exactly the frame
-    // width around the middle, its up is up on screen and its front faces the viewer, so the picture is not
-    // mirrored. Unit and scale size it, and with no unit its longest side, which the plugin makes 1, spans
-    // half the frame. Pos puts its origin, twice as far from the camera it is half as big, a positive Y
-    // rotation brings its right side toward the viewer and a camera moved right slides it left.
+    // a model() one metre wide fills the frame width, the right way up and not mirrored,
+    // and responds to scale, position, depth, rotation and camera like any clip
     #[test]
     fn a_metre_spans_the_frame() {
         let model = Clip {
@@ -633,12 +630,8 @@ mod tests {
         assert!(near(seen(&moved, &model, [0., 0., 0.]), (768., 540., zoom)));
     }
 
-    // A model is handed to the plugin once, with a view and a time for every frame, and is drawn from the
-    // film that comes back, keeping the film's transparency, with no dark edge where a smaller preview
-    // shrinks it. The preview never waits for the render or for the film to open, showing the model a
-    // little later, unless it is told to wait. The same shot is not rendered again, not even at another
-    // opacity; a changed pose or a changed file is. An export waits for a film that is not there yet and
-    // counts its frames as progress, never stepping back.
+    // a model() is rendered once by the 3d plugin and reused, keeps its transparency, never freezes the
+    // preview, and is rendered again only when its pose or file changes
     #[test]
     fn films_render_once_and_keep_their_alpha() {
         let (_one, _tidy, _plugin) = (ONE.lock(), TIDY.read(), *PLUGIN);
@@ -702,10 +695,8 @@ mod tests {
         assert!(matches!(settled(&tl), Film::Ready(f) if f != file) && runs() == 4);
     }
 
-    // A model is sorted among the clips in 3D by how far each of its pixels is, not by where it is written:
-    // a clip written after it but farther away is covered by it, and a nearer one covers it. With the
-    // shutter open the plugin is told where the model is as the shutter opens and as it closes, and how
-    // much of the model's own animation passes in between, and the film is rendered again.
+    // a model() is drawn in front of clips farther away and behind nearer ones,
+    // and is rendered again for motion blur
     #[test]
     fn models_are_sorted_by_depth() {
         let (_one, _tidy, _plugin) = (ONE.lock(), TIDY.read(), *PLUGIN);
@@ -736,11 +727,8 @@ stack(color('#0000ff'), {model}, rect(64, 36, {{ color: '#00ff00' }}).depth({dep
         assert_eq!(lines(&dir.join("case.glb.runs")).len(), 2);
     }
 
-    // A light in the timeline is handed to the plugin with where it is for every frame, and a model that
-    // casts shadows gets a shadow film per light that casts them, kept beside its film and gone with it.
-    // The model's shadow then falls on the clips around it. Changing the light renders the model again.
-    // A light that is on for part of the model's time is given a power for every frame, a spot's inner cone
-    // is passed on, and a model that takes no shadows is not to shade itself.
+    // a light() lights a model(), the model's shadow falls on the clips around it,
+    // and changing the light renders the model again
     #[test]
     fn lights_reach_the_plugin_and_come_back_as_shadows() {
         let (_one, _tidy, _plugin) = (ONE.lock(), TIDY.read(), *PLUGIN);
@@ -794,10 +782,8 @@ stack(color('#0000ff'), rect(64, 36, {{ color: '#ffffff' }}).depth(0.5), model('
         assert!(!shade(&file, 0).exists() && !deep(&file).exists());
     }
 
-    // A model the plugin cannot draw says so in the plugin's own words, on its line when exporting, and
-    // is not tried again. A render that a changed shot has made out of date is stopped, with everything
-    // it started, before the new one begins, and so is every render when the app quits. A stopped render
-    // leaves nothing half made in the cache.
+    // a model() the plugin cannot draw shows the plugin's error on its script line,
+    // and out-of-date renders are stopped, also when the app quits
     #[test]
     fn failed_and_stale_renders_stop() {
         let (_one, _tidy, _plugin) = (ONE.lock(), TIDY.read(), *PLUGIN);
@@ -837,10 +823,8 @@ stack(color('#0000ff'), rect(64, 36, {{ color: '#ffffff' }}).depth(0.5), model('
         assert!(fs::read_dir(films()).unwrap().flatten().all(|e| whole(e.path())));
     }
 
-    // What a render that is no longer running left half made is removed: a part film, a folder of frames,
-    // a depth film with no film beside it and the job itself. A whole film with its depth film, another
-    // file and the leftovers of a render still running in another Origami are kept, and a render's own
-    // leftovers go when it ends.
+    // half-finished 3d render files from a render that is no longer running are cleaned up,
+    // and finished ones are kept
     #[test]
     fn leftovers_are_swept() {
         let (_one, _plugin) = (ONE.lock(), *PLUGIN);
@@ -867,8 +851,7 @@ stack(color('#0000ff'), rect(64, 36, {{ color: '#ffffff' }}).depth(0.5), model('
         [names[0], "notes.txt", names[7]].iter().for_each(|n| drop(fs::remove_file(at(n))));
     }
 
-    // A file in the film folder named like a render's job but with no process number is swept like any
-    // other leftover instead of stopping Origami.
+    // an oddly named leftover file in the 3d cache folder is cleaned up instead of crashing
     #[test]
     fn jobs_without_a_number_are_swept() {
         let (_one, _plugin) = (ONE.lock(), *PLUGIN);
@@ -878,8 +861,8 @@ stack(color('#0000ff'), rect(64, 36, {{ color: '#ffffff' }}).depth(0.5), model('
         assert!(!odd.exists());
     }
 
-    // Over the size limit the films used longest ago go first, until what is left fits, and a film the
-    // timeline uses is never one of them.
+    // when the 3d cache is over its size limit the renders used longest ago are deleted,
+    // never one the project uses
     #[test]
     fn old_films_make_room() {
         let film = |age: u64, size: u64, used: bool| {

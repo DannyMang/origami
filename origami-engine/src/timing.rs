@@ -121,9 +121,8 @@ mod tests {
     use super::*;
     use crate::tests::clip;
 
-    // Each timeline frame shows the source frame a plain export shows, for 29.97 fps footage on a 30 fps
-    // timeline, faster, slower and trimmed clips, last frames held to the clip's end, and frames landing
-    // half-way between two timeline frames whatever the file's time base.
+    // the preview shows the same frame of a video as the export does, for trimmed, sped-up and slowed clips
+    // and for footage whose frame rate differs from the project's
     #[test]
     fn frames_match_export() {
         let held = |(start, end, src_in, speed): (f64, f64, f64, f64), fps: f64, rate: (f64, f64, f64), dur: f64, frames: &[i64]| {
@@ -173,9 +172,7 @@ mod tests {
         assert_eq!(see((0.05, 3.05, 0., 1.), 60., (24., 1., 0.), &[5, 60]), [0, 22]);
     }
 
-    // Splitting a clip in a cat or a stack leaves every timeline frame showing the source frame it showed
-    // before, at common rates, time bases, speeds and trims, with times of at most six decimals, a first
-    // piece that still reads its last frame, and only a few cuts near the clip's ends refused.
+    // splitting a clip in two leaves every frame of the video looking exactly as it did before the split
     #[test]
     fn seams_keep_every_frame() {
         let rates = [
@@ -272,9 +269,7 @@ mod tests {
         assert_eq!(refused.iter().sum::<usize>(), 76);
     }
 
-    // Variable-frame-rate footage should show the frame a plain export shows: the clip starts on the
-    // first frame at or after the trim point, each later frame shows from the timeline frame its time
-    // rounds to, and of two frames rounding to the same timeline frame the first one is shown there.
+    // footage with an uneven frame rate shows the same frame in the preview as in the export
     #[test]
     fn stamps_match_export() {
         let shown = |stamps: &[(f64, bool)], (start, end, src_in, speed): (f64, f64, f64, f64), fps: f64, frames: &[i64]| {

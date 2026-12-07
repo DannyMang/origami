@@ -154,9 +154,7 @@ mod tests {
     use crate::{settings::PLUGINS, tests::window};
     use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext};
 
-    // The plugin feed names a version as plain numbers, an address on origami.video and the download's
-    // SHA-256 as 64 hex digits; an address anywhere else or climbing out, a version with words in it, a
-    // checksum of another shape, a missing part or no JSON at all reads as no feed.
+    // the plugin feed is trusted only with a plain version, a download address on the official site and a checksum
     #[test]
     fn reads() {
         let (get, sum) = ("https://origami.video/plugins/origami-3d-0.1.0", "AB".repeat(32));
@@ -186,11 +184,8 @@ mod tests {
         assert_eq!(read(b""), None);
     }
 
-    // A download is only put in place, and made runnable, when its SHA-256 is the one the feed gave: a
-    // different checksum or a download that did not finish installs nothing and leaves no temporary file
-    // behind, and a good one lands where the engine looks for the plugin and answers with its version.
-    // Remove in Settings asks first and then deletes it, and a Download that cannot reach the feed says
-    // so calmly and installs nothing.
+    // a plugin download is installed only when its checksum matches, remove asks first,
+    // and a failed download says so and installs nothing
     #[gpui::test]
     fn only_a_matching_download_is_installed(cx: &mut TestAppContext) {
         let (part, wrong) = (part(), "0".repeat(64));
@@ -246,9 +241,8 @@ mod tests {
         assert!(!part.exists() && !place().exists());
     }
 
-    // The preview is drawn again when a model's film arrives or is replaced, not for each frame of
-    // progress, and the status line says what the model under the playhead is waiting for: the plugin,
-    // the render with its progress, or the plugin's own words when it failed.
+    // the status bar says what a 3d model is waiting for, and the preview redraws when its render arrives,
+    // not on every step of progress
     #[test]
     fn films_are_told_and_redrawn_once() {
         let shot = |film: Film| vec![(7, 3, film)];

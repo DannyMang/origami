@@ -281,10 +281,8 @@ mod tests {
     use gpui::{ClipboardItem, Entity, Modifiers, MouseButton, MouseDownEvent, TestAppContext, VisualTestContext};
     use std::{env, fs};
 
-    // The words of a text or caption are found only where they are one quoted string in the call on that
-    // line, never in a name, a template with ${}, joined strings, a comment, a method called text or the
-    // file of captions( ), and new words are escaped for the quotes the script already uses so they read
-    // back the same.
+    // a text's words can be edited on the picture only when the script has them as one plain quoted piece of text,
+    // and new words are escaped so they read back the same
     #[test]
     fn finds_plain_words() {
         let at = |line: &'static str, said: &str| quoted(line, 0, said).map(|(r, q)| (&line[r], q));
@@ -363,10 +361,8 @@ mod tests {
         cx.run_until_parked();
     }
 
-    // Double-clicking a text in the preview, in mouse or keyboard mode, lets its words be typed on the
-    // picture with a caret and no other shortcut firing, enter, cmd+s or a click elsewhere writing them
-    // into the script as one undo step, escape leaving the script alone, shift+enter starting a new line,
-    // pasted text cleaned, and words emptied or on a line changed meanwhile never saved.
+    // double-clicking a text in the preview lets you retype it on the picture: enter, cmd+s or a click away saves,
+    // escape cancels, and the change is one undo step
     #[gpui::test]
     fn retypes(cx: &mut TestAppContext) {
         let src = "let name = text('it', { size: 60 }).for(4)\nstack(\n  color(\"#203040\").for(4),\n  name,\n)";
@@ -479,9 +475,7 @@ mod tests {
         );
     }
 
-    // Words that are not one quoted string in the script, or one line that makes several texts,
-    // should be left alone with a note saying why, and a double click beside any text should not
-    // start typing.
+    // a text that cannot be edited safely from the picture is left alone with a note saying why
     #[gpui::test]
     fn refuses(cx: &mut TestAppContext) {
         let quotes = "are not written out in quotes there, edit the script to change them";
@@ -526,7 +520,7 @@ mod tests {
         }
     }
 
-    // Escape after the type tool added a text removes that text and keeps a change another program saved to the script meanwhile, on screen and on disk.
+    // escape after adding a text removes it but keeps a change another program saved meanwhile
     #[gpui::test]
     fn escape_keeps_a_change_from_disk(cx: &mut TestAppContext) {
         let path = crate::tests::scratch("words-disk").join("edit.js");

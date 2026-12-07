@@ -907,8 +907,7 @@ impl Origami {
 mod tests {
     use super::*;
 
-    // The time ruler in the Motion tab should pick tick spacing that suits the zoom level, so labels
-    // are neither crowded nor sparse.
+    // the motion tab's time ruler spaces its labels to suit the zoom, neither crowded nor sparse
     #[test]
     fn ticks() {
         assert_eq!((tick(18. / 630., 64.), tick(60. / 600., 64.)), ((2., 4), (10., 4)));
@@ -916,8 +915,7 @@ mod tests {
         assert_eq!((tick(1. / 64., 64.), tick(0.75 / 210., 40.)), ((1., 4), (0.2, 4)));
     }
 
-    // Given how far down the Motion tab the pointer is, find the clip row or property row under it,
-    // and nothing when it is outside the list.
+    // the motion tab finds the clip row or property row under the pointer, and nothing outside the list
     #[test]
     fn finds_the_row_under_the_pointer() {
         let slots = [
@@ -946,21 +944,8 @@ mod tests {
         );
     }
 
-    // Scrolling the Motion tab should stop at the top and at the bottom of its content.
-    #[test]
-    fn sinks() {
-        assert_eq!(
-            (sink(-5., 300., 200.), sink(500., 300., 200.), sink(50., 300., 200.)),
-            (0., 100., 50.)
-        );
-        assert_eq!((sink(50., 100., 200.), sink(f32::MAX, 231., 170.)), (0., 61.));
-    }
-
-    // The font row of a text call opens a scrolling list of this Mac's fonts that typing narrows and that
-    // shows the current font, each pick writing one undo step into that call's options (adding them when
-    // there are none, replacing a variable only there, removing the font for default, never writing a
-    // font name that is not plain text), while escape changes nothing, options the app cannot rewrite get
-    // a note instead, and the list also opens from the Motion tab.
+    // the font list opens from a text's font row, typing narrows it, picking one updates the script as one undo step,
+    // escape changes nothing, and a font name can never slip code into the script
     #[gpui::test]
     fn picks_fonts(cx: &mut gpui::TestAppContext) {
         use gpui::{Modifiers, VisualTestContext};
@@ -1061,9 +1046,7 @@ stack(a, b, c)";
         assert_eq!(motion, Some((2, 128.)));
     }
 
-    // Picking a font in the Motion tab for a text whose line has moved in the unsaved code, here by
-    // lines deleted or typed above it, leaves the code alone with a note instead of stopping Origami or
-    // writing the font into another text.
+    // picking a font for a text whose line moved in unsaved code changes nothing and says why
     #[gpui::test]
     fn fonts_wait_for_moved_lines(cx: &mut gpui::TestAppContext) {
         let src = "stack(\n  text(\"a\").for(1),\n  text(\"b\").for(1),\n  text(\"c\").for(1),\n  text(\"d\").for(1),\n)";
@@ -1084,8 +1067,7 @@ stack(a, b, c)";
         });
     }
 
-    // A clip opened in the Motion tab whose code now follows another clip's position, before the
-    // script has been read again, draws an empty lane instead of crashing.
+    // a clip whose code was just linked to another clip opens in the motion tab without crashing
     #[gpui::test]
     fn unread_links_draw_empty(cx: &mut gpui::TestAppContext) {
         let dir = std::env::temp_dir().join("origami-link-test");

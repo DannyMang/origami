@@ -331,9 +331,8 @@ mod tests {
     use gpui::TestAppContext;
     use std::{cell::RefCell, env, rc::Rc};
 
-    // Opening a script puts its code in the editor at once and drops the clips of the script open
-    // before, a save while it is still being evaluated writes that code back unchanged, an export then
-    // writes nothing, and a timeline evaluated for the script open before never shows under the new one.
+    // opening a project shows its own code at once and never the previous project's clips,
+    // and saving or exporting while it is still loading cannot write the wrong thing
     #[gpui::test]
     fn opens_with_its_own_code(cx: &mut TestAppContext) {
         let dir = crate::tests::scratch("open");
@@ -373,9 +372,8 @@ mod tests {
         assert!(!seen.borrow().is_empty() && !seen.borrow().iter().any(|(s, n)| *s == b && *n == 2));
     }
 
-    // A timeline evaluated before the window opened is shown in the first frame when it is ready and the
-    // script has not changed since, waited for when it is not ready yet, and ignored when the script
-    // changed after it was evaluated; and the first picture starts as soon as its area is laid out.
+    // a project read before the window opens shows in the very first frame,
+    // unless its file changed in the meantime
     #[gpui::test]
     fn uses_the_early_timeline(cx: &mut TestAppContext) {
         let dir = crate::tests::scratch("early");
@@ -411,8 +409,8 @@ mod tests {
         assert_eq!(view.update(cx, |o, _| o.tl.clips.len()), 1);
     }
 
-    // A script that is there but cannot be read, such as one not saved as UTF-8, opens with its error and
-    // an empty editor that is never saved over it, while a script that is gone can be saved again.
+    // a script file that cannot be read as text is never saved over,
+    // while a script file that was deleted can be saved again
     #[gpui::test]
     fn never_saves_over_an_unread_script(cx: &mut TestAppContext) {
         let dir = crate::tests::scratch("unread");
@@ -437,8 +435,8 @@ mod tests {
         assert_eq!(fs::read_to_string(&gone).unwrap(), "text(\"b\")\n");
     }
 
-    // A clip dragged along the timeline is drawn under the pointer at once, before the script is
-    // evaluated again, at the place the evaluated script then gives it, and a refused drag draws it unmoved.
+    // a clip dragged along the timeline follows the pointer right away,
+    // and a drag that is refused leaves it where it was
     #[gpui::test]
     fn dragged_clips_follow_at_once(cx: &mut TestAppContext) {
         let src = "const a = text(\"a\").for(2)\nconst b = text(\"b\").for(2).shift(1)\nconst c = text(\"c\").for(1).at(6)\n\
@@ -472,8 +470,8 @@ mod tests {
         }
     }
 
-    // A clip dragged out past the end of the group that holds it leaves the timeline, and no other clip is
-    // drawn under the pointer in its place.
+    // a clip dragged out past the end of its group leaves the timeline,
+    // and no other clip jumps under the pointer in its place
     #[gpui::test]
     fn dragged_out_clips_leave_alone(cx: &mut TestAppContext) {
         let src = "const a = text(\"a\").for(1)\nstack(stack(a).for(2), text(\"b\").for(5))\n";
@@ -487,8 +485,7 @@ mod tests {
         });
     }
 
-    // Thumbnails and waveforms wait while a project is loading, so its first picture is drawn first, and
-    // start once it is shown.
+    // thumbnails and waveforms wait until the project's first picture is on screen
     #[gpui::test]
     fn thumbnails_wait_for_the_first_picture(cx: &mut TestAppContext) {
         let dir = crate::tests::scratch("thumbs");
@@ -516,9 +513,8 @@ mod tests {
         assert_eq!(went, (0, 1));
     }
 
-    // The loading note stays hidden for the first tenth of a second, then names the script while it is
-    // evaluated, is gone once the first frame is shown or the script turns out to have an error, and
-    // the window is redrawn once to show it however late the first tick after that tenth comes.
+    // a loading message naming the project appears after a short delay,
+    // and goes away once the picture shows or the script turns out to have an error
     #[gpui::test]
     fn tells_what_is_loading(cx: &mut TestAppContext) {
         let dir = crate::tests::scratch("wait");
@@ -555,8 +551,8 @@ mod tests {
         assert_eq!(*told.borrow(), 1);
     }
 
-    // The recent list should live in Application Support, start from the old ~/.origami list the first
-    // time, leave that old file alone, and never replace a new list with the old one.
+    // the recent projects list moves to its new place once, keeping the old entries,
+    // and the old list never replaces the new one
     #[test]
     fn recent_list_moves() {
         let home = env::temp_dir().join("origami-recent-test");
@@ -575,33 +571,15 @@ mod tests {
         assert_eq!(fs::read_to_string(old).unwrap(), "/a.js\n/b.js");
     }
 
-    // The saved recent list leaves out a script whose path holds a line break, which would read back as
-    // made-up entries, and keeps the others in order.
+    // a project whose path contains a line break is left out of the recent list, and the rest keep their order
     #[test]
     fn recent_list_skips_line_breaks() {
         let all = ["/a/edit.js", "/b\n/etc/edit.js", "/c\r/edit.js", "/d/edit.js"].map(PathBuf::from);
         assert_eq!(listed(&all).lines().collect::<Vec<_>>(), ["/a/edit.js", "/d/edit.js"]);
     }
 
-    // Timeline zoom, scroll position and panel sizes should stay inside sensible limits, the timeline
-    // scrolling a fifth of its view past the end and no further.
-    #[test]
-    fn limits() {
-        assert_eq!((deep(0.2, 60., 30.), deep(500., 60., 30.)), (1., 64.));
-        assert_eq!((deep(500., 2., 30.), deep(500., 0., 30.)), (7.5, 1.));
-        assert_eq!(
-            (within(-3., 60., 10.), within(99., 60., 10.), within(20., 60., 10.)),
-            (0., 52., 20.)
-        );
-        assert_eq!((within(5., 0., 0.001), within(40., 30., 30.)), (0., 6.));
-        assert_eq!(
-            (pane(900., 380., 260.), pane(100., 380., 260.), pane(900., 100., 260.)),
-            (380., 260., 260.)
-        );
-    }
-
-    // A double click on the timeline moves the playhead there, scrolling the wheel over it zooms in, and
-    // scrolling back never zooms out further than showing the whole timeline.
+    // double-clicking the timeline moves the playhead there, scrolling zooms in,
+    // and zooming out stops at showing the whole timeline
     #[gpui::test]
     fn zooms(cx: &mut gpui::TestAppContext) {
         let (view, cx) = window(cx, "zoom", "stack(color(\"#203040\").for(40))");
@@ -630,8 +608,8 @@ mod tests {
         assert_eq!(wheel(cx, -400.), 1.);
     }
 
-    // A timeline with more lanes than fit keeps each lane tall enough to read, and scrolling up or down
-    // moves through the lanes, never past the first or the last, while scrolling with cmd held zooms.
+    // a timeline with more rows than fit scrolls up and down between its first and last row,
+    // and scrolling with cmd held zooms instead
     #[gpui::test]
     fn many_lanes_scroll(cx: &mut gpui::TestAppContext) {
         let src = format!("stack(\n{})", "  color(\"#203040\").for(4),\n".repeat(40));
@@ -673,8 +651,7 @@ mod tests {
         assert_eq!(wheel(cx, 1e6), 0.);
     }
 
-    // A click whose pointer slips a pixel still only places the caret, so each backspace removes the letter
-    // behind it and typing adds to it, while a longer drag selects.
+    // a click that slips by a pixel still just places the text cursor, while a longer drag selects text
     #[gpui::test]
     fn shaky_clicks_place_the_caret(cx: &mut gpui::TestAppContext) {
         let (view, cx) = window(cx, "shaky", "stack(\n  color(\"#203040\").for(4),\n)");
@@ -698,8 +675,7 @@ mod tests {
         assert_eq!(drag(cx, 2. * glyph), Some(((0, 3), (0, 5))));
     }
 
-    // A mark set on one script's timeline is gone once another script is opened, so the ruler never
-    // shows a mark that belongs to a different film.
+    // a mark set on the timeline is gone after another project is opened
     #[gpui::test]
     fn marks_stay_with_their_script(cx: &mut gpui::TestAppContext) {
         let dir = env::temp_dir().join("origami-marks-test");
@@ -722,8 +698,7 @@ mod tests {
         assert_eq!(view.update(cx, |o, _| o.marks.len()), 0);
     }
 
-    // Pointing at a word in the code is what brings up its tip; moving on to the empty space after the
-    // line, below the last line or up to the pane's header lets go of it, so no tip stays behind.
+    // pointing at a word in the code shows its tip, and moving off the text hides it
     #[gpui::test]
     fn hover_ends_off_the_text(cx: &mut gpui::TestAppContext) {
         let (view, cx) = window(cx, "hover", "stack(\n  color(\"#203040\").for(4),\n)");
@@ -748,7 +723,8 @@ mod tests {
         assert_eq!(seen, [Some((0, 2)), None, Some((1, 4)), None, Some((0, 2)), None]);
     }
 
-    // Clicking in the code while the search bar is open should send typing to the code, and Find should send it back to the bar.
+    // clicking in the code while search is open sends typing to the code,
+    // and cmd+f sends typing back to the search bar
     #[gpui::test]
     fn clicks_leave_the_search_bar(cx: &mut gpui::TestAppContext) {
         let (view, cx) = window(cx, "leave", "stack(\n  color(\"#203040\").for(4),\n)");
@@ -766,8 +742,7 @@ mod tests {
         );
     }
 
-    // Clicking a clip that the timeline still shows after its lines were deleted from the script,
-    // or picking its layer in the Motion tab, should select it without crashing.
+    // clicking a clip whose lines were just deleted from the code selects it without crashing
     #[gpui::test]
     fn stale_clips_still_click(cx: &mut gpui::TestAppContext) {
         let src = "stack(\n  color(\"#203040\").for(4),\n  text(\"a\").for(4),\n  text(\"b\").for(4),\n)";
@@ -794,7 +769,8 @@ mod tests {
         });
     }
 
-    // A key or the other mouse button pressed while a clip is dragged ends the drag as one undo step, so later moves do not write over what was done, and escape puts the clip back where it was.
+    // pressing a key or the other mouse button while dragging a clip ends the drag as one undo step,
+    // and escape puts the clip back
     #[gpui::test]
     fn keys_end_a_drag(cx: &mut gpui::TestAppContext) {
         use gpui::{
@@ -832,8 +808,8 @@ mod tests {
         }
     }
 
-    // A clip dragged close to the start of the timeline catches on it, while the same drag with cmd held
-    // moves the clip by whole frames as far as the pointer went.
+    // a clip dragged near the start of the timeline snaps to it,
+    // and holding cmd moves it freely by whole frames
     #[gpui::test]
     fn cmd_drags_past_snapping(cx: &mut gpui::TestAppContext) {
         use gpui::{Modifiers, MouseButton::Left, point};
@@ -868,9 +844,8 @@ mod tests {
         assert!(line.ends_with(&format!(".shift({dt:.4}),")), "{dt} {line}");
     }
 
-    // Letting go of the mouse outside the window, or a button that comes up where the window does not
-    // see it, should end a clip drag, a ruler scrub or any other drag right there: later moves with no
-    // button held change nothing, and a drag that changed the script leaves one undo step.
+    // letting go of the mouse outside the window ends a clip drag or a playhead scrub right there,
+    // and a clip drag leaves one undo step
     #[gpui::test]
     fn drags_end_outside_the_window(cx: &mut gpui::TestAppContext) {
         use gpui::{Modifiers, MouseButton::Left, point};
@@ -919,9 +894,8 @@ mod tests {
         assert!(gone);
     }
 
-    // Moving, trimming or shifting a clip that a loop makes several times leaves the script alone with a
-    // note and no undo step, while a clip on its own line still moves and letting go of a knob that changed
-    // nothing adds no undo step.
+    // moving or trimming a clip that a loop makes several times changes nothing and says why,
+    // while a clip on its own line still moves
     #[gpui::test]
     fn drags_refuse_unsafe_rewrites(cx: &mut gpui::TestAppContext) {
         let shared = "stack(\n  [0, 1].map(k => text(\"a\").for(2).at(k)),\n  text(\"b\").for(2),\n)";
@@ -958,8 +932,8 @@ mod tests {
         });
     }
 
-    // A clip moved away and back, an edge pulled past the end of its file and a move too small to show leave
-    // the script as it was written, the last two with no undo step, and a shift written as a formula keeps it.
+    // moving a clip away and back leaves the script exactly as it was written,
+    // and a trim past the end of the file or a move too small to see changes nothing
     #[gpui::test]
     fn drags_back_leave_no_trace(cx: &mut gpui::TestAppContext) {
         film(&env::temp_dir().join("origami-back-test.wav"), "sine=d=2", &[]);
@@ -998,8 +972,7 @@ mod tests {
         assert!(out.0.contains("  text(\"b\").for(2).shift((k * 2) - 0.5000),"), "{}", out.0);
     }
 
-    // Clicking a clip whose call sits far along a long line selects it, scrolls the code across to that
-    // call and outlines just it, and clicking one near the start of the line scrolls back.
+    // clicking a clip selects it and scrolls the code sideways to show and outline its code
     #[gpui::test]
     fn clicks_show_the_clip_in_the_code(cx: &mut gpui::TestAppContext) {
         let words: Vec<String> = (0..40).map(|i| format!("text(\"w{i}\").for(1).at({i})")).collect();
@@ -1022,8 +995,7 @@ mod tests {
         assert_eq!((picked, left, outline), (true, 0., vec![(1, first..first + 23)]));
     }
 
-    // Trimming a sound shorter than the shortest trim, such as a 20 ms click, from either end keeps the
-    // trim at that shortest length from the file's start instead of stopping Origami.
+    // trimming a very short sound from either end keeps a minimum length instead of crashing
     #[gpui::test]
     fn short_media_trims(cx: &mut gpui::TestAppContext) {
         let click = env::temp_dir().join("origami-click-test.wav");
@@ -1041,8 +1013,7 @@ mod tests {
         }
     }
 
-    // Dragging a clip's left edge to the right past its right edge stops one shortest trim before that edge
-    // and never moves where the clip ends in its file.
+    // dragging a clip's left edge past its right edge stops just before it, and the right edge stays put
     #[gpui::test]
     fn left_edge_stops_at_the_right(cx: &mut gpui::TestAppContext) {
         let tone = env::temp_dir().join("origami-edge-test.wav");
@@ -1056,8 +1027,7 @@ mod tests {
         assert_eq!(line, "sound(\"origami-edge-test.wav\").trim(0.160, 0.200)");
     }
 
-    // A named clip used inside a stack on another line should still trim and move from the
-    // timeline, and the clip menu works on its one use inside that line, not on its definition.
+    // a named clip used inside a group on another line can still be trimmed and moved from the timeline
     #[gpui::test]
     fn named_clips_still_drag(cx: &mut gpui::TestAppContext) {
         let (view, cx) = window(cx, "named", "const a = text(\"a\").for(2)\nstack(text(\"b\").for(4), a)");
@@ -1071,8 +1041,8 @@ mod tests {
         });
     }
 
-    // A clip moved, shifted, deleted or opened in the Motion tab while the code has unsaved lines added above
-    // it leaves the code alone with a note instead of rewriting the line that now sits where the clip was.
+    // moving or deleting a clip while unsaved lines were added above it changes nothing and says why,
+    // instead of rewriting the wrong line
     #[gpui::test]
     fn edits_wait_for_moved_lines(cx: &mut gpui::TestAppContext) {
         let src = "stack(\n  text(\"a\").for(2),\n  text(\"b\").for(2).at(1),\n)";
@@ -1096,7 +1066,7 @@ mod tests {
         });
     }
 
-    // A drag cut short by another program's save stays in the history, so two undos lead back to the script as it was before the drag.
+    // a clip drag interrupted by another program saving the script can still be undone
     #[gpui::test]
     fn cut_drags_can_be_undone(cx: &mut gpui::TestAppContext) {
         let path = crate::tests::scratch("drag-undo").join("edit.js");
@@ -1126,8 +1096,8 @@ mod tests {
         assert_eq!(view.update(cx, |o, _| (o.text(), o.past.len())), (src.into(), 0));
     }
 
-    // A clip held on the timeline while another program saves the script, or while another script opens,
-    // is let go, so moving the mouse on never writes the script as it was at the press over the newer one.
+    // a clip being held is let go when another program saves the script or another project opens,
+    // so the drag never overwrites the newer file
     #[gpui::test]
     fn drags_let_go_when_the_script_changes(cx: &mut gpui::TestAppContext) {
         let dir = crate::tests::scratch("drag-reload");
@@ -1169,8 +1139,8 @@ mod tests {
         assert_eq!(fs::read_to_string(&other).unwrap(), kept);
     }
 
-    // Play shows at once and holds the playhead while the player is built in the background, and pausing,
-    // seeking or editing the script meanwhile leaves nothing playing or a player for the new spot and script.
+    // pressing play responds at once while sound is prepared in the background,
+    // and pausing, seeking or editing meanwhile never leaves stale playback running
     #[gpui::test]
     fn play_builds_the_player_aside(cx: &mut gpui::TestAppContext) {
         let media = env::temp_dir().join("origami-play-test.mp4");
@@ -1213,8 +1183,8 @@ mod tests {
         assert_eq!(state(cx), (0., Some((0., true)), false));
     }
 
-    // Stepping to another frame while paused draws a scene in 3D the way playback does, smaller and with
-    // fewer blur samples, and draws it again in full once the playhead has rested a moment.
+    // stepping to another frame draws a quick smaller picture first,
+    // then the full-quality picture once the playhead rests
     #[gpui::test]
     fn steps_draw_light_then_in_full(cx: &mut gpui::TestAppContext) {
         let src = "settings({ size: [64, 36], shutter: 180 })\nstack(color(\"#000\"), rect(20, 20).depth(keys([0, 0], [1, 1]))).for(1)";

@@ -288,8 +288,7 @@ mod tests {
     use super::*;
     use gpui::{Modifiers, point};
 
-    // The hover preview of a trimmed sound whose file could not be read as sound draws without its
-    // wave instead of crashing.
+    // the hover preview of a sound whose file could not be read still shows, without a waveform, instead of crashing
     #[gpui::test]
     fn unread_sounds_still_preview(cx: &mut gpui::TestAppContext) {
         let dir = std::env::temp_dir().join("origami-peek-sound-test");
@@ -314,8 +313,7 @@ mod tests {
         assert!(view.update_in(cx, |o, window, cx| o.peep(window, cx).is_some()));
     }
 
-    // A triple click whose last click lands on a line that a script changed on disk has just taken away,
-    // while the code pane still shows it until the new script is read, does nothing instead of stopping Origami.
+    // a triple click on a line that a reload just took away does nothing instead of crashing
     #[gpui::test]
     fn triple_clicks_past_a_shorter_reload(cx: &mut gpui::TestAppContext) {
         use gpui::{MouseDownEvent, MouseUpEvent};
@@ -355,8 +353,7 @@ mod tests {
         assert_eq!(view.update(cx, |o, _| (o.lines.len(), o.peek.is_none())), (1, true));
     }
 
-    // Closing the hover preview lets go of the frames and decoders it kept, and the next one still follows the
-    // cache size chosen in Settings.
+    // closing the hover preview frees the frames it held, and the next one uses the cache size from settings
     #[gpui::test]
     fn closed_previews_keep_nothing(cx: &mut gpui::TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| crate::fresh(cx.focus_handle(), vec![]));
@@ -371,8 +368,7 @@ mod tests {
         });
     }
 
-    // Dragging along the bar of the hover preview should move its playhead, keep following the drag
-    // even when the pointer leaves the bar, and stop once the button is released.
+    // dragging along the hover preview's bar moves its playhead, even when the pointer leaves the bar, until release
     #[gpui::test]
     fn scrub(cx: &mut gpui::TestAppContext) {
         let path = std::env::temp_dir().join("origami-peek-test.js");

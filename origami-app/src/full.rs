@@ -91,9 +91,8 @@ mod tests {
     use origami_engine::footprint;
     use std::sync::Arc;
 
-    // Fullscreen preview opens from its button or the F key and closes from its own button or Escape, and
-    // its bar scrubs the playhead, stops when the mouse button is let go even outside the window, hides
-    // after a few seconds without mouse movement and comes back when the mouse moves.
+    // fullscreen preview opens from its button or the f key and closes with its button or escape;
+    // its bar moves the playhead, and hides after a few seconds without mouse movement
     #[gpui::test]
     fn scrub(cx: &mut gpui::TestAppContext) {
         let (view, cx) = crate::tests::window(cx, "full", "stack(color(\"#203040\").for(4))");
@@ -143,8 +142,7 @@ mod tests {
         assert!(!at(cx).0);
     }
 
-    // In fullscreen the script and the timeline are hidden, so keys that would edit them do nothing,
-    // while playback keys still work and Escape leaves.
+    // in fullscreen, editing keys do nothing to the hidden script, while stepping a frame and escape still work
     #[gpui::test]
     fn keys_leave_the_hidden_script_alone(cx: &mut gpui::TestAppContext) {
         let path = std::env::temp_dir().join("origami-full-keys-test.js");

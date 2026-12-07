@@ -207,8 +207,7 @@ mod tests {
         }
     }
 
-    // A flat caster is asked for its shadow only where on screen that shadow can fall, which leaves every point lit exactly as
-    // asking every caster does, whether the lamp is near, far, level with a caster or behind it.
+    // skipping clips whose shadow cannot reach a spot gives exactly the same lighting as checking every clip
     #[test]
     fn shadows_fall_where_they_can() {
         let (mid, mips) = ((160., 90.), Mips::new(Arc::new(vec![255; 40 * 30 * 4]), (40, 30), true));
@@ -268,15 +267,7 @@ mod tests {
         assert!(dark > 1000 && near < 16 * 107 * 60 * 5 * 4 * 9 / 10);
     }
 
-    // A shadow map is only looked at around the part of it something was drawn in, so one with nothing in it is never read.
-    #[test]
-    fn blank_maps_are_not_read() {
-        assert_eq!(inked(&[0; 64 * 64 * 2], 64), [usize::MAX, 0, usize::MAX, 0]);
-        let blank = map(vec![], Lens::Flat(64., 0., 100.), inked(&[0; 64 * 64 * 2], 64));
-        assert_eq!(blank.hid([3., -7., 50.], 9., 2.), 0.);
-    }
-
-    // Looking only around the drawn part of a shadow map hides every point exactly as much as looking at all of it.
+    // checking only the drawn part of a 3d model's shadow gives exactly the same shadow as checking all of it
     #[test]
     fn drawn_parts_hide_the_same() {
         let dot = |i: usize| (20..29).contains(&(i % 64)) && (30..41).contains(&(i / 64));

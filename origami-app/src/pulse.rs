@@ -211,8 +211,7 @@ impl Origami {
 mod tests {
     use super::*;
 
-    // Nothing is sent, asked or shown in the menu while the key is empty or ORIGAMI_NO_TELEMETRY is
-    // set; with a key the question shows until it is answered, and events go only after a yes.
+    // no usage data is sent unless the person said yes, and never when it is switched off
     #[test]
     fn sends_only_after_a_yes() {
         for answer in ["", "yes", "no"] {
@@ -226,9 +225,7 @@ mod tests {
         assert_eq!((now(), shared()), (None, None));
     }
 
-    // An event carries the key, its name, the install id and exactly its own properties plus the
-    // anonymous flags, app version, macOS version and chip, and curl reads it from stdin, over HTTPS only,
-    // ignoring any curl settings file.
+    // a usage event carries only its own details plus the app version, system version and chip type, over https only
     #[test]
     fn builds_the_payload() {
         let sent = payload("key", "abc", "exported", json!({ "codec": "h264", "seconds": 12 }));
@@ -254,10 +251,8 @@ mod tests {
         assert!(args[..3] == ["-q", "--proto", "=https"] && args.ends_with(&["-d".into(), "@-".into(), "https://x/".into()]));
     }
 
-    // A crash report is the newest panic's first line only when it is one of the standard library's
-    // fixed messages (with any text after the fixed part dropped), otherwise just "panic", and the source
-    // file the panic hook recorded, without the folders above the crate, or "unknown" when that does not
-    // look like a source file, whatever the panic message itself says.
+    // a crash report keeps only a standard error message and where in the code it happened,
+    // never file names or text from the project
     #[test]
     fn scrubs_a_crash() {
         let log = |at: &str, what: &str| {
@@ -335,8 +330,7 @@ mod tests {
         );
     }
 
-    // The crash log is read from the last launch's mark and at most its last megabyte, never through a
-    // link or a pipe, and moves to origami.log.old once it is over 4 MB.
+    // only crashes since the last launch are reported, the log is capped in size, and links or pipes are never read
     #[test]
     fn reads_only_new_crashes() {
         let dir = crate::tests::scratch("tail");
@@ -361,9 +355,8 @@ mod tests {
         assert_eq!(tail(&log, 0), None);
     }
 
-    // The answer, the install id and the crash mark survive a relaunch, the id is random, made only
-    // on a yes and kept when the answer changes, a missing or damaged file or a pipe reads as
-    // unanswered, and a link or pipe in its place is replaced, not written through.
+    // the yes or no answer and the random install id survive a relaunch,
+    // and a damaged or planted file reads as not answered yet
     #[test]
     fn keeps_the_answer_and_id() {
         let file = env::temp_dir().join("origami-pulse-test/Origami/pulse");

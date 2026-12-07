@@ -251,9 +251,8 @@ mod tests {
         })
     }
 
-    // Clips that share a script line, sit alone inside stack( ), are followed by a comment or have a call
-    // spread over several lines move and trim from the timeline and shift from the keys, each changing only
-    // its own clip.
+    // clips that share a line of code, or are written across several lines,
+    // each move and trim from the timeline without changing the others
     #[gpui::test]
     fn shared_lines_move_and_trim(cx: &mut TestAppContext) {
         film(&env::temp_dir().join("origami-site-test.wav"), "sine=d=2", &[]);
@@ -327,9 +326,7 @@ mod tests {
         });
     }
 
-    // A clip made once inside a helper call, a list or a matte moves by a shift written at its own call,
-    // and one that a loop makes several times, like the phone screen's mask in deepcut, or whose length is
-    // set elsewhere, stays put with a note that says why.
+    // a clip made inside a helper moves from the timeline, and one a loop makes several times stays put and says why
     #[gpui::test]
     fn helper_clips_move_at_their_call(cx: &mut TestAppContext) {
         let src = "const on = (c, k) => c\n  .scale(k)\n  .rotate(0)\n\

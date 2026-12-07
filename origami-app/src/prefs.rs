@@ -256,9 +256,8 @@ impl Prefs {
 mod tests {
     use super::*;
 
-    // A settings file written by an older version, or by hand with a few values, keeps what it names and
-    // takes the defaults for the rest; out-of-range numbers are pulled back in, one value of the wrong
-    // kind or an unknown name costs only itself, and a file that is not a JSON object is not read at all.
+    // an old or hand-edited settings file keeps what it names and uses defaults for the rest,
+    // and out-of-range numbers are pulled back in
     #[test]
     fn reads_partial_and_odd_files() {
         let some = Prefs::read(r#"{ "vim": true, "tab": 4, "keys": { "save": "cmd-e" } }"#).unwrap();
@@ -271,8 +270,7 @@ mod tests {
         assert!(Prefs::read("not json").is_none() && Prefs::read("[1]").is_none());
     }
 
-    // The help sheet gains a line naming each shortcut changed in Settings, and none while every
-    // command has the key it started with.
+    // the help sheet lists every shortcut changed in settings
     #[test]
     fn help_names_changed_keys() {
         let mut p = Prefs::default();
@@ -283,9 +281,8 @@ mod tests {
         assert_eq!(p.moved().as_deref(), Some(said));
     }
 
-    // Giving a command a key another command holds takes it from that command, a key the app keeps for
-    // itself is reported, setting a command back to its own key forgets the change, and a plain key
-    // moved elsewhere stops doing its old job.
+    // giving a command a key that another command has takes it from that command,
+    // and setting a key back to its default forgets the change
     #[test]
     fn keys_move_between_commands() {
         let mut p = Prefs::default();

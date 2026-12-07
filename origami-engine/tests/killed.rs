@@ -6,8 +6,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-// An export or a still whose look for the first frame of a cut gets no answer in time, as on a Mac too busy
-// to run ffmpeg promptly, fails and says so instead of finishing with that cut a frame off.
+// on a mac too busy to answer in time, origami render and origami frame fail with an error
+// instead of writing a file that is a frame off
 #[test]
 fn busy_renders_fail() {
     let dir = env::temp_dir().join(format!("origami-engine-busy-{}", process::id()));
@@ -60,9 +60,7 @@ fn busy_renders_fail() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-// An `origami render` that is force quit, or ended together with every program it started, as ctrl-C
-// in a terminal does, should leave neither a hidden half-written file beside its output nor its
-// temporary folder.
+// an origami render that is force quit or stopped with ctrl-c leaves no half-written file or temporary folder
 #[test]
 fn killed_renders_leave_nothing() {
     let dir = env::temp_dir().join(format!("origami-engine-killed-{}", process::id()));

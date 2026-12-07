@@ -205,8 +205,7 @@ pub fn raster(c: &Clip, k: f64) -> (Vec<u8>, usize, usize) {
 mod tests {
     use super::*;
 
-    // Hex colours with or without transparency are read correctly and anything else rejected, and a
-    // see-through colour drawn over another mixes the two properly.
+    // hex colours like #f80 or #ff880080 are understood, with or without transparency, and bad ones rejected
     #[test]
     fn colours_carry_alpha() {
         let all = [
@@ -236,8 +235,7 @@ mod tests {
         assert_eq!(clear, [10, 20, 30, 51]);
     }
 
-    // The default font should draw accented letters as themselves, and a letter it lacks (Chinese)
-    // should be drawn from a second font, with every glyph still pointing at its own character.
+    // accented letters draw correctly, and letters the font lacks (like chinese) come from a backup font
     #[test]
     fn accents_and_fallback() {
         let c = Clip {
@@ -252,8 +250,7 @@ mod tests {
         assert_eq!((g[2].w, g[2].h), (wide.width, wide.height));
     }
 
-    // A control character in a text, such as a bell or an escape, takes no room and draws nothing, and
-    // never stops the drawing.
+    // invisible control characters in a text() take no space and draw nothing
     #[test]
     fn control_characters_draw_nothing() {
         let text = |src: &str| {
@@ -270,8 +267,7 @@ mod tests {
         }
     }
 
-    // A font named through different spellings of its path is read and kept once, and a missing font
-    // falls back to the default one.
+    // the same font file is loaded only once, and a missing font falls back to the default font
     #[test]
     fn fonts_are_kept_once() {
         let _tidy = crate::tests::TIDY.read();
@@ -284,8 +280,7 @@ mod tests {
         assert_eq!([a("/nowhere.ttf"), a("")], [a("/System/Library/Fonts/HelveticaNeue.ttc"); 2]);
     }
 
-    // A font is read only for the letters asked of it, texts measured together are all read at once, and
-    // each letter is drawn exactly as the whole font draws it.
+    // only the letters actually used are loaded from a font, and they look exactly like the full font's letters
     #[test]
     fn fonts_read_what_is_asked() {
         let _tidy = crate::tests::TIDY.read();
@@ -306,8 +301,7 @@ mod tests {
         }
     }
 
-    // Titles in many different fonts keep only the 16 fonts used last read in memory, so trying font after
-    // font for hours does not keep growing memory (a large font takes hundreds of megabytes once read).
+    // trying many different fonts in a row does not keep using more and more memory
     #[test]
     fn fonts_stay_bounded() {
         let _tidy = crate::tests::TIDY.write();
