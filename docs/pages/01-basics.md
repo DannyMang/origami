@@ -59,7 +59,9 @@ The preview is never drawn more than 8192 pixels on its long side, also with `"f
 
 ## Limits
 
-A script is stopped, with an error, when it runs for more than 30 seconds or uses more than 2 GB of memory. While it is still reading new media files it gets up to 5 minutes.
+A script is stopped, with an error, when its own code runs for more than 10 seconds, when working out every animated value on its timeline after that brings the whole to more than about 30 seconds, or when it uses more than 2 GB of memory. While it is still reading new media files it gets up to 5 minutes.
+
+Loops are counted as well: more than 10 million passes stop the script with "a loop, or a function that calls itself, never ends", however fast they ran. All the loops written directly in one function, or directly at the top of the script, share one count, loops inside loops included, so a loop of 4,000 passes inside another of 4,000 is over it. A function called from a loop starts its own count on every call, so moving the inner loop into a function avoids the limit.
 
 A script that makes more than 100,000 clips, a value animated over more than 10 million frames, a timeline over 16 MB as text, or more than 1,048,576 animated values is an error too. So are brackets nested more than 100 deep; brackets inside quoted text, backtick text and comments do not count.
 
