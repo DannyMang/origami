@@ -382,8 +382,7 @@ mod tests {
         assert_eq!((w, h, on(20, 20), on(20, 10), on(27, 8), on(1, 1)), (40, 40, 128, 128, 0, 0));
     }
 
-    // A colour clip scaled to a quarter and placed sits where a rect the size of the frame would, alone, with an effect
-    // or with keys on its scale, instead of filling the frame.
+    // a colour clip that is scaled and placed sits where a frame-sized rectangle would, instead of filling the frame
     #[test]
     fn colour_clips_scale_and_move() {
         let dir = crate::tests::scratch("colour-scale");

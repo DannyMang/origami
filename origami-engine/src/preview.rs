@@ -2505,7 +2505,7 @@ mod tests {
         }
     }
 
-    // A merged group whose members do not change keeps its finished picture cut to what it draws, and draws the same as a group redrawn every frame.
+    // a merged group that does not change is drawn once and kept small, and looks the same as one redrawn every frame
     #[test]
     fn still_groups_keep_only_what_they_draw() {
         let group = |fx: &str| Clip {
@@ -2540,7 +2540,7 @@ mod tests {
         }
     }
 
-    // While playing, a blurred clip drawn at a fraction of its size is blurred at that size and marked rough, close to the exact picture a still frame draws.
+    // while playing, a blurred clip shown small is blurred at that small size, close to the exact still picture
     #[test]
     fn small_blurs_play_at_their_drawn_size() {
         let c = Clip {
@@ -2583,7 +2583,7 @@ mod tests {
         assert!(cut == whole && cut[0] != cut[1] && most <= Some(68 * 40 * 4) && all > Some(190 * 100 * 4));
     }
 
-    // A shape under a colour grade is drawn straight in its graded colour, giving the same picture as grading its drawn pixels.
+    // a shape with a colour grade looks the same as grading the shape's finished picture
     #[test]
     fn graded_shapes_match_their_graded_pixels() {
         let shapes = [

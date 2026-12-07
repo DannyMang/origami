@@ -1704,8 +1704,8 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
         assert_eq!(tl(&fine).clips.len(), 1);
     }
 
-    // A method called on nothing at the top of a script is named on its own line, not on the last line that made a
-    // clip. A value read from nothing keeps its line, and when two later calls could each be the one, no line is named.
+    // calling a method on nothing at the top of a script names that line, and names no line when it cannot tell
+    // which one it was
     #[test]
     fn calls_on_nothing_name_their_line() {
         let said = |rest: &str| {
@@ -2061,8 +2061,7 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
         );
     }
 
-    // A function of time held back with delay holds the number it gives at time 0 until the delay is over, as delayed
-    // keys hold their first value, instead of being asked for times before 0.
+    // a delayed function of time holds its time-0 value until the delay is over
     #[test]
     fn delayed_functions_hold_their_start() {
         let t = tl(
@@ -2072,8 +2071,7 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
         assert_eq!(t.clips[1].opacity, Val::Frames(3, vec![0.25, 0.25, 0.5, 0.75]));
     }
 
-    // A trim that ends at or before its start, or starts past the end of its file, is refused on its line instead of
-    // leaving a clip one frame long.
+    // a trim that ends before it starts, or starts past the end of the file, is refused on its line
     #[test]
     fn backward_and_late_trims_name_their_line() {
         let dir = media("late-trim");
@@ -2096,7 +2094,7 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
         }
     }
 
-    // A text or caption given nothing to say is refused on its line instead of drawing the word undefined.
+    // text() or caption() with nothing to say is refused on its line
     #[test]
     fn texts_with_no_words_name_their_line() {
         let dir = scratch("no-words");
