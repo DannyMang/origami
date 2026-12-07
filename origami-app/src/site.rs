@@ -251,6 +251,21 @@ mod tests {
         })
     }
 
+    // dragging either end of a sound as far as it goes, either way, always leaves a trim the script
+    // accepts, even when the file is only a tenth of a second long
+    #[gpui::test]
+    fn ends_dragged_too_far_still_trim(cx: &mut TestAppContext) {
+        for (secs, shown) in [("0.11", "0.07"), ("2", "0.5, 1.5")] {
+            let file = format!("origami-far-{secs}-test.wav");
+            film(&env::temp_dir().join(&file), &format!("sine=d={secs}"), &[]);
+            let src = format!("stack(sound(\"{file}\").trim({shown}))");
+            for (grab, dt) in [(Grab::Left, -50.), (Grab::Left, 50.), (Grab::Right, -50.), (Grab::Right, 50.)] {
+                let (out, _, note) = drag(cx, "far", &src, grab, 0, dt);
+                assert!(note.is_empty(), "{out}: {note}");
+            }
+        }
+    }
+
     // clips that share a line of code, or are written across several lines,
     // each move and trim from the timeline without changing the others
     #[gpui::test]

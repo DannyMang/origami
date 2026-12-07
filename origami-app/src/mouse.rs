@@ -179,7 +179,7 @@ impl Origami {
         let top = if c.total > 0. { c.total.max(0.04) } else { f64::MAX };
         let trim = |a: f64, b: f64| {
             let a = a.clamp(0., top - 0.04);
-            format!("{:.3}, {:.3}", a, b.clamp(a + 0.04, top))
+            format!("{:.3}, {:.3}", a, b.max(a + 0.04).min(top))
         };
         let last = |n: f64| format!("{:.2}", n.max(0.04));
         let (media, by) = (matches!(c.kind, Kind::Video | Kind::Sound), format!("{dt:.4}"));
