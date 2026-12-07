@@ -277,6 +277,7 @@ impl Origami {
             _ => None,
         };
         div()
+            .debug_selector(move || format!("clip-{z}"))
             .absolute()
             .top(px(3.))
             .bottom(px(3.))
@@ -453,7 +454,10 @@ impl Origami {
                     .flex()
                     .text_size(px(16.))
                     .child(self.tool("|\u{25c0}", cx, |t, _, _| t.step(-1.)))
-                    .child(self.tool(if self.player.is_some() { "||" } else { "\u{25b6}" }, cx, |t, _, _| t.toggle()))
+                    .child(
+                        self.tool(if self.player.is_some() { "||" } else { "\u{25b6}" }, cx, |t, _, _| t.toggle())
+                            .debug_selector(|| "play".into()),
+                    )
                     .child(self.tool("\u{25b6}|", cx, |t, _, _| t.step(1.)))
                     .child(self.recorder(cx)),
             )
@@ -615,6 +619,7 @@ impl Origami {
             .child(label(String::new()))
             .child(
                 div()
+                    .debug_selector(|| "ruler".into())
                     .flex_1()
                     .overflow_hidden()
                     .children(ticks.map(|t| mark(t, format!("{}:{:02}", t as u64 / 60, t as u64 % 60))))
@@ -760,6 +765,7 @@ impl Origami {
                 }))
                 .child(format!("{:>3}", i + 1));
             div()
+                .debug_selector(move || format!("line-{}", i + 1))
                 .h(px(self.row()))
                 .flex()
                 .items_center()

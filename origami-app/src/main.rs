@@ -1,4 +1,6 @@
 mod agent;
+#[cfg(test)]
+mod basics;
 mod begin;
 mod clip;
 mod comment;
@@ -296,10 +298,16 @@ impl Origami {
         };
         let (tl, job, rate) = (self.tl.clone(), self.tl.clone(), self.rate);
         self.planning = true;
+        #[cfg(test)]
+        let mute = tests::MUTE.get();
         cx.spawn(async move |this, cx| {
             let made = cx
                 .background_executor()
-                .spawn(async move { Player::plan(&job, t, rate).and_then(Player::new) })
+                .spawn(async move {
+                    #[cfg(test)]
+                    anyhow::ensure!(!mute, "no audio device");
+                    Player::plan(&job, t, rate).and_then(Player::new)
+                })
                 .await;
             this.update(cx, |this, cx| {
                 this.planning = false;
@@ -967,10 +975,11 @@ pub mod tests {
     use gpui::{Entity, TestAppContext, VisualTestContext};
     use origami_lang::{ffmpeg, status};
     use std::{
+        cell::Cell,
         env, fs,
         path::{Path, PathBuf},
         process::Command,
-        sync::Arc,
+        sync::{Arc, Mutex},
         thread,
         time::Duration,
     };
@@ -978,6 +987,10 @@ pub mod tests {
     unsafe extern "C" {
         fn clock_gettime(clock: i32, at: *mut [i64; 2]) -> i32;
     }
+
+    thread_local!(pub static MUTE: Cell<bool> = const { Cell::new(false) });
+
+    pub static ALONE: Mutex<()> = Mutex::new(());
 
     pub fn spent() -> f32 {
         let mut at = [0; 2];

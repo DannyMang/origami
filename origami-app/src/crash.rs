@@ -136,6 +136,7 @@ mod tests {
     // and recovery files planted by someone else are never read
     #[gpui::test]
     fn crash_keeps_unsaved(cx: &mut TestAppContext) {
+        let _alone = crate::tests::ALONE.lock();
         let dir = crate::tests::scratch("crash");
         let (script, log) = (dir.join("edit.js"), dir.join("Logs/origami.log"));
         fs::write(&script, "text(\"a\")\n").unwrap();
