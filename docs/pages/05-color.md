@@ -2,7 +2,7 @@
 
 Names, ranges and defaults follow Lumetri Color. The maths is Origami's own, so a value will not look exactly as it does in Premiere. Preview and export use the same numbers.
 
-Order of steps: inputLut, basic sliders, look, creative sliders, curves, wheels, hslSecondary, duotone, vignette. Call order in the script does not change it. Calling a method again replaces its earlier value. On a group, a method applies to every clip inside, or to the whole picture once the group is [merged](arranging.html#merge).
+Order of steps: inputLut, basic sliders, look, creative sliders, curves, wheels, hslSecondary, duotone, vignette. Call order in the script does not change it. Calling a method again replaces its earlier value. A number outside a method's range is brought to the nearest value inside it, and the status bar says so; hues are angles and are not held. On a group, a method applies to every clip inside, or to the whole picture once the group is [merged](arranging.html#merge).
 
 ## temperature
 

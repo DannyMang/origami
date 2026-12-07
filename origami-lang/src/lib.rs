@@ -2272,6 +2272,63 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
         assert!(run(&dir, known).is_ok(), "{:?}", run(&dir, known).err());
     }
 
+    // a colour value outside its range, such as a temperature of 500, is brought to the nearest value it
+    // takes, with a note naming its line
+    #[test]
+    fn colour_values_stay_in_range() {
+        let dir = scratch("ranges");
+        fs::write(dir.join("a.cube"), format!("LUT_3D_SIZE 2\n{}", "0 0 0\n".repeat(8))).unwrap();
+        let t = run(&dir, "text('z')\n  .temperature(500)\n  .saturation(-20)\n  .exposure(9)\n  .fadedFilm(120)\n  .vibrance(-70)\n  .look('a.cube', 300)\n  .wheel('midtones', { hue: 400, amount: 2, luma: -3 })\n  .shadowTint({ hue: -30, amount: 5 })\n  .vignette({ amount: -9, midpoint: 120, roundness: 500, feather: -1 })\n  .hslSecondary({ key: { color: '#fff', range: 300, soft: -5 }, correction: { exposure: 9, saturation: 900 } })").unwrap();
+        let g = t.clips[0].grade.clone().unwrap();
+        assert_eq!(
+            (g.temperature, g.saturation, g.exposure, g.faded_film, g.vibrance),
+            (100., Some(0.), 5., 100., -70.)
+        );
+        assert_eq!(
+            (g.look.unwrap().1, g.wheel.midtones, g.shadow_tint),
+            (200., (400., 1., -1.), (-30., 1.))
+        );
+        let (v, s) = (g.vignette.unwrap(), g.hsl_secondary.unwrap());
+        assert_eq!((v.amount, v.midpoint, v.roundness, v.feather), (-3., 100., 100., 0.));
+        assert_eq!((s.range, s.soft, s.exposure, s.saturation, s.contrast), (100., 0., 5., 200., 0.));
+        assert_eq!(t.note, "line 2: temperature 500 is lowered to 100, the most it takes");
+        assert_eq!(tl("text('z').temperature(100).exposure(-5).saturation(200)").note, "");
+    }
+
+    // a file call given something that is not a path in quotes, or nothing, says how it is written
+    #[test]
+    fn file_calls_take_a_path() {
+        let dir = scratch("paths");
+        for (call, says) in [
+            (
+                "video()",
+                "video is written video(\"clips/surf.mp4\"), with the path of a file in quotes",
+            ),
+            (
+                "sound(5)",
+                "sound is written sound(\"music/track.mp3\"), with the path of a file in quotes",
+            ),
+            (
+                "image({})",
+                "image is written image(\"photos/valley.jpg\"), with the path of a file in quotes",
+            ),
+            (
+                "captions()",
+                "captions is written captions(\"subs.srt\"), with the path of a file in quotes",
+            ),
+            (
+                "text('a').look()",
+                "look is written look(\"looks/warm.cube\"), with the path of a file in quotes",
+            ),
+            (
+                "text('a').inputLut(5)",
+                "inputLut is written inputLut(\"looks/gamma.cube\"), with the path of a file in quotes",
+            ),
+        ] {
+            assert_eq!(fails(&dir, &format!("text('z')\n{call}")), format!("line 2: {says}"), "{call}");
+        }
+    }
+
     // text() or caption() with nothing to say, or given something that is not words or a number, is
     // refused on its line
     #[test]

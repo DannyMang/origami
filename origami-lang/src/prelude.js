@@ -33,9 +33,15 @@
     }
     return o
   }
+  const eg = { video: 'clips/surf.mp4', sound: 'music/track.mp3', image: 'photos/valley.jpg', captions: 'subs.srt', look: 'looks/warm.cube', inputLut: 'looks/gamma.cube' }
+  const filed = (k, p) => must(typeof p === 'string', `${k} is written ${k}("${eg[k]}"), with the path of a file in quotes`)
   const dotted = (k, p) => must(__dots(p), `${k} takes points of two numbers, like [[0, 0], [0.5, 0.6], [1, 1]]`)
   const vets = {
-    look: (p, k = 100) => fin('look', k),
+    look: (p, k = 100) => {
+      filed('look', p)
+      fin('look', k)
+    },
+    inputLut: p => filed('inputLut', p),
     curve: (n, p) => {
       must(typeof n === 'string', 'curve takes "luma", "red", "green" or "blue" first, like curve("luma", [[0, 0], [1, 1]])')
       dotted('curve', p)
@@ -272,6 +278,8 @@
       return { ...d, loop: n }
     },
   }
+  const reach = { saturation: [0, 200], exposure: [-5, 5], fadedFilm: [0, 100] }
+  const dial = (k, x) => fit(k, x, ...reach[k] ?? [-100, 100])
   const grade = (d, g) => ({ ...d, grade: { ...d.grade, ...g } })
   const sorted = p => [...p].sort((a, b) => a[0] - b[0])
   const part = (k, names, d, n, v) => {
@@ -280,22 +288,27 @@
   }
   const tone = {
     sharpen: d => ({ ...d }),
-    look: (d, p, k = 100) => grade(d, { look: [__lut(p, 'look', at), k] }),
+    look: (d, p, k = 100) => grade(d, { look: [__lut(p, 'look', at), fit('look', k, 0, 200)] }),
     inputLut: (d, p) => grade(d, { inputLut: __lut(p, 'inputLut', at) }),
     curve: (d, n, p) => part('curve', ['luma', 'red', 'green', 'blue'], d, n, sorted(p)),
-    wheel: (d, n, o) => part('wheel', ['shadows', 'midtones', 'highlights'], d, n, [o.hue ?? 0, o.amount ?? 0, o.luma ?? 0]),
+    wheel: (d, n, o) => part('wheel', ['shadows', 'midtones', 'highlights'], d, n, [o.hue ?? 0, fit('wheel amount', o.amount ?? 0, 0, 1), fit('wheel luma', o.luma ?? 0, -1, 1)]),
     hslSecondary: (d, { key, correction: c = {} }) => grade(d, {
       hslSecondary: {
-        color: paint(key.color), range: key.range ?? 20, soft: key.soft ?? 10,
-        exposure: c.exposure ?? 0, temperature: c.temperature ?? 0, tint: c.tint ?? 0, contrast: c.contrast ?? 0, saturation: c.saturation ?? 100,
+        color: paint(key.color), range: fit('hslSecondary range', key.range ?? 20, 0, 100), soft: fit('hslSecondary soft', key.soft ?? 10, 0, 100),
+        ...Object.fromEntries(['exposure', 'temperature', 'tint', 'contrast', 'saturation'].map(k => [k, dial(k, c[k] ?? (k === 'saturation' ? 100 : 0))])),
       },
     }),
     duotone: (d, a, b) => grade(d, { duotone: [paint(a), paint(b)] }),
-    vignette: (d, o) => grade(d, { vignette: { amount: o.amount ?? 0, midpoint: o.midpoint ?? 50, roundness: o.roundness ?? 0, feather: o.feather ?? 50 } }),
+    vignette: (d, o) => grade(d, {
+      vignette: {
+        amount: fit('vignette amount', o.amount ?? 0, -3, 3), midpoint: fit('vignette midpoint', o.midpoint ?? 50, 0, 100),
+        roundness: fit('vignette roundness', o.roundness ?? 0, -100, 100), feather: fit('vignette feather', o.feather ?? 50, 0, 100),
+      },
+    }),
   }
-  for (const k of dials) tone[k] = (d, x) => grade(d, { [k]: x })
+  for (const k of dials) tone[k] = (d, x) => grade(d, { [k]: dial(k, x) })
   for (const k of hues) tone[k] = (d, p) => grade(d, { [k]: sorted(p) })
-  for (const k of tints) tone[k] = (d, o) => grade(d, { [k]: [o.hue ?? 0, o.amount ?? 0] })
+  for (const k of tints) tone[k] = (d, o) => grade(d, { [k]: [o.hue ?? 0, fit(`${k} amount`, o.amount ?? 0, 0, 1)] })
   Object.assign(ops, tone)
   const deep = ['speed', 'volume', 'mute', 'fade', 'scale', 'pos', 'centered', 'opacity', 'rotate', 'depth', 'rotateX', 'rotateY', 'parent', 'casts', 'accepts', 'shown', 'each', 'blend', 'fps', 'matte', 'lens', 'blur', 'levels', 'noise', 'fractal', 'roughen', 'displace', ...Object.keys(tone)]
   const loud = ['volume', 'mute']
@@ -325,6 +338,7 @@
   const leaf = f => line(n => (...a) => { at = n; const d = f(...a); return clip({ ...base, ...d, line: n, home: n, label: L[n] ?? d.label, id: ++N }) })
   const stem = p => p.split('/').pop().replace(/\.\w+$/, '')
   const file = (kind, pick) => leaf(p => {
+    filed(kind, p)
     const m = JSON.parse(__probe(p, kind, at))
     must(kind === 'sound' ? m.audio : kind === 'image' ? m.video && m.dur <= 0.04 : m.video || m.audio, `${kind}("${p}") cannot be read as ${kind === 'image' ? 'a still image' : kind}`)
     return { kind, src: m.path, w: m.w, h: m.h, native: m.native, label: stem(p), ...pick(m) }
@@ -461,12 +475,16 @@
     image: file('image', () => ({ video: true, audio: false })),
     text: words('text', 72),
     caption: words('caption', 44, [null, 0.84]),
-    captions: line(n => p => pile(JSON.parse(__read(p, 'captions', n)).map(([row, b]) => {
-      const [cue, a, z, s] = b.match(/^(\S+?)[ \t]*-->[ \t]*(\S+)[^\n]*\n([\s\S]+)/m) ?? [], t = x => T(x.replace(',', '.'))
+    captions: line(n => p => {
       at = n
-      if (a && !(t(z) > t(a))) must(false, `captions("${p}") line ${row + b.slice(0, b.indexOf(cue)).split('\n').length - 1}: ${a} --> ${z} is not a time range like 00:00:01,000 --> 00:00:04,000`)
-      return a && caption[n](s.replace(/<\/?(?:i|b|u|font)(?:\s[^>]*)?>|\{\\[^}]*\}/gi, '').trim()).at[n](t(a)).for[n](t(z) - t(a))
-    }).filter(Boolean))),
+      filed('captions', p)
+      return pile(JSON.parse(__read(p, 'captions', n)).map(([row, b]) => {
+        const [cue, a, z, s] = b.match(/^(\S+?)[ \t]*-->[ \t]*(\S+)[^\n]*\n([\s\S]+)/m) ?? [], t = x => T(x.replace(',', '.'))
+        at = n
+        if (a && !(t(z) > t(a))) must(false, `captions("${p}") line ${row + b.slice(0, b.indexOf(cue)).split('\n').length - 1}: ${a} --> ${z} is not a time range like 00:00:01,000 --> 00:00:04,000`)
+        return a && caption[n](s.replace(/<\/?(?:i|b|u|font)(?:\s[^>]*)?>|\{\\[^}]*\}/gi, '').trim()).at[n](t(a)).for[n](t(z) - t(a))
+      }).filter(Boolean))
+    }),
     color: leaf(c => {
       must(typeof c === 'string', 'color is written color("#203040")')
       return { kind: 'color', src: paint(c), video: true, audio: false, label: c }
