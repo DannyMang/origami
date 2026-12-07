@@ -123,8 +123,10 @@
     __proto__: null,
     trim: (d, a, b) => {
       must(!d.kids, 'trim works on one clip, not a stack or cat: trim the clips inside')
-      const top = d.total ? Math.ceil(d.total * 1e3) / 1e3 : DAY, i = Math.max(0, Math.min(span('trim', a), top - 0.04))
-      return { ...d, in: i, out: d.kind === 'model' && b == null ? null : Math.min(Math.max(b == null ? d.out : span('trim', b), i + 0.04), top) }
+      const top = d.total ? Math.ceil(d.total * 1e3) / 1e3 : DAY, s = span('trim', a), e = b == null ? d.out : span('trim', b), i = Math.max(0, Math.min(s, top - 0.04))
+      must(b == null || e > Math.max(s, 0), `trim(${s}, ${e}) ends at or before its start: write the start first, like trim(1, 4)`)
+      must(s < top, `trim starts ${s} seconds in, but ${d.label} is only ${top} seconds long`)
+      return { ...d, in: i, out: d.kind === 'model' && b == null ? null : Math.min(Math.max(e, i + 0.04), top) }
     },
     for: (d, s) => ({ ...d, dur: span('for', s, true) }),
     at: (d, t) => ({ ...d, at: span('at', t) }),

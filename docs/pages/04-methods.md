@@ -2,7 +2,7 @@
 
 ## trim
 
-Keeps the source between two times. With one time, it keeps from there to the end of the file. It works on one clip: on a `stack` or `cat` it is an error, so trim the clips inside.
+Keeps the source between two times. With one time, it keeps from there to the end of the file. It works on one clip: on a `stack` or `cat` it is an error, so trim the clips inside. An end at or before the start, or a start past the end of the file, is an error too.
 
 ```origami
 video("clips/waterfall.mp4").trim("0:02", "0:05")

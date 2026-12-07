@@ -2095,6 +2095,30 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
         assert_eq!(t.clips[1].opacity, Val::Frames(3, vec![0.25, 0.25, 0.5, 0.75]));
     }
 
+    // A trim that ends at or before its start, or starts past the end of its file, is refused on its line instead of
+    // leaving a clip one frame long.
+    #[test]
+    fn backward_and_late_trims_name_their_line() {
+        let dir = media("late-trim");
+        for (src, says) in [
+            ("video('v.mp4')\n  .trim(5, 2)", "line 2: trim(5, 2) ends at or before its start"),
+            (
+                "video('v.mp4').trim(1, '0:01')",
+                "line 1: trim(1, 1) ends at or before its start: write the start first, like trim(1, 4)",
+            ),
+            (
+                "sound('a.wav').trim(100, 200)",
+                "line 1: trim starts 100 seconds in, but a is only 2 seconds long",
+            ),
+            (
+                "video('v.mp4').trim(2)",
+                "line 1: trim starts 2 seconds in, but v is only 2 seconds long",
+            ),
+        ] {
+            assert!(fails(&dir, src).starts_with(says), "{src}");
+        }
+    }
+
     // A delay of something that is not a function of time and a shutter that is not a number are refused on their line.
     #[test]
     fn odd_delays_and_shutters_name_their_line() {
