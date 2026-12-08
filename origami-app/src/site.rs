@@ -116,6 +116,12 @@ fn once(code: &[u8]) -> bool {
     !["=>", "?", "&&", "||"].iter().any(|k| code.contains(k)) && !code.split(|c: char| !c.is_alphanumeric()).any(|w| loops.contains(&w))
 }
 
+fn capped(chain: &str) -> bool {
+    let code = blank(chain);
+    let last = |key: &[u8]| code.windows(key.len()).rposition(|w| w == key);
+    last(b".loop(").zip(last(b".for(")).is_some_and(|(looped, held)| looped < held)
+}
+
 fn kind(c: &Clip) -> String {
     format!("{:?}", c.kind).to_lowercase()
 }
@@ -186,7 +192,11 @@ impl Origami {
         if edits.is_empty() {
             return;
         }
-        if let Some((c, (_, None), _)) = self.used(c.clone(), verb) {
+        let cut = format!("{} is looped and then cut short with .for( ), edit the script to trim it", c.name());
+        if let Some((c, (_, None), item)) = self.used(c.clone(), verb) {
+            if verb == "trim" && capped(&item) {
+                return self.note = cut;
+            }
             return edits
                 .iter()
                 .for_each(|(op, new)| set(&mut self.lines, c.line, op, |old| turn(op, old, new)));
@@ -199,6 +209,9 @@ impl Origami {
             Ok(root) => root,
             Err(why) => return self.note = why,
         };
+        if verb == "trim" && capped(&text[root..links(&blank(&text), root).1]) {
+            return self.note = cut;
+        }
         for (op, new) in edits {
             let code = blank(&text);
             let (links, end) = links(&code, root);
@@ -382,5 +395,24 @@ mod tests {
         for (grab, z, says) in [(Grab::Move, 0, many), (Grab::Move, 2, many), (Grab::Right, 4, again)] {
             assert_eq!(drag(cx, "helper", src, grab, z, 0.5), (src.into(), vec![], says.into()));
         }
+    }
+    // a clip that is looped and then cut short with .for() moves from the timeline, but dragging one of its ends
+    // changes nothing and says why, while a looped clip that is not cut short still trims
+    #[gpui::test]
+    fn looped_then_cut_clips_say_why(cx: &mut TestAppContext) {
+        let cut = "text(\"l\").for(1).loop(3).for(2.5)";
+        let says = "l is looped and then cut short with .for( ), edit the script to trim it";
+        for src in [format!("stack(\n  {cut},\n)"), format!("stack(text(\"k\").for(9), {cut})")] {
+            let z = src.contains("text(\"k\")") as usize;
+            for (grab, at) in [(Grab::Right, z), (Grab::Left, z), (Grab::Right, z + 2)] {
+                assert_eq!(drag(cx, "looped", &src, grab, at, 0.25), (src.clone(), vec![], says.into()));
+            }
+            let out = drag(cx, "looped", &src, Grab::Move, z + 2, 0.25);
+            assert_eq!(out.0, src.replacen("for(2.5)", "for(2.5).shift(0.2500)", 1));
+            assert_eq!(out.1, (z..z + 3).map(|z| (z, 0.25, 0.25)).collect::<Vec<_>>());
+        }
+        let whole = "stack(text(\"k\").for(9), text(\"l\").for(1).loop(3))";
+        let out = drag(cx, "looped", whole, Grab::Right, 3, 0.25);
+        assert_eq!(out.0, whole.replacen("for(1)", "for(1.25)", 1));
     }
 }

@@ -156,7 +156,7 @@ The Timeline tab shows every clip as a bar: pictures in the lanes above, sound b
 - Click a clip to select it. The code scrolls to it, sideways too when its line is long, and outlines the clip's own code, such as `song.at(3.6)` inside a longer `stack(...)` line. Clicking a line of code moves the playhead to the clip on that line.
 - Drag a clip to move it. This writes `.shift(...)`. It snaps to the edges of other clips, the start and the playhead; hold cmd while you drag to move it freely instead. Esc while you drag puts the clip back; any other key ends the drag where it is, as one undo step, and then does its work.
 - A thin bar in the clip's colour marks the code of every clip under the playhead, where it is made and where it is used.
-- Drag an edge to trim it. This writes `.trim(...)` on a video or sound and `.for(...)` on anything else. A clip is never shorter than 0.04 seconds.
+- Drag an edge to trim it. This writes `.trim(...)` on a video or sound and `.for(...)` on anything else. A clip is never shorter than 0.04 seconds. A clip that is looped and then cut short, as in `.loop(3).for(2.5)`, stays as it is and the status bar asks you to edit the script.
 - Scroll to zoom, and scroll sideways to move along, up to a fifth of the view past the end. When there are more lanes than fit, scrolling moves through the lanes and cmd+scroll zooms.
 - The ↩, ↪ and ✕ buttons in the timeline bar undo, redo and delete the selected clip.
 - The + menu adds `text("text")` or `caption("caption")` at the playhead for 3 seconds, with the caret in the words so you can type over them.

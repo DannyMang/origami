@@ -51,7 +51,7 @@ stack(
 
 - On a merged group, `scale`, `pos`, `rotate`, `opacity`, `fade`, `blend`, `matte`, `fps`, the colour methods and the [effects](methods.html#effects) change the whole picture. `scale` and `rotate` work around the middle of the frame.
 - `volume` and `mute` still go to each clip inside. `at` and `shift` move the whole group.
-- `for` sets how long the group lasts: clips inside that would run longer are cut at its end, sound included. `loop` repeats the whole group.
+- `for` sets how long the group lasts: clips inside that would run longer are cut at its end, sound included. `loop` repeats the whole group, and a `for` written after `loop` is the length of all the repeats together: see [loop](methods.html#loop).
 - `trim` is for one clip, and `speed` goes before `merge`, as in `stack(a, b).speed(2).merge()`, which speeds up each clip inside. On a merged group either one stops the script with an error on its line.
 - Groups and mattes can sit inside each other up to 16 deep. One more is an error on its line.
 

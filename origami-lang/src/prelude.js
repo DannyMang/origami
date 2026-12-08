@@ -151,7 +151,7 @@
       must(s < top, `trim starts ${s} seconds in, but ${d.label} is only ${top} seconds long`)
       return { ...d, in: i, out: d.kind === 'model' && b == null ? null : Math.min(Math.max(e, i + 0.04), top) }
     },
-    for: (d, s) => ({ ...d, dur: span('for', s, true) }),
+    for: (d, s) => d.loop > 1 ? { ...d, cap: [span('for', s, true), at] } : { ...d, dur: span('for', s, true) },
     at: (d, t) => ({ ...d, at: span('at', t) }),
     shift: (d, s) => ({ ...d, shift: d.shift + span('shift', s) }),
     speed: (d, x) => {
@@ -275,7 +275,7 @@
     },
     loop: (d, n) => {
       must(Number.isInteger(n) && n > 0 && n <= 1000, 'loop takes a whole number from 1 to 1000')
-      return { ...d, loop: n }
+      return d.cap ? { ...base, at: d.at, shift: d.shift, cat: false, kids: [clip({ ...d, at: undefined, shift: 0 })], nest: (d.nest ?? 0) + 1, loop: n } : { ...d, loop: n }
     },
   }
   const reach = { saturation: [0, 200], exposure: [-5, 5], fadedFilm: [0, 100] }
@@ -525,6 +525,7 @@
     stack: pile,
   })
   const vid = d => d.kids ? V.get(d) ?? V.set(d, d.kids.some(c => vid(c.$))).get(d) : d.video
+  const secs = n => `${+n.toFixed(3)} second${+n.toFixed(3) === 1 ? '' : 's'}`
   const own = d => d.dur ?? (d.out == null ? null : (d.out - d.in) / d.speed)
   const once = d => {
     if (d.dur != null) return d.dur
@@ -536,10 +537,13 @@
     return U.set(d, m > 0 ? m : null).get(d)
   }
   const len = d => {
-    if (!d.kids) return own(d) == null ? null : own(d) * d.loop
-    const m = once(d)
-    return m && m * d.loop
+    const one = d.kids ? once(d) : own(d), all = one * d.loop
+    if (!d.cap) return one && all
+    if (one && d.cap[0] > all + 1e-9) note ??= lined(`for(${d.cap[0]}) is longer than the ${d.loop} repeats, which last ${secs(all)}`, d.cap[1])
+    return one ? Math.min(d.cap[0], all) : d.cap[0]
   }
+  const each = (d, one, fill) => one ?? (d.cap ? d.cap[0] / d.loop : fill)
+  const ends = (d, t, stop) => d.cap ? Math.min(stop, t + d.cap[0]) : stop
   const upto = (x, stop) => x > stop + 1e-9 ? stop : x
   const cut = (d, t, n, out) => {
     if (!d.matte) return
@@ -551,14 +555,16 @@
   const place = (d, t, fill, out, into = 0, stop = Infinity) => {
     if (out.length > 1e5) throw new Error(lined('the script makes over 100000 clips: loop or repeat less', d.line))
     if (!d.kids) {
-      const n = own(d) ?? fill
+      const n = each(d, own(d), fill)
+      stop = ends(d, t, stop)
       for (let i = 0; i < d.loop && t + i * n < stop - 1e-9; i++) {
         const s = t + i * n
         out.push({ ...d, start: s, end: upto(t + (i + 1) * n, stop), into, matte: cut(d, s, upto(n, stop - s), out) })
       }
       return
     }
-    const D = once(d) ?? fill
+    const D = each(d, once(d), fill)
+    stop = ends(d, t, stop)
     for (let i = 0; i < d.loop && t + i * D < stop - 1e-9; i++) {
       const s = t + i * D, end = d.dur == null ? stop : upto(s + D, stop)
       if (d.kind) out.push({ ...d, start: s, end: upto(s + D, stop), into, matte: cut(d, s, upto(D, stop - s), out), id: ++N })

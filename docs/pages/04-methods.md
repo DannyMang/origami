@@ -12,6 +12,8 @@ video("clips/waterfall.mp4").trim("0:02", "0:05")
 
 Sets how long the clip lasts. On a `stack` or `cat`, clips inside that would run longer are cut at its end, sound included.
 
+Written after [`loop`](#loop), `for` sets the length of the whole clip instead of one repeat.
+
 ```origami
 settings({ size: [640, 360] })
 text("hi").for(3)
@@ -140,6 +142,13 @@ text("tilted", { size: 96 }).for(3).rotate(-10)
 ## loop
 
 Repeats the clip. On a `stack` or `cat`, the whole group repeats.
+
+The order of `for` and `loop` matters:
+
+- `for` before `loop` is the length of one repeat: `text("hi").for(10).loop(3)` lasts 30 seconds.
+- `for` after `loop` is the length of the whole clip, and the repeats are cut there: a 1-second clip with `.loop(3).for(2.5)` lasts 2.5 seconds and stops halfway through its third repeat. If that is longer than all the repeats together, the clip stays as long as its repeats and the status bar says so, as in "line 1: for(30) is longer than the 3 repeats, which last 3 seconds".
+- A clip with no length of its own, such as `text("hi").loop(3).for(6)`, splits the time evenly: three repeats of 2 seconds.
+- A second `loop` after that repeats the cut clip: `.loop(3).for(2.5).loop(2)` lasts 5 seconds.
 
 Range: a whole number from 1 to 1000.
 

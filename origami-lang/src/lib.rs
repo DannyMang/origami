@@ -1527,6 +1527,41 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
         assert_eq!(span, [(1., 3.), (3., 5.), (0., 5.)]);
     }
 
+    // .for() written before .loop() is the length of one repeat; written after, it is the length of the whole
+    // clip and cuts the repeats there, and a .for() longer than all the repeats leaves them as they are with a note
+    #[test]
+    fn for_after_loop_is_the_whole_length() {
+        let spans = |src: &str| {
+            let t = tl(src);
+            (t.clips.iter().map(|c| (c.start, c.end)).collect::<Vec<_>>(), t.duration, t.note)
+        };
+        let cut = vec![(0., 1.), (1., 2.), (2., 2.5)];
+        assert_eq!(spans("text('a').for(10).loop(3)").1, 30.);
+        assert_eq!(spans("text('a').for(1).loop(3).for(2.5)"), (cut.clone(), 2.5, String::new()));
+        assert_eq!(
+            spans("color('#000').for(1).loop(3).for(3)"),
+            (vec![(0., 1.), (1., 2.), (2., 3.)], 3., String::new())
+        );
+        assert_eq!(
+            spans("text('a').for(1).loop(3)\n  .for(30)"),
+            (
+                vec![(0., 1.), (1., 2.), (2., 3.)],
+                3.,
+                "line 2: for(30) is longer than the 3 repeats, which last 3 seconds".into()
+            )
+        );
+        assert_eq!(spans("text('a').loop(3).for(6)").0, [(0., 2.), (2., 4.), (4., 6.)]);
+        assert_eq!(spans("cat(text('a').for(1), text('b').for(1)).loop(2).for(2.5)").0, cut);
+        assert_eq!(
+            spans("stack(rect(9, 9).for(1), text('b')).loop(3).for(1.5)").0,
+            [(0., 1.), (0., 1.), (1., 1.5), (1., 1.5)]
+        );
+        assert_eq!(
+            spans("stack(color('#000').for(9), text('a').for(1).loop(3).for(2.5).loop(2).at(1))").0[1..],
+            [(1., 2.), (2., 3.), (3., 3.5), (3.5, 4.5), (4.5, 5.5), (5.5, 6.)]
+        );
+    }
+
     // a time written like '-1:30' counts the whole minute and a half backwards
     #[test]
     fn negative_written_times() {
