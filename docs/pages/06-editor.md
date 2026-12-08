@@ -100,6 +100,14 @@ A file that does not exist, or a line that fails when the script runs, is marked
 clip.tirm(0, 1)          // tirm is not a clip method: check the spelling, or the script may need a newer Origami
 ```
 
+A method called on a value that is not there is marked on the line where the method is written, wherever that is: at the top of the script, inside a function, or on a later line of a chain. The same goes for names taken out of nothing, as in `const { size } = missing`, and for a name that is not defined.
+
+```js
+const title = clips.find(c => c.wide)   // finds nothing
+title
+  .for(3)                // line 3: TypeError: cannot convert 'null' or 'undefined' to object
+```
+
 ## Hover info
 
 Rest the pointer on a name to see what it is.

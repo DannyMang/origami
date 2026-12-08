@@ -607,19 +607,23 @@
     const lines = f => __src.split('\n').flatMap((s, i) => f(s, i + 1) ? [i + 1] : []), only = l => l.length === 1 ? l[0] : 0
     const name = head.match(/^ReferenceError: (.+) is not defined$/)?.[1]
     if (name) {
-      const uses = lines((s, i) => s.split(/[^\w$]+/).filter(w => w === name).length > (L[i] === name))
-      const row = only(uses) || (uses.includes(+n) ? +n : 0), below = Object.keys(L).find(l => L[l] === name && +l > row)
+      const row = __used(code, name, n, col), below = Object.keys(L).find(l => L[l] === name && +l > row)
       return !row ? head : below ? `line ${row}: ${name} is defined below, on line ${below}; a clip can only follow one defined above it` : `line ${row}: ${head}`
     }
     const [, slip, spot] = head.match(/^(SyntaxError: .*) at line (\d+), col \d+$/) ?? []
     const rows = code.split('\n'), stale = /^TypeError: cannot convert/.test(head) && /^\s*at <main>/.test(stack[0]) && !/[.[]\s*$/.test([...rows[n - 1] ?? ''].slice(0, col - 1).join(''))
-    const threw = stale ? only(rows.flatMap((s, i) => i + 1 >= n && /\.\s*[\w$]+\s*\(/.test(i + 1 > n ? s : [...s].slice(col).join('')) ? [i + 1] : [])) : n
     const spins = /iteration loops/.test(top) && stack[0]?.includes('(script:')
-    const row = /\bline \d/.test(head) && !slip ? 0 : /unterminated string/.test(head) ? loose() : /abrupt end/.test(head) ? tail() : spot ?? (spins ? only(lines(s => /(?<![.\w$])(for|while|do)(?![\w$])/.test(s))) : threw)
+    const row = /\bline \d/.test(head) && !slip ? 0 : /unterminated string/.test(head) ? loose() : /abrupt end/.test(head) ? tail() : spot ?? (spins ? only(lines(s => /(?<![.\w$])(for|while|do)(?![\w$])/.test(s))) : stale ? 0 : n)
     const odd = head === 'TypeError: not a callable function' && [...code.split('\n')[n - 1] ?? ''].slice(0, col - 1).join('').match(/\.\s*([\w$]+)\s*$/)?.[1]
     const what = odd ? `${odd} is not a clip method: check the spelling, or the script may need a newer Origami` : slip ?? head
     return row ? `line ${row}: ${what}` : what
   }
+  const nil = say => (n, ...v) => {
+    if (v.at(-1) == null) throw new Error(lined(say(v.at(-1)), n))
+    return v.at(-1)
+  }
+  globalThis.__n = nil(() => "TypeError: cannot convert 'null' or 'undefined' to object")
+  globalThis.__d = nil(v => `TypeError: Cannot destructure '${v}' value`)
   const frames = d => Math.max(1, Math.ceil(d * S.fps - 1e-6))
   const far = []
   let within = 0, units = 0, kid = false, took = false, checked = 0
@@ -756,5 +760,5 @@
     while (took && checked < far.length) check()
     return JSON.stringify({ fps: S.fps, size: W, duration: D, preview: S.preview, proxy: S.proxy, shutter: S.shutter, note, clips })
   }
-  for (const k of ['__prep', '__late', '__out', '__probe', '__read', '__file', '__model', '__lut', '__font', '__measure', '__assigns', '__tag', '__plain', '__dots', '__ramp', '__keep', '__claim', '__give', '__take']) Object.defineProperty(globalThis, k, { writable: false, configurable: false })
+  for (const k of ['__prep', '__late', '__out', '__n', '__d', '__used', '__probe', '__read', '__file', '__model', '__lut', '__font', '__measure', '__assigns', '__tag', '__plain', '__dots', '__ramp', '__keep', '__claim', '__give', '__take']) Object.defineProperty(globalThis, k, { writable: false, configurable: false })
 })()

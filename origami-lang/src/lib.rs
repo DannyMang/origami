@@ -4,6 +4,7 @@ mod grade;
 mod ir;
 mod kin;
 mod picture;
+mod sites;
 mod tool;
 
 use anyhow::{Context as _, Result, anyhow, bail};
@@ -405,6 +406,12 @@ fn assigns(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue>
     Ok(JsArray::from_iter(rows, cx).into())
 }
 
+fn used(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
+    let (line, col) = (args.get_or_undefined(2).to_u32(cx)?, args.get_or_undefined(3).to_u32(cx)?);
+    let at = (line > 0 && col > 0).then(|| boa_engine::ast::Position::new(line, col));
+    Ok(sites::used(&arg(args, 0, cx)?, &arg(args, 1, cx)?, at).into())
+}
+
 fn tag(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
     let mut text = |i| arg(args, i, cx);
     let (src, made, bare, called) = (text(0)?, text(1)?, text(2)?, text(3)?);
@@ -605,6 +612,7 @@ fn boot() -> Context {
         (js_string!("__measure"), extent),
         (js_string!("__assigns"), assigns),
         (js_string!("__tag"), tag),
+        (js_string!("__used"), used),
         (js_string!("__plain"), plain),
         (js_string!("__dots"), dots),
         (js_string!("__ramp"), ramp),
@@ -924,17 +932,15 @@ static SOLO: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 type Half = (String, Vec<Vec<f32>>, Vec<(u32, PathBuf)>);
 
+const NOTHING: [&str; 2] = [
+    "TypeError: cannot convert 'null' or 'undefined' to object",
+    "TypeError: Cannot destructure",
+];
+
 fn half(cx: &mut Context, script: &Path, relock: bool, src: Option<&str>, measure: Measure) -> Result<Half> {
     let script = script
         .canonicalize()
         .with_context(|| format!("missing script: {}", script.display()))?;
-    let dir = script.parent().unwrap_or(&script).to_path_buf();
-    let lock = dir.join("origami.lock");
-    let old: Lock = Some(&lock)
-        .filter(|l| fs::symlink_metadata(l).is_ok_and(|m| m.is_file()))
-        .and_then(|l| reading(l, || load(l)).ok())
-        .and_then(|b| serde_json::from_str(&b).ok())
-        .unwrap_or_default();
     let text = match src {
         Some(s) => s.into(),
         None => reading(&script, || load(&script)).map_err(|e| Error::Unread {
@@ -942,7 +948,29 @@ fn half(cx: &mut Context, script: &Path, relock: bool, src: Option<&str>, measur
             why: format!("could not be read: {e}"),
         })?,
     };
-    nested(&text, false)?;
+    let from = Instant::now();
+    let first = pass(cx, &script, relock, &text, src.is_none(), measure);
+    let lost = |e: &anyhow::Error| NOTHING.iter().any(|n| e.to_string().contains(n));
+    let marked = first.as_ref().err().filter(|e| lost(e) && from.elapsed() < LIMIT);
+    let Some(marked) = marked.and_then(|_| sites::mark(&text)) else {
+        return first;
+    };
+    *cx = boot();
+    match pass(cx, &script, relock, &marked, false, measure) {
+        Err(e) if lost(&e) => Err(e),
+        _ => first,
+    }
+}
+
+fn pass(cx: &mut Context, script: &Path, relock: bool, text: &str, keep: bool, measure: Measure) -> Result<Half> {
+    let dir = script.parent().unwrap_or(script).to_path_buf();
+    let lock = dir.join("origami.lock");
+    let old: Lock = Some(&lock)
+        .filter(|l| fs::symlink_metadata(l).is_ok_and(|m| m.is_file()))
+        .and_then(|l| reading(l, || load(l)).ok())
+        .and_then(|b| serde_json::from_str(&b).ok())
+        .unwrap_or_default();
+    nested(text, false)?;
     let run = |cx: &mut Context, code: &str| cx.eval(Source::from_bytes(code)).map_err(js);
     let set = |cx: &mut Context, k: JsString, v: JsValue| cx.register_global_property(k, v, Attribute::all()).map_err(js);
     let say = |cx: &mut Context, v: JsValue| Ok::<_, anyhow::Error>(v.to_string(cx).map_err(js)?.to_std_string_escaped());
@@ -955,7 +983,7 @@ fn half(cx: &mut Context, script: &Path, relock: bool, src: Option<&str>, measur
         FAIL.take();
         READ.take();
         ST.set((dir.clone(), old.clone(), Lock::new(), relock, Some(measure)));
-        set(cx, js_string!("__src"), JsString::from(text.as_str()).into())?;
+        set(cx, js_string!("__src"), JsString::from(text).into())?;
         let code = run(cx, "__prep(__src)")?;
         let code = say(cx, code)?;
         timed(cx, &code, Some("script".as_ref()))?.or_else(|e| fault(cx, e))
@@ -983,7 +1011,7 @@ fn half(cx: &mut Context, script: &Path, relock: bool, src: Option<&str>, measur
         root = load(cx);
     }
     let solo = || SOLO.lock().unwrap_or_else(PoisonError::into_inner);
-    let (lone, mut twice) = (solo().as_ref() == Some(&script), false);
+    let (lone, mut twice) = (solo().as_deref() == Some(script), false);
     let out = loop {
         set(cx, js_string!("__root"), root?)?;
         KEPT.take();
@@ -996,13 +1024,13 @@ fn half(cx: &mut Context, script: &Path, relock: bool, src: Option<&str>, measur
             continue;
         }
         if twice && matches!(out, Ok(Ok(_))) {
-            *solo() = Some(script.clone());
+            *solo() = Some(script.to_path_buf());
         }
         break out?.or_else(|e| fault(cx, e))?;
     };
     let out = say(cx, out)?;
     let new = ST.take().2;
-    if new != old && src.is_none() {
+    if new != old && keep {
         let _ = save(&lock, serde_json::to_string_pretty(&new)?);
     }
     if out.len() > 1 << 24 {
@@ -1777,28 +1805,28 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
                 "script took too long: a loop, or a function",
             ),
             (deep.as_str(), 102, "brackets are nested more than 100 deep"),
+            (
+                "const a = text('a')\n// nope\nnope\ntext('b')",
+                3,
+                "ReferenceError: nope is not defined",
+            ),
         ] {
             let e = fails(&scratch("slip"), src);
             assert!(e.starts_with(&format!("line {line}: {says}")), "{e}");
         }
-        for (src, says) in [
-            (
-                "const a = text('a')\n// nope\nnope\ntext('b')",
-                "ReferenceError: nope is not defined",
+        assert_eq!(
+            fails(
+                &scratch("slip"),
+                "const a = text('a')\nfor (const c of [a]) c\nwhile (true) {}\ntext('b')"
             ),
-            (
-                "const a = text('a')\nfor (const c of [a]) c\nwhile (true) {}\ntext('b')",
-                "script took too long: a loop, or a function that calls itself, never ends",
-            ),
-        ] {
-            assert_eq!(fails(&scratch("slip"), src), says);
-        }
+            "script took too long: a loop, or a function that calls itself, never ends"
+        );
         let fine = format!("{}text('a'){}", "stack(".repeat(99), ")".repeat(99));
         assert_eq!(tl(&fine).clips.len(), 1);
     }
 
-    // calling a method on nothing at the top of a script names that line, and names no line when it cannot tell
-    // which one it was
+    // calling a method on nothing, or taking names out of nothing, names the line where that happens: at the top of
+    // a script, inside a function, on a later line of a chain, and in a script that gives other numbers each run
     #[test]
     fn calls_on_nothing_name_their_line() {
         let said = |rest: &str| {
@@ -1810,7 +1838,175 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
         let what = "TypeError: cannot convert 'null' or 'undefined' to object";
         assert_eq!(said("\nconst c = b.foo()"), format!("line 5: {what}"));
         assert_eq!(said("b.foo\nMath.sin(1)"), format!("line 4: {what}"));
-        assert_eq!(said("b.foo()\nMath.sin(1)"), what);
+        assert_eq!(said("b.foo()\nMath.sin(1)"), format!("line 4: {what}"));
+        assert_eq!(
+            said("const f = () => {\n  const c = a\n  return b\n    .foo()\n}\nf()"),
+            format!("line 7: {what}")
+        );
+        assert_eq!(said("const { w } = b"), "line 4: TypeError: Cannot destructure 'null' value");
+        assert_eq!(said("const [w] = b"), "line 4: TypeError: Cannot destructure 'null' value");
+        assert_eq!(
+            said("const g = () => [1].slice(0)[0] + ' x '.slice(1).length + Math.random()\ng()\nb.foo()"),
+            format!("line 6: {what}")
+        );
+    }
+
+    const SWEPT: [&str; 4] = [
+        "const nothing = null
+const use = v => v
+const never = () => use(missing) + nothing.y() + use(nothing).z
+//@
+const a = text('one').for(1)
+//@
+const b = color('#203040')
+  .for(2)
+  .opacity(0.5)
+//@
+let n = 0
+//@
+n += 1
+//@
+const list = [1, 2, 3].map(v => v * 2)
+//@
+if (n > 0) {
+  //@
+  n = n * list[0]
+  //@
+}
+//@
+stack(b, a)",
+        "const nothing = null
+const use = v => v
+const never = () => use(missing) + nothing.y() + use(nothing).z
+function title(words, at) {
+  //@
+  const t = text(words).for(1)
+  //@
+  return t.at(at)
+}
+const make = i => {
+  //@
+  const c = color('#000').for(1)
+  //@
+  return c
+}
+const clips = []
+for (let i = 0; i < 2; i++) {
+  //@
+  clips.push(make(i))
+  //@
+}
+let k = 0
+while (k < 2) {
+  //@
+  k++
+  //@
+}
+for (const w of ['a', 'b']) {
+  //@
+  clips.push(title(w, k))
+}
+//@
+cat(clips)",
+        "const nothing = null
+const use = v => v
+const never = () => use(missing) + nothing.y() + use(nothing).z
+const rows = [1, 2].map(v => {
+  //@
+  const w = v * 2
+  //@
+  return text(String(w)).for(1)
+})
+const fade = t => {
+  //@
+  const x = t * 2
+  //@
+  return Math.min(1, x)
+}
+const lit = rows.map((c, i) => c.opacity(t => {
+  //@
+  return 0.5 + i / 4
+}))
+;[3, 4].forEach(v => {
+  //@
+  use(v)
+  //@
+})
+stack(color('#102030').for(2).opacity(fade), cat(lit))",
+        "const nothing = null
+const use = v => v
+const never = () => use(missing) + nothing.y() + use(nothing).z
+const base = color('#000')
+  .for(2)
+  .scale(keys(
+    [0, 1],
+    [2, use(1.5)],
+  ))
+//@
+const words = ['a', 'b']
+  .map(s => s.toUpperCase())
+  .filter(s => {
+    //@
+    return s !== 'x'
+  })
+  .map((s, i) => text(s, { size: 40 })
+    .for(1)
+    .at(i))
+//@
+stack(
+  base,
+  words,
+)",
+    ];
+
+    // a failing statement put at every place a statement can go in four sample scripts (top level, functions,
+    // loops, callbacks, between multi-line chains) is reported on the line where it really is
+    #[test]
+    fn injected_failures_name_their_line() {
+        let dir = scratch("sweep");
+        let faults = [
+            ("method on nothing", "nothing.x()", 0),
+            ("method on nothing", "const q = nothing.x()", 0),
+            ("method on nothing", "nothing\n  .x()", 1),
+            ("method on nothing", "use([1]\n  .find(v => v > 5)\n  .toFixed())", 2),
+            ("method on nothing", "use('𝒳é').length; (use(1), nothing)['x'](1)", 0),
+            ("method on nothing", "use([use][0](use)(1)).a.b.c()", 0),
+            (
+                "method on nothing",
+                "use(`a${[1].slice(0)}`.slice(), 's'.slice(), ({ a: 1 }).a.toFixed(),\n  new Map().get(1).x())",
+                1,
+            ),
+            ("value read from nothing", "nothing.x", 0),
+            ("value read from nothing", "use(nothing\n  .x)", 1),
+            ("unknown name", "missing", 0),
+            ("unknown name", "const q = missing + 1", 0),
+            ("unknown name", "use(\n  missing)", 1),
+            ("call of no function", "use(1).nope()", 0),
+            ("call of no function", "Math\n  .nope(1)", 1),
+            ("names taken out of nothing", "const { z } = nothing", 0),
+            (
+                "names taken out of nothing",
+                "const { length } = [1], { y, z } =\n  use([1].find(v => v > 5))",
+                1,
+            ),
+        ];
+        let (mut tried, mut missed) = (0, vec![]);
+        for script in SWEPT {
+            let rows: Vec<&str> = script.lines().collect();
+            for at in (0..rows.len()).filter(|i| rows[*i].trim() == "//@") {
+                for (kind, fault, down) in faults {
+                    let mut rows = rows.clone();
+                    rows[at] = fault;
+                    let said = fails(&dir, &rows.join("\n"));
+                    let named = said.strip_prefix("line ").and_then(|s| s.split(':').next()?.parse::<usize>().ok());
+                    tried += 1;
+                    if named != Some(at + 1 + down) {
+                        missed.push(format!("{kind}: {fault:?} put on line {} gave {said:?}", at + 1));
+                    }
+                }
+            }
+        }
+        assert_eq!((tried, missed), (464, vec![]));
     }
 
     // a script cannot use files it did not open, web addresses, devices, huge files or origami's own inner
