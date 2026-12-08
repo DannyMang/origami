@@ -1264,6 +1264,31 @@ mod tests {
         assert_eq!((made, played), (vec![750, 1750], vec![750, 1750]));
     }
 
+    // a looped sound cut short by a later .for(), and a trimmed sound given a longer .for(), stop at the same
+    // moment in the export and in playback
+    #[test]
+    fn cut_loops_and_trims_fall_silent_on_time() {
+        let _tidy = TIDY.read();
+        let dir = scratch("cut-sound");
+        film(&dir.join("t.wav"), "sine=f=440:d=3", &[]);
+        let src = "settings({ size: [64, 36] })\nconst t = sound('t.wav')\nstack(color('#000').for(5), t.trim(0, 0.5).loop(4).for(1.75).at(1), t.trim(1, 2).for(9).at(3))";
+        let tl = script(&dir, src);
+        let out = dir.join("cut.mp4").to_string_lossy().to_string();
+        render(&tl, &out, &Opts::default(), |_| {}).unwrap();
+        let heard = |args: Vec<String>| {
+            let pcm = origami_lang::output(ffmpeg().args(["-v", "error"]).args(args)).unwrap().stdout;
+            let samples = pcm.chunks_exact(8).map(|s| f32::from_le_bytes(s[..4].try_into().unwrap()));
+            let loud: Vec<usize> = samples.enumerate().filter(|s| s.1.abs() > 0.03).map(|s| s.0).collect();
+            let edge = |j: usize| j == 0 || loud[j] - loud[j - 1] > 4800;
+            let tenth = |i: usize| (i as f64 / 4800.).round() as i64;
+            let ends = (0..loud.len()).filter(|j| edge(*j) || *j + 1 == loud.len() || edge(*j + 1));
+            ends.map(|j| tenth(loud[j])).collect::<Vec<_>>()
+        };
+        let made = heard(own(&["-i", &out, "-f", "f32le", "-ar", "48000", "-ac", "2", "-"]));
+        let played = heard(audio_args(&tl, 0., 48000, 1.));
+        assert_eq!((made, played, tl.duration), (vec![10, 27, 30, 40], vec![10, 27, 30, 40], 5.));
+    }
+
     // the command printed by --dry-run works when run later,
     // and a dry run that needs no temporary files leaves none
     #[test]

@@ -205,6 +205,9 @@ impl Origami {
         };
         let same = [format!("{a:.3}, {b:.3}"), last(len), "0.0000".into(), "-0.0000".into()];
         edits.retain(|e| dt != 0. && !same.contains(&e.1));
+        if media && *grab != Grab::Move && !edits.is_empty() {
+            edits.push(("for", String::new()));
+        }
         self.retime(c, if *grab == Grab::Move { "move" } else { "trim" }, &edits);
     }
 

@@ -415,4 +415,27 @@ mod tests {
         let out = drag(cx, "looped", whole, Grab::Right, 3, 0.25);
         assert_eq!(out.0, whole.replacen("for(1)", "for(1.25)", 1));
     }
+
+    // dragging an end of a video or sound that also has a .for() leaves the clip exactly as long as it was dragged
+    #[gpui::test]
+    fn held_sounds_trim_to_the_drag(cx: &mut TestAppContext) {
+        film(&env::temp_dir().join("origami-held-test.wav"), "sine=d=4", &[]);
+        let def = "const s = sound(\"origami-held-test.wav\")\n";
+        for (item, grab, dt, new, moved) in [
+            ("s.trim(0, 2).for(1)", Grab::Right, 0.5, "s.trim(0.000, 1.500)", (0., 0.5)),
+            ("s.trim(0, 2).for(1)", Grab::Left, 0.5, "s.trim(0.500, 1.000)", (0., -0.5)),
+            ("s.trim(1, 2).for(4)", Grab::Right, 0.5, "s.trim(1.000, 2.500)", (0., 0.5)),
+            ("s.for(1)", Grab::Right, 0.5, "s.trim(0.000, 1.500)", (0., 0.5)),
+        ] {
+            for src in [
+                format!("{def}stack(\n  {item},\n)"),
+                format!("{def}stack(text(\"k\").for(9), {item})"),
+            ] {
+                let z = src.contains("text(\"k\")") as usize;
+                let out = drag(cx, "held", &src, grab.clone(), z, dt);
+                assert_eq!((out.0, out.2.as_str()), (src.replacen(item, new, 1), ""));
+                assert_eq!(out.1.first(), Some(&(z, moved.0, moved.1)));
+            }
+        }
+    }
 }

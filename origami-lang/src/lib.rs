@@ -2211,6 +2211,48 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
         }
     }
 
+    // a .for() on a trimmed video or sound can shorten it but never plays past the end of the trim: a longer
+    // one leaves the clip as long as its trim, with a note on its line
+    #[test]
+    fn for_stays_inside_a_trim() {
+        let dir = media("for-trim");
+        let got = |src: &str| {
+            let t = run(&dir, src).unwrap();
+            (t.clips.iter().map(|c| (c.src_in, c.start, c.end)).collect::<Vec<_>>(), t.note)
+        };
+        let long = |n: u32, s: &str, len: &str| format!("line {n}: for({s}) is longer than the trim, which lasts {len}");
+        assert_eq!(got("video('v.mp4').trim(0.5, 1.5).for(0.5)"), (vec![(0.5, 0., 0.5)], String::new()));
+        assert_eq!(
+            got("video('v.mp4').trim(0.5, 1.5)\n  .for(4)"),
+            (vec![(0.5, 0., 1.)], long(2, "4", "1 second"))
+        );
+        assert_eq!(
+            got("video('v.mp4').for(4).trim(0.5, 1.5)"),
+            (vec![(0.5, 0., 1.)], long(1, "4", "1 second"))
+        );
+        assert_eq!(
+            got("sound('a.wav').trim(0.5).for('0:04')"),
+            (vec![(0.5, 0., 1.5)], long(1, "4", "1.5 seconds"))
+        );
+        assert_eq!(
+            got("sound('a.wav').trim(0, 1).for(0.75).speed(2)"),
+            (vec![(0., 0., 0.5)], long(1, "0.75", "0.5 seconds"))
+        );
+        assert_eq!(
+            got("video('v.mp4').trim(0, 1).speed(0.5).for(1.5)"),
+            (vec![(0., 0., 1.5)], String::new())
+        );
+        assert_eq!(got("video('v.mp4').for(4)"), (vec![(0., 0., 4.)], String::new()));
+        assert_eq!(
+            got("video('v.mp4').trim(1, 2).loop(3).for(2.5)"),
+            (vec![(1., 0., 1.), (1., 1., 2.), (1., 2., 2.5)], String::new())
+        );
+        assert_eq!(
+            got("video('v.mp4').trim(1, 2).for(4).loop(2)"),
+            (vec![(1., 0., 1.), (1., 1., 2.)], long(1, "4", "1 second"))
+        );
+    }
+
     // an option whose name is misspelt or does not exist, such as colour for color, is refused on its
     // line with the name it most likely meant, instead of being ignored
     #[test]

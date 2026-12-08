@@ -149,9 +149,9 @@
       const top = d.total ? Math.ceil(d.total * 1e3) / 1e3 : DAY, s = span('trim', a), e = b == null ? d.out : span('trim', b), i = Math.max(0, Math.min(s, top - 0.04))
       must(b == null || e > Math.max(s, 0), `trim(${s}, ${e}) ends at or before its start: write the start first, like trim(1, 4)`)
       must(s < top, `trim starts ${s} seconds in, but ${d.label} is only ${top} seconds long`)
-      return { ...d, in: i, out: d.kind === 'model' && b == null ? null : Math.min(Math.max(e, i + 0.04), top) }
+      return { ...d, in: i, out: d.kind === 'model' && b == null ? null : Math.min(Math.max(e, i + 0.04), top), cut: true }
     },
-    for: (d, s) => d.loop > 1 ? { ...d, cap: [span('for', s, true), at] } : { ...d, dur: span('for', s, true) },
+    for: (d, s) => d.loop > 1 ? { ...d, cap: [span('for', s, true), at] } : { ...d, dur: span('for', s, true), held: at },
     at: (d, t) => ({ ...d, at: span('at', t) }),
     shift: (d, s) => ({ ...d, shift: d.shift + span('shift', s) }),
     speed: (d, x) => {
@@ -526,7 +526,12 @@
   })
   const vid = d => d.kids ? V.get(d) ?? V.set(d, d.kids.some(c => vid(c.$))).get(d) : d.video
   const secs = n => `${+n.toFixed(3)} second${+n.toFixed(3) === 1 ? '' : 's'}`
-  const own = d => d.dur ?? (d.out == null ? null : (d.out - d.in) / d.speed)
+  const own = d => {
+    const all = d.out == null ? null : (d.out - d.in) / d.speed
+    if (!d.cut || all == null || !(d.dur > all + 1e-9)) return d.dur ?? all
+    note ??= lined(`for(${d.dur}) is longer than the trim, which lasts ${secs(all)}`, d.held)
+    return all
+  }
   const once = d => {
     if (d.dur != null) return d.dur
     if (U.has(d)) return U.get(d)

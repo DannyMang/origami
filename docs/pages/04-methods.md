@@ -12,6 +12,8 @@ video("clips/waterfall.mp4").trim("0:02", "0:05")
 
 Sets how long the clip lasts. On a `stack` or `cat`, clips inside that would run longer are cut at its end, sound included.
 
+On a trimmed video or sound, `for` can shorten the clip but never plays past the end of the trim: `video("a.mp4").trim(0, 2).for(1)` lasts 1 second, and with `.for(4)` it still lasts 2 seconds and the status bar says "line 1: for(4) is longer than the trim, which lasts 2 seconds". A trim with one time ends at the end of the file, and `speed` counts: a 2-second trim at `.speed(2)` lasts 1 second.
+
 Written after [`loop`](#loop), `for` sets the length of the whole clip instead of one repeat.
 
 ```origami
