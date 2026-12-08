@@ -1,5 +1,5 @@
 use crate::place::{place, plain};
-use crate::preview::{Preview, flat, head, lead, learn, recheck, warm};
+use crate::preview::{Preview, exact, flat, head, lead, learn, recheck, warm};
 use crate::{
     grade,
     lut::Lut,
@@ -284,15 +284,20 @@ fn graph(
                     format!("[b{b0}]drawbox=w=iw:h=ih:{fill}:t=fill:{on}{shade}[b{}]", b0 + 1)
                 }
                 false => {
-                    let (flat, pad, pace) = match c.kind {
+                    let (ox, oy) = (x.rem_euclid(2.), y.rem_euclid(2.));
+                    let (flat, pad, pace, fine) = match c.kind {
                         Kind::Video => {
                             let held = format!("trim=duration={},tpad=stop=2:stop_mode=clone,", len * c.speed);
-                            (flat(&c.src), format!("tpad=stop=-1:stop_mode=clone,{held}"), c.speed)
+                            let fine = match lut.is_some() || mask.is_some() || ox + oy > 0. {
+                                true => exact(&c.src, tw as usize, th as usize),
+                                false => "",
+                            };
+                            (flat(&c.src), format!("tpad=stop=-1:stop_mode=clone,{held}"), c.speed, fine)
                         }
-                        _ => (String::new(), String::new(), 1.),
+                        _ => (String::new(), String::new(), 1., ""),
                     };
                     let at = c.start + skip;
-                    let mut s = format!("[{n}:v]{flat}{cut}{pad}setpts=(PTS-STARTPTS)/{pace}+{at}/TB+1e-6,scale={tw}:{th}");
+                    let mut s = format!("[{n}:v]{flat}{cut}{pad}setpts=(PTS-STARTPTS)/{pace}+{at}/TB+1e-6,scale={tw}:{th}{fine}");
                     if lut.is_some() || mask.is_some() {
                         s += ",format=bgra";
                     }
@@ -304,7 +309,6 @@ fn graph(
                             ",split[p{i}][q{i}];[p{i}]format=bgr24[o{i}];[q{i}]alphaextract[a{i}];[o{i}][{m}:v]overlay=format=rgb,format=bgra[v{i}];[v{i}][a{i}]alphamerge"
                         );
                     }
-                    let (ox, oy) = (x.rem_euclid(2.), y.rem_euclid(2.));
                     if ox + oy > 0. {
                         s += &format!(",format=rgba,pad=w=iw+{ox}:h=ih+{oy}:x={ox}:y={oy}:color=black@0");
                     }
@@ -888,6 +892,68 @@ mod tests {
         let args = ["-v", "error", "-i", &out, "-f", "rawvideo", "-pix_fmt", "gray", "-"];
         let px = origami_lang::output(ffmpeg().args(args)).unwrap().stdout;
         assert!(px[18 * 64 + 32] > 200 && px[0] < 50, "{} {}", px[18 * 64 + 32], px[0]);
+    }
+
+    // a video drawn smaller than its file is as bright as the file itself, in the preview at full and half size
+    // and in the export, for ordinary 8-bit and for 10-bit video, whether it fills the frame or sits shrunk inside it
+    #[test]
+    fn resized_video_keeps_its_brightness() {
+        let _tidy = TIDY.read();
+        let dir = scratch("bright");
+        let grey = |deep: usize| {
+            let (fmt, luma) = (["yuv420p", "yuv420p10le"][deep], [42, 125, 208].map(|y| y << (2 * deep)));
+            let patches = format!("if(lt(X,107),{},if(lt(X,214),{},{}))", luma[0], luma[1], luma[2]);
+            format!(
+                "color=gray:s=320x180:r=30:d=0.5,format={fmt},geq=lum='{patches}':cb={0}:cr={0}",
+                128 << (2 * deep)
+            )
+        };
+        film(
+            &dir.join("8.mp4"),
+            &grey(0),
+            &["-c:v", "libx264", "-qp", "0", "-pix_fmt", "yuv420p"],
+        );
+        let deep = ["-c:v", "libx265", "-x265-params", "lossless=1:log-level=error", "-tag:v", "hvc1"];
+        film(&dir.join("10.mp4"), &grey(1), &[&deep[..], &["-pix_fmt", "yuv420p10le"]].concat());
+        let want = [42., 125., 208.].map(|y: f64| ((y - 16.) * 255. / 219.).round() as u8);
+        let out = dir.join("out.mp4").to_string_lossy().to_string();
+        for name in ["8.mp4", "10.mp4"] {
+            for (size, more, x0) in [((160, 90), "", 0), ((320, 180), ".scale(0.5)", 80)] {
+                let tl = script(
+                    &dir,
+                    &format!("settings({{ size: [{}, {}] }})\nvideo('{name}'){more}", size.0, size.1),
+                );
+                let spots = |w: usize, h: usize| [1, 3, 5].map(|n| h / 2 * w + (x0 + 160 * n / 6) * w / size.0);
+                let shown = |w: usize, h: usize| {
+                    let px = Preview::default().frame(&tl, 0.1, (w, h));
+                    spots(w, h).map(|at| px[at * 4 + 1])
+                };
+                render(&tl, &out, &Opts::default(), |_| {}).unwrap();
+                let args = [
+                    "-v",
+                    "error",
+                    "-i",
+                    &out,
+                    "-frames:v",
+                    "1",
+                    "-f",
+                    "rawvideo",
+                    "-pix_fmt",
+                    "gray",
+                    "-",
+                ];
+                let px = origami_lang::output(ffmpeg().args(args)).unwrap().stdout;
+                let made = spots(size.0, size.1).map(|at| px[at]);
+                for (seen, how) in [
+                    (shown(size.0, size.1), "preview"),
+                    (shown(size.0 / 2, size.1 / 2), "half preview"),
+                    (made, "export"),
+                ] {
+                    let near = seen.iter().zip(want).all(|(a, b)| a.abs_diff(b) < 2);
+                    assert!(near, "{name}{more} {how}: {seen:?} for {want:?}");
+                }
+            }
+        }
     }
 
     // av1 videos export, whole or as a time range, as bright as the preview shows them

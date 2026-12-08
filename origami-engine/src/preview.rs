@@ -136,13 +136,24 @@ fn flags(codec: &str, pix: &str, av1: bool) -> (&'static [&'static str], &'stati
     }
 }
 
-fn sized(down: &str, w: usize, h: usize) -> String {
+pub fn exact(src: &str, w: usize, h: usize) -> &'static str {
+    let told = ask(src, "stream=width,height,pix_fmt");
+    let (size, pix) = told.trim().rsplit_once(',').unwrap_or_default();
+    let halved = pix.starts_with("yuv") && !pix.starts_with("yuva") && !pix.contains("444");
+    if halved && size != format!("{w},{h}") {
+        ",format=yuv444p"
+    } else {
+        ""
+    }
+}
+
+fn sized(src: &str, down: &str, w: usize, h: usize) -> String {
     let straight = if down.starts_with("premultiply") {
         ",unpremultiply=inplace=1"
     } else {
         ""
     };
-    format!("{down}scale={w}:{h}{straight}")
+    format!("{down}scale={w}:{h}{}{straight}", exact(src, w, h))
 }
 
 pub fn known(src: &str) -> bool {
@@ -366,7 +377,7 @@ fn still(path: &str, w: usize, h: usize, native: bool) -> Option<Vec<u8>> {
 pub fn thumb(path: &str, t: f64, w: usize, h: usize, native: bool) -> Option<Vec<u8>> {
     let from = |path: &str| {
         let ((lead, down, ..), (seek, cut)) = (probe(path), seek(path, t));
-        let (vf, seek): (_, Vec<&str>) = (cut + &sized(down, w, h), seek.iter().map(String::as_str).collect());
+        let (vf, seek): (_, Vec<&str>) = (cut + &sized(path, down, w, h), seek.iter().map(String::as_str).collect());
         let grab = |seek: &[&str]| raw(&[lead, seek, literal(path), &["-i", path, "-vf", &vf]].concat(), w * h * 4);
         match t > 0. {
             true => grab(&[&["-skip_frame", "nokey"], &seek[..]].concat()).or_else(|| grab(&seek)),
@@ -752,7 +763,7 @@ impl Preview {
                 let share = (self.shown > 2 && from == k).then(|| (cores / (self.shown - 1)).max(1).to_string());
                 let (grid, pix) = match far(&key.0) {
                     true => (format!("scale={}:{}:flags=neighbor", key.1, key.2), "gray16le"),
-                    false => (sized(down, key.1, key.2), "bgra"),
+                    false => (sized(&key.0, down, key.1, key.2), "bgra"),
                 };
                 let out = [
                     "-vf",
