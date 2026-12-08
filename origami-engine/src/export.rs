@@ -956,6 +956,45 @@ mod tests {
         }
     }
 
+    // wrapped text has the same rows in the exported video as in the preview, also when exported larger
+    #[test]
+    fn wrapped_text_exports_its_rows() {
+        let _tidy = TIDY.read();
+        let dir = scratch("rows");
+        let words = "text('norm van nurse moon cave some more wave room', { size: 24, width: 0.5 })";
+        let tl = script(
+            &dir,
+            &format!("settings({{ size: [320, 180] }})\nstack(color('#000').for(1), {words}.for(1))"),
+        );
+        let bands = |px: &[u8], w: usize| {
+            let inked: Vec<bool> = px.chunks(w).map(|row| row.iter().any(|v| *v > 128)).collect();
+            inked.windows(2).filter(|p| !p[0] && p[1]).count()
+        };
+        let shown: Vec<u8> = Preview::default().frame(&tl, 0.5, (320, 180)).chunks(4).map(|p| p[1]).collect();
+        let out = dir.join("out.mp4").to_string_lossy().to_string();
+        for (height, w) in [(0, 320), (360, 640)] {
+            let opts = Opts { height, ..Opts::default() };
+            render(&tl, &out, &opts, |_| {}).unwrap();
+            let args = [
+                "-v",
+                "error",
+                "-i",
+                &out,
+                "-frames:v",
+                "1",
+                "-f",
+                "rawvideo",
+                "-pix_fmt",
+                "gray",
+                "-",
+            ];
+            let made = origami_lang::output(ffmpeg().args(args)).unwrap().stdout;
+            assert!(bands(&shown, 320) > 2 && bands(&made, w) == bands(&shown, 320), "{height}");
+            let off = shown.iter().zip(&made).filter(|(a, b)| a.abs_diff(**b) > 96).count();
+            assert!(height > 0 || off < 320 * 180 / 200, "{off}");
+        }
+    }
+
     // av1 videos export, whole or as a time range, as bright as the preview shows them
     #[test]
     fn av1_exports_match_the_preview() {

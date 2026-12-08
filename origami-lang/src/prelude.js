@@ -343,15 +343,17 @@
     must(kind === 'sound' ? m.audio : kind === 'image' ? m.video && m.dur <= 0.04 : m.video || m.audio, `${kind}("${p}") cannot be read as ${kind === 'image' ? 'a still image' : kind}`)
     return { kind, src: m.path, w: m.w, h: m.h, native: m.native, label: stem(p), ...pick(m) }
   })
-  const words = (k, size, pos) => leaf((s, o = {}) => {
+  const words = (k, size, pos, wide) => leaf((s, o = {}) => {
     must(s != null && (s.$ || !['object', 'function'].includes(typeof s)), `${k} is written ${k}("hello", { size: 72, color: "#ffffff" })`)
     if (typeof o !== 'object') throw new Error(lined(`options are written { size: 72, color: "#ffffff" }`))
-    picks(k, o, ['size', 'color', 'font', 'background', 'align'])
+    picks(k, o, ['size', 'color', 'font', 'background', 'align', 'width'])
+    const wrap = o.width === undefined ? wide : o.width
+    must(wrap == null || typeof wrap === 'number' && wrap > 0 && wrap <= 4, 'width is a share of the frame\'s width, like 0.8')
     if (!['left', 'center', 'right'].includes(o.align ?? 'center')) throw new Error(lined(`align is "left", "center" or "right"`))
     must(Number.isFinite(o.size ?? size) && (o.size ?? size) >= 0, 'size takes a number, 0 or more')
     return {
       kind: 'text', src: String(s), video: true, audio: false, size: o.size ?? size, color: paint(o.color ?? '#ffffff'), font: o.font == null ? '' : __font(o.font, 'font', at), pos, label: String(s),
-      background: o.background == null ? o.background : paint(o.background), align: o.align,
+      background: o.background == null ? o.background : paint(o.background), align: o.align, wrap,
     }
   })
   const shape = (kind, n, how, names, make) => leaf((...a) => {
@@ -474,15 +476,15 @@
     sound: file('sound', m => ({ video: false, audio: m.audio, out: m.dur, total: m.dur })),
     image: file('image', () => ({ video: true, audio: false })),
     text: words('text', 72),
-    caption: words('caption', 44, [null, 0.84]),
-    captions: line(n => p => {
+    caption: words('caption', 44, [null, 0.84], 0.9),
+    captions: line(n => (p, o) => {
       at = n
       filed('captions', p)
       return pile(JSON.parse(__read(p, 'captions', n)).map(([row, b]) => {
         const [cue, a, z, s] = b.match(/^(\S+?)[ \t]*-->[ \t]*(\S+)[^\n]*\n([\s\S]+)/m) ?? [], t = x => T(x.replace(',', '.'))
         at = n
         if (a && !(t(z) > t(a))) must(false, `captions("${p}") line ${row + b.slice(0, b.indexOf(cue)).split('\n').length - 1}: ${a} --> ${z} is not a time range like 00:00:01,000 --> 00:00:04,000`)
-        return a && caption[n](s.replace(/<\/?(?:i|b|u|font)(?:\s[^>]*)?>|\{\\[^}]*\}/gi, '').trim()).at[n](t(a)).for[n](t(z) - t(a))
+        return a && caption[n](s.replace(/<\/?(?:i|b|u|font)(?:\s[^>]*)?>|\{\\[^}]*\}/gi, '').trim(), o).at[n](t(a)).for[n](t(z) - t(a))
       }).filter(Boolean))
     }),
     color: leaf(c => {
@@ -686,7 +688,7 @@
     line: c.line, kind: c.kind, src: c.src, w: c.kind === 'group' ? W[0] : c.w ?? 0, h: c.kind === 'group' ? W[1] : c.h ?? 0, id: c.id, into: c.into, start: c.start, end: c.end, src_in: c.in, speed: c.speed, z,
     scale: sample(c, c.scale), pos: (c.pos ?? [null, null]).map(v => v == null ? null : sample(c, v)), gain: c.gain, fade: c.fade.map(f => Math.min(f, c.end - c.start)), label: c.label, home: c.home, total: c.total ?? 0,
     video: c.video, audio: c.audio, size: c.fov ? 18 * W[1] / W[0] / Math.tan(c.fov / 2) : c.size ?? 0, color: c.color ?? '', font: c.font ?? '', grade: c.grade,
-    radius: c.radius ?? 0, ends: c.ends ?? [0, 0, 0, 0], background: c.background ?? '', align: c.align ?? '',
+    radius: c.radius ?? 0, ends: c.ends ?? [0, 0, 0, 0], background: c.background ?? '', align: c.align ?? '', wrap: (c.wrap ?? 0) * W[0],
     opacity: sample(c, c.opacity), rotate: sample(c, c.rotate), shown: sample(c, c.shown),
     parts: c.parts?.map(p => Object.fromEntries(Object.entries(p).map(([k, v]) => [k, sample(c, v)]))),
     blend: c.blend ?? '', step: c.step ?? 0, matte: c.matte, native: c.native, points: c.points?.map(q => q.map(v => sample(c, v))), curve: c.curve,
@@ -749,6 +751,7 @@
     place(root, 0, len(root) ?? 5, P)
     Q = new Map(P.map(c => [c.id, c]).reverse())
     R.clear()
+    M.clear()
     P = P.filter(c => c.video || c.gain > 0)
     const late = P.find(c => !(c.start >= -DAY && c.end <= DAY))
     if (late) throw new Error(`line ${late.line}: ${late.label} would end more than 24 hours in`)

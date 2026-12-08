@@ -55,6 +55,8 @@ settings({ size: [640, 360] })
 text("typing...", { size: 72 }).for(3).shown(keys([0, 0], ["80%", 1]))
 ```
 
+On text wrapped by a `width`, every row is in its place from the start and the letters appear in reading order, so no word jumps to the next row while it is typed out.
+
 ## each
 
 Text and captions only. Animates every `"char"`, `"word"` or `"line"` on its own. The function gets the part's number `i` and the count `n`, and returns any of `opacity`, `x`, `y`, `scale`, `rotate`.
@@ -69,6 +71,8 @@ text("one by one", { size: 72 }).for(3)
 ```
 
 `x` and `y` move the part by fractions of the frame. `scale` and `rotate` turn it around its own centre. Each value is a number, keys or a function.
+
+`"line"` means a line you typed, ended with `\n`. The rows that a `width` wraps a long line into are not parts of their own: they move together as one line.
 
 ## Connections
 

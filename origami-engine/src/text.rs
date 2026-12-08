@@ -1,6 +1,6 @@
 use fontdue::{
     Font, FontSettings,
-    layout::{CoordinateSystem, GlyphPosition, Layout, TextStyle},
+    layout::{CoordinateSystem, GlyphPosition, Layout, LayoutSettings, TextStyle},
 };
 use lru::LruCache;
 use origami_lang::{Clip, Kind};
@@ -14,6 +14,7 @@ use std::{
 use ttf_parser::Face;
 
 const SPARE: &str = "/System/Library/Fonts/Supplemental/Arial Unicode.ttf";
+const TYPED: [char; 7] = ['\n', '\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}'];
 
 type Kept = (Arc<Font>, BTreeSet<char>);
 
@@ -143,14 +144,56 @@ pub fn glyphs(c: &Clip, k: f64, ink: bool) -> (Vec<Glyph>, usize, usize) {
             runs.push((i, pick(ch)));
         }
     }
-    for (n, &(a, f)) in runs.iter().enumerate() {
-        let b = runs.get(n + 1).map_or(c.src.len(), |r| r.0);
-        layout.append(&fonts, &TextStyle::with_user_data(&c.src[a..b], size as f32, f, a));
+    let lay = |layout: &mut Layout<usize>, px: f64, cuts: &[usize]| {
+        for (n, &(a, f)) in runs.iter().enumerate() {
+            let (b, mut from) = (runs.get(n + 1).map_or(c.src.len(), |r| r.0), a);
+            for &cut in cuts.iter().filter(|cut| (a..b).contains(*cut)) {
+                layout.append(&fonts, &TextStyle::with_user_data(&c.src[from..cut], px as f32, f, from));
+                layout.append(&fonts, &TextStyle::with_user_data("\n", px as f32, f, usize::MAX));
+                from = cut;
+            }
+            layout.append(&fonts, &TextStyle::with_user_data(&c.src[from..b], px as f32, f, from));
+        }
+    };
+    let mut cuts = vec![];
+    if c.wrap > 0. {
+        let edge = if c.background.is_empty() { 0. } else { (c.size * 0.3).floor() };
+        layout.reset(&LayoutSettings {
+            max_width: Some((c.wrap - 2. * edge) as f32),
+            ..Default::default()
+        });
+        lay(&mut layout, c.size, &[]);
+        let heads = layout
+            .lines()
+            .into_iter()
+            .flatten()
+            .skip(1)
+            .filter_map(|l| layout.glyphs().get(l.glyph_start));
+        let typed = |at: usize| c.src[..at].ends_with(TYPED) || c.src[at..].starts_with(TYPED);
+        let past = |at: usize| {
+            c.src.len()
+                - c.src[at..]
+                    .trim_start_matches(|ch: char| ch.is_whitespace() && !TYPED.contains(&ch))
+                    .len()
+        };
+        cuts = heads
+            .map(|g| g.user_data + g.byte_offset)
+            .filter(|at| !typed(*at))
+            .map(past)
+            .filter(|at| !typed(*at))
+            .collect();
+        cuts.dedup();
+        layout.reset(&LayoutSettings::default());
     }
+    lay(&mut layout, size, &cuts);
     let rows: Vec<(usize, usize)> = layout.lines().into_iter().flatten().map(|l| (l.glyph_start, l.glyph_end)).collect();
     let wide = |r: &(usize, usize)| {
-        let row = layout.glyphs().get(r.0..=r.1).into_iter().flatten();
-        row.map(|g| g.x as usize + g.width).max().unwrap_or(0)
+        let row = layout.glyphs().get(r.0..=r.1).unwrap_or_default();
+        let end = match row.last().is_some_and(|g| g.user_data == usize::MAX) {
+            true => row.iter().rposition(|g| g.width > 0).map_or(0, |i| i + 2),
+            false => row.len(),
+        };
+        row.iter().take(end).map(|g| g.x as usize + g.width).max().unwrap_or(0)
     };
     let widths: Vec<usize> = rows.iter().map(wide).collect();
     let (w, [r, g, b, a]) = (widths.iter().copied().max().unwrap_or(0), rgba(&c.color));
@@ -178,7 +221,13 @@ pub fn glyphs(c: &Clip, k: f64, ink: bool) -> (Vec<Glyph>, usize, usize) {
         ),
     };
     (
-        layout.glyphs().iter().enumerate().map(glyph).collect(),
+        layout
+            .glyphs()
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.user_data != usize::MAX)
+            .map(glyph)
+            .collect(),
         w + 2 * pad.0,
         layout.height().ceil() as usize + 2 * pad.1,
     )
@@ -248,6 +297,147 @@ mod tests {
         assert_eq!(g.iter().map(|g| g.i).collect::<Vec<_>>(), [0, 1, 2, 3]);
         assert!(g[1].w == g[0].w && g[1].h > g[0].h);
         assert_eq!((g[2].w, g[2].h), (wide.width, wide.height));
+    }
+
+    fn said(src: &str, wrap: f64) -> Clip {
+        Clip {
+            src: src.into(),
+            size: 40.,
+            wrap,
+            ..crate::tests::clip("text", "")
+        }
+    }
+
+    fn rows(c: &Clip, k: f64) -> Vec<String> {
+        let (g, said) = (glyphs(c, k, false).0, c.src.chars().collect::<Vec<_>>());
+        let mut rows: Vec<String> = vec![];
+        for (n, p) in g.iter().enumerate() {
+            if n == 0 || p.x < g[n - 1].x {
+                rows.push(String::new());
+            }
+            rows.last_mut().unwrap().push(said[p.i]);
+        }
+        rows.iter().map(|r| r.trim_end().to_string()).collect()
+    }
+
+    // text given a width breaks at its spaces into rows no wider than that, and text that already fits
+    // is drawn exactly as it is without a width
+    #[test]
+    fn long_text_wraps_at_spaces() {
+        let long = "the quick brown fox jumps over the lazy dog";
+        let (broken, w, _) = (rows(&said(long, 300.), 1.), glyphs(&said(long, 300.), 1., false).1, 0);
+        assert!(
+            broken.len() > 2 && broken.join(" ") == long && w <= 300 && w > 150,
+            "{broken:?} {w}"
+        );
+        assert!(raster(&said(long, 5000.), 1.) == raster(&said(long, 0.), 1.));
+        assert!(raster(&said("fox", 300.), 1.) == raster(&said("fox", 0.), 1.));
+    }
+
+    // a line break typed into wrapped text still starts a new row, without adding an empty one
+    #[test]
+    fn typed_breaks_still_start_a_row() {
+        let broken = rows(&said("one\ntwo three four five six seven", 220.), 1.);
+        assert!(broken.len() > 2 && broken[0] == "one" && broken[1].starts_with("two"), "{broken:?}");
+        assert!(raster(&said("one\ntwo", 220.), 1.) == raster(&said("one\ntwo", 0.), 1.));
+        let (_, _, wrapped) = glyphs(&said("a b\nc", 30.), 1., false);
+        assert_eq!(wrapped, glyphs(&said("a\nb\nc", 0.), 1., false).2);
+    }
+
+    // one word wider than the width is cut between letters, loses nothing and never passes the width
+    #[test]
+    fn over_wide_words_are_broken() {
+        let word = "Donaudampfschifffahrtsgesellschaft";
+        let (broken, w) = (rows(&said(word, 200.), 1.), glyphs(&said(word, 200.), 1., false).1);
+        assert!(broken.len() > 2 && broken.concat() == word && w <= 200, "{broken:?} {w}");
+        let mixed = rows(&said(&format!("a {word} b"), 200.), 1.);
+        assert!(mixed[0] == "a" && mixed.last().unwrap().ends_with(" b"), "{mixed:?}");
+    }
+
+    // chinese text, which has no spaces, wraps between its characters
+    #[test]
+    fn chinese_wraps_between_characters() {
+        let text = "这是一个没有空格的很长的中文句子需要换行";
+        let (broken, w) = (rows(&said(text, 200.), 1.), glyphs(&said(text, 200.), 1., false).1);
+        assert!(broken.len() > 2 && broken.concat() == text && w <= 200, "{broken:?} {w}");
+    }
+
+    // a smaller preview, a larger export and a scaled-up clip all break their rows at the same words
+    #[test]
+    fn rows_break_alike_at_every_size() {
+        let c = said(
+            "the quick brown fox jumps over the lazy dog and then keeps on running far away",
+            333.,
+        );
+        let grown = Clip {
+            scale: origami_lang::Val::Fixed(1.7),
+            ..c.clone()
+        };
+        let full = rows(&c, 1.);
+        assert!(full.len() > 3, "{full:?}");
+        for (other, k) in [(&c, 0.5), (&c, 0.25), (&c, 2.), (&grown, 1.), (&grown, 0.5)] {
+            assert_eq!(rows(other, k), full, "{k}");
+        }
+    }
+
+    // right-aligned wrapped rows end at the same edge and left-aligned rows start at the same edge
+    #[test]
+    fn aligned_rows_share_an_edge() {
+        let edges = |align: &str| {
+            let c = Clip {
+                align: align.into(),
+                ..said("mmm iii mmmmm ii mmmm i mm iiii", 200.)
+            };
+            let (g, w, _) = glyphs(&c, 1., false);
+            let mut rows: Vec<(usize, usize)> = vec![];
+            for (n, p) in g.iter().enumerate().filter(|(_, p)| p.w > 0) {
+                match rows.last_mut().filter(|_| n > 0 && p.x > g[n - 1].x) {
+                    Some(row) => row.1 = p.x + p.w,
+                    None => rows.push((p.x, p.x + p.w)),
+                }
+            }
+            (rows, w)
+        };
+        let ((right, w), (left, _)) = (edges("right"), edges("left"));
+        assert!(right.len() > 2 && right.iter().all(|r| w - r.1 < 5), "{right:?} {w}");
+        assert!(left.iter().all(|r| r.0 < 5), "{left:?}");
+        assert!(right.iter().map(|r| r.0).max() > right.iter().map(|r| r.0).min().map(|x| x + 20));
+    }
+
+    // wrapped text with a background has one plate around all its rows, and the plate with its side
+    // padding stays inside the width
+    #[test]
+    fn plates_stay_inside_the_width() {
+        let long = "the quick brown fox jumps over the lazy dog";
+        let plain = said(long, 300.);
+        let plated = Clip {
+            background: "#000000".into(),
+            ..plain.clone()
+        };
+        let ((px, w, h), bare) = (raster(&plated, 1.), glyphs(&plain, 1., false));
+        assert!(w <= 300 && w > 150 && h > bare.2 && rows(&plated, 1.).len() >= rows(&plain, 1.).len());
+        assert!(px.chunks(4).all(|p| p[3] == 255));
+    }
+
+    // a script that asks where a wrapped text sits before the frame size is known still puts the clip
+    // that follows it in the right place
+    #[test]
+    fn early_reads_are_measured_again() {
+        let dir = crate::tests::scratch("early");
+        let followed = |early: &str| {
+            let title = "text('a long title wraps onto as many rows as it needs', { size: 40, width: 0.6 })";
+            let rest = "stack(a, text('x').for(3).pos(0.5, add(a.pos.y, 0)))";
+            let tl = crate::tests::script(
+                &dir,
+                &format!("settings({{ size: [640, 360] }})\nconst a = {title}.for(3)\n{early}\n{rest}"),
+            );
+            tl.clips[1].pos.1.as_ref().map(|y| y.at(0))
+        };
+        let plain = followed("");
+        assert!(
+            plain.is_some_and(|y| y > 0. && y < 0.5) && followed("add(a.pos.y, 0)(0, 3, 0)") == plain,
+            "{plain:?}"
+        );
     }
 
     // invisible control characters in a text() take no space and draw nothing

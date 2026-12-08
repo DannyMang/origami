@@ -2462,11 +2462,11 @@ stack(
             ("caption('a', { sise: 40 })", "caption has no option \"sise\": did you mean size?"),
             (
                 "text('a', { radius: 4 })",
-                "text has no option \"radius\": it takes size, color, font, background, align",
+                "text has no option \"radius\": it takes size, color, font, background, align, width",
             ),
             (
                 "text('a', null)",
-                "text takes options written in braces: size, color, font, background, align",
+                "text takes options written in braces: size, color, font, background, align, width",
             ),
             ("rect(9, 9, { raduis: 4 })", "rect has no option \"raduis\": did you mean radius?"),
             (
@@ -2755,6 +2755,73 @@ stack(trail, text('a').for(90).pos(trail.pos.x, trail.pos.y).parent(trail), text
                 ("a < b red <3", 5., 6.)
             ]
         );
+    }
+
+    // caption() wraps at nine tenths of the frame's width unless width: null turns that off, text() wraps
+    // only when given a width, and a width that looks like pixels is refused with a hint
+    #[test]
+    fn widths_wrap_text() {
+        let t = tl("settings({ size: [1000, 500] })
+stack(caption('a'), caption('b', { width: null }), text('c'), text('d', { width: 0.8 }), caption('e', { width: 0.5 }), text('f', { width: null }))");
+        let wraps: Vec<f64> = t.clips.iter().map(|c| c.wrap).collect();
+        assert_eq!(wraps, [900., 0., 0., 800., 500., 0.]);
+        for odd in ["800", "0", "-0.5", "'0.8'", "NaN", "4.5"] {
+            let e = fails(&scratch("width"), &format!("text('a')\ncaption('b', {{ width: {odd} }})"));
+            assert_eq!(e, "line 2: width is a share of the frame's width, like 0.8", "{odd}");
+        }
+    }
+
+    // options given to captions() style every subtitle of the file, and a misspelt one is named
+    #[test]
+    fn captions_pass_their_options() {
+        let dir = scratch("cue-options");
+        fs::write(
+            dir.join("a.srt"),
+            "1\n00:00:01,000 --> 00:00:02,000\none\n\n2\n00:00:03,000 --> 00:00:04,000\ntwo\n",
+        )
+        .unwrap();
+        let styled = "captions('a.srt', { size: 30, color: '#ff0', background: '#000', align: 'left', width: 0.5 })";
+        let t = run(&dir, &format!("settings({{ size: [1000, 500] }})\n{styled}")).unwrap();
+        let all: Vec<_> = t
+            .clips
+            .iter()
+            .map(|c| {
+                (
+                    c.src.as_str(),
+                    c.size,
+                    c.color.as_str(),
+                    c.background.as_str(),
+                    c.align.as_str(),
+                    c.wrap,
+                )
+            })
+            .collect();
+        assert_eq!(
+            all,
+            [
+                ("one", 30., "#ff0", "#000", "left", 500.),
+                ("two", 30., "#ff0", "#000", "left", 500.)
+            ]
+        );
+        let plain = run(&dir, "settings({ size: [1000, 500] })\ncaptions('a.srt')").unwrap();
+        assert!(plain.clips.iter().all(|c| (c.size, c.wrap) == (44., 900.)));
+        let off = run(&dir, "captions('a.srt', { width: null })").unwrap();
+        assert!(off.clips.iter().all(|c| c.wrap == 0.));
+        assert_eq!(
+            fails(&dir, "text('a')\ncaptions('a.srt', { sise: 30 })"),
+            "line 2: caption has no option \"sise\": did you mean size?"
+        );
+    }
+
+    // each("line") on wrapped text still counts the lines that were typed, not the rows the width makes
+    #[test]
+    fn each_line_counts_typed_lines() {
+        let parts = |more: &str| {
+            let t = tl(&format!("text('one two three\\nfour'{more}).each('line', i => ({{ opacity: i }}))"));
+            t.clips[0].parts.iter().map(|p| (p.from, p.to)).collect::<Vec<_>>()
+        };
+        assert_eq!(parts(", { width: 0.01 }"), parts(""));
+        assert_eq!(parts(", { width: 0.01 }").len(), 2);
     }
 
     // a montage that cuts one new file 200 times opens about as fast as a single clip of it
