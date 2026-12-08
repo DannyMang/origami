@@ -1,4 +1,4 @@
-use crate::{Mode, Origami, input::text, knob::close};
+use crate::{Mode, Origami, input::text, knob::close, mouse::Grab};
 use gpui::{ClipboardItem, Context, KeyDownEvent, Keystroke, Window};
 use origami_engine::{Opts, shell};
 use origami_lang::{Clip, Kind};
@@ -353,7 +353,7 @@ impl Origami {
     pub fn shift(&mut self, dt: f64) {
         self.note.clear();
         let Some(c) = self.focused().cloned() else { return };
-        self.change(|this| this.retime(&c, "move", &[("shift", format!("{dt:.4}"))]));
+        self.change(|this| this.reshape(&Grab::Move, &c, dt));
     }
 
     fn editor(&self) {
