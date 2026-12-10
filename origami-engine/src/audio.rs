@@ -217,8 +217,8 @@ mod tests {
         }
     }
 
-    // playback stays silent with a still playhead until play is pressed, then the playhead moves smoothly,
-    // and stopping playback is instant
+    // playback stays silent with a still playhead until play is pressed, then the playhead keeps moving
+    // between one piece of sound handed to the device and the next, and stopping playback is instant
     #[test]
     fn players_start_silent_and_let_go_at_once() {
         let dir = scratch("player");
@@ -232,14 +232,22 @@ mod tests {
         player.play();
         thread::sleep(Duration::from_millis(500));
         assert!(player.time() > 0.6 && !player.done());
-        let from = Instant::now();
-        let mut seen = vec![];
+        let hands = || player.meter.played.lock().unwrap().0;
+        let (from, mut seen, mut same, mut moved) = (Instant::now(), vec![], 0, 0);
         while from.elapsed() < Duration::from_millis(500) {
-            seen.push(player.time());
+            let (hand, a, at) = (hands(), player.time(), Instant::now());
+            while at.elapsed() < Duration::from_micros(200) {
+                std::hint::spin_loop();
+            }
+            let b = player.time();
+            if hands() == hand {
+                same += 1;
+                moved += (b > a) as usize;
+            }
+            seen.extend([a, b]);
             thread::sleep(Duration::from_millis(1));
         }
-        seen.dedup();
-        assert!(seen.len() > 150 && seen.is_sorted(), "{}", seen.len());
+        assert!(same > 20 && moved * 4 > same * 3 && seen.is_sorted(), "{moved} of {same}");
         let from = Instant::now();
         drop(player);
         assert!(from.elapsed() < Duration::from_millis(10));
@@ -269,6 +277,6 @@ mod tests {
             thread::sleep(Duration::from_millis(100));
             dead().iter().any(|p| !before.contains(p))
         };
-        assert!(!(0..20).all(left));
+        assert!(!(0..20).all(left), "before {before:?}, now {:?}", dead());
     }
 }
