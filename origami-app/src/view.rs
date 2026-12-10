@@ -317,9 +317,10 @@ impl Origami {
             })
             .children((wide > 5.).then(|| {
                 div()
+                    .debug_selector(move || format!("label-{z}"))
                     .absolute()
                     .top(px(3.))
-                    .left(px(4.))
+                    .left(px(4. + ((self.pan - a).max(0.) / per) as f32))
                     .px_1()
                     .rounded(px(3.))
                     .bg(rgba(BG << 8 | 0xd9))
@@ -704,7 +705,7 @@ impl Origami {
 
     pub fn scans(&self) -> Rc<Scans> {
         let (mut hash, seek) = (DefaultHasher::new(), self.seeker.as_ref().map(|s| s.as_str()));
-        let script = (&self.lines, &self.folded, self.bad, &self.err);
+        let script = (&self.lines, &self.folded, self.bad, &self.err, self.dirty);
         (script, self.rev, Arc::as_ptr(&self.tl), seek, &self.finding, self.modes).hash(&mut hash);
         let mut kept = self.scans.borrow_mut();
         if kept.0 != hash.finish() {
@@ -1279,6 +1280,11 @@ impl Render for Origami {
             let (seen, at) = (window.viewport_size(), window.bounds().origin);
             self.prefs.window = (f32::from(seen.width), f32::from(seen.height));
             self.prefs.spot = Some((f32::from(at.x), f32::from(at.y)));
+        }
+        if self.titled != self.script {
+            self.titled.clone_from(&self.script);
+            let dir = place(&self.script).1;
+            window.set_window_title(if dir.is_empty() { "origami" } else { &dir });
         }
         self.veil(window);
         self.heard = self.focus.is_focused(window) && self.field();

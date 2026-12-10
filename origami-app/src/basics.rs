@@ -378,3 +378,97 @@ fn opens_another_project_from_the_first(cx: &mut TestAppContext) {
     assert_eq!(view.update(cx, |o, _| (o.tl.duration, o.lines.len())), (3., 1));
     assert!(cx.debug_bounds("clip-0").is_some() && cx.debug_bounds("clip-1").is_some());
 }
+
+// when the Mac never answers a read of the script, the app says the file was not read instead of blaming
+// the script, the last version that worked still plays, and the new one loads by itself once it is read
+#[gpui::test]
+fn a_read_that_never_answers_recovers(cx: &mut TestAppContext) {
+    let dir = folder("stuck");
+    let (view, cx) = open(cx, &dir, "color(\"#203040\").for(5)\n");
+    let script = dir.join("edit.js");
+    fs::write(&script, "color(\"#203040\").for(8)\n").unwrap();
+    let why = "has not been read after 30 seconds: macOS may be waiting for you to allow access to its folder";
+    view.update(cx, |o, cx| {
+        o.mtime = fs::metadata(&script).and_then(|m| m.modified()).ok();
+        let stuck = origami_lang::Error::Unread {
+            name: "edit.js".into(),
+            why: why.into(),
+        };
+        o.took(Err(stuck.into()), cx);
+    });
+    assert_eq!(
+        view.update(cx, |o, _| (o.err.clone(), o.tl.duration)),
+        (format!("edit.js {why}"), 5.)
+    );
+    MUTE.set(true);
+    plays(&view, cx, space);
+    assert!(until(&view, cx, |o| o.err.is_empty() && o.tl.duration == 8.));
+}
+
+// a script the Mac refuses to hand over is named in the message and never overwritten, and the project
+// opens by itself as soon as reading it is allowed
+#[gpui::test]
+fn opens_a_script_once_it_may_be_read(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = folder("sealed");
+    let script = dir.join("edit.js");
+    let src = "color(\"#203040\").for(5)\n";
+    fs::write(&script, src).unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o000)).unwrap();
+    let (view, cx) = launch(cx);
+    view.update(cx, |o, cx| o.open(script.clone(), cx));
+    assert!(until(&view, cx, |o| !o.reading && !o.err.is_empty()));
+    let shown = view.update(cx, |o, _| (o.err.clone(), o.lines.len(), o.tl.clips.len()));
+    assert_eq!(shown, ("edit.js could not be read: Permission denied".into(), 0, 0));
+    view.update(cx, |o, _| o.store());
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(fs::read_to_string(&script).unwrap(), src);
+    loaded(&view, cx);
+    let shown = view.update(cx, |o, _| (o.err.clone(), o.lines.clone(), o.dirty, o.past.len()));
+    assert_eq!(shown, (String::new(), vec![src.trim().to_string()], false, 0));
+}
+
+// opening another project closes the find bar and forgets what was being searched for
+#[gpui::test]
+fn another_project_closes_the_find_bar(cx: &mut TestAppContext) {
+    let dir = folder("find");
+    fs::write(dir.join("other.js"), "color(\"#405060\").for(2)\n").unwrap();
+    let (view, cx) = open(cx, &dir, "color(\"#203040\").for(5)\n");
+    cx.simulate_keystrokes("cmd-f c o l");
+    let found = |o: &Origami| (o.finding.clone(), o.hits().len());
+    assert_eq!(view.update(cx, |o, _| found(o)), (Some("col".into()), 1));
+    view.update(cx, |o, cx| o.open(dir.join("other.js"), cx));
+    assert!(until(&view, cx, |o| !o.reading && o.tl.duration == 2.));
+    assert_eq!(view.update(cx, |o, _| found(o)), (None, 0));
+    cx.simulate_keystrokes("cmd-f");
+    assert_eq!(view.update(cx, |o, _| found(o)), (Some(String::new()), 0));
+}
+
+// the window is named after the project folder, so the Window menu lists the project and not the app
+#[gpui::test]
+fn the_window_is_named_after_the_project(cx: &mut TestAppContext) {
+    let (dir, next) = (folder("named"), folder("renamed"));
+    fs::write(next.join("edit.js"), "color(\"#405060\").for(2)\n").unwrap();
+    let (view, cx) = open(cx, &dir, "color(\"#203040\").for(5)\n");
+    assert_eq!(cx.window_title().as_deref(), Some("origami-basics-named-test"));
+    view.update(cx, |o, cx| o.open(next.join("edit.js"), cx));
+    assert!(until(&view, cx, |o| !o.reading && o.tl.duration == 2.));
+    assert_eq!(cx.window_title().as_deref(), Some("origami-basics-renamed-test"));
+}
+
+// a clip's name stays readable on the timeline when the view is zoomed in and scrolled past its start
+#[gpui::test]
+fn a_clip_keeps_its_name_when_its_start_scrolls_away(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx, &folder("label"), "text(\"hello\").for(20)\n");
+    tick(&view, cx);
+    let edge = cx.debug_bounds("clip-0").unwrap().left();
+    let gap = cx.debug_bounds("label-0").unwrap().left() - edge;
+    view.update(cx, |o, cx| {
+        (o.zoom, o.pan) = (4., 10.);
+        cx.notify();
+    });
+    tick(&view, cx);
+    let (clip, label) = (cx.debug_bounds("clip-0").unwrap(), cx.debug_bounds("label-0").unwrap());
+    assert!(clip.left() < edge - px(100.), "the clip did not scroll: {clip:?}");
+    assert!((label.left() - edge - gap).abs() < px(1.), "{label:?} is not at {edge:?}");
+}

@@ -36,6 +36,8 @@ PNG, JPEG, HEIC (iPhone photos), AVIF, JPEG XL, WebP, TIFF and more work: see [S
 
 Draws text, centered. Options: size, color.
 
+Options go in braces after the words. A name Origami does not know, such as `colour` for `color`, is an error on its line that says which option it most likely meant. The same holds for every call that takes options, `settings` included.
+
 ```origami
 settings({ size: [640, 360] })
 text("summer 2026", { size: 96, color: "#ffcc00" }).for(3)
@@ -60,9 +62,21 @@ stack(
 )
 ```
 
+`width` is the widest a row may be, as a share of the frame's width: `0.8` is four fifths of it. Longer text wraps onto more rows at its spaces, and text that fits is drawn as without it. A line break typed with `\n` still starts a row. A single word wider than the width is cut between letters, with no hyphen. Chinese, Japanese and Korean text wraps between characters. With a `background`, the width includes the plate's side padding, and one plate goes around all the rows. `align` lines the rows up. A number above 4, such as a width in pixels, is an error on its line.
+
+```origami
+settings({ size: [640, 360] })
+stack(
+  color("#1d2733").for(3),
+  text("a long title wraps onto as many rows as it needs", { size: 40, width: 0.6 }).for(3),
+)
+```
+
+The rows are worked out once, from the text's `size` and the frame's width. `scale` grows or shrinks the whole block without moving a word to another row, also when it is animated, and a smaller preview breaks at the same words as the export.
+
 ## caption
 
-Draws smaller text near the bottom.
+Draws smaller text near the bottom. It takes the same options as `text`.
 
 ```origami
 stack(
@@ -71,15 +85,25 @@ stack(
 )
 ```
 
+A caption wraps at `width: 0.9`, nine tenths of the frame's width, unless you give another width. `width: null` turns wrapping off and keeps it on the rows you typed. A caption's top edge stays where it is, 0.84 of the way down the frame, so more rows grow downwards: at the default size on a 1920x1080 frame three rows fit and a fourth runs past the bottom edge. For long captions give a smaller `size`, or move them up with `.pos(0.5, 0.7)`.
+
 ## captions
 
 Loads every caption from an .srt file. The file can be up to 16 MB and 262,144 lines.
+
+A caption written on several lines in the file shows on several lines. Style marks in the file, `<i>`, `<b>`, `<u>`, `<font>` and position marks like `{\an8}`, are left out: every caption shows as plain words.
 
 ```origami
 stack(
   video("clips/waterfall.mp4").trim(0, 3),
   captions("subs.srt"),
 )
+```
+
+Options in braces after the path style every caption of the file. They are the options of `caption`: `size`, `color`, `font`, `background`, `align` and `width`.
+
+```js
+captions("subs.srt", { size: 36, background: "#0008", width: 0.7 })
 ```
 
 ## color

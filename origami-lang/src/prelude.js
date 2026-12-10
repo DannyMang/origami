@@ -19,26 +19,48 @@
     return fit(k, v, lo, hi)
   }
   const opts = (k, o, names) => names.forEach(n => fin(`${k} ${n}`, o[n] ?? 0))
+  const gap = (a, b) => {
+    let row = [...Array(b.length + 1).keys()]
+    for (let i = 1; i <= a.length; i++) row = row.reduce((r, v, j) => [...r, j ? Math.min(v + 1, r[j - 1] + 1, row[j - 1] + (a[i - 1] !== b[j - 1])) : i], [])
+    return row[b.length]
+  }
+  const picks = (k, o, names) => {
+    must(o && typeof o === 'object' && !Array.isArray(o), `${k} takes options written in braces: ${names.join(', ')}`)
+    for (const n of Object.keys(o)) {
+      if (names.includes(n)) continue
+      const [far, near] = names.map(m => [gap(n.toLowerCase(), m.toLowerCase()), m]).sort((x, y) => x[0] - y[0])[0]
+      must(false, `${k} has no option "${n}": ${far <= Math.min(2, near.length / 2) ? `did you mean ${near}?` : `it takes ${names.join(', ')}`}`)
+    }
+    return o
+  }
+  const eg = { video: 'clips/surf.mp4', sound: 'music/track.mp3', image: 'photos/valley.jpg', captions: 'subs.srt', look: 'looks/warm.cube', inputLut: 'looks/gamma.cube' }
+  const filed = (k, p) => must(typeof p === 'string', `${k} is written ${k}("${eg[k]}"), with the path of a file in quotes`)
   const dotted = (k, p) => must(__dots(p), `${k} takes points of two numbers, like [[0, 0], [0.5, 0.6], [1, 1]]`)
   const vets = {
-    look: (p, k = 100) => fin('look', k),
+    look: (p, k = 100) => {
+      filed('look', p)
+      fin('look', k)
+    },
+    inputLut: p => filed('inputLut', p),
     curve: (n, p) => {
       must(typeof n === 'string', 'curve takes "luma", "red", "green" or "blue" first, like curve("luma", [[0, 0], [1, 1]])')
       dotted('curve', p)
     },
     wheel: (n, o) => {
       must(typeof n === 'string' && o, 'wheel takes "shadows", "midtones" or "highlights" first, like wheel("midtones", { hue: 40, amount: 0.4 })')
-      opts('wheel', o, ['hue', 'amount', 'luma'])
+      opts('wheel', picks('wheel', o, ['hue', 'amount', 'luma']), ['hue', 'amount', 'luma'])
     },
-    vignette: o => opts('vignette', o, ['amount', 'midpoint', 'roundness', 'feather']),
-    hslSecondary: ({ key, correction = {} }) => {
-      opts('hslSecondary', key, ['range', 'soft'])
-      opts('hslSecondary', correction, ['exposure', 'temperature', 'tint', 'contrast', 'saturation'])
+    vignette: o => opts('vignette', picks('vignette', o, ['amount', 'midpoint', 'roundness', 'feather']), ['amount', 'midpoint', 'roundness', 'feather']),
+    hslSecondary: o => {
+      const { key, refine = {}, correction = {} } = picks('hslSecondary', o, ['key', 'refine', 'correction'])
+      opts('hslSecondary', picks('hslSecondary key', key, ['color', 'range', 'soft']), ['range', 'soft'])
+      picks('hslSecondary refine', refine, ['denoise', 'blur'])
+      opts('hslSecondary', picks('hslSecondary correction', correction, ['exposure', 'temperature', 'tint', 'contrast', 'saturation', 'sharpen']), ['exposure', 'temperature', 'tint', 'contrast', 'saturation'])
     },
   }
   const hues = ['hueVsSat', 'hueVsHue', 'hueVsLuma', 'lumaVsSat', 'satVsSat'], tints = ['shadowTint', 'highlightTint'], dials = ['temperature', 'tint', 'saturation', 'exposure', 'contrast', 'highlights', 'shadows', 'whites', 'blacks', 'fadedFilm', 'vibrance', 'tintBalance']
   for (const k of hues) vets[k] = p => dotted(k, p)
-  for (const k of tints) vets[k] = o => opts(k, o, ['hue', 'amount'])
+  for (const k of tints) vets[k] = o => opts(k, picks(k, o, ['hue', 'amount']), ['hue', 'amount'])
   const paint = c => {
     must(hue.test(c), `${JSON.stringify(c)} is not a colour: write hex, like "#ffffff" or "#ffffff80", and click it for the colour wheel`)
     return c
@@ -93,7 +115,8 @@
   }
   const lone = () => ({ ...base, src: '', video: false, audio: false, home: at, id: ++N })
   const lit = o => {
-    must(typeof o === 'object' && ['parallel', 'spot', 'point'].includes(o.kind ?? 'parallel'), 'light is written light({ kind: "spot", color: "#ffffff", power: 1, cone: 45, inner: 30, shadow: true }), with kind "parallel", "spot" or "point"')
+    must(o && typeof o === 'object' && ['parallel', 'spot', 'point'].includes(o.kind ?? 'parallel'), 'light is written light({ kind: "spot", color: "#ffffff", power: 1, cone: 45, inner: 30, shadow: true }), with kind "parallel", "spot" or "point"')
+    picks('light', o, ['kind', 'color', 'power', 'cone', 'inner', 'shadow', 'darkness', 'diffusion'])
     must(!o.shadow || o.kind !== 'point', 'a point light casts no shadows: make it a spot')
     return {
       kind: 'light', lamp: o.kind ?? 'parallel', color: paint(o.color ?? '#ffffff'), power: fin('power', o.power ?? 1, 0), size: o.kind === 'spot' ? fin('cone', o.cone ?? 45, 1, 170) : 0,
@@ -126,9 +149,9 @@
       const top = d.total ? Math.ceil(d.total * 1e3) / 1e3 : DAY, s = span('trim', a), e = b == null ? d.out : span('trim', b), i = Math.max(0, Math.min(s, top - 0.04))
       must(b == null || e > Math.max(s, 0), `trim(${s}, ${e}) ends at or before its start: write the start first, like trim(1, 4)`)
       must(s < top, `trim starts ${s} seconds in, but ${d.label} is only ${top} seconds long`)
-      return { ...d, in: i, out: d.kind === 'model' && b == null ? null : Math.min(Math.max(e, i + 0.04), top) }
+      return { ...d, in: i, out: d.kind === 'model' && b == null ? null : Math.min(Math.max(e, i + 0.04), top), cut: true }
     },
-    for: (d, s) => ({ ...d, dur: span('for', s, true) }),
+    for: (d, s) => d.loop > 1 ? { ...d, cap: [span('for', s, true), at] } : { ...d, dur: span('for', s, true), held: at },
     at: (d, t) => ({ ...d, at: span('at', t) }),
     shift: (d, s) => ({ ...d, shift: d.shift + span('shift', s) }),
     speed: (d, x) => {
@@ -136,7 +159,10 @@
       must(x > 0, 'speed takes a number above 0')
       return { ...d, speed: d.speed * x }
     },
-    volume: (d, x) => ({ ...d, gain: d.gain * x }),
+    volume: (d, x) => {
+      must(x >= 0, 'volume takes a number from 0 to 1000: 0 is silent, 1 leaves it as it is')
+      return { ...d, gain: d.gain * x }
+    },
     mute: d => ({ ...d, gain: 0 }),
     fade: (d, a, b = a) => {
       must([a, b].every(x => Number.isFinite(x) && x >= 0), 'fade takes seconds, 0 or more')
@@ -197,7 +223,7 @@
       return {
         ...d,
         parts: m.map((w, i) => {
-          const o = f(i, m.length), from = to + n(d.src.slice(past, w.index)), v = (k, z) => anim(`each ${k}`, o[k] ?? z)
+          const o = picks('each', f(i, m.length), ['opacity', 'x', 'y', 'scale', 'rotate']), from = to + n(d.src.slice(past, w.index)), v = (k, z) => anim(`each ${k}`, o[k] ?? z)
           ;[to, past] = [from + n(w[0]), w.index + w[0].length]
           return { from, to, opacity: v('opacity', 1), x: v('x', 0), y: v('y', 0), scale: v('scale', 1), rotate: v('rotate', 0) }
         }),
@@ -224,25 +250,36 @@
       return fx(d, { levels: [b, fin('levels white', white, Math.round(b * 100 + 1) / 100, 1), channel === 'alpha'] })
     },
     noise: (d, amount, seed = 0) => fx(d, { noise: [fin('noise', amount, 0, 1), anim('noise', seed)] }),
-    fractal: (d, o = {}) => fx(d, { fractal: { scale: fin('fractal scale', o.scale ?? 100, 1), seed: anim('fractal seed', o.seed ?? 0) } }),
-    roughen: (d, o = {}) => fx(d, {
-      roughen: {
-        border: fin('roughen border', o.border ?? 8, 0), scale: fin('roughen scale', o.scale ?? 100, 1), sharp: fin('roughen sharpness', o.sharpness ?? 1, 0),
-        seed: anim('roughen seed', o.seed ?? 0),
-      },
-    }),
-    displace: (d, o = {}) => fx(d, {
-      displace: { amount: anim('displace amount', o.amount ?? 50), size: fin('displace size', o.size ?? 100, 1), seed: anim('displace seed', o.seed ?? 0) },
-    }),
+    fractal: (d, o = {}) => {
+      picks('fractal', o, ['scale', 'seed'])
+      return fx(d, { fractal: { scale: fin('fractal scale', o.scale ?? 100, 1), seed: anim('fractal seed', o.seed ?? 0) } })
+    },
+    roughen: (d, o = {}) => {
+      picks('roughen', o, ['border', 'scale', 'sharpness', 'seed'])
+      return fx(d, {
+        roughen: {
+          border: fin('roughen border', o.border ?? 8, 0), scale: fin('roughen scale', o.scale ?? 100, 1), sharp: fin('roughen sharpness', o.sharpness ?? 1, 0),
+          seed: anim('roughen seed', o.seed ?? 0),
+        },
+      })
+    },
+    displace: (d, o = {}) => {
+      picks('displace', o, ['amount', 'size', 'seed'])
+      return fx(d, {
+        displace: { amount: anim('displace amount', o.amount ?? 50), size: fin('displace size', o.size ?? 100, 1), seed: anim('displace seed', o.seed ?? 0) },
+      })
+    },
     merge: d => {
       must(d.kids, 'merge is for a stack or cat')
       return { ...d, kind: 'group', src: '', video: true, audio: false, label: 'group' }
     },
     loop: (d, n) => {
       must(Number.isInteger(n) && n > 0 && n <= 1000, 'loop takes a whole number from 1 to 1000')
-      return { ...d, loop: n }
+      return d.cap ? { ...base, at: d.at, shift: d.shift, cat: false, kids: [clip({ ...d, at: undefined, shift: 0 })], nest: (d.nest ?? 0) + 1, loop: n } : { ...d, loop: n }
     },
   }
+  const reach = { saturation: [0, 200], exposure: [-5, 5], fadedFilm: [0, 100] }
+  const dial = (k, x) => fit(k, x, ...reach[k] ?? [-100, 100])
   const grade = (d, g) => ({ ...d, grade: { ...d.grade, ...g } })
   const sorted = p => [...p].sort((a, b) => a[0] - b[0])
   const part = (k, names, d, n, v) => {
@@ -251,22 +288,27 @@
   }
   const tone = {
     sharpen: d => ({ ...d }),
-    look: (d, p, k = 100) => grade(d, { look: [__lut(p, 'look', at), k] }),
+    look: (d, p, k = 100) => grade(d, { look: [__lut(p, 'look', at), fit('look', k, 0, 200)] }),
     inputLut: (d, p) => grade(d, { inputLut: __lut(p, 'inputLut', at) }),
     curve: (d, n, p) => part('curve', ['luma', 'red', 'green', 'blue'], d, n, sorted(p)),
-    wheel: (d, n, o) => part('wheel', ['shadows', 'midtones', 'highlights'], d, n, [o.hue ?? 0, o.amount ?? 0, o.luma ?? 0]),
+    wheel: (d, n, o) => part('wheel', ['shadows', 'midtones', 'highlights'], d, n, [o.hue ?? 0, fit('wheel amount', o.amount ?? 0, 0, 1), fit('wheel luma', o.luma ?? 0, -1, 1)]),
     hslSecondary: (d, { key, correction: c = {} }) => grade(d, {
       hslSecondary: {
-        color: paint(key.color), range: key.range ?? 20, soft: key.soft ?? 10,
-        exposure: c.exposure ?? 0, temperature: c.temperature ?? 0, tint: c.tint ?? 0, contrast: c.contrast ?? 0, saturation: c.saturation ?? 100,
+        color: paint(key.color), range: fit('hslSecondary range', key.range ?? 20, 0, 100), soft: fit('hslSecondary soft', key.soft ?? 10, 0, 100),
+        ...Object.fromEntries(['exposure', 'temperature', 'tint', 'contrast', 'saturation'].map(k => [k, dial(k, c[k] ?? (k === 'saturation' ? 100 : 0))])),
       },
     }),
     duotone: (d, a, b) => grade(d, { duotone: [paint(a), paint(b)] }),
-    vignette: (d, o) => grade(d, { vignette: { amount: o.amount ?? 0, midpoint: o.midpoint ?? 50, roundness: o.roundness ?? 0, feather: o.feather ?? 50 } }),
+    vignette: (d, o) => grade(d, {
+      vignette: {
+        amount: fit('vignette amount', o.amount ?? 0, -3, 3), midpoint: fit('vignette midpoint', o.midpoint ?? 50, 0, 100),
+        roundness: fit('vignette roundness', o.roundness ?? 0, -100, 100), feather: fit('vignette feather', o.feather ?? 50, 0, 100),
+      },
+    }),
   }
-  for (const k of dials) tone[k] = (d, x) => grade(d, { [k]: x })
+  for (const k of dials) tone[k] = (d, x) => grade(d, { [k]: dial(k, x) })
   for (const k of hues) tone[k] = (d, p) => grade(d, { [k]: sorted(p) })
-  for (const k of tints) tone[k] = (d, o) => grade(d, { [k]: [o.hue ?? 0, o.amount ?? 0] })
+  for (const k of tints) tone[k] = (d, o) => grade(d, { [k]: [o.hue ?? 0, fit(`${k} amount`, o.amount ?? 0, 0, 1)] })
   Object.assign(ops, tone)
   const deep = ['speed', 'volume', 'mute', 'fade', 'scale', 'pos', 'centered', 'opacity', 'rotate', 'depth', 'rotateX', 'rotateY', 'parent', 'casts', 'accepts', 'shown', 'each', 'blend', 'fps', 'matte', 'lens', 'blur', 'levels', 'noise', 'fractal', 'roughen', 'displace', ...Object.keys(tone)]
   const loud = ['volume', 'mute']
@@ -296,23 +338,28 @@
   const leaf = f => line(n => (...a) => { at = n; const d = f(...a); return clip({ ...base, ...d, line: n, home: n, label: L[n] ?? d.label, id: ++N }) })
   const stem = p => p.split('/').pop().replace(/\.\w+$/, '')
   const file = (kind, pick) => leaf(p => {
+    filed(kind, p)
     const m = JSON.parse(__probe(p, kind, at))
     must(kind === 'sound' ? m.audio : kind === 'image' ? m.video && m.dur <= 0.04 : m.video || m.audio, `${kind}("${p}") cannot be read as ${kind === 'image' ? 'a still image' : kind}`)
     return { kind, src: m.path, w: m.w, h: m.h, native: m.native, label: stem(p), ...pick(m) }
   })
-  const words = (k, size, pos) => leaf((s, o = {}) => {
-    must(s != null, `${k} is written ${k}("hello", { size: 72, color: "#ffffff" })`)
+  const words = (k, size, pos, wide) => leaf((s, o = {}) => {
+    must(s != null && (s.$ || !['object', 'function'].includes(typeof s)), `${k} is written ${k}("hello", { size: 72, color: "#ffffff" })`)
     if (typeof o !== 'object') throw new Error(lined(`options are written { size: 72, color: "#ffffff" }`))
+    picks(k, o, ['size', 'color', 'font', 'background', 'align', 'width'])
+    const wrap = o.width === undefined ? wide : o.width
+    must(wrap == null || typeof wrap === 'number' && wrap > 0 && wrap <= 4, 'width is a share of the frame\'s width, like 0.8')
     if (!['left', 'center', 'right'].includes(o.align ?? 'center')) throw new Error(lined(`align is "left", "center" or "right"`))
     must(Number.isFinite(o.size ?? size) && (o.size ?? size) >= 0, 'size takes a number, 0 or more')
     return {
       kind: 'text', src: String(s), video: true, audio: false, size: o.size ?? size, color: paint(o.color ?? '#ffffff'), font: o.font == null ? '' : __font(o.font, 'font', at), pos, label: String(s),
-      background: o.background == null ? o.background : paint(o.background), align: o.align,
+      background: o.background == null ? o.background : paint(o.background), align: o.align, wrap,
     }
   })
-  const shape = (kind, n, how, make) => leaf((...a) => {
+  const shape = (kind, n, how, names, make) => leaf((...a) => {
     const o = a[n] ?? {}
     if (!(a.length >= n && a.slice(0, n).every(Number.isFinite)) || typeof o !== 'object') throw new Error(lined(`${kind} is written ${how}`))
+    picks(kind, o, names)
     return { kind, src: '', video: true, audio: false, color: paint(o.color ?? '#ffffff'), label: kind, ...make(a, o) }
   })
   const group = (cat, k) => line(n => (...kids) => {
@@ -416,6 +463,7 @@
     }),
     settings: line(n => (o = {}) => {
       at = n
+      picks('settings', o, Object.keys(S))
       must(o.fps === undefined || Number.isInteger(o.fps) && o.fps > 0 && o.fps <= 240, 'fps takes a whole number from 1 to 240')
       must(o.size == null || Array.isArray(o.size) && o.size.length === 2 && o.size.every(v => v >= 1 && v <= 16384), 'size is written [1920, 1080], two numbers from 1 to 16384')
       if (o.size?.some(v => v % 2)) note ??= lined(`size [${o.size.join(', ')}] is rounded to [${o.size.map(even).join(', ')}], video files need even numbers`)
@@ -428,20 +476,25 @@
     sound: file('sound', m => ({ video: false, audio: m.audio, out: m.dur, total: m.dur })),
     image: file('image', () => ({ video: true, audio: false })),
     text: words('text', 72),
-    caption: words('caption', 44, [null, 0.84]),
-    captions: line(n => p => pile(JSON.parse(__read(p, 'captions', n)).map(([row, b]) => {
-      const [cue, a, z, s] = b.match(/^(\S+?)[ \t]*-->[ \t]*(\S+)[^\n]*\n([\s\S]+)/m) ?? [], t = x => T(x.replace(',', '.'))
+    caption: words('caption', 44, [null, 0.84], 0.9),
+    captions: line(n => (p, o) => {
       at = n
-      if (a && !(t(z) > t(a))) must(false, `captions("${p}") line ${row + b.slice(0, b.indexOf(cue)).split('\n').length - 1}: ${a} --> ${z} is not a time range like 00:00:01,000 --> 00:00:04,000`)
-      return a && caption[n](s.trim().replace(/\n/g, ' ')).at[n](t(a)).for[n](t(z) - t(a))
-    }).filter(Boolean))),
+      filed('captions', p)
+      return pile(JSON.parse(__read(p, 'captions', n)).map(([row, b]) => {
+        const [cue, a, z, s] = b.match(/^(\S+?)[ \t]*-->[ \t]*(\S+)[^\n]*\n([\s\S]+)/m) ?? [], t = x => T(x.replace(',', '.'))
+        at = n
+        if (a && !(t(z) > t(a))) must(false, `captions("${p}") line ${row + b.slice(0, b.indexOf(cue)).split('\n').length - 1}: ${a} --> ${z} is not a time range like 00:00:01,000 --> 00:00:04,000`)
+        return a && caption[n](s.replace(/<\/?(?:i|b|u|font)(?:\s[^>]*)?>|\{\\[^}]*\}/gi, '').trim(), o).at[n](t(a)).for[n](t(z) - t(a))
+      }).filter(Boolean))
+    }),
     color: leaf(c => {
       must(typeof c === 'string', 'color is written color("#203040")')
       return { kind: 'color', src: paint(c), video: true, audio: false, label: c }
     }),
-    rect: shape('rect', 2, 'rect(400, 120, { color: "#0008", radius: 12 })', ([w, h], o) => ({ w: Math.max(1, Math.round(w)), h: Math.max(1, Math.round(h)), radius: fin('radius', o.radius ?? 0) })),
-    line: shape('line', 4, 'line(0.1, 0.5, 0.9, 0.5, { color: "#ffffff", width: 4 })', (a, o) => ({ ends: a.slice(0, 4), size: fin('width', o.width ?? 4) })),
+    rect: shape('rect', 2, 'rect(400, 120, { color: "#0008", radius: 12 })', ['color', 'radius'], ([w, h], o) => ({ w: Math.max(1, Math.round(w)), h: Math.max(1, Math.round(h)), radius: fin('radius', o.radius ?? 0) })),
+    line: shape('line', 4, 'line(0.1, 0.5, 0.9, 0.5, { color: "#ffffff", width: 4 })', ['color', 'width'], (a, o) => ({ ends: a.slice(0, 4), size: fin('width', o.width ?? 4) })),
     path: leaf((p, o = {}) => {
+      picks('path', o, ['color', 'curve', 'width', 'closed', 'dash', 'dashOffset'])
       must(Array.isArray(p) && typeof o === 'object' && p.length > (o.width ? 1 : 2) && p.every(q => Array.isArray(q) && q.length === 2), 'path is written path([[0.2, 0.2], [0.8, 0.3], [0.5, 0.8]], { color: "#ffffff", curve: true }), or with a width to draw the line through its points')
       must(p.length <= 1e4, `path has ${p.length} points, over 10000: use fewer points`)
       must(o.dash == null || o.width && Array.isArray(o.dash) && o.dash.length === 2 && o.dash.every(v => v > 0), 'dash is written { width: 4, dash: [12, 8] }, a dash and a gap above 0')
@@ -450,18 +503,20 @@
         size: fin('width', o.width ?? 0, 0), closed: !!o.closed, dash: o.dash && [...o.dash.map(v => fin('dash', v, 0.5)), anim('dashOffset', o.dashOffset ?? 0)],
       }
     }),
-    star: shape('star', 3, 'star(5, 80, 35, { color: "#ffffff" })', ([n, outer, inner]) => {
+    star: shape('star', 3, 'star(5, 80, 35, { color: "#ffffff" })', ['color'], ([n, outer, inner]) => {
       must(Number.isInteger(n) && n > 1 && n <= 100 && outer >= 1 && inner >= 0, 'star takes its points, from 2 to 100, then its outer and inner radius, like star(5, 80, 35)')
       return { w: Math.round(outer * 2), h: Math.round(outer * 2), size: n, radius: inner }
     }),
     camera: leaf((o = {}) => {
       must(typeof o === 'object', 'camera is written camera({ lens: 35, aperture: 300, focus: 1.2 })')
+      picks('camera', o, ['lens', 'aperture', 'focus'])
       const lens = fin('lens', o.lens ?? 50, 1, 1000)
       return { kind: 'camera', src: '', video: false, audio: false, label: 'camera', size: lens, depth: -lens / 36, aperture: fin('aperture', o.aperture ?? 0, 0), focus: o.focus == null ? null : anim('focus', o.focus) }
     }),
     model: leaf((p, o = {}) => {
       must(!/\.blend$/i.test(p), 'model() reads .glb, .gltf, .fbx and .obj files: export this one from Blender as glTF')
       must(typeof p === 'string' && /\.(glb|gltf|fbx|obj)$/i.test(p) && typeof o === 'object', 'model is written model("case.glb", { light: "studio.exr", unit: 1 }), with a .glb, .gltf, .fbx or .obj file')
+      picks('model', o, ['light', 'unit', 'animation'])
       must(o.animation === undefined || typeof o.animation === 'string' && o.animation, 'animation takes the name of one of the model\'s animations, like "Run"')
       must(o.unit === undefined || o.unit > 0 && o.unit <= 1e6, 'unit takes a number above 0, the frame widths one metre spans')
       return { kind: 'model', src: __file(p, 'model', at), video: true, audio: false, label: stem(p), depth: 0, size: o.unit ?? 0, animation: o.animation, light: o.light == null ? '' : __file(o.light, 'light', at) }
@@ -472,7 +527,13 @@
     stack: pile,
   })
   const vid = d => d.kids ? V.get(d) ?? V.set(d, d.kids.some(c => vid(c.$))).get(d) : d.video
-  const own = d => d.dur ?? (d.out == null ? null : (d.out - d.in) / d.speed)
+  const secs = n => `${+n.toFixed(3)} second${+n.toFixed(3) === 1 ? '' : 's'}`
+  const own = d => {
+    const all = d.out == null ? null : (d.out - d.in) / d.speed
+    if (!d.cut || all == null || !(d.dur > all + 1e-9)) return d.dur ?? all
+    note ??= lined(`for(${d.dur}) is longer than the trim, which lasts ${secs(all)}`, d.held)
+    return all
+  }
   const once = d => {
     if (d.dur != null) return d.dur
     if (U.has(d)) return U.get(d)
@@ -483,29 +544,34 @@
     return U.set(d, m > 0 ? m : null).get(d)
   }
   const len = d => {
-    if (!d.kids) return own(d) == null ? null : own(d) * d.loop
-    const m = once(d)
-    return m && m * d.loop
+    const one = d.kids ? once(d) : own(d), all = one * d.loop
+    if (!d.cap) return one && all
+    if (one && d.cap[0] > all + 1e-9) note ??= lined(`for(${d.cap[0]}) is longer than the ${d.loop} repeats, which last ${secs(all)}`, d.cap[1])
+    return one ? Math.min(d.cap[0], all) : d.cap[0]
   }
+  const each = (d, one, fill) => one ?? (d.cap ? d.cap[0] / d.loop : fill)
+  const ends = (d, t, stop) => d.cap ? Math.min(stop, t + d.cap[0]) : stop
   const upto = (x, stop) => x > stop + 1e-9 ? stop : x
   const cut = (d, t, n, out) => {
     if (!d.matte) return
     const [m, how] = d.matte, id = ++N, k = out.length
-    place(m, t + (m.at ?? 0) + m.shift, n, out, id)
+    place(m, t + (m.at ?? 0) + m.shift, n, out, id, t + n)
     out.slice(k).forEach(c => c.gain = 0)
     return [id, how]
   }
   const place = (d, t, fill, out, into = 0, stop = Infinity) => {
     if (out.length > 1e5) throw new Error(lined('the script makes over 100000 clips: loop or repeat less', d.line))
     if (!d.kids) {
-      const n = own(d) ?? fill
+      const n = each(d, own(d), fill)
+      stop = ends(d, t, stop)
       for (let i = 0; i < d.loop && t + i * n < stop - 1e-9; i++) {
         const s = t + i * n
         out.push({ ...d, start: s, end: upto(t + (i + 1) * n, stop), into, matte: cut(d, s, upto(n, stop - s), out) })
       }
       return
     }
-    const D = once(d) ?? fill
+    const D = each(d, once(d), fill)
+    stop = ends(d, t, stop)
     for (let i = 0; i < d.loop && t + i * D < stop - 1e-9; i++) {
       const s = t + i * D, end = d.dur == null ? stop : upto(s + D, stop)
       if (d.kind) out.push({ ...d, start: s, end: upto(s + D, stop), into, matte: cut(d, s, upto(D, stop - s), out), id: ++N })
@@ -543,19 +609,23 @@
     const lines = f => __src.split('\n').flatMap((s, i) => f(s, i + 1) ? [i + 1] : []), only = l => l.length === 1 ? l[0] : 0
     const name = head.match(/^ReferenceError: (.+) is not defined$/)?.[1]
     if (name) {
-      const uses = lines((s, i) => s.split(/[^\w$]+/).filter(w => w === name).length > (L[i] === name))
-      const row = only(uses) || (uses.includes(+n) ? +n : 0), below = Object.keys(L).find(l => L[l] === name && +l > row)
+      const row = __used(code, name, n, col), below = Object.keys(L).find(l => L[l] === name && +l > row)
       return !row ? head : below ? `line ${row}: ${name} is defined below, on line ${below}; a clip can only follow one defined above it` : `line ${row}: ${head}`
     }
     const [, slip, spot] = head.match(/^(SyntaxError: .*) at line (\d+), col \d+$/) ?? []
     const rows = code.split('\n'), stale = /^TypeError: cannot convert/.test(head) && /^\s*at <main>/.test(stack[0]) && !/[.[]\s*$/.test([...rows[n - 1] ?? ''].slice(0, col - 1).join(''))
-    const threw = stale ? only(rows.flatMap((s, i) => i + 1 >= n && /\.\s*[\w$]+\s*\(/.test(i + 1 > n ? s : [...s].slice(col).join('')) ? [i + 1] : [])) : n
     const spins = /iteration loops/.test(top) && stack[0]?.includes('(script:')
-    const row = /\bline \d/.test(head) && !slip ? 0 : /unterminated string/.test(head) ? loose() : /abrupt end/.test(head) ? tail() : spot ?? (spins ? only(lines(s => /(?<![.\w$])(for|while|do)(?![\w$])/.test(s))) : threw)
+    const row = /\bline \d/.test(head) && !slip ? 0 : /unterminated string/.test(head) ? loose() : /abrupt end/.test(head) ? tail() : spot ?? (spins ? only(lines(s => /(?<![.\w$])(for|while|do)(?![\w$])/.test(s))) : stale ? 0 : n)
     const odd = head === 'TypeError: not a callable function' && [...code.split('\n')[n - 1] ?? ''].slice(0, col - 1).join('').match(/\.\s*([\w$]+)\s*$/)?.[1]
     const what = odd ? `${odd} is not a clip method: check the spelling, or the script may need a newer Origami` : slip ?? head
     return row ? `line ${row}: ${what}` : what
   }
+  const nil = say => (n, ...v) => {
+    if (v.at(-1) == null) throw new Error(lined(say(v.at(-1)), n))
+    return v.at(-1)
+  }
+  globalThis.__n = nil(() => "TypeError: cannot convert 'null' or 'undefined' to object")
+  globalThis.__d = nil(v => `TypeError: Cannot destructure '${v}' value`)
   const frames = d => Math.max(1, Math.ceil(d * S.fps - 1e-6))
   const far = []
   let within = 0, units = 0, kid = false, took = false, checked = 0
@@ -618,7 +688,7 @@
     line: c.line, kind: c.kind, src: c.src, w: c.kind === 'group' ? W[0] : c.w ?? 0, h: c.kind === 'group' ? W[1] : c.h ?? 0, id: c.id, into: c.into, start: c.start, end: c.end, src_in: c.in, speed: c.speed, z,
     scale: sample(c, c.scale), pos: (c.pos ?? [null, null]).map(v => v == null ? null : sample(c, v)), gain: c.gain, fade: c.fade.map(f => Math.min(f, c.end - c.start)), label: c.label, home: c.home, total: c.total ?? 0,
     video: c.video, audio: c.audio, size: c.fov ? 18 * W[1] / W[0] / Math.tan(c.fov / 2) : c.size ?? 0, color: c.color ?? '', font: c.font ?? '', grade: c.grade,
-    radius: c.radius ?? 0, ends: c.ends ?? [0, 0, 0, 0], background: c.background ?? '', align: c.align ?? '',
+    radius: c.radius ?? 0, ends: c.ends ?? [0, 0, 0, 0], background: c.background ?? '', align: c.align ?? '', wrap: (c.wrap ?? 0) * W[0],
     opacity: sample(c, c.opacity), rotate: sample(c, c.rotate), shown: sample(c, c.shown),
     parts: c.parts?.map(p => Object.fromEntries(Object.entries(p).map(([k, v]) => [k, sample(c, v)]))),
     blend: c.blend ?? '', step: c.step ?? 0, matte: c.matte, native: c.native, points: c.points?.map(q => q.map(v => sample(c, v))), curve: c.curve,
@@ -681,6 +751,7 @@
     place(root, 0, len(root) ?? 5, P)
     Q = new Map(P.map(c => [c.id, c]).reverse())
     R.clear()
+    M.clear()
     P = P.filter(c => c.video || c.gain > 0)
     const late = P.find(c => !(c.start >= -DAY && c.end <= DAY))
     if (late) throw new Error(`line ${late.line}: ${late.label} would end more than 24 hours in`)
@@ -692,5 +763,5 @@
     while (took && checked < far.length) check()
     return JSON.stringify({ fps: S.fps, size: W, duration: D, preview: S.preview, proxy: S.proxy, shutter: S.shutter, note, clips })
   }
-  for (const k of ['__prep', '__late', '__out', '__probe', '__read', '__file', '__model', '__lut', '__font', '__measure', '__assigns', '__tag', '__plain', '__dots', '__ramp', '__keep', '__claim', '__give', '__take']) Object.defineProperty(globalThis, k, { writable: false, configurable: false })
+  for (const k of ['__prep', '__late', '__out', '__n', '__d', '__used', '__probe', '__read', '__file', '__model', '__lut', '__font', '__measure', '__assigns', '__tag', '__plain', '__dots', '__ramp', '__keep', '__claim', '__give', '__take']) Object.defineProperty(globalThis, k, { writable: false, configurable: false })
 })()

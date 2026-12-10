@@ -1,8 +1,12 @@
-use crate::{Mode, Origami, input::text, knob::close};
+use crate::{Mode, Origami, input::text, knob::close, mouse::Grab};
 use gpui::{ClipboardItem, Context, KeyDownEvent, Keystroke, Window};
 use origami_engine::{Opts, shell};
-use origami_lang::Clip;
-use std::{env, fs, mem, process::Command};
+use origami_lang::{Clip, Kind};
+use std::{
+    env, fs, mem,
+    process::Command,
+    time::{Duration, Instant},
+};
 
 pub fn stamp(t: f64) -> String {
     let c = (t * 100.).round() as u64;
@@ -48,7 +52,11 @@ pub fn rewrite(lines: &mut [String], line: u32, op: &str, arg: impl Fn(&str) -> 
 
 impl Origami {
     pub fn code(&self, c: &Clip, a: f64, b: f64) -> String {
-        let src = |t: f64| stamp(c.src_in + (t.clamp(c.start, c.end) - c.start) * c.speed);
+        let (a, b) = (a.clamp(c.start, c.end), b.clamp(c.start, c.end));
+        if !matches!(c.kind, Kind::Video | Kind::Sound) {
+            return format!("{}.for({})", c.label, ((b - a) * 100.).round() / 100.);
+        }
+        let src = |t: f64| stamp(c.src_in + (t - c.start) * c.speed);
         format!("{}.trim(\"{}\", \"{}\")", c.label, src(a), src(b))
     }
 
@@ -188,7 +196,16 @@ impl Origami {
             (true, _) => return cx.propagate(),
             (_, "escape") if self.cursor.is_some() && !self.rifts.is_empty() => (self.cursor, self.anchor) = (None, None),
             _ if self.cursor.is_some() => {
+                let (at, steps, gap) = (self.cursor, self.past.len(), k == "space" || k == " ");
+                let fast = |since: Instant| since.elapsed() < Duration::from_secs(1);
+                let joins = self.anchor.is_none() && self.run.is_some_and(|r| (Some(r.0), r.1) == (at, steps) && fast(r.2));
                 self.draft(|this| this.edit(&k, key.modifiers.shift));
+                let (letter, wrote) = (k.chars().count() == 1 && !k.contains(char::is_whitespace), self.past.len() > steps);
+                if wrote && letter && joins {
+                    self.past.pop();
+                }
+                let runs = wrote && (letter || gap);
+                self.run = self.cursor.filter(|_| runs).map(|c| (c, self.past.len(), Instant::now()));
                 self.suggest(&k);
             }
             (_, "escape") if self.full => self.fullscreen(),
@@ -336,7 +353,7 @@ impl Origami {
     pub fn shift(&mut self, dt: f64) {
         self.note.clear();
         let Some(c) = self.focused().cloned() else { return };
-        self.change(|this| this.retime(&c, "move", &[("shift", format!("{dt:.4}"))]));
+        self.change(|this| this.reshape(&Grab::Move, &c, dt));
     }
 
     fn editor(&self) {
@@ -439,6 +456,21 @@ mod tests {
             o.key(&KeyDownEvent { keystroke, is_held: false }, window, cx);
             assert_eq!(o.cursor, None);
         });
+    }
+
+    // the status line describes a clip the way the script writes it: a title by how long it lasts,
+    // a video by the part of its file that plays
+    #[gpui::test]
+    fn clips_are_described_as_written(cx: &mut gpui::TestAppContext) {
+        crate::tests::film(
+            &env::temp_dir().join("origami-described-test.mp4"),
+            "color=red:s=64x36:r=30:d=4",
+            &[],
+        );
+        let src = "const v = video(\"origami-described-test.mp4\")\nconst title = text(\"hi\").for(2.5)\ncat(v.trim(1, 3), title)";
+        let (view, _) = crate::tests::window(cx, "described", src);
+        let said = view.update(cx, |o, _| o.tl.clips.iter().map(|c| o.code(c, c.start, c.end)).collect::<Vec<_>>());
+        assert_eq!(said, ["v.trim(\"0:01.00\", \"0:03.00\")", "title.for(2.5)"]);
     }
 
     // starting an export while one is running says so instead of starting a second,

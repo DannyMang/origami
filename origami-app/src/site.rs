@@ -116,6 +116,12 @@ fn once(code: &[u8]) -> bool {
     !["=>", "?", "&&", "||"].iter().any(|k| code.contains(k)) && !code.split(|c: char| !c.is_alphanumeric()).any(|w| loops.contains(&w))
 }
 
+fn capped(chain: &str) -> bool {
+    let code = blank(chain);
+    let last = |key: &[u8]| code.windows(key.len()).rposition(|w| w == key);
+    last(b".loop(").zip(last(b".for(")).is_some_and(|(looped, held)| looped < held)
+}
+
 fn kind(c: &Clip) -> String {
     format!("{:?}", c.kind).to_lowercase()
 }
@@ -186,7 +192,11 @@ impl Origami {
         if edits.is_empty() {
             return;
         }
-        if let Some((c, (_, None), _)) = self.used(c.clone(), verb) {
+        let cut = format!("{} is looped and then cut short with .for( ), edit the script to trim it", c.name());
+        if let Some((c, (_, None), item)) = self.used(c.clone(), verb) {
+            if verb == "trim" && capped(&item) {
+                return self.note = cut;
+            }
             return edits
                 .iter()
                 .for_each(|(op, new)| set(&mut self.lines, c.line, op, |old| turn(op, old, new)));
@@ -199,6 +209,9 @@ impl Origami {
             Ok(root) => root,
             Err(why) => return self.note = why,
         };
+        if verb == "trim" && capped(&text[root..links(&blank(&text), root).1]) {
+            return self.note = cut;
+        }
         for (op, new) in edits {
             let code = blank(&text);
             let (links, end) = links(&code, root);
@@ -249,6 +262,21 @@ mod tests {
                 o.note.clone(),
             )
         })
+    }
+
+    // dragging either end of a sound as far as it goes, either way, always leaves a trim the script
+    // accepts, even when the file is only a tenth of a second long
+    #[gpui::test]
+    fn ends_dragged_too_far_still_trim(cx: &mut TestAppContext) {
+        for (secs, shown) in [("0.11", "0.07"), ("2", "0.5, 1.5")] {
+            let file = format!("origami-far-{secs}-test.wav");
+            film(&env::temp_dir().join(&file), &format!("sine=d={secs}"), &[]);
+            let src = format!("stack(sound(\"{file}\").trim({shown}))");
+            for (grab, dt) in [(Grab::Left, -50.), (Grab::Left, 50.), (Grab::Right, -50.), (Grab::Right, 50.)] {
+                let (out, _, note) = drag(cx, "far", &src, grab, 0, dt);
+                assert!(note.is_empty(), "{out}: {note}");
+            }
+        }
     }
 
     // clips that share a line of code, or are written across several lines,
@@ -366,6 +394,48 @@ mod tests {
         let again = "rect is made on line 6 and changed again on line 3, edit the script to trim it";
         for (grab, z, says) in [(Grab::Move, 0, many), (Grab::Move, 2, many), (Grab::Right, 4, again)] {
             assert_eq!(drag(cx, "helper", src, grab, z, 0.5), (src.into(), vec![], says.into()));
+        }
+    }
+    // a clip that is looped and then cut short with .for() moves from the timeline, but dragging one of its ends
+    // changes nothing and says why, while a looped clip that is not cut short still trims
+    #[gpui::test]
+    fn looped_then_cut_clips_say_why(cx: &mut TestAppContext) {
+        let cut = "text(\"l\").for(1).loop(3).for(2.5)";
+        let says = "l is looped and then cut short with .for( ), edit the script to trim it";
+        for src in [format!("stack(\n  {cut},\n)"), format!("stack(text(\"k\").for(9), {cut})")] {
+            let z = src.contains("text(\"k\")") as usize;
+            for (grab, at) in [(Grab::Right, z), (Grab::Left, z), (Grab::Right, z + 2)] {
+                assert_eq!(drag(cx, "looped", &src, grab, at, 0.25), (src.clone(), vec![], says.into()));
+            }
+            let out = drag(cx, "looped", &src, Grab::Move, z + 2, 0.25);
+            assert_eq!(out.0, src.replacen("for(2.5)", "for(2.5).shift(0.2500)", 1));
+            assert_eq!(out.1, (z..z + 3).map(|z| (z, 0.25, 0.25)).collect::<Vec<_>>());
+        }
+        let whole = "stack(text(\"k\").for(9), text(\"l\").for(1).loop(3))";
+        let out = drag(cx, "looped", whole, Grab::Right, 3, 0.25);
+        assert_eq!(out.0, whole.replacen("for(1)", "for(1.25)", 1));
+    }
+
+    // dragging an end of a video or sound that also has a .for() leaves the clip exactly as long as it was dragged
+    #[gpui::test]
+    fn held_sounds_trim_to_the_drag(cx: &mut TestAppContext) {
+        film(&env::temp_dir().join("origami-held-test.wav"), "sine=d=4", &[]);
+        let def = "const s = sound(\"origami-held-test.wav\")\n";
+        for (item, grab, dt, new, moved) in [
+            ("s.trim(0, 2).for(1)", Grab::Right, 0.5, "s.trim(0.000, 1.500)", (0., 0.5)),
+            ("s.trim(0, 2).for(1)", Grab::Left, 0.5, "s.trim(0.500, 1.000)", (0., -0.5)),
+            ("s.trim(1, 2).for(4)", Grab::Right, 0.5, "s.trim(1.000, 2.500)", (0., 0.5)),
+            ("s.for(1)", Grab::Right, 0.5, "s.trim(0.000, 1.500)", (0., 0.5)),
+        ] {
+            for src in [
+                format!("{def}stack(\n  {item},\n)"),
+                format!("{def}stack(text(\"k\").for(9), {item})"),
+            ] {
+                let z = src.contains("text(\"k\")") as usize;
+                let out = drag(cx, "held", &src, grab.clone(), z, dt);
+                assert_eq!((out.0, out.2.as_str()), (src.replacen(item, new, 1), ""));
+                assert_eq!(out.1.first(), Some(&(z, moved.0, moved.1)));
+            }
         }
     }
 }

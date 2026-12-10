@@ -98,6 +98,7 @@ impl Origami {
         self.rifts.clear();
         (self.past, self.future, self.cursor, self.top, self.left) = (Default::default(), Default::default(), None, 0., 0.);
         (self.folded, self.fresh, self.saves, self.ship) = (vec![], true, None, None);
+        (self.finding, self.seeker, self.away, self.hit) = (None, None, false, 0);
         (self.comments, self.commenting, self.writing, self.recalled) = (comment::read(&self.script), false, None, None);
         self.marks.clear();
         (self.tl, self.rev, self.shown, self.boot) = (Arc::default(), self.rev + 1, None, Some((Instant::now(), false)));
@@ -173,12 +174,25 @@ impl Origami {
         (self.drag, self.base, self.held) = (Some((grab, c.clone(), t, 0.)), self.lines.clone(), Some(self.tl.duration));
     }
 
+    fn halt(&self, grab: &Grab, c: &Clip, dt: f64) -> f64 {
+        let mut chain = self.lines.iter().take(c.line as usize).skip((c.home as usize).saturating_sub(1));
+        let looped = chain.any(|l| l.contains(".loop("));
+        let twins = self.tl.clips.iter().filter(|o| looped && o.id == c.id && o.line == c.line);
+        let first = twins.map(|o| o.start).fold(c.start, f64::min);
+        match grab {
+            Grab::Right => dt,
+            Grab::Left if matches!(c.kind, Kind::Video | Kind::Sound) => dt,
+            _ => dt.max((-first).min(0.)),
+        }
+    }
+
     pub fn reshape(&mut self, grab: &Grab, c: &Clip, dt: f64) {
+        let dt = self.halt(grab, c, dt);
         let (a, b, d, len) = (c.src_in, c.src_in + (c.end - c.start) * c.speed, dt * c.speed, c.end - c.start);
         let top = if c.total > 0. { c.total.max(0.04) } else { f64::MAX };
         let trim = |a: f64, b: f64| {
             let a = a.clamp(0., top - 0.04);
-            format!("{:.3}, {:.3}", a, b.clamp(a + 0.04, top))
+            format!("{:.3}, {:.3}", a, b.max(a + 0.04).min(top))
         };
         let last = |n: f64| format!("{:.2}", n.max(0.04));
         let (media, by) = (matches!(c.kind, Kind::Video | Kind::Sound), format!("{dt:.4}"));
@@ -191,6 +205,9 @@ impl Origami {
         };
         let same = [format!("{a:.3}, {b:.3}"), last(len), "0.0000".into(), "-0.0000".into()];
         edits.retain(|e| dt != 0. && !same.contains(&e.1));
+        if media && *grab != Grab::Move && !edits.is_empty() {
+            edits.push(("for", String::new()));
+        }
         self.retime(c, if *grab == Grab::Move { "move" } else { "trim" }, &edits);
     }
 
@@ -221,6 +238,7 @@ impl Origami {
                 .min_by(|a, b| (a - dt).abs().total_cmp(&(b - dt).abs()));
             dt = near.filter(|n| (n - dt).abs() < snap).unwrap_or(dt);
         }
+        let dt = self.halt(&grab, &c, dt);
         if dt != was {
             self.lines = self.base.clone();
             self.reshape(&grab, &c, dt);
@@ -938,8 +956,9 @@ mod tests {
     fn drags_back_leave_no_trace(cx: &mut gpui::TestAppContext) {
         film(&env::temp_dir().join("origami-back-test.wav"), "sine=d=2", &[]);
         let tone = "sound(\"origami-back-test.wav\")";
-        let src =
-            format!("const k = 1\nstack(\n  text(\"a\").for(2),\n  {tone}.trim(0, 2),\n  text(\"b\").for(2).shift(k * 2),\n  {tone},\n)");
+        let src = format!(
+            "const k = 1\nstack(\n  text(\"a\").for(2).at(1),\n  {tone}.trim(0, 2),\n  text(\"b\").for(2).shift(k * 2),\n  {tone},\n)"
+        );
         let (view, cx) = window(cx, "back", &src);
         let drag = |cx: &mut gpui::VisualTestContext, grab: Grab, z: usize, dt: f64| {
             view.update(cx, |o, _| {
@@ -952,7 +971,11 @@ mod tests {
             })
         };
         let out = drag(cx, Grab::Move, 0, 0.5);
-        assert!(out.0.contains("  text(\"a\").for(2).shift(0.5000),") && out.1 == 1, "{}", out.0);
+        assert!(
+            out.0.contains("  text(\"a\").for(2).at(1).shift(0.5000),") && out.1 == 1,
+            "{}",
+            out.0
+        );
         assert_eq!(drag(cx, Grab::Move, 0, -0.5), (src.clone(), 2));
         for (grab, z, dt) in [
             (Grab::Right, 1, 0.5),
@@ -1202,5 +1225,129 @@ mod tests {
         assert_eq!(drawn(cx), Some((32, 18)));
         view.update(cx, |o, _| o.sought = o.sought.map(|s| s - Duration::from_secs(1)));
         assert_eq!(drawn(cx), Some((64, 36)));
+    }
+
+    // a clip dragged or nudged far to the left stops at the start of the timeline, whatever kind it is and
+    // however the script writes it: the script, the timeline it makes and the bar being dragged all agree,
+    // and a clip the script already puts before the start can still be dragged back in
+    #[gpui::test]
+    fn clips_stop_at_the_start(cx: &mut gpui::TestAppContext) {
+        film(&env::temp_dir().join("origami-zero-test.wav"), "sine=d=2", &[]);
+        film(&env::temp_dir().join("origami-zero-test.mp4"), "color=red:s=64x36:r=30:d=2", &[]);
+        let (back, a) = ("color(\"#000\").for(6)", "text(\"a\").for(2).at(1)");
+        let cases = [
+            (format!("stack({back}, {a})"), 1, 0.5, -4000., ".at(1).shift(-1.0000))", 0.),
+            (
+                format!("const t = text(\"a\").for(2)\n  .at(1)\nstack({back}, t)"),
+                1,
+                0.5,
+                -4000.,
+                "  .at(1).shift(-1.0000)\n",
+                0.,
+            ),
+            (
+                format!("stack({back}, sound(\"origami-zero-test.wav\").at(1))"),
+                1,
+                0.5,
+                -4000.,
+                ".at(1).shift(-1.0000))",
+                0.,
+            ),
+            (
+                format!("stack({back}, video(\"origami-zero-test.mp4\").at(1))"),
+                1,
+                0.5,
+                -4000.,
+                ".at(1).shift(-1.0000))",
+                0.,
+            ),
+            (
+                "const v = video(\"origami-zero-test.mp4\")\ncat(v.trim(0, 1), v.trim(1, 2))".into(),
+                1,
+                0.5,
+                -4000.,
+                "v.trim(1, 2).shift(-1.0000))",
+                0.,
+            ),
+            (
+                format!("stack({back}, stack(text(\"g\").for(1).at(1), {back}).merge().at(1))"),
+                2,
+                0.5,
+                -4000.,
+                "text(\"g\").for(1).at(1).shift(-2.0000),",
+                0.,
+            ),
+            (
+                format!("stack({back}, text(\"l\").for(1).loop(2).at(1))"),
+                2,
+                0.5,
+                -4000.,
+                ".at(1).shift(-1.0000))",
+                1.,
+            ),
+            (
+                format!("stack({back}, {a})"),
+                1,
+                0.,
+                -4000.,
+                "text(\"a\").for(3.00).at(1).shift(-1.0000))",
+                0.,
+            ),
+            (
+                format!("stack({back}, sound(\"origami-zero-test.wav\").trim(1, 2).at(1))"),
+                1,
+                0.,
+                -4000.,
+                ".trim(0.000, 2.000).at(1))",
+                1.,
+            ),
+            (format!("stack({back}, {a}.shift(-3))"), 1, 0.5, -4000., ".at(1).shift(-3))", -2.),
+        ];
+        for (n, (src, z, part, by, text, start)) in cases.iter().enumerate() {
+            let (view, cx) = window(cx, &format!("zero-{n}"), src);
+            let (shown, path) = view.update_in(cx, |o, window, _| {
+                let c = o.tl.clips[*z].clone();
+                let x = o.lead() + ((c.start + (c.end - c.start) * part) / o.per_px(window)) as f32;
+                o.grab(&c, px(x), window);
+                o.drag_to(px(x + by), window);
+                let shown = o.ahead().clips[*z].start;
+                let moved = o.drag.as_ref().unwrap().0 == Grab::Move;
+                o.release();
+                assert!((o.lines.join("\n") + "\n").contains(text), "{n}: {:?} {}", o.lines, o.note);
+                fs::write(&o.script, o.lines.join("\n")).unwrap();
+                (Some(shown).filter(|_| moved), o.script.clone())
+            });
+            let now = origami_lang::eval(&path, false, origami_engine::footprint).unwrap();
+            let starts: Vec<f64> = now.clips.iter().map(|c| c.start).collect();
+            assert!(
+                (starts[*z] - start).abs() < 1e-3 && starts.iter().all(|s| *s >= start.min(0.)),
+                "{n}: {starts:?}"
+            );
+            assert!(shown.is_none_or(|s| (s - starts[*z]).abs() < 1e-3), "{n}: {shown:?} {starts:?}");
+        }
+        let (view, cx) = window(cx, "zero-keys", &cases[0].0);
+        view.update(cx, |o, _| {
+            o.sel = Some(1);
+            o.shift(-0.5);
+            assert_eq!(
+                (o.lines[0].as_str(), o.past.len()),
+                (format!("stack({back}, {a}.shift(-0.5000))").as_str(), 1)
+            );
+            fs::write(&o.script, &o.lines[0]).unwrap();
+            o.tl = Arc::new(origami_lang::eval(&o.script, false, origami_engine::footprint).unwrap());
+            o.shift(-50.);
+            assert_eq!(
+                (o.lines[0].as_str(), o.past.len()),
+                (format!("stack({back}, {a}.shift(-1.0000))").as_str(), 2)
+            );
+        });
+        let (view, cx) = window(cx, "zero-early", &cases[9].0);
+        view.update(cx, |o, _| {
+            o.sel = Some(1);
+            o.shift(-0.5);
+            assert_eq!((o.lines[0].as_str(), o.past.len()), (cases[9].0.as_str(), 0));
+            o.shift(1.5);
+            assert_eq!(o.lines[0], format!("stack({back}, {a}.shift(-1.5000))"));
+        });
     }
 }

@@ -276,7 +276,7 @@ fn bound(found: &mut Vec<Knob>, top: Option<f64>) {
 
 fn limit(call: &str, i: usize, found: &[Knob]) -> (f64, f64) {
     match (call, i, found) {
-        ("trim", 0, [a, b]) => (a.lo, a.hi.min(b.value - 0.04)),
+        ("trim", 0, [a, rest @ ..]) => (a.lo, rest.first().map_or(a.hi, |b| a.hi.min(b.value)) - 0.04),
         ("trim", 1, [a, b]) => (b.lo.max(a.value + 0.04), b.hi),
         _ => (found[i].lo, found[i].hi),
     }
@@ -765,7 +765,8 @@ mod tests {
         found
     }
 
-    // drag controls stop at sensible limits: a trim never passes the clip's length or its own other end
+    // drag controls stop at sensible limits: a trim never passes its own other end, and always leaves a
+    // moment of the file to play
     #[test]
     fn bounds() {
         for free in ["a.for(5)", "a.at(2)", "a.shift(-1)", "a.loop(3)", "a.trim(0, 9)", "a.fade(1)"] {
@@ -773,7 +774,8 @@ mod tests {
         }
         let trim = slides("a.trim(5, 99)", 3, Some(40.));
         assert_eq!((trim[1].lo, trim[1].hi, part(&trim[1])), (0., 40., 1.));
-        assert_eq!(limit("trim", 0, &trim), (0., 40.));
+        assert_eq!(limit("trim", 0, &trim), (0., 39.96));
+        assert_eq!(limit("trim", 0, &slides("a.trim(5)", 3, Some(40.))), (0., 39.96));
         assert_eq!(limit("trim", 1, &trim), (5.04, 40.));
         assert_eq!(limit("trim", 0, &slides("a.trim(5, 9)", 3, Some(40.))), (0., 8.96));
         let hot = slides("a.temperature(250)", 3, None);

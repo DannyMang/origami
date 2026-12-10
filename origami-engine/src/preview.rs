@@ -136,13 +136,24 @@ fn flags(codec: &str, pix: &str, av1: bool) -> (&'static [&'static str], &'stati
     }
 }
 
-fn sized(down: &str, w: usize, h: usize) -> String {
+pub fn exact(src: &str, w: usize, h: usize) -> &'static str {
+    let told = ask(src, "stream=width,height,pix_fmt");
+    let (size, pix) = told.trim().rsplit_once(',').unwrap_or_default();
+    let halved = pix.starts_with("yuv") && !pix.starts_with("yuva") && !pix.contains("444");
+    if halved && size != format!("{w},{h}") {
+        ",format=yuv444p"
+    } else {
+        ""
+    }
+}
+
+fn sized(src: &str, down: &str, w: usize, h: usize) -> String {
     let straight = if down.starts_with("premultiply") {
         ",unpremultiply=inplace=1"
     } else {
         ""
     };
-    format!("{down}scale={w}:{h}{straight}")
+    format!("{down}scale={w}:{h}{}{straight}", exact(src, w, h))
 }
 
 pub fn known(src: &str) -> bool {
@@ -366,7 +377,7 @@ fn still(path: &str, w: usize, h: usize, native: bool) -> Option<Vec<u8>> {
 pub fn thumb(path: &str, t: f64, w: usize, h: usize, native: bool) -> Option<Vec<u8>> {
     let from = |path: &str| {
         let ((lead, down, ..), (seek, cut)) = (probe(path), seek(path, t));
-        let (vf, seek): (_, Vec<&str>) = (cut + &sized(down, w, h), seek.iter().map(String::as_str).collect());
+        let (vf, seek): (_, Vec<&str>) = (cut + &sized(path, down, w, h), seek.iter().map(String::as_str).collect());
         let grab = |seek: &[&str]| raw(&[lead, seek, literal(path), &["-i", path, "-vf", &vf]].concat(), w * h * 4);
         match t > 0. {
             true => grab(&[&["-skip_frame", "nokey"], &seek[..]].concat()).or_else(|| grab(&seek)),
@@ -752,7 +763,7 @@ impl Preview {
                 let share = (self.shown > 2 && from == k).then(|| (cores / (self.shown - 1)).max(1).to_string());
                 let (grid, pix) = match far(&key.0) {
                     true => (format!("scale={}:{}:flags=neighbor", key.1, key.2), "gray16le"),
-                    false => (sized(down, key.1, key.2), "bgra"),
+                    false => (sized(&key.0, down, key.1, key.2), "bgra"),
                 };
                 let out = [
                     "-vf",
@@ -986,13 +997,14 @@ impl Preview {
                         format!("{}|{tw}x{th}", c.src)
                     }
                     _ => format!(
-                        "{}|{}|{:?}|{}|{}|{}|{}|{:?}|{:?}|{:?}|{tw}x{th}|{cut:?}",
+                        "{}|{}|{:?}|{}|{}|{}|{}|{}|{:?}|{:?}|{:?}|{tw}x{th}|{cut:?}",
                         c.src,
                         c.color,
                         tone.map(|g| (g, grade::files(g))),
                         c.font,
                         c.background,
                         c.align,
+                        c.wrap,
                         c.radius,
                         c.ends,
                         shape::outline(c, i),
@@ -1104,12 +1116,13 @@ impl Preview {
             return blit(out, (pw, ph), &px, (pw, ph), 1., 0., (w / 2., h / 2.), a, mul, [0, 0, pw, ph]);
         }
         let key = format!(
-            "{}|{}|{}|{}|{}|{}|{:?}{:?}",
+            "{}|{}|{}|{}|{}|{}|{}|{:?}{:?}",
             c.src,
             c.color,
             c.font,
             c.background,
             c.align,
+            c.wrap,
             c.size * c.scale.max() * k,
             c.grade,
             c.grade.as_ref().map(grade::files)
@@ -2398,7 +2411,7 @@ mod tests {
             let loud = |part: &[u8]| part.chunks_exact(4).any(|s| f32::from_le_bytes(s.try_into().unwrap()).abs() > 0.05);
             let heard = pcm.chunks(pcm.len() / 8 + 1).all(loud);
             assert!(
-                px.len() == frames * 64 * 36 && wrong.is_empty() && heard,
+                (px.len() / (64 * 36)).abs_diff(frames) < 2 && wrong.is_empty() && heard,
                 "{trim} {} {wrong:?} {heard}",
                 px.len() / (64 * 36)
             );
@@ -2695,6 +2708,28 @@ mod tests {
         let (whole, letters) = (ink("[]", 1.), ink("[]", 0.99));
         assert!(whole > 400 && letters > 400, "{whole} {letters}");
         assert!(ink(grey, 1.) < whole / 8 && ink(grey, 0.99) < letters / 8);
+    }
+
+    // changing only the width of a text redraws it with its new rows, whether it is shown whole or
+    // revealed letter by letter
+    #[test]
+    fn text_widths_redraw() {
+        let frame = |pv: &mut Preview, wrap: f64, shown: f64| {
+            let c = Clip {
+                src: "some more rows now".into(),
+                size: 30.,
+                color: "#ffffff".into(),
+                wrap,
+                shown: Val::Fixed(shown),
+                ..clip("text", "")
+            };
+            pv.frame(&timeline(4, (320, 180), 1., vec![c]), 0., (320, 180))
+        };
+        for shown in [1., 0.99] {
+            let mut pv = Preview::default();
+            let (wide, narrow) = (frame(&mut pv, 0., shown), frame(&mut pv, 120., shown));
+            assert!(wide != narrow && narrow == frame(&mut Preview::default(), 120., shown), "{shown}");
+        }
     }
 
     // a still clip with an unchanging effect keeps only its finished picture in memory

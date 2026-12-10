@@ -209,6 +209,28 @@ mod tests {
         assert_eq!(view.update(cx, |o, _| o.finding.clone()), Some("ac\u{e9}".into()));
     }
 
+    // undo takes back the word just typed instead of one letter, and a space, a pause or moving the
+    // caret starts a new step
+    #[gpui::test]
+    fn undo_takes_back_a_word(cx: &mut TestAppContext) {
+        let (view, cx) = editing(cx, "undo-word");
+        let typed = |cx: &mut VisualTestContext, keys: &str| {
+            cx.simulate_keystrokes(keys);
+            view.update(cx, |o, _| o.lines[0].clone())
+        };
+        assert_eq!(typed(cx, "a b space c d"), "stack(ab cd)");
+        assert_eq!(typed(cx, "cmd-z"), "stack(ab)");
+        assert_eq!(typed(cx, "cmd-z"), "stack()");
+        assert_eq!(typed(cx, "cmd-shift-z cmd-shift-z"), "stack(ab cd)");
+        assert_eq!(typed(cx, "end left e f"), "stack(ab cdef)");
+        assert_eq!(typed(cx, "cmd-z"), "stack(ab cd)");
+        typed(cx, "end left g h");
+        view.update(cx, |o, _| o.run.as_mut().unwrap().2 -= std::time::Duration::from_secs(2));
+        assert_eq!(typed(cx, "i"), "stack(ab cdghi)");
+        assert_eq!(typed(cx, "cmd-z"), "stack(ab cdgh)");
+        assert_eq!(typed(cx, "cmd-z"), "stack(ab cd)");
+    }
+
     // with no text field open, the one-key shortcuts still act and nothing is typed into the script
     #[gpui::test]
     fn shortcuts_work_without_a_text_field(cx: &mut TestAppContext) {
