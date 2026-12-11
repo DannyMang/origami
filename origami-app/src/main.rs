@@ -1096,8 +1096,8 @@ pub mod tests {
         let (t, playing, _) = played(cx);
         assert!(t > 0. && playing);
         fs::rename(&media, media.with_extension("moved")).unwrap();
-        let (later, still, _) = played(cx);
-        assert!(later > t && still);
+        let (later, still, note) = played(cx);
+        assert!(later > t && still, "{t} {later} {still} {note}");
         view.update(cx, |o, _| o.seek(1.));
         assert_eq!(played(cx), (1., false, lost));
     }

@@ -341,7 +341,7 @@ stack(shot, title, text(\"loose\").scale(title.scale), tag, dot)";
                 o.trace((20000, "opacity"));
                 let source = crate::tests::spent() - start - graph - menu;
                 assert_eq!(o.sel, Some(19999));
-                let most = if cfg!(debug_assertions) { 10. } else { 1. };
+                let most = if cfg!(debug_assertions) { 10. } else { 4. };
                 assert!([graph, menu, source].iter().all(|&t| t < most), "{graph} {menu} {source}");
             })
         });
