@@ -554,6 +554,7 @@ type Job = Box<dyn FnOnce(&mut Context) + Send>;
 static VM: Mutex<Option<mpsc::Sender<Job>>> = Mutex::new(None);
 static BUSY: AtomicBool = AtomicBool::new(false);
 const LIMIT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 10 });
+const LOOPS: u64 = if cfg!(test) { 10_000_000 } else { 100_000_000 };
 
 fn spawn() -> mpsc::Sender<Job> {
     let (jobs, queue) = mpsc::channel::<Job>();
@@ -597,7 +598,7 @@ fn timed(cx: &mut Context, code: &str, path: Option<&Path>) -> Result<JsResult<J
 
 fn boot() -> Context {
     let mut cx = Context::default();
-    cx.runtime_limits_mut().set_loop_iteration_limit(10_000_000);
+    cx.runtime_limits_mut().set_loop_iteration_limit(LOOPS);
     cx.runtime_limits_mut().set_stack_size_limit(1 << 21);
     for (name, f) in [
         (
@@ -976,7 +977,7 @@ fn pass(cx: &mut Context, script: &Path, relock: bool, text: &str, keep: bool, m
     let say = |cx: &mut Context, v: JsValue| Ok::<_, anyhow::Error>(v.to_string(cx).map_err(js)?.to_std_string_escaped());
     let fault = |cx: &mut Context, e: JsError| -> Result<JsValue> {
         set(cx, js_string!("__err"), JsString::from(e.to_string()).into())?;
-        let told = run(cx, "__late(__err)")?;
+        let told = run(cx, &format!("__late(__err, {})", LOOPS / 1_000_000))?;
         bail!("{}", say(cx, told)?);
     };
     let load = |cx: &mut Context| {
@@ -1784,7 +1785,7 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
             (
                 "const a = text('a')\n\nwhile (true) {}\ntext('b')",
                 3,
-                "script took too long: a loop, or a function",
+                "a loop ran more than 10 million times, so the script was stopped",
             ),
             (
                 "const a = text('a')\nconst b = = 3",
@@ -1802,7 +1803,7 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
             (
                 "const a = text('a')\nconst f = () => f()\nstack(a, f())",
                 2,
-                "script took too long: a loop, or a function",
+                "a function called itself too many times, so the script was stopped",
             ),
             (deep.as_str(), 102, "brackets are nested more than 100 deep"),
             (
@@ -1819,7 +1820,7 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
                 &scratch("slip"),
                 "const a = text('a')\nfor (const c of [a]) c\nwhile (true) {}\ntext('b')"
             ),
-            "script took too long: a loop, or a function that calls itself, never ends"
+            "a loop ran more than 10 million times, so the script was stopped: check that it can end"
         );
         let fine = format!("{}text('a'){}", "stack(".repeat(99), ")".repeat(99));
         assert_eq!(tl(&fine).clips.len(), 1);

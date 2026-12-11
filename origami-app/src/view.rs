@@ -862,7 +862,7 @@ impl Origami {
                             .bottom(px(if n % 2 == 0 { 1. } else { 3. }))
                             .left(px(from + n as f32 * 3.))
                             .size(px(2.))
-                            .bg(rgb(RED))
+                            .bg(rgb(if x.warn { ORANGE } else { RED }))
                     })
                 }))
                 .children(self.lined(i).map(|(a, b)| {

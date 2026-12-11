@@ -38,6 +38,7 @@ mod stage;
 mod tune;
 mod view;
 mod voice;
+mod warn;
 mod web;
 mod words;
 
