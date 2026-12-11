@@ -127,7 +127,8 @@ impl Mips {
         let ((x0, x1), (y0, y1)) = ((edge(u - ru, *w), edge(u + ru, *w)), (edge(v - rv, *h), edge(v + rv, *h)));
         let (at, inked) = (|x: usize, y: usize| &px[(y * w + x) * 4..][..4], (*same.get(y0 * w + x0)?)?);
         let whole = u >= ru && v >= rv && u + ru <= sw && v + rv <= sh && ((x1 + 1) << l) as f64 <= sw && ((y1 + 1) << l) as f64 <= sh;
-        let all = (y0..y1 + 1).all(|y| (x0..x1 + 1).all(|x| same[y * w + x] == Some(inked) && (!inked || at(x, y) == at(x0, y0))));
+        let one = self.0.last().is_some_and(|top| top.1.first().is_some_and(Option::is_some));
+        let all = one || (y0..y1 + 1).all(|y| (x0..x1 + 1).all(|x| same[y * w + x] == Some(inked) && (!inked || at(x, y) == at(x0, y0))));
         (all && (!inked || whole)).then(|| at(x0, y0))
     }
 
@@ -480,6 +481,9 @@ mod tests {
         assert_eq!(mips.flat((62., 32.), (4., 4.)).map(|c| c[3]), Some(0));
         assert_eq!(mips.flat((32., 32.), (4., 4.)), None);
         assert_eq!(mips.flat((2., 32.), (4., 4.)), None);
+        let one = Mips::new(Arc::new([9, 8, 7, 255].repeat(37 * 23)), (37, 23), true);
+        assert_eq!(one.flat((18., 11.), (4., 4.)), Some(&[9, 8, 7, 255][..]));
+        assert_eq!(one.flat((35., 11.), (4., 4.)), None);
     }
 
     // when a 3d model is looked at coarsely, each area counts as being as close as its closest point
