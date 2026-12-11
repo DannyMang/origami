@@ -386,10 +386,18 @@ pub fn cast<'a>(
             .zip(tops.iter().copied())
             .filter(|s| (s.0.span[2]..s.0.span[3]).contains(&y));
         let on: Vec<_> = rows.map(seen).collect();
-        let (x0, x1) = on.iter().fold((usize::MAX, 0), |(a, b), s| (a.min(s.2), b.max(s.3)));
-        for x in x0..x1.max(x0) {
+        let mut cuts: Vec<usize> = on.iter().filter(|s| s.2 < s.3).flat_map(|s| [s.2, s.3]).collect();
+        cuts.sort_unstable();
+        cuts.dedup();
+        let (mut live, mut next): (Vec<&(&Sheet, usize, usize, usize)>, _) = (vec![], 0);
+        for x in cuts.first().copied().unwrap_or(0)..cuts.last().copied().unwrap_or(0) {
+            if cuts[next] == x {
+                live.clear();
+                live.extend(on.iter().filter(|s| (s.2..s.3).contains(&x)));
+                next += 1;
+            }
             hits.clear();
-            for (s, top, ..) in on.iter().filter(|s| (s.2..s.3).contains(&x)) {
+            for (s, top, ..) in live.iter().copied() {
                 let (b, (sx, sy)) = (&s.back, (x as f64 + 0.5, y as f64 + 0.5));
                 if let Some(d) = s.depth {
                     if let Some((z, ink)) = film(s, d, e, (x, y), *top, &iris, grain, lean).filter(|f| f.1[3] > 0.) {
