@@ -196,11 +196,7 @@ fn graph(
     (k, (w, h)): (f64, (usize, usize)),
 ) -> (Vec<String>, String) {
     let size = (w as f64, h as f64);
-    let (mut ins, mut f, mut mix, mut b0) = (vec![], vec![], String::new(), 0);
-    if video {
-        let cut = part.map_or(String::new(), |(a, b)| format!(",trim=start_frame={a}:end_frame={b}"));
-        f.push(format!("color=black:s={w}x{h}:r={}:d={}{cut}[b0]", tl.fps, tl.duration));
-    }
+    let (mut ins, mut f, mut mix, mut b0, mut fills) = (vec![], vec![], String::new(), 0, 0);
     learn(tl, from);
     let seen = |c: &Clip| {
         part.is_none_or(|(a, b)| {
@@ -275,6 +271,12 @@ fn graph(
                 ins.extend(raw(&format!("{tw}x{th}"), &["-i", &file]));
                 m
             });
+            let paint = solid && mask.is_none();
+            if fills == b0 && fills > 0 && !paint {
+                f.push(format!("[b{b0}]scale={w}:{h}:flags=neighbor[b{}]", b0 + 1));
+                b0 += 1;
+            }
+            fills += usize::from(fills == b0 && paint);
             f.push(match solid {
                 true => {
                     let [r, g, b, _] = text::rgba(&c.src);
@@ -355,6 +357,12 @@ fn graph(
         });
     }
     if video {
+        let cut = part.map_or(String::new(), |(a, b)| format!(",trim=start_frame={a}:end_frame={b}"));
+        let base = match fills > 0 && b0 > fills {
+            true => format!("2x2:r={}:d={}{cut},format=yuv420p", tl.fps, tl.duration),
+            false => format!("{w}x{h}:r={}:d={}{cut}", tl.fps, tl.duration),
+        };
+        f.insert(0, format!("color=black:s={base}[b0]"));
         f.push(format!("[b{b0}]null[v]"));
     }
     (ins, f.join(";"))
