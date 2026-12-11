@@ -1740,6 +1740,20 @@ mod tests {
         assert!(held <= 1002 && kept, "{held}");
     }
 
+    // when a thumbnail finishes, the next one waiting starts at once instead of at the next frame
+    #[gpui::test]
+    fn thumbnails_start_as_others_finish(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| crate::fresh(cx.focus_handle(), vec![]));
+        view.update(cx, |o, cx| {
+            o.jobs = (0..6)
+                .map(|i| (format!("gone.mp4@{i}.0"), "gone.mp4".into(), Some(i as f64)))
+                .collect();
+            o.fill(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(view.update(cx, |o, _| (o.jobs.len(), o.loading, o.assets.len())), (0, 0, 6));
+    }
+
     // folds, warnings and search matches in the code update when the script, a fold, the error or the search changes
     #[gpui::test]
     fn scans_follow_the_script(cx: &mut gpui::TestAppContext) {
