@@ -428,8 +428,13 @@ fn tag(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
         }
         let end = src[..i].trim_end().len();
         let at = src[..end].trim_end_matches(|c: char| c.is_ascii_alphanumeric() || c == '_').len();
-        let list = if src[..at].ends_with('.') { &called } else { &bare };
-        if [&made, list].iter().any(|l| l.split(' ').any(|n| n == &src[at..end])) {
+        let (name, on) = (&src[at..end], src[..at].ends_with('.') && !src[..at].ends_with("..."));
+        let known = |l: &String| l.split(' ').any(|n| n == name);
+        if on && known(&called) {
+            out += &src[from..at];
+            out += &format!("__m({line},\"{name}\"){}", &src[end..i]);
+            from = i;
+        } else if !on && (known(&made) || known(&bare)) {
             out += &src[from..i];
             out += &format!("[{line}]");
             from = i;
@@ -1823,6 +1828,22 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
         );
         let fine = format!("{}text('a'){}", "stack(".repeat(99), ")".repeat(99));
         assert_eq!(tl(&fine).clips.len(), 1);
+    }
+
+    // lists, words and a script's own objects keep their own at, trim, shift and scale, though clips have methods
+    // of the same names, and a clip taken out of a list still follows its line
+    #[test]
+    fn plain_values_keep_their_methods() {
+        let t = tl("const list = [text('a').for(1), text('b').for(2)]\n\
+                    const own = { scale: n => n * 2, text: s => s + '!' }\n\
+                    const word = ' c '.trim() + 'd'.at(-1) + [1, 2].at(0) + [3, 4].shift() + own.scale(2) + own.text('e')\n\
+                    stack(...[text(word).for(3)], list.at(-1)?.at(1))");
+        let seen: Vec<_> = t.clips.iter().map(|c| (c.src.as_str(), c.start, c.end, c.line)).collect();
+        assert_eq!(seen, [("cd134e!", 0., 3., 4), ("b", 1., 3., 4)]);
+        assert_eq!(
+            fails(&scratch("plain"), "const a = text('a').for(1)\nconst n = 5\nn.scale(2)"),
+            "line 3: scale is a clip method, and this is not a clip"
+        );
     }
 
     // calling a method on nothing, or taking names out of nothing, names the line where that happens: at the top of
