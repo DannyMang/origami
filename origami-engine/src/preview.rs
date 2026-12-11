@@ -524,9 +524,10 @@ impl Drop for Decoder {
     }
 }
 
-fn trace(out: &mut [u8], size: (usize, usize), mut line: Vec<(f64, f64)>, ink: [u8; 3]) {
+fn trace(out: &mut [u8], (w, h): (usize, usize), mut line: Vec<(f64, f64)>, ink: [u8; 3]) {
     line.extend((line.len() > 2).then(|| line[0]));
-    let cover = shape::stroke(&line, size, 0.6, 1., None);
+    let (stroke, mut cover) = (shape::stroke(&line, 0.6, 1., None), vec![0f32; w * h]);
+    spread(&mut cover, w, |top, rows| stroke(rows, [0, top / w, w]));
     for (d, v) in out.chunks_exact_mut(4).zip(cover).filter(|x| x.1 > 0.) {
         for i in 0..3 {
             d[i] = (d[i] as f32 + (ink[i] as f32 - d[i] as f32) * v) as u8;
