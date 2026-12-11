@@ -153,12 +153,16 @@ fn shown(s: &str, cols: Range<usize>) -> (usize, StyledText) {
 }
 
 thread_local! {
-    static WAVES: RefCell<Vec<(Bounds<Pixels>, Vec<f32>, Path<Pixels>)>> = RefCell::default();
+    static WAVES: RefCell<(usize, Vec<(Bounds<Pixels>, Vec<f32>, Path<Pixels>, usize)>)> = RefCell::default();
 }
 
 pub fn wave(bars: Vec<f32>, ink: u32) -> Div {
     let draw = move |b: Bounds<Pixels>, _, window: &mut Window, _: &mut App| {
-        let kept = WAVES.with_borrow(|k| k.iter().find(|k| k.0 == b && k.1 == bars).map(|k| k.2.clone()));
+        let kept = WAVES.with_borrow_mut(|(now, k)| {
+            let k = k.iter_mut().find(|k| k.0 == b && k.1 == bars)?;
+            k.3 = *now;
+            Some(k.2.clone())
+        });
         let shape = kept.or_else(|| {
             let w = b.size.width / bars.len().max(1) as f32;
             let edge = |i: usize, side: f32| {
@@ -170,9 +174,14 @@ pub fn wave(bars: Vec<f32>, ink: u32) -> Div {
             let mut shape = PathBuilder::fill();
             shape.add_polygon(&top.chain(bottom).collect::<Vec<_>>(), true);
             let shape = shape.build().ok()?;
-            WAVES.with_borrow_mut(|k| {
-                k.push((b, bars, shape.clone()));
-                k.drain(..k.len().saturating_sub(64));
+            WAVES.with_borrow_mut(|(now, k)| {
+                k.push((b, bars, shape.clone(), *now));
+                let mut over = k.len().saturating_sub(64);
+                k.retain(|w| {
+                    let gone = over > 0 && w.3 + 1 < *now;
+                    over -= gone as usize;
+                    !gone
+                });
             });
             Some(shape)
         });
@@ -1276,6 +1285,7 @@ impl Origami {
 
 impl Render for Origami {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        WAVES.with_borrow_mut(|w| w.0 += 1);
         if !window.is_fullscreen() {
             let (seen, at) = (window.viewport_size(), window.bounds().origin);
             self.prefs.window = (f32::from(seen.width), f32::from(seen.height));
@@ -1582,13 +1592,38 @@ mod tests {
                 cx.notify();
             });
             cx.run_until_parked();
-            super::WAVES.with_borrow(|k| k.len())
+            super::WAVES.with_borrow(|k| k.1.len())
         };
         let first = draw(&|_| {});
         assert!(first > 0);
         assert!((1..6).all(|i| draw(&|o| o.t = i as f64 / 30.) == first));
         let zoomed: Vec<usize> = (1..100).map(|i| draw(&|o| o.zoom = 1. + i as f64 / 20.)).collect();
         assert_eq!((zoomed[0], zoomed[98]), (first + 1, 64));
+    }
+
+    // more waveforms than the cache usually keeps stay kept while they are all on screen, so a redraw builds none again
+    #[gpui::test]
+    fn crowded_waves_stay_cached(cx: &mut gpui::TestAppContext) {
+        let dir = crate::tests::scratch("crowded-waves");
+        crate::tests::film(&dir.join("s.wav"), "anullsrc", &["-t", "1"]);
+        let src = format!("cat({})", ["sound(\"s.wav\").trim(0, 0.5)"; 100].join(", "));
+        let path = dir.join("edit.js");
+        fs::write(&path, &src).unwrap();
+        let tl = origami_lang::eval(&path, false, origami_engine::footprint).unwrap();
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut app = crate::fresh(cx.focus_handle(), vec![]);
+            (app.script, app.lines, app.tl) = (path.clone(), vec![src.clone()], std::sync::Arc::new(tl));
+            app.assets
+                .insert(app.tl.clips[0].src.clone(), Some(crate::Asset::Wave(vec![0.5; 80])));
+            app
+        });
+        let mut draw = || {
+            view.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+            super::WAVES.with_borrow(|k| k.1.len())
+        };
+        let first = draw();
+        assert!(first >= 100 && draw() == first, "{first}");
     }
 
     // at every allowed window and panel size the timeline toolbar's groups sit side by side without overlapping,
