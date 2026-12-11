@@ -1,7 +1,7 @@
 use crate::{
     cast::{Depth, Mips, Sheet, cast, halve},
     fx, grade,
-    lut::spread,
+    lut::{self, Stamp, spread},
     memo::{films, key, memo},
     model::{Film, SIDE, deep, film, lights, lit, shade, view},
     pixels::{blit, crop, nudge, spin, straight},
@@ -15,7 +15,7 @@ use crate::{
 use lru::LruCache;
 use origami_lang::{Clip, Fx, Kind, Part, Timeline, Val, ffmpeg, ffprobe, literal, output, picture, start, watch};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ffi::{c_char, c_void},
     fs,
     hash::Hash,
@@ -41,7 +41,9 @@ type Key = (String, usize, usize);
 type Px = Arc<Vec<u8>>;
 type Layer = (Px, (usize, usize), (i64, i64), [usize; 4]);
 type Laid = Arc<(Vec<Glyph>, usize, usize)>;
-type Held = (Vec<Clip>, Option<Px>, (String, Px, [usize; 4]));
+type Held = (Vec<Clip>, Option<Px>, (String, Px, [usize; 4]), Trail);
+type Spot = (u32, (usize, usize), u64, Option<(u64, bool, bool, u32)>);
+type Trail = (Vec<[Option<Stamp>; 4]>, bool, HashSet<String>, HashSet<Spot>);
 type Flat3<'a> = (&'a Clip, f64, f64, bool, Arc<Mips>, (f64, f64), f64, Option<Arc<Depth>>);
 
 type Info = (
@@ -443,6 +445,34 @@ fn kept<K: Hash + Eq, V: Clone>(now: &mut HashMap<K, V>, was: &mut HashMap<K, V>
     now.entry(key).or_insert_with_key(|k| was.remove(k).unwrap_or_else(make)).clone()
 }
 
+fn inside(tl: &Timeline, id: u32, t: f64) -> Vec<&Clip> {
+    let mut ids = vec![id];
+    loop {
+        let all: Vec<&Clip> = tl.clips.iter().filter(|m| ids.contains(&m.into) && m.video && live(m, t)).collect();
+        let more = all
+            .iter()
+            .flat_map(|m| [(m.kind == Kind::Group).then_some(m.id), m.matte.as_ref().map(|m| m.0)]);
+        let more: Vec<u32> = more.flatten().filter(|n| !ids.contains(n)).collect();
+        if more.is_empty() {
+            return all;
+        }
+        ids.extend(more);
+    }
+}
+
+fn dated(c: &Clip) -> [Option<Stamp>; 4] {
+    let [cube, look] = c.grade.as_ref().map_or([None; 2], grade::files);
+    match c.kind {
+        Kind::Video | Kind::Image => [
+            lut::stamp(&c.src),
+            lut::stamp(&Path::new(&c.src).with_extension("LRF").to_string_lossy()),
+            cube,
+            look,
+        ],
+        _ => [None, None, cube, look],
+    }
+}
+
 fn showing(tl: &Timeline, t: f64) -> usize {
     let films = |c: &Clip| match c.kind {
         Kind::Video => 1,
@@ -513,7 +543,7 @@ pub struct Preview {
     texts: HashMap<String, Laid>,
     was: (HashMap<String, Option<Px>>, HashMap<String, Laid>),
     mips: [HashMap<usize, Arc<Mips>>; 2],
-    groups: [HashMap<(u32, (usize, usize), u64), Held>; 2],
+    groups: [HashMap<Spot, Held>; 2],
     depths: [HashMap<usize, Arc<Depth>>; 2],
     spare: Vec<Vec<u8>>,
     stamps: HashMap<String, (Option<(u64, SystemTime)>, Option<bool>)>,
@@ -920,30 +950,46 @@ impl Preview {
         let len = cut[2] * cut[3] * 4;
         let i = ((t - c.start) * fps as f64).round() as usize;
         if c.kind == Kind::Group {
-            let (key, cast) = ((c.id, size, k.to_bits()), || {
-                tl.clips.iter().filter(|m| m.into == c.id && m.video && live(m, t))
-            });
-            let (now, at) = (fx::now(&c.fx, i), (x as i64, y as i64));
+            let cast = || tl.clips.iter().filter(|m| m.into == c.id && m.video && live(m, t));
+            let flat = cast().all(frozen);
+            let cast = match (flat, c.step > 0.) {
+                (true, _) => cast().collect(),
+                (false, true) => inside(tl, c.id, t),
+                (false, false) => vec![],
+            };
+            let deep = c.depth.is_some() || cast.iter().any(|m| m.depth.is_some() || m.kind == Kind::Model);
+            let step = (c.step > 0. && !flat && !deep).then_some((t.to_bits(), self.live, self.fast, fps));
+            let (key, now, at) = ((c.id, size, k.to_bits(), step), fx::now(&c.fx, i), (x as i64, y as i64));
             let mark = format!("{:?}{:?}{now:?}", c.grade, c.grade.as_ref().map(grade::files));
             let [held, was] = &mut self.groups;
-            let still = self.look.is_none() && cast().all(frozen) && (held.len() + 1) * size.0 * size.1 * 4 <= 1 << 27;
+            let still = self.look.is_none() && (flat || step.is_some()) && (held.len() + 1) * size.0 * size.1 * 4 <= 1 << 27;
+            let files: Vec<_> = cast.iter().filter(|_| still).map(|m| dated(m)).collect();
             let old = held
                 .remove(&key)
                 .or_else(|| was.remove(&key))
-                .filter(|o| still && o.0.iter().eq(cast()));
+                .filter(|o| still && o.0.iter().eq(cast.iter().copied()) && o.3.0 == files);
+            if let Some(o) = old.as_ref().filter(|_| step.is_some()) {
+                self.carry(&o.3);
+            }
             let raw = match old {
                 Some(old) if old.2.0 == mark => {
                     let (px, cut) = (old.2.1.clone(), old.2.2);
+                    self.rough |= old.3.1;
                     self.groups[0].insert(key, old);
                     return Some((px, size, at, cut));
                 }
-                old => old.and_then(|o| o.1),
+                old => old.and_then(|o| Some((o.1?, o.3))),
             };
-            let raw = raw.unwrap_or_else(|| {
-                let mut px = vec![0; size.0 * size.1 * 4];
+            let (raw, trail) = raw.unwrap_or_else(|| {
+                let (mut px, calm) = (vec![0; size.0 * size.1 * 4], std::mem::take(&mut self.rough));
+                let names = |pv: &Self| pv.stills.keys().chain(pv.texts.keys()).cloned().collect::<HashSet<_>>();
+                let (had, spots) = (names(self), self.groups[0].keys().copied().collect::<HashSet<_>>());
                 self.draw(&mut px, tl, t, size, k, c.id);
-                Arc::new(straight(px))
+                let rough = std::mem::replace(&mut self.rough, calm);
+                let spots = self.groups[0].keys().copied().filter(|s| !spots.contains(s)).collect();
+                (Arc::new(straight(px)), (files, rough, &names(self) - &had, spots))
             });
+            self.rough |= trail.1;
             let px = c.grade.as_ref().map_or(raw.clone(), |g| grade::paint(g, raw.clone(), size, vec![]));
             let px = fx::paint(&now, px, size, k);
             if !still {
@@ -955,7 +1001,7 @@ impl Preview {
                 (px, [0, 0, size.0, size.1])
             };
             let raw = (now != c.fx).then_some(raw);
-            self.groups[0].insert(key, (cast().cloned().collect(), raw, (mark, px.clone(), cut)));
+            self.groups[0].insert(key, (cast.into_iter().cloned().collect(), raw, (mark, px.clone(), cut), trail));
             return Some((px, size, at, cut));
         }
         let now = fx::now(&c.fx, i);
@@ -1073,6 +1119,22 @@ impl Preview {
             (false, false) => fx::paint(&now, shrink(px), (tw, th), k),
         };
         (px.len() >= len).then_some((px, (tw, th), (x as i64, y as i64), cut))
+    }
+
+    fn carry(&mut self, (_, _, names, spots): &Trail) {
+        for n in names {
+            if let Some(px) = self.was.0.remove(n) {
+                self.stills.insert(n.clone(), px);
+            }
+            if let Some(text) = self.was.1.remove(n) {
+                self.texts.insert(n.clone(), text);
+            }
+        }
+        for s in spots {
+            if let Some(g) = self.groups[1].remove(s) {
+                self.groups[0].insert(*s, g);
+            }
+        }
     }
 
     fn moved(&mut self, out: &mut [u8], c: &Clip, t: f64, tl: &Timeline, (pw, ph): (usize, usize), k: f64, i: usize, a: f64) {
@@ -2555,6 +2617,84 @@ mod tests {
             let ((kept, small), (fresh, none)) = (draw(vec![]), draw(vec![ghost.clone()]));
             assert!(kept == fresh && kept[0] != kept[1] && small < Some(64 * 36 * 2) && none.is_none());
         }
+    }
+
+    // a group at a lower frame rate is drawn once a step, looks the same as drawn fresh, and shows edits to its clips and mattes at once
+    #[test]
+    fn stepped_groups_are_drawn_once_a_step() {
+        let group = Clip {
+            id: 7,
+            w: 64,
+            h: 36,
+            step: 10.,
+            ..clip("group", "")
+        };
+        let dot = Clip {
+            into: 7,
+            pos: (Some(Val::Frames(1, (0..30).map(|i| i as f32 / 40.).collect())), None),
+            ..clip("rect", "")
+        };
+        let cut = |x: f64| Clip {
+            into: 5,
+            w: 32,
+            h: 36,
+            color: "#ffffff".into(),
+            pos: (Some(Val::Fixed(x)), None),
+            ..clip("rect", "")
+        };
+        let cutout = Clip {
+            into: 7,
+            w: 64,
+            h: 36,
+            color: "#00ff00".into(),
+            matte: Some((5, "alpha".into())),
+            ..clip("rect", "")
+        };
+        let tl = |x: f64| timeline(30, (64, 36), 1., vec![group.clone(), cutout.clone(), dot.clone(), cut(x)]);
+        let fresh = |x: f64, i: usize| Preview::default().frame(&tl(x), i as f64 / 30., (64, 36));
+        let mut pv = Preview::default();
+        let px: Vec<_> = (0..7).map(|i| pv.frame(&tl(0.), i as f64 / 30., (64, 36))).collect();
+        assert!((0..7).all(|i| px[i] == fresh(0., i)) && px[0] == px[2] && px[2] != px[3] && px[3] != px[6]);
+        assert!(pv.groups[0].keys().all(|k| k.3.is_some()) && pv.groups[0].len() == 1);
+        assert!(pv.frame(&tl(0.5), 6. / 30., (64, 36)) == fresh(0.5, 6) && fresh(0.5, 6) != px[6]);
+    }
+
+    // a video file replaced on disk inside a group at a lower frame rate shows its new pictures within the same step
+    #[test]
+    fn stepped_groups_show_replaced_files() {
+        let dir = scratch("stepswap");
+        let (file, take) = (dir.join("swap.mp4"), dir.join("take.mp4"));
+        for (ink, path) in [("red", &file), ("blue", &take)] {
+            film(path, &format!("color={ink}:s=64x36:r=30:d=2"), &[]);
+        }
+        let group = Clip {
+            id: 7,
+            w: 64,
+            h: 36,
+            step: 5.,
+            end: 2.,
+            ..clip("group", "")
+        };
+        let c = Clip {
+            src: file.to_string_lossy().into(),
+            into: 7,
+            w: 64,
+            h: 36,
+            end: 2.,
+            ..clip("video", "")
+        };
+        let dot = Clip {
+            into: 7,
+            pos: (Some(Val::Frames(1, vec![0., 0.5])), None),
+            ..clip("rect", "")
+        };
+        let tl = timeline(30, (64, 36), 2., vec![group, c, dot]);
+        let mut pv = Preview::default();
+        let blue = |pv: &mut Preview, i: usize| pv.frame(&tl, i as f64 / 30., (64, 36))[(30 * 64 + 60) * 4] > 128;
+        assert!(!blue(&mut pv, 0) && !blue(&mut pv, 1) && pv.groups[0].len() == 1);
+        thread::sleep(std::time::Duration::from_millis(20));
+        fs::copy(&take, &file).unwrap();
+        assert!(blue(&mut pv, 2));
     }
 
     // while playing, a blurred clip shown small is blurred at that small size, close to the exact still picture
