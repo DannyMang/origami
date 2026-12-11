@@ -2,7 +2,8 @@ use crate::{
     Origami,
     complete::{DEFS, kind},
     knob::calls,
-    view::{BORDER, DIM, PANEL, RED},
+    view::{BORDER, DIM, ORANGE, PANEL, RED},
+    warn::loops,
 };
 use gpui::{Div, Window, div, prelude::*, px, rgb};
 use origami_lang::Kind;
@@ -15,6 +16,7 @@ pub struct Issue {
     pub row: usize,
     pub span: (usize, usize),
     pub text: String,
+    pub warn: bool,
 }
 
 impl Origami {
@@ -30,7 +32,12 @@ impl Origami {
         let mut flag = |a: usize, b: usize, text: String| {
             if out.len() < MOST {
                 let span = (cols(a), cols(b));
-                out.push(Issue { row, span, text })
+                out.push(Issue {
+                    row,
+                    span,
+                    text,
+                    warn: false,
+                })
             }
         };
         let media = |c: &&origami_lang::Clip| c.line as usize == row + 1 && matches!(c.kind, Kind::Video | Kind::Sound);
@@ -95,6 +102,7 @@ impl Origami {
                             row,
                             span: (col, col + 1),
                             text: format!("nothing opens this {c}"),
+                            warn: false,
                         }),
                         _ => {}
                     },
@@ -108,6 +116,7 @@ impl Origami {
                 row,
                 span: (from, col + 1),
                 text: format!("this {c} is never closed"),
+                warn: false,
             });
         }
         if let Some(line) = (self.bad as usize).checked_sub(1).and_then(|r| self.lines.get(r)) {
@@ -116,8 +125,34 @@ impl Origami {
                 row: self.bad as usize - 1,
                 span: (from, line.chars().count()),
                 text: self.err.clone(),
+                warn: false,
             });
         }
+        let noted = self
+            .tl
+            .note
+            .strip_prefix("line ")
+            .and_then(|n| n.split_once(": "))
+            .filter(|_| !self.dirty);
+        let noted = noted.and_then(|(n, text)| {
+            let row = n.parse::<usize>().ok()?.checked_sub(1)?;
+            let line = self.lines.get(row)?;
+            let from = line.chars().take_while(|c| c.is_whitespace()).count();
+            Some(Issue {
+                row,
+                span: (from, line.chars().count()),
+                text: text.into(),
+                warn: true,
+            })
+        });
+        let calm = |w: &Issue| self.bad as usize != w.row + 1;
+        out.extend(
+            loops(&self.lines)
+                .into_iter()
+                .chain(noted)
+                .filter(calm)
+                .take(MOST.saturating_sub(out.len())),
+        );
         out
     }
 
@@ -174,9 +209,9 @@ impl Origami {
             .filter(|_| self.knobbed.is_none() && self.offers.1.is_empty() && self.turning.is_none())?;
         let scans = self.scans();
         let issue = scans.2.iter().find(|i| i.row == row && i.span.0 <= col && col <= i.span.1);
-        let (from, text, bad) = match issue {
-            Some(i) => (i.span.0, i.text.clone(), true),
-            None => self.about(row, col).filter(|_| self.tipped).map(|a| (a.0, a.1, false))?,
+        let (from, text, tone) = match issue {
+            Some(i) => (i.span.0, i.text.clone(), Some(if i.warn { ORANGE } else { RED })),
+            None => self.about(row, col).filter(|_| self.tipped).map(|a| (a.0, a.1, None))?,
         };
         let (y, w) = (self.line_y(row)?, f32::from(window.viewport_size().width));
         Some((
@@ -189,10 +224,10 @@ impl Origami {
                 .py_1()
                 .bg(rgb(PANEL))
                 .border_1()
-                .border_color(rgb(if bad { RED } else { BORDER }))
+                .border_color(rgb(tone.unwrap_or(BORDER)))
                 .rounded(px(6.))
                 .text_size(px(12.))
-                .text_color(rgb(if bad { RED } else { DIM }))
+                .text_color(rgb(tone.unwrap_or(DIM)))
                 .child(text.clone()),
             text,
         ))
@@ -211,6 +246,33 @@ mod tests {
         let src = format!("video(\"{}\").trim(2/10, 2/10 + 0.1)", clip.display());
         let (view, cx) = crate::tests::window(cx, "lint-sums", &src);
         assert_eq!(view.update(cx, |o, _| o.issues().len()), 0);
+    }
+
+    // a loop that cannot end and a line the script had to adjust are underlined as warnings with their reason; an
+    // unsaved edit hides the adjusted line's warning, and a line with an error shows only the error
+    #[gpui::test]
+    fn warnings_sit_on_their_lines(cx: &mut gpui::TestAppContext) {
+        let src = "let i = 0\nwhile (i < 3) {}\ntext('a').for(1).trim(0, 2).for(4)";
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut app = crate::fresh(cx.focus_handle(), vec![]);
+            app.lines = src.lines().map(String::from).collect();
+            let mut tl = (*app.tl).clone();
+            tl.note = "line 3: for(4) is longer than the trim, which lasts 2 seconds".into();
+            app.tl = std::sync::Arc::new(tl);
+            app
+        });
+        let seen = |o: &crate::Origami| o.issues().into_iter().map(|i| (i.row, i.warn, i.text)).collect::<Vec<_>>();
+        let (spin, long) = (
+            (1, true, "this loop never ends: nothing inside it changes i".to_string()),
+            (2, true, "for(4) is longer than the trim, which lasts 2 seconds".to_string()),
+        );
+        view.update(cx, |o, _| {
+            assert_eq!(seen(o), [spin.clone(), long.clone()]);
+            o.dirty = true;
+            assert_eq!(seen(o), [spin]);
+            (o.dirty, o.bad, o.err) = (false, 2, "line 2: stopped".into());
+            assert_eq!(seen(o), [(1, false, "line 2: stopped".to_string()), long]);
+        });
     }
 
     // when a saved script has a mistake, the line the message names is the only one underlined, whether

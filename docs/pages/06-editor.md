@@ -82,6 +82,13 @@ Click a `text(` or `caption(` call in the code, or open the clip in the Motion t
 
 A value that cannot work gets a red squiggle. Hover it to read why.
 
+A line that will run but is probably a mistake gets an orange squiggle instead. Hover it to read why. These are marked:
+
+- a loop with nothing inside it that breaks out, such as `while (true)` or `for (;;)`
+- a loop whose test nothing inside it changes, such as `while (i < 10)` with no line that changes `i`
+- a function that calls itself every time it runs
+- on a saved script, a line whose value was changed to fit: a colour value outside its range, or a `.for()` longer than its trim or its repeats
+
 ```js
 clip.trim(5, 2)          // trim start must be before its end
 clip.temperature(250)    // temperature takes -100 to 100

@@ -548,7 +548,7 @@ mod tests {
         settle(&view, cx);
         fs::write(&path, "while (true) {}").unwrap();
         settle(&view, cx);
-        assert!(view.update(cx, |o, _| o.err.starts_with("line 1: script took too long")));
+        assert!(view.update(cx, |o, _| o.err.starts_with("line 1: a loop ran more than 100 million times")));
         let a = "const a = text(\"a\").for(1)\n";
         for (src, want) in [
             (

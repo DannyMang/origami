@@ -601,11 +601,12 @@
       return q && q !== '`'
     }) + 1
   }
-  globalThis.__late = m => {
+  globalThis.__late = (m, most) => {
     const [top, ...stack] = m.split('\n'), [, n, col] = m.match(/\n.*script:(\d+):(\d+)/) ?? m.match(/script:(\d+):(\d+)/) ?? []
     if (!n && nested[1] && /^RuntimeLimitError: .*(recursive calls|stack size)/.test(top)) return lined(`cat and stack are nested ${nested[0]} deep, more than Origami can place: collect the clips in a list and pass it to one cat or stack`, nested[1])
     const head = top.replace(/ \((unknown at |script:|native\)).*/, '').replace(/^Error: /, '')
-      .replace(/^RuntimeLimitError.*/, 'script took too long: a loop, or a function that calls itself, never ends')
+      .replace(/^RuntimeLimitError.*loops.*/, `a loop ran more than ${most} million times, so the script was stopped: check that it can end`)
+      .replace(/^RuntimeLimitError.*/, 'a function called itself too many times, so the script was stopped: check that it can end')
     const lines = f => __src.split('\n').flatMap((s, i) => f(s, i + 1) ? [i + 1] : []), only = l => l.length === 1 ? l[0] : 0
     const name = head.match(/^ReferenceError: (.+) is not defined$/)?.[1]
     if (name) {
