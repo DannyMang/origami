@@ -559,6 +559,7 @@ impl Origami {
                 .child(div().flex_1().overflow_hidden().children(clips))
         };
         let voice = live.map(|clip| lane(format!("A{}", rows.len() - videos + 1), false, vec![clip], false));
+        let tops: Vec<f32> = rows.iter().scan(0., |y, r| Some(mem::replace(y, *y + tall(r.0) * fit))).collect();
         let rows = rows.into_iter().enumerate().map(|(i, (video, clips))| {
             let name = if video {
                 format!("V{}", videos - i)
@@ -580,7 +581,10 @@ impl Origami {
                     false => self.clip(c, focus.is_some_and(|f| f.z == c.z), per, cx),
                 })
                 .collect();
-            lane(name, video, clips, new)
+            match tops[i] > self.climb.0 + self.dock || tops[i] + tall(video) * fit < self.climb.0 {
+                true => div().h(px(tall(video) * fit)).flex_none(),
+                false => lane(name, video, clips, new),
+            }
         });
         let rows: Vec<Div> = rows.chain(voice).collect();
         let ink = if self.take.is_some() { RED } else { TEXT };
@@ -1606,7 +1610,13 @@ mod tests {
     fn crowded_waves_stay_cached(cx: &mut gpui::TestAppContext) {
         let dir = crate::tests::scratch("crowded-waves");
         crate::tests::film(&dir.join("s.wav"), "anullsrc", &["-t", "1"]);
-        let src = format!("cat({})", ["sound(\"s.wav\").trim(0, 0.5)"; 100].join(", "));
+        let src = format!(
+            "stack({})",
+            (0..100)
+                .map(|i| format!("sound(\"s.wav\").trim(0, 0.5).at({})", i as f64 / 2.))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
         let path = dir.join("edit.js");
         fs::write(&path, &src).unwrap();
         let tl = origami_lang::eval(&path, false, origami_engine::footprint).unwrap();
