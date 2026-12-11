@@ -332,8 +332,12 @@
     return k === 'pos' ? Object.assign(f, { x: { of: d, k: 'x' }, y: { of: d, k: 'y' } }) : f
   }
   const opaque = () => { throw new Error('a clip cannot be used as text or a number') }
-  const chained = { get: (d, k) => k === '$' ? d : k in ops ? line(n => act(d, k, n)) : k === Symbol.toPrimitive ? opaque : Object.hasOwn(d, k) ? d[k] : undefined }
+  const chained = { get: (d, k) => k === '$' ? d : k === '__m' ? (n, k) => act(d, k, n) : k in ops ? line(n => act(d, k, n)) : k === Symbol.toPrimitive ? opaque : Object.hasOwn(d, k) ? d[k] : undefined }
   const clip = d => new Proxy(d, chained)
+  Object.defineProperty(Object.prototype, '__m', { value(n, k) {
+    if (typeof this[k] !== 'function') throw new Error(lined(`${k} is a clip method, and this is not a clip`, n))
+    return this[k].bind(this)
+  } })
   const base = { in: 0, out: null, speed: 1, gain: 1, fade: [0, 0], scale: 1, opacity: 1, rotate: 0, shown: 1, shift: 0, loop: 1 }
   const leaf = f => line(n => (...a) => { at = n; const d = f(...a); return clip({ ...base, ...d, line: n, home: n, label: L[n] ?? d.label, id: ++N }) })
   const stem = p => p.split('/').pop().replace(/\.\w+$/, '')

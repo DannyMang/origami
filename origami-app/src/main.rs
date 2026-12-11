@@ -1071,7 +1071,13 @@ pub mod tests {
     #[gpui::test]
     fn lost_files_stop_playback_in_place(cx: &mut TestAppContext) {
         let media = env::temp_dir().join("origami-lost-test.mp4");
-        let make = || film(&media, "color=red:s=64x36:r=30:d=4", &["-f", "lavfi", "-i", "anullsrc", "-t", "4"]);
+        let make = || {
+            film(
+                &media,
+                "color=red:s=64x36:r=30:d=30",
+                &["-f", "lavfi", "-i", "anullsrc", "-t", "30"],
+            )
+        };
         make();
         let (view, cx) = window(cx, "lost", "stack(video(\"origami-lost-test.mp4\"))");
         let tick = |cx: &mut VisualTestContext| {

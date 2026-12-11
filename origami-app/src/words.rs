@@ -6,7 +6,7 @@ use crate::{
     view::{BLUE, INK, TEXT},
 };
 use gpui::{Bounds, Context, Keystroke, PathBuilder, Pixels, Point, Window, point, px, rgb, rgba};
-use origami_engine::{footprint, place};
+use origami_engine::{footprint, glyphs, place};
 use origami_lang::{Kind, Timeline};
 use std::{ops::Range, sync::Arc};
 
@@ -244,20 +244,40 @@ impl Origami {
         let w = self.words.as_ref()?;
         let c = self.tl.clips.iter().find(|c| c.z == w.z && c.kind == Kind::Text)?;
         let (size, mut m) = ((self.tl.size.0 as f64, self.tl.size.1 as f64), c.clone());
-        let mut fit = |s: &str| {
-            m.src = s.into();
+        m.src = w.now.iter().collect();
+        let inked = glyphs(&m, 1., false).0;
+        let mut fit = |s: &str, wrap: f64| {
+            (m.src, m.wrap) = (s.into(), wrap);
             let (w, h, ..) = place(&m, size, 1.);
             (w, h)
         };
-        let (said, head): (String, String) = (w.now.iter().collect(), w.now[..w.at].iter().collect());
-        let (row, pre) = (head.matches('\n').count(), head.rsplit('\n').next().unwrap_or_default());
-        let ((bar, one), (_, two), (pad, _)) = (fit("|"), fit("|\n|"), fit(""));
+        let said: String = w.now.iter().collect();
+        let ((bar, one), (_, two), (pad, _)) = (fit("|", 0.), fit("|\n|", 0.), fit("", 0.));
+        let tall = (fit(&format!("|{}", "\n|".repeat(64)), 0.).1 - one) / 64.;
+        let edge = if c.background.is_empty() {
+            0.
+        } else {
+            (c.size * c.scale.max() * 0.12).floor()
+        };
+        let mut heads = vec![(0, 0)];
+        for g in inked.iter().filter(|g| g.w > 0) {
+            let r = ((g.y as f64 - edge + g.h as f64 / 2.) / tall) as usize;
+            if heads.last().is_some_and(|h| r > h.0) {
+                heads.push((r, g.i));
+            }
+        }
+        let (above, from) = heads.iter().rev().find(|h| h.1 <= w.at).copied().unwrap_or_default();
+        let head: String = w.now[from..w.at].iter().collect();
+        let (row, pre) = (above + head.matches('\n').count(), head.rsplit('\n').next().unwrap_or_default());
+        let stop = heads.iter().map(|h| h.1).find(|i| *i > w.at).unwrap_or(w.now.len());
+        let rest: String = w.now[w.at..stop].iter().take_while(|c| **c != '\n').collect();
+        let line = format!("{pre}{rest}");
         let (wide, pen) = (
-            fit(said.split('\n').nth(row).unwrap_or_default()).0,
-            fit(&format!("{pre}|")).0 - bar,
+            fit(if c.wrap > 0. { line.trim_end() } else { &line }, 0.).0,
+            fit(&format!("{pre}|"), 0.).0 - bar,
         );
         let ((tw, th), lean) = (
-            fit(&said),
+            fit(&said, c.wrap),
             ["left", "", "right"].iter().position(|a| *a == c.align).unwrap_or(1) as f64,
         );
         let (turn, q) = (self.turned(&m), c.scale.at(self.frame(c) as usize) / c.scale.max());
@@ -359,6 +379,28 @@ mod tests {
             cx.simulate_mouse_up(position, MouseButton::Left, Modifiers::default());
         }
         cx.run_until_parked();
+    }
+
+    // while retyping a text that wraps onto several rows, the caret sits on the row its letter is on: each row
+    // starts at the same place further down, and the end of the text is on the last row
+    #[gpui::test]
+    fn caret_follows_wrapped_rows(cx: &mut TestAppContext) {
+        let src = "text('aaaaaaaa bbbbbbbb cccccccc', { size: 60, width: 0.2, align: 'left' }).for(2)";
+        let (view, cx) = window(cx, "wrapped", src);
+        click(&view, cx, (0.5, 0.5), 2);
+        let mut at = |n: usize| {
+            view.update(cx, |o, _| {
+                o.words.as_mut().unwrap().at = n;
+                o.caret().unwrap().0[0]
+            })
+        };
+        let (a, b, c, end, mid) = (at(0), at(9), at(18), at(26), at(8));
+        assert!(a.1 < b.1 && b.1 < c.1 && c.1 == end.1, "{a:?} {b:?} {c:?} {end:?}");
+        assert!(
+            (a.0 - b.0).abs() < 2. && (b.0 - c.0).abs() < 2. && end.0 > c.0,
+            "{a:?} {b:?} {c:?} {end:?}"
+        );
+        assert!(mid.1 == a.1 && mid.0 > a.0, "{a:?} {mid:?}");
     }
 
     // double-clicking a text in the preview lets you retype it on the picture: enter, cmd+s or a click away saves,

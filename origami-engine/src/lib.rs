@@ -27,7 +27,7 @@ pub use origami_lang::NEEDS;
 pub use place::{footprint, place, seat};
 pub use preview::{Preview, near, peaks, thumb, warm};
 pub use space::{Look, corners};
-pub use text::tone;
+pub use text::{glyphs, tone};
 
 #[cfg(test)]
 mod tests {
