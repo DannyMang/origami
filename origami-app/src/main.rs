@@ -88,7 +88,7 @@ struct Origami {
     tl: Arc<Timeline>,
     rev: usize,
     scans: RefCell<(u64, Rc<view::Scans>)>,
-    linted: RefCell<Vec<(String, (usize, usize), Vec<lint::Issue>)>>,
+    linted: RefCell<Vec<(String, f64, Vec<lint::Issue>)>>,
     err: String,
     bad: u32,
     note: String,

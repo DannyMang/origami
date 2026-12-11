@@ -6,7 +6,7 @@ use crate::{
 };
 use gpui::{Div, Window, div, prelude::*, px, rgb};
 use origami_lang::Kind;
-use std::{sync::Arc, time::Duration};
+use std::{collections::HashMap, time::Duration};
 
 const MOST: usize = 500;
 
@@ -18,7 +18,7 @@ pub struct Issue {
 }
 
 impl Origami {
-    fn flags(&self, row: usize, line: &str) -> Vec<Issue> {
+    fn flags(row: usize, line: &str, total: f64) -> Vec<Issue> {
         let (mut out, mut at) = (vec![], (0, 0));
         let mut cols = |b: usize| {
             at = match b >= at.0 {
@@ -33,8 +33,6 @@ impl Origami {
                 out.push(Issue { row, span, text })
             }
         };
-        let media = |c: &&origami_lang::Clip| c.line as usize == row + 1 && matches!(c.kind, Kind::Video | Kind::Sound);
-        let total = self.tl.clips.iter().find(media).map_or(0., |c| c.total);
         for (call, name, end, found) in calls(line) {
             for k in found.iter().filter(|k| k.label != "#") {
                 let what = if k.label.parse::<usize>().is_ok() { &call } else { &k.label };
@@ -61,12 +59,16 @@ impl Origami {
     }
 
     pub fn issues(&self) -> Vec<Issue> {
-        let (mut out, key) = (vec![], (self.rev, Arc::as_ptr(&self.tl) as usize));
+        let (mut out, mut totals) = (vec![], HashMap::new());
+        for c in self.tl.clips.iter().filter(|c| matches!(c.kind, Kind::Video | Kind::Sound)) {
+            totals.entry(c.line as usize).or_insert(c.total);
+        }
         let mut kept = self.linted.borrow_mut();
         kept.resize_with(self.lines.len(), Default::default);
         for ((row, line), (seen, at, found)) in self.lines.iter().enumerate().zip(kept.iter_mut()) {
-            if seen != line || *at != key {
-                (*seen, *at, *found) = (line.clone(), key, self.flags(row, line));
+            let total = totals.get(&(row + 1)).copied().unwrap_or(0.);
+            if seen != line || *at != total {
+                (*seen, *at, *found) = (line.clone(), total, Self::flags(row, line, total));
             }
             out.extend(found.iter().take(MOST - out.len()).cloned());
         }
