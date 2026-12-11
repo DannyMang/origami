@@ -442,7 +442,7 @@ fn list(v: &JsValue) -> Option<JsArray> {
     v.as_object().and_then(|o| JsArray::from_object(o).ok())
 }
 
-fn pairs(keys: &JsValue, d: f64, cx: &mut Context) -> JsResult<Option<Vec<(f64, f64, bool)>>> {
+fn pairs(keys: &JsValue, d: f64, cx: &mut Context) -> JsResult<Option<Vec<(f64, f64, JsValue)>>> {
     let Some(all) = list(keys) else {
         return Ok(None);
     };
@@ -459,14 +459,14 @@ fn pairs(keys: &JsValue, d: f64, cx: &mut Context) -> JsResult<Option<Vec<(f64, 
         });
         let whole = |v: &JsValue| v.as_number().filter(|v| v.is_finite());
         let t = whole(&s).map(|s| if s < 0. { d + s } else { s }).or(share);
-        Ok(t.zip(whole(&v)).map(|(t, v)| (t, v, !e.is_undefined())))
+        Ok(t.zip(whole(&v)).map(|(t, v)| (t, v, e)))
     };
     (0..all.length(cx)?).map(|j| pair(j, cx)).collect()
 }
 
 fn plain(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
     let keys = pairs(args.get_or_undefined(0), 0., cx)?;
-    Ok(keys.is_some_and(|k| k.iter().all(|k| !k.2)).into())
+    Ok(keys.is_some_and(|k| k.iter().all(|k| k.2.is_undefined())).into())
 }
 
 fn dots(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
@@ -484,6 +484,46 @@ fn dots(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
     Ok(fine.into())
 }
 
+const EASES: [&str; 9] = [
+    "linear",
+    "step",
+    "slowIn",
+    "slowOut",
+    "slowInSlowOut",
+    "smooth",
+    "springOut",
+    "overshootOut",
+    "bounceOut",
+];
+
+fn pow(x: f64, n: f64) -> f64 {
+    x.powf(std::hint::black_box(n))
+}
+
+fn ease(e: usize, x: f64) -> f64 {
+    let out = |x: f64| 1. - pow(1. - x, 3.);
+    match e {
+        1 => 0.,
+        2 => pow(x, 3.),
+        3 => out(x),
+        4 if x < 0.5 => 4. * pow(x, 3.),
+        4 => out(2. * x - 1.) / 2. + 0.5,
+        5 => x * x * (3. - 2. * x),
+        6 => 1. - (-6. * x).exp() * (4.5 * std::f64::consts::PI * x).cos(),
+        7 => 1. + 2.70158 * pow(x - 1., 3.) + 1.70158 * pow(x - 1., 2.),
+        8 => {
+            let (c, b) = match x {
+                _ if x < 1. / 2.75 => (0., 0.),
+                _ if x < 2. / 2.75 => (1.5, 0.75),
+                _ if x < 2.5 / 2.75 => (2.25, 0.9375),
+                _ => (2.625, 0.984375),
+            };
+            7.5625 * pow(x - c / 2.75, 2.) + b
+        }
+        _ => x,
+    }
+}
+
 fn ramp(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
     let mut num = |i: usize| args.get_or_undefined(i).to_number(cx);
     let (d, n, fps, mut i) = (num(1)?, num(2)?, num(3)?, 0);
@@ -491,6 +531,22 @@ fn ramp(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
         return Ok(JsValue::undefined());
     };
     let (t, v): (Vec<f64>, Vec<f64>) = keys.iter().map(|k| (k.0, k.1)).unzip();
+    let named = |(j, k): (usize, &(f64, f64, JsValue))| match k.2.as_string() {
+        _ if j == 0 || k.2.is_undefined() => Some(0),
+        Some(s) => EASES.iter().position(|n| s == *n),
+        None => None,
+    };
+    let Some(e) = keys.iter().enumerate().map(named).collect::<Option<Vec<usize>>>() else {
+        return Ok(JsValue::undefined());
+    };
+    let linear = e.iter().all(|e| *e == 0);
+    if !linear && !t.is_sorted() {
+        return Ok(JsValue::undefined());
+    }
+    let lean = |j: usize| match j > 0 && e[j] == 5 && e.get(j + 1) == Some(&5) {
+        true => (v[j + 1] - v[j - 1]) / (t[j + 1] - t[j - 1]),
+        false => 0.,
+    };
     let lag = match list(args.get_or_undefined(4)) {
         Some(l) => (0..l.length(cx)?)
             .map(|j| l.get(j, cx)?.to_number(cx))
@@ -505,7 +561,15 @@ fn ramp(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
         JsValue::from(match i {
             0 => v[0],
             i if i == t.len() => v[i - 1],
-            i => v[i - 1] + (v[i] - v[i - 1]) * ((x - t[i - 1]) / (t[i] - t[i - 1])),
+            i if linear => v[i - 1] + (v[i] - v[i - 1]) * ((x - t[i - 1]) / (t[i] - t[i - 1])),
+            i => {
+                let (h, s) = (t[i] - t[i - 1], (x - t[i - 1]) / (t[i] - t[i - 1]));
+                let glide = match e[i] {
+                    5 => h * (lean(i - 1) * (pow(s, 3.) - 2. * s * s + s) + lean(i) * (pow(s, 3.) - s * s)),
+                    _ => 0.,
+                };
+                v[i - 1] + (v[i] - v[i - 1]) * ease(e[i], s) + glide
+            }
         })
     };
     Ok(JsArray::from_iter((0..(n as usize).min(1 << 25)).map(at).collect::<Vec<_>>(), cx).into())
@@ -1256,7 +1320,9 @@ stack(
     fn keys_at_once_match_frame_by_frame() {
         let t = tl("settings({ fps: 24 })
 const all = [keys([0.5, 1], [0.2, 0.25], [0.2, 0.75], [-0.3, 0.1]), keys([0, 0], ['40%', 1, 'slowOut'], [2, 0.5]), keys([0.3, 0.7]),
-  keys(['12.5%', 3], ['5.%', 1], ['.5%', 2], ['61.8.9%', 4], ['100%', 0])]
+  keys(['12.5%', 3], ['5.%', 1], ['.5%', 2], ['61.8.9%', 4], ['100%', 0]),
+  keys([0, 0], [0.3, 1, 'step'], [0.5, 0.2, 'slowIn'], [0.7, 0.9, 'slowInSlowOut'], [0.9, -0.4, 'springOut'], [1.1, 0.3, 'overshootOut'], [1.25, 1, 'bounceOut'], [1.3, 0.5, 'linear']),
+  keys([0, 0], [0.2, 0.5, 'smooth'], [0.5, -1, 'smooth'], [0.9, 2, 'smooth'], [1.2, 0, 'slowOut']), keys([0.6, 1, 'smooth'], [0.1, 0, 'smooth'], [0.9, 0.5, 'smooth'])]
 const slow = k => (t, d) => k(t, d)
 stack(all.flatMap(k => [k, slow(k)].map(v => text('a').for(1.3).opacity(0.5).opacity(v).rotate(v))))");
         for pair in t.clips.chunks(2) {
@@ -1264,6 +1330,17 @@ stack(all.flatMap(k => [k, slow(k)].map(v => text('a').for(1.3).opacity(0.5).opa
         }
         assert!(matches!((&t.clips[0].rotate, &t.clips[4].rotate), (Val::Frames(_, s), Val::Fixed(_)) if s.len() == 32));
         assert!(matches!(&t.clips[6].rotate, Val::Frames(_, s) if s[0] == 3. && s[31] < 0.1));
+    }
+
+    // eased keys worked out all at once give the very same numbers as the keys asked frame by frame
+    #[test]
+    fn eased_keys_at_once_are_exact() {
+        tl("settings({ fps: 60 })
+const k = [[0.1, 123456789.123, 'overshootOut'], [0.6, 0, 'overshootOut'], [0.9, -3.5, 'bounceOut'], [1.2, 1e-9, 'springOut'],
+  [1.5, 7, 'smooth'], [1.8, -0, 'smooth'], [2.1, 2, 'slowInSlowOut'], [2.5, 0.25, 'slowIn'], [3, 1, 'step']]
+const f = keys(...k), all = __ramp(k, 4, 240, 60, [1 / 3])
+if (!all.every((v, i) => Object.is(v, f(i / 60 - 1 / 3, 4)))) throw new Error('eased keys differ')
+text('a')");
     }
 
     // keys held back with delay() animate exactly like the same delayed keys wrapped in a function of time

@@ -414,7 +414,7 @@
       }
       must(k.length, written)
       if (odd) throw new Error(lined(`"${odd[0]}" is not an ease (${Object.keys(eases).join(', ')}, bezier)`))
-      const linear = e.every((f, i) => !i || f === eases.linear)
+      const calmed = e.every(f => f[calm])
       const lay = d => {
         if (d !== D) [D, T] = [d, k.map(([s]) => typeof s === 'string' ? parseFloat(s) / 100 * d : s < 0 ? d + s : s)]
       }
@@ -440,8 +440,8 @@
         }
         return s
       }
-      const all = (n, d, from, lag = []) => linear && __ramp(k, d, n, S.fps, lag) || slow(n, d, lag)
-      return Object.assign(one, { [run]: all, [calm]: e.every(f => f[calm]), [late]: true })
+      const all = (n, d, from, lag = []) => calmed && __ramp(k, d, n, S.fps, lag) || slow(n, d, lag)
+      return Object.assign(one, { [run]: all, [calm]: calmed, [late]: true })
     }),
     bezier: line(n => (x1, y1, x2, y2) => {
       at = n
