@@ -440,7 +440,10 @@ impl Origami {
         let Some((row, call, _, found)) = self.panel() else { return };
         values.sort_by_key(|v| std::cmp::Reverse(v.0));
         for (i, v) in values {
-            self.lines[row].replace_range(found[i].span.0..found[i].span.1, &print(&call, &found, i, v));
+            let span = found[i].span.0..found[i].span.1;
+            let quote = self.lines[row][span.clone()].chars().next().filter(|q| *q == '\'');
+            let new = print(&call, &found, i, v);
+            self.lines[row].replace_range(span, &quote.map_or(new.clone(), |q| new.replace('"', &q.to_string())));
         }
         self.store();
     }
@@ -984,5 +987,32 @@ mod tests {
         assert_eq!(click(WIDE - 0.2, 0.), ("  color(\"#00ffff\").for(2),".into(), vec![0x00ffff]));
         assert_eq!(click(9., TALL + 41.), ("  color(\"#ffffff\").for(2),".into(), vec![0x00ffff]));
         assert_eq!(click(69., TALL + 41.).0, "  color(\"#00ffff\").for(2),");
+    }
+
+    // picking a colour keeps the quotes the colour was written with
+    #[gpui::test]
+    fn quotes(cx: &mut gpui::TestAppContext) {
+        use gpui::{Modifiers, MouseButton, point};
+        for q in ['\'', '"'] {
+            let (view, cx) = cx.add_window_view(|_, cx| {
+                let mut app = crate::fresh(cx.focus_handle(), vec![]);
+                app.script = "/tmp/origami-quotes-test.js".into();
+                app.lines = vec!["stack(".into(), format!("  color({q}#203040{q}).for(2),"), ")".into()];
+                app
+            });
+            let base = view.update_in(cx, |o, window, cx| {
+                o.cursor = Some((1, 10));
+                o.grasp();
+                cx.notify();
+                o.origin(window).map(|p| point(px(p.0 + 11.), px(p.1 + 11.)))
+            });
+            cx.run_until_parked();
+            cx.simulate_mouse_down(base.unwrap(), MouseButton::Left, Modifiers::default());
+            cx.simulate_mouse_up(base.unwrap(), MouseButton::Left, Modifiers::default());
+            assert_eq!(
+                view.update(cx, |o, _| o.lines[1].clone()),
+                format!("  color({q}#ffffff{q}).for(2),")
+            );
+        }
     }
 }
