@@ -67,11 +67,17 @@ pub(crate) fn halve(px: &[u8], (w, h): (usize, usize)) -> (Vec<u8>, usize, usize
 fn fetch(px: &[u8], (w, h): (usize, usize), (u, v): (f64, f64), m: f64) -> [f64; 4] {
     let (ux, vy) = (u.floor(), v.floor());
     let ((fx, fy), (x, y)) = ((u - ux, v - vy), (ux as i64, vy as i64));
+    if x < -1 || y < -1 || x >= w as i64 || y >= h as i64 {
+        return [0.; 4];
+    }
     let at = |sx: i64, sy: i64, part: f64| {
         if sx < 0 || sy < 0 || sx >= w as i64 || sy >= h as i64 {
             return [0.; 4];
         }
         let s = &px[(sy as usize * w + sx as usize) * 4..][..4];
+        if s[3] == 0 && part.is_finite() {
+            return [0.; 4];
+        }
         let part = part * m * s[3] as f64;
         [s[0] as f64 * part, s[1] as f64 * part, s[2] as f64 * part, part]
     };
