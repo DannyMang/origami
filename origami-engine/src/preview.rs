@@ -6,7 +6,7 @@ use crate::{
     model::{Film, SIDE, deep, film, lights, lit, shade, view},
     pixels::{blit, crop, nudge, spin, straight},
     place::{alpha, frozen, grown, live, part, place, plain, seat},
-    shade::{Lamp, Lens, Map, inked},
+    shade::{Lamp, Lens, Map, Sheds, inked},
     shape,
     space::{Eye, Flat, Look, corners, drift, eye, frustum, inverse, mul, plane, pose, sharp},
     text::{self, Glyph, rgba},
@@ -1334,18 +1334,22 @@ impl Preview {
             (size.0 / 2., size.1 / 2.),
             self.halt.clone(),
         );
+        let sheds: Vec<Vec<Sheds>> = all
+            .iter()
+            .map(|(sheets, e, lamps)| lamps.iter().map(|l| l.sheds(sheets, e, mid)).collect())
+            .collect();
         spread(out, pw * 4, |from, rows| {
             let (top, n) = (from / (pw * 4), all.len());
             if halt.load(Ordering::Relaxed) {
                 return;
             }
             if n == 1 {
-                return cast(rows, (top, pw), &all[0].0, (all[0].2, mid), all[0].1, (0, 1, taps), lean);
+                return cast(rows, (top, pw), &all[0].0, (all[0].2, &sheds[0], mid), all[0].1, (0, 1, taps), lean);
             }
             let (mut sum, mut own) = (vec![0u16; rows.len()], vec![0; rows.len()]);
             for (i, (sheets, e, lamps)) in all.iter().enumerate().take_while(|_| !halt.load(Ordering::Relaxed)) {
                 own.copy_from_slice(rows);
-                cast(&mut own, (top, pw), sheets, (lamps, mid), e, (i, n, taps), lean);
+                cast(&mut own, (top, pw), sheets, (lamps, &sheds[i], mid), e, (i, n, taps), lean);
                 sum.iter_mut().zip(&own).for_each(|(s, p)| *s += *p as u16);
             }
             rows.iter_mut().zip(&sum).for_each(|(d, s)| *d = ((*s as usize + n / 2) / n) as u8);

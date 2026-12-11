@@ -1,6 +1,6 @@
 use crate::{
     cast::{Depth, Sheet},
-    space::{Eye, Mat, flip},
+    space::{Eye, Flat, Mat, flip},
 };
 use std::sync::Arc;
 
@@ -31,28 +31,39 @@ pub struct Lamp {
 
 pub type Shed = (usize, Vec<[f64; 2]>);
 
-pub fn near(sheds: &[Shed], y: usize) -> Vec<(usize, f64, f64)> {
+pub type Sheds = (f64, Vec<Shed>, Vec<Vec<Option<[[f64; 2]; 4]>>>);
+
+fn span(all: &[[f64; 2]], y: usize) -> Option<(f64, f64)> {
     let (top, low) = (y as f64 - 2., y as f64 + 3.);
-    let span = |(i, all): &Shed| {
-        let (mut x0, mut x1) = if all.is_empty() {
-            (f64::MIN, f64::MAX)
-        } else {
-            (f64::MAX, f64::MIN)
-        };
-        for (j, a) in all.iter().enumerate() {
-            if a[1] >= top && a[1] <= low {
-                (x0, x1) = (x0.min(a[0]), x1.max(a[0]));
-            }
-            for (b, line) in all[j + 1..].iter().flat_map(|b| [(b, top), (b, low)]) {
-                if (a[1] - line) * (b[1] - line) < 0. {
-                    let x = a[0] + (b[0] - a[0]) * (line - a[1]) / (b[1] - a[1]);
-                    (x0, x1) = (x0.min(x), x1.max(x));
-                }
+    let (mut x0, mut x1) = if all.is_empty() {
+        (f64::MIN, f64::MAX)
+    } else {
+        (f64::MAX, f64::MIN)
+    };
+    for (j, a) in all.iter().enumerate() {
+        if a[1] >= top && a[1] <= low {
+            (x0, x1) = (x0.min(a[0]), x1.max(a[0]));
+        }
+        for (b, line) in all[j + 1..].iter().flat_map(|b| [(b, top), (b, low)]) {
+            if (a[1] - line) * (b[1] - line) < 0. {
+                let x = a[0] + (b[0] - a[0]) * (line - a[1]) / (b[1] - a[1]);
+                (x0, x1) = (x0.min(x), x1.max(x));
             }
         }
-        (x0 <= x1).then_some((*i, x0 - 2., x1 + 2.))
+    }
+    (x0 <= x1).then_some((x0 - 2., x1 + 2.))
+}
+
+pub fn near(sheds: &[Shed], y: usize) -> Vec<(usize, f64, f64)> {
+    sheds.iter().filter_map(|(i, all)| span(all, y).map(|(a, b)| (*i, a, b))).collect()
+}
+
+pub fn onto(near: &[(usize, f64, f64)], falls: &[Option<[[f64; 2]; 4]>], y: usize) -> Vec<(usize, f64, f64)> {
+    let cut = |&(i, a, b): &(usize, f64, f64)| match falls.get(i).and_then(Option::as_ref) {
+        Some(fall) => span(fall, y).map(|(c, d)| (i, a.max(c), b.min(d))),
+        None => Some((i, a, b)),
     };
-    sheds.iter().filter_map(span).collect()
+    near.iter().filter_map(cut).collect()
 }
 
 pub fn inked(px: &[u8], n: usize) -> [usize; 4] {
@@ -141,12 +152,46 @@ impl Lamp {
         all.iter().flatten().all(|v| v.is_finite()).then_some(all)
     }
 
-    pub fn sheds(&self, sheets: &[Sheet], e: &Eye, mid: (f64, f64)) -> (f64, Vec<Shed>) {
+    fn fall(&self, onto: &Sheet, from: &Sheet, pad: f64, e: &Eye, mid: (f64, f64)) -> Option<[[f64; 2]; 4]> {
+        let (r, c, (w, h)) = (&onto.back[2], &from.back, from.mips.size());
+        let n = [c[2][0] * e.zoom, c[2][1] * e.zoom, c[2][0] * mid.0 + c[2][1] * mid.1 + c[2][2]];
+        let to = self.at.unwrap_or(self.way);
+        let k = (0..3).map(|i| n[i] * to[i]).sum::<f64>() - self.at.map_or(0., |_| 1.);
+        if k.abs() <= 1e-6 {
+            return None;
+        }
+        let times = |a: &Flat, b: &Flat| [0, 1, 2].map(|i| [0, 1, 2].map(|j| (0..3).map(|m| a[i][m] * b[m][j]).sum::<f64>()));
+        let lamp = [0, 1, 2].map(|i| [0, 1, 2].map(|j| if i == j { k } else { 0. } - to[i] * n[j]));
+        let seen = [[1. / e.zoom, 0., -mid.0 / e.zoom], [0., 1. / e.zoom, -mid.1 / e.zoom], [0., 0., 1.]];
+        let lit = times(&lamp, &seen);
+        let lit = [0, 1, 2].map(|i| [0, 1, 2].map(|j| lit[i][j] + to[i] * r[j]));
+        let back = flip(&times(c, &times(&[[e.zoom, 0., mid.0], [0., e.zoom, mid.1], [0., 0., 1.]], &lit)))?;
+        let ends =
+            [(-pad, -pad), (w + pad, -pad), (-pad, h + pad), (w + pad, h + pad)].map(|(u, v)| back.map(|b| b[0] * u + b[1] * v + b[2]));
+        let (ahead, all) = (ends[0][2] > 0., ends.map(|g| [g[0] / g[2], g[1] / g[2]]));
+        let kept = ends.iter().all(|g| g[2] != 0. && (g[2] > 0.) == ahead);
+        (kept && all.iter().flatten().all(|v| v.abs() < 1e9)).then_some(all)
+    }
+
+    pub fn sheds(&self, sheets: &[Sheet], e: &Eye, mid: (f64, f64)) -> Sheds {
         let (lod, casts) = (self.soft.max(1.).log2().round(), |s: &(usize, &Sheet)| {
             s.1.casts && s.1.depth.is_none()
         });
-        let shed = |(i, s): (usize, &Sheet)| (i, self.shed(s, 3. * lod.exp2() + 1., e, mid).unwrap_or_default());
-        (lod, sheets.iter().enumerate().filter(casts).map(shed).collect())
+        let pad = 3. * lod.exp2() + 1.;
+        let shed = |(i, s): (usize, &Sheet)| (i, self.shed(s, pad, e, mid).unwrap_or_default());
+        let onto = |(o, r): (usize, &Sheet)| match r.takes > 0 && r.depth.is_none() {
+            true => sheets
+                .iter()
+                .enumerate()
+                .map(|(i, c)| (i != o && casts(&(i, c))).then(|| self.fall(r, c, pad, e, mid)).flatten())
+                .collect(),
+            false => vec![],
+        };
+        (
+            lod,
+            sheets.iter().enumerate().filter(casts).map(shed).collect(),
+            sheets.iter().enumerate().map(onto).collect(),
+        )
     }
 
     pub fn left(
@@ -207,7 +252,7 @@ mod tests {
         }
     }
 
-    // skipping clips whose shadow cannot reach a spot gives exactly the same lighting as checking every clip
+    // skipping clips whose shadow cannot reach a spot or cannot land on the lit clip gives exactly the same lighting as checking every clip
     #[test]
     fn shadows_fall_where_they_can() {
         let (mid, mips) = ((160., 90.), Mips::new(Arc::new(vec![255; 40 * 30 * 4]), (40, 30), true));
@@ -218,14 +263,12 @@ mod tests {
             iris: 0.,
             lens: 0.,
         };
-        let sheet = |deg: f64, at: [f64; 3]| {
-            let (s, c) = deg.to_radians().sin_cos();
-            let world = [[c, 0., s, at[0]], [0., 1., 0., at[1]], [-s, 0., c, at[2]]];
+        let sheet = |world: Mat, casts: bool| {
             let (back, span) = plane(&world, &e, (320, 180), (40., 30.)).unwrap();
             Sheet {
                 mips: &mips,
                 depth: None,
-                casts: true,
+                casts,
                 takes: 1,
                 back,
                 span,
@@ -233,15 +276,22 @@ mod tests {
                 mul: false,
             }
         };
+        let turned = |deg: f64, at: [f64; 3]| {
+            let (s, c) = deg.to_radians().sin_cos();
+            sheet([[c, 0., s, at[0]], [0., 1., 0., at[1]], [-s, 0., c, at[2]]], true)
+        };
+        let (s, c) = (-80f64).to_radians().sin_cos();
         let sheets = [
-            sheet(0., [60., 40., 0.]),
-            sheet(50., [200., 90., -60.]),
-            sheet(-70., [120., 20., 150.]),
-            sheet(89., [250., 60., 30.]),
+            turned(0., [60., 40., 0.]),
+            turned(50., [200., 90., -60.]),
+            turned(-70., [120., 20., 150.]),
+            turned(89., [250., 60., 30.]),
+            sheet([[10., 0., 0., -40.], [0., 10. * c, 0., 120.], [0., 10. * s, 1., 300.]], false),
+            sheet([[12., 0., 0., -80.], [0., 12., 0., -100.], [0., 0., 1., 400.]], false),
         ];
         let spots = [[-100., -150., 250.], [-80., -40., 399.9], [0., 0., 800.], [-90., -45., 400.]].map(Some);
         let suns = [[0.3, -0.8, -0.5], [0., 0., -1.], [0.7, 0., 0.7], [1., 0., 0.]];
-        let (mut dark, mut near) = (0, 0);
+        let (mut dark, mut near, mut lit, mut few, mut many) = (0, 0, 0, 0, 0);
         for (at, way) in spots.into_iter().zip([[0.; 3]; 4]).chain([None; 4].into_iter().zip(suns)) {
             for soft in [0., 6.] {
                 let lamp = Lamp {
@@ -252,7 +302,7 @@ mod tests {
                     soft,
                     maps: vec![],
                 };
-                let (lod, sheds) = lamp.sheds(&sheets, &e, mid);
+                let (lod, sheds, mine) = lamp.sheds(&sheets, &e, mid);
                 let every = [0, 1, 2, 3].map(|i| (i, f64::MIN, f64::MAX));
                 for i in 0..107 * 60 * 5 {
                     let ((x, y), z) = ((i % 107 * 3, i / 107 % 60 * 3), [150., 380., 420., 700., 3000.][i / 6420]);
@@ -262,9 +312,24 @@ mod tests {
                     assert_eq!(left, lamp.left(p, &sheets, i % 4, (lod, &every), &e, mid));
                     (dark, near) = (dark + (left[0] < 1.) as usize, near + some.len());
                 }
+                for (own, i) in (0..6).flat_map(|o| (0..160 * 90).map(move |i| (o, i))) {
+                    let (x, y) = (i % 160 * 2, i / 160 * 2);
+                    let q = sheets[own].back.map(|b| b[0] * (x as f64 + 0.5) + b[1] * (y as f64 + 0.5) + b[2]);
+                    if q[2] <= 0. || q[2] * e.near() > 1. {
+                        continue;
+                    }
+                    let z = 1. / q[2];
+                    let p = [(x as f64 + 0.5 - mid.0) * z / e.zoom, (y as f64 + 0.5 - mid.1) * z / e.zoom, z];
+                    let wide = super::near(&sheds, y);
+                    let some = onto(&wide, &mine[own], y);
+                    let left = lamp.left(p, &sheets, own, (lod, &some), &e, mid);
+                    assert_eq!(left, lamp.left(p, &sheets, own, (lod, &every), &e, mid));
+                    (lit, few, many) = (lit + (left[0] < 1.) as usize, few + some.len(), many + wide.len());
+                }
             }
         }
-        assert!(dark > 1000 && near < 16 * 107 * 60 * 5 * 4 * 9 / 10);
+        assert!(dark > 1000 && near < 16 * 107 * 60 * 5 * 4 * 9 / 10, "{dark} {near}");
+        assert!(lit > 1000 && few * 3 < many * 2, "{lit} {few} {many}");
     }
 
     // checking only the drawn part of a 3d model's shadow gives exactly the same shadow as checking all of it

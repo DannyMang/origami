@@ -1,9 +1,9 @@
 use crate::{
     lut::spread,
-    shade::{Lamp, near},
+    shade::{Lamp, Sheds, near, onto},
     space::{Eye, Flat},
 };
-use std::sync::Arc;
+use std::{cell::OnceCell, sync::Arc};
 
 pub struct Mips(Vec<(Arc<Vec<u8>>, Vec<Option<bool>>, usize, usize)>);
 
@@ -341,7 +341,7 @@ pub fn cast<'a>(
     rows: &mut [u8],
     (top, pw): (usize, usize),
     sheets: &'a [Sheet],
-    (lamps, mid): (&[Lamp], (f64, f64)),
+    (lamps, sheds, mid): (&[Lamp], &[Sheds], (f64, f64)),
     e: &Eye,
     (shot, shots, taps): (usize, usize, usize),
     lean: bool,
@@ -354,10 +354,12 @@ pub fn cast<'a>(
     let (iris, grain): (Vec<(f64, f64)>, _) = ((0..taps).map(spot).collect(), 1. / (all as f64).sqrt());
     let cap = |d: &Depth| ((d.blur(e) * (0.5 + grain) + 2.).log2().ceil() as usize + 1).min(d.up.len());
     let tops: Vec<usize> = sheets.iter().map(|s| s.depth.map_or(0, cap)).collect();
-    let sheds: Vec<_> = lamps.iter().map(|l| l.sheds(sheets, e, mid)).collect();
     let mut hits: Vec<(f64, [f64; 4], &Sheet)> = vec![];
     for (y, row) in (top..).zip(rows.chunks_exact_mut(pw * 4)) {
-        let near: Vec<_> = sheds.iter().map(|(lod, sheds)| (*lod, near(sheds, y))).collect();
+        let near: Vec<_> = sheds
+            .iter()
+            .map(|(lod, all, _)| (*lod, near(all, y), vec![OnceCell::new(); sheets.len()]))
+            .collect();
         let seen = |(s, top): (&'a Sheet, usize)| {
             let (b, lim) = (&s.back[2], 1. / e.near());
             let q = b[1] * (y as f64 + 0.5) + b[2];
@@ -441,10 +443,15 @@ pub fn cast<'a>(
                     false => {
                         let p = [(x as f64 + 0.5 - mid.0) * z / e.zoom, (y as f64 + 0.5 - mid.1) * z / e.zoom, *z];
                         let own = sheets.iter().position(|o| std::ptr::eq(o, *s)).unwrap_or(0);
-                        let lit = lamps.iter().zip(&near).fold([1.; 3], |lit, (l, (lod, near))| {
-                            let left = l.left(p, sheets, own, (*lod, near), e, mid);
-                            [0, 1, 2].map(|i| lit[i] * left[i])
-                        });
+                        let lit = lamps
+                            .iter()
+                            .zip(sheds)
+                            .zip(&near)
+                            .fold([1.; 3], |lit, ((l, (.., falls)), (lod, near, mine))| {
+                                let mine = mine[own].get_or_init(|| onto(near, &falls[own], y));
+                                let left = l.left(p, sheets, own, (*lod, mine), e, mid);
+                                [0, 1, 2].map(|i| lit[i] * left[i])
+                            });
                         match s.takes {
                             2 => [0., 0., 0., ink[3] * (1. - lit[1])],
                             _ => [ink[0] * lit[0], ink[1] * lit[1], ink[2] * lit[2], ink[3]],
