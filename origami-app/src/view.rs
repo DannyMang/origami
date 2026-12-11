@@ -13,10 +13,10 @@ use crate::{
     words::mark,
 };
 use gpui::{
-    App, Bounds, ClipboardItem, Context, Div, DragMoveEvent, ElementInputHandler, ExternalPaths, FontWeight, HighlightStyle, IntoElement,
-    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, Path, PathBuilder, Pixels, Render,
-    ScrollWheelEvent, Stateful, Styled, StyledImage, StyledText, Window, canvas, deferred, div, img, point, prelude::*, px, relative, rgb,
-    rgba,
+    AnyElement, App, Bounds, ClipboardItem, Context, Div, DragMoveEvent, ElementId, ElementInputHandler, ExternalPaths, FontWeight,
+    GlobalElementId, HighlightStyle, InspectorElementId, IntoElement, KeyDownEvent, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ObjectFit, ParentElement, Path, PathBuilder, Pixels, Render, ScrollWheelEvent, Stateful, Styled, StyledImage, StyledText,
+    Window, canvas, deferred, div, img, point, prelude::*, px, relative, rgb, rgba,
 };
 use origami_engine::Look;
 use origami_lang::{Clip, Kind, Timeline};
@@ -27,6 +27,7 @@ use std::{
     hash::{Hash, Hasher},
     mem,
     ops::Range,
+    panic::Location,
     rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
@@ -199,6 +200,64 @@ pub fn tint(kind: Kind) -> u32 {
         Kind::Text => PURPLE,
         Kind::Color | Kind::Camera | Kind::Light => DIM,
         Kind::Rect | Kind::Line | Kind::Path | Kind::Star => ORANGE,
+    }
+}
+
+struct Flat(AnyElement);
+
+impl IntoElement for Flat {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for Flat {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (self.0.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.0.prepaint(window, cx);
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        window.paint_layer(bounds, |window| self.0.paint(window, cx));
     }
 }
 
@@ -548,7 +607,8 @@ impl Origami {
                 .text_color(rgb(DIM))
                 .child(s)
         };
-        let lane = |name: String, video: bool, clips: Vec<Div>, new: bool| {
+        let lane = |name: String, video: bool, clips: Vec<Div>, new: bool, flat: bool| {
+            let clips = div().flex_1().overflow_hidden().children(clips);
             div()
                 .h(px(tall(video) * fit))
                 .flex_none()
@@ -556,9 +616,12 @@ impl Origami {
                 .pr_3()
                 .when(new, |l| l.bg(rgba(BLUE << 8 | 0x12)))
                 .child(label(name).when(new, |l| l.text_color(rgb(BLUE))))
-                .child(div().flex_1().overflow_hidden().children(clips))
+                .child(match flat {
+                    true => Flat(clips.into_any_element()).into_any_element(),
+                    false => clips.into_any_element(),
+                })
         };
-        let voice = live.map(|clip| lane(format!("A{}", rows.len() - videos + 1), false, vec![clip], false));
+        let voice = live.map(|clip| lane(format!("A{}", rows.len() - videos + 1), false, vec![clip], false, false));
         let tops: Vec<f32> = rows.iter().scan(0., |y, r| Some(mem::replace(y, *y + tall(r.0) * fit))).collect();
         let rows = rows.into_iter().enumerate().map(|(i, (video, clips))| {
             let name = if video {
@@ -574,6 +637,7 @@ impl Origami {
                 .map(|(c, i)| (i.reverse_bits(), c))
                 .collect();
             clips.sort_by_key(|c| c.0);
+            let flat = video && clips.iter().all(|(_, (c, g))| *g || !matches!(c.kind, Kind::Video | Kind::Image));
             let clips = clips
                 .into_iter()
                 .map(|(_, (c, g))| match g {
@@ -583,7 +647,7 @@ impl Origami {
                 .collect();
             match tops[i] > self.climb.0 + self.dock || tops[i] + tall(video) * fit < self.climb.0 {
                 true => div().h(px(tall(video) * fit)).flex_none(),
-                false => lane(name, video, clips, new),
+                false => lane(name, video, clips, new, flat),
             }
         });
         let rows: Vec<Div> = rows.chain(voice).collect();
