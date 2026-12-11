@@ -337,6 +337,14 @@ fn film(
     Some((z, [0, 1, 2, 3].map(|i| front[i] * lit + back[i] * clear)))
 }
 
+fn after(hits: &[(f64, [f64; 4], &Sheet)], z: f64) -> usize {
+    hits.iter().rposition(|h| h.0 >= z * (1. - 1e-7)).map_or(0, |i| i + 1)
+}
+
+fn covers(ink: &[f64; 4], s: &Sheet) -> bool {
+    ink[3] * s.alpha == 1. && !s.mul && s.takes != 2
+}
+
 pub fn cast<'a>(
     rows: &mut [u8],
     (top, pw): (usize, usize),
@@ -385,8 +393,7 @@ pub fn cast<'a>(
                 let (b, (sx, sy)) = (&s.back, (x as f64 + 0.5, y as f64 + 0.5));
                 if let Some(d) = s.depth {
                     if let Some((z, ink)) = film(s, d, e, (x, y), *top, &iris, grain, lean).filter(|f| f.1[3] > 0.) {
-                        let at = hits.iter().rposition(|h| h.0 >= z * (1. - 1e-7)).map_or(0, |i| i + 1);
-                        hits.insert(at, (z, ink, s));
+                        hits.insert(after(&hits, z), (z, ink, s));
                     }
                     continue;
                 }
@@ -414,6 +421,7 @@ pub fn cast<'a>(
                         let a = c[3] as f64 / 255.;
                         [c[0] as f64 * a, c[1] as f64 * a, c[2] as f64 * a, a]
                     }
+                    None if hits[after(&hits, z)..].iter().any(|(_, ink, s)| covers(ink, s)) => continue,
                     None => {
                         let (ax, ay, mut ink) = ((ax.0 * wide, ax.1 * wide), (ay.0 * wide, ay.1 * wide), [0.; 4]);
                         let lens = if soft > 1. { &iris[..] } else { &[(0., 0.)] };
@@ -432,12 +440,12 @@ pub fn cast<'a>(
                     }
                 };
                 if ink[3] > 0. {
-                    let at = hits.iter().rposition(|h| h.0 >= z * (1. - 1e-7)).map_or(0, |i| i + 1);
-                    hits.insert(at, (z, ink, s));
+                    hits.insert(after(&hits, z), (z, ink, s));
                 }
             }
             let d = &mut row[x * 4..][..4];
-            for (z, ink, s) in &hits {
+            let under = hits.iter().rposition(|(_, ink, s)| covers(ink, s)).unwrap_or(0);
+            for (z, ink, s) in &hits[under..] {
                 let ink = match lamps.is_empty() || s.takes == 0 {
                     true => *ink,
                     false => {
