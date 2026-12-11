@@ -1,9 +1,12 @@
 use crate::{
-    Origami, bitmap,
+    Origami, bitmap, feel,
     keys::secs,
     view::{BLUE, BORDER, DIM, GREEN, INK, RED, TEXT, card},
 };
-use gpui::{Context, Div, MouseButton, MouseDownEvent, Pixels, Point, RenderImage, Rgba, Window, div, img, prelude::*, px, rgb, rgba};
+use gpui::{
+    Context, Div, MouseButton, MouseDownEvent, Pixels, Point, RenderImage, Rgba, Window, div, img, linear_color_stop, linear_gradient,
+    prelude::*, px, rgb, rgba,
+};
 use origami_engine::tone;
 use origami_lang::Clip;
 use std::{
@@ -23,6 +26,8 @@ pub struct Knob {
 pub enum Turn {
     Slide(usize, f32, f64, f64),
     Wheel,
+    Shade,
+    Hue,
     Point(usize),
 }
 
@@ -30,6 +35,8 @@ static DISC: LazyLock<Arc<RenderImage>> = LazyLock::new(|| bitmap(disc(), 300, 3
 static STRIPS: LazyLock<[Arc<RenderImage>; 3]> = LazyLock::new(|| [0, 1, 2].map(|kind| bitmap(strip(kind), 150, 150)));
 
 const PAD: f32 = 200.;
+const WIDE: f32 = 314.;
+const TALL: f32 = 170.;
 pub const TRACK: f32 = 160.;
 const TYPED: [&str; 2] = ["text", "caption"];
 const CURVES: [&str; 6] = ["curve", "hueVsSat", "hueVsHue", "hueVsLuma", "lumaVsSat", "satVsSat"];
@@ -88,7 +95,7 @@ fn said(call: &str, label: &str, both: bool) -> String {
 fn paint(hue: f32, vivid: f32, light: f32) -> [u8; 3] {
     [1., 3., 5.].map(|n| {
         let k = (n + hue) % 6.;
-        (255. * light * (1. - vivid.min(1.) * k.min(4. - k).clamp(0., 1.))) as u8
+        (255. * light * (1. - vivid.min(1.) * k.min(4. - k).clamp(0., 1.))).round() as u8
     })
 }
 
@@ -398,13 +405,17 @@ impl Origami {
         self.knobbed = self.board(row, at).map(|k| (row, k.1));
     }
 
-    fn origin(&self, window: &Window) -> Option<(f32, f32, usize, bool)> {
+    fn origin(&self, window: &Window) -> Option<(f32, f32, usize, f32)> {
         let (row, call, name, found) = self.panel()?;
         let y = self.line_y(row)?;
         let (w, h) = (f32::from(window.viewport_size().width), f32::from(window.viewport_size().height));
-        let pad = found.iter().any(|k| k.label == "hue" || k.label == "#") || CURVES.contains(&call.as_str());
+        let pad = match () {
+            _ if found.iter().any(|k| k.label == "#") => TALL + 70.,
+            _ if found.iter().any(|k| k.label == "hue") || CURVES.contains(&call.as_str()) => PAD + 10.,
+            _ => 0.,
+        };
         let rows = if CURVES.contains(&call.as_str()) { 1 } else { found.len() } + TYPED.contains(&call.as_str()) as usize;
-        let tall = rows as f32 * 24. + 20. + if pad { PAD + 10. } else { 0. };
+        let tall = rows as f32 * 24. + 20. + pad;
         let col = self.lines[row][..name].chars().count() as f32;
         let x = (w - self.side + self.inset() + col * self.glyph()).min(w - 344.);
         Some((
@@ -421,7 +432,7 @@ impl Origami {
 
     pub fn roost(&self, window: &Window) -> Option<(usize, f32, f32)> {
         let ((x, y, n, pad), (row, call, ..)) = (self.origin(window)?, self.panel()?);
-        let y = y + 11. + n as f32 * 24. + if pad { PAD + 10. } else { 0. };
+        let y = y + 11. + n as f32 * 24. + pad;
         TYPED.contains(&call.as_str()).then_some((row, x + 95., y))
     }
 
@@ -441,18 +452,20 @@ impl Origami {
         let (dx, dy) = (f32::from(at.x) - x - 11. - PAD / 2., f32::from(at.y) - y - 11. - PAD / 2.);
         let spot = |label: &str| found.iter().position(|k| k.label == label);
         match turn {
-            Turn::Slide(i, x0, v0, _) if found[i].label == "#" => {
-                let (hue, vivid, _) = hsv(found[i].value);
-                self.set(vec![(
-                    i,
-                    pack(hue, vivid, (v0 as f32 + (f32::from(at.x) - x0) / TRACK).clamp(0., 1.)),
-                )]);
-            }
             Turn::Slide(i, x0, v0, wide) => self.set(vec![(i, v0 + ((f32::from(at.x) - x0) / TRACK) as f64 * wide)]),
-            Turn::Wheel if spot("#").is_some() => {
-                let (i, far) = (spot("#").unwrap_or(0), (dx.hypot(dy) / (PAD / 2.)).min(1.));
-                let light = Some(hsv(found[i].value).2).filter(|v| *v > 0.02).unwrap_or(1.);
-                self.set(vec![(i, pack((-dy).atan2(dx).to_degrees().rem_euclid(360.), far, light))]);
+            Turn::Shade | Turn::Hue => {
+                let Some(i) = spot("#") else { return };
+                let (fx, fy) = (
+                    ((f32::from(at.x) - x - 11.) / WIDE).clamp(0., 1.),
+                    ((f32::from(at.y) - y - 11.) / TALL).clamp(0., 1.),
+                );
+                let (hue, vivid, light) = self.tinted(found[i].value);
+                let to = match turn {
+                    Turn::Hue => (fx * 360., vivid, light),
+                    _ => (hue, fx, 1. - fy),
+                };
+                self.tint = (pack(to.0, to.1, to.2), to);
+                self.set(vec![(i, self.tint.0)]);
             }
             Turn::Wheel => {
                 let (Some(hue), Some(amount)) = (spot("hue"), spot("amount")) else {
@@ -472,6 +485,101 @@ impl Origami {
                 ]);
             }
         }
+    }
+
+    fn tinted(&self, rgb: f64) -> (f32, f32, f32) {
+        if self.tint.0 == rgb { self.tint.1 } else { hsv(rgb) }
+    }
+
+    fn dab(&mut self, rgb: f64) {
+        self.knobbed = self.kept;
+        let Some((_, _, _, found)) = self.panel() else { return };
+        if let Some(i) = found.iter().position(|k| k.label == "#" && k.value != rgb) {
+            self.past.push(self.lines.clone());
+            self.future.clear();
+            self.set(vec![(i, rgb)]);
+        }
+    }
+
+    pub fn stash(&mut self) {
+        let dye = self
+            .panel()
+            .and_then(|p| p.3.iter().find(|k| k.label == "#").map(|k| k.value as u32));
+        if let Some(rgb) = dye.filter(|c| ![0, 0xffffff].contains(c)) {
+            self.prefs.swatches.retain(|c| *c != rgb);
+            self.prefs.swatches.insert(0, rgb);
+            self.prefs.swatches.truncate(8);
+            self.prefs.save();
+        }
+    }
+
+    fn shade(&self, k: &Knob, cx: &mut Context<Self>) -> Div {
+        let (hue, vivid, light) = self.tinted(k.value);
+        let pure = |hue: f32| rgb(pack(hue, 1., 1.) as u32);
+        let grab = |turn: Turn| {
+            Self::touch(cx, move |this, e: &MouseDownEvent, window, _| {
+                this.hold(turn);
+                this.turn(e.position, window);
+            })
+        };
+        let ring = |left: f32, top: f32, fill: Rgba| {
+            let core = div().size(px(14.)).rounded_full().border_2().border_color(rgb(0xffffff)).bg(fill);
+            let rim = div()
+                .absolute()
+                .left(px(left - 8.))
+                .top(px(top - 8.))
+                .size(px(16.))
+                .rounded_full()
+                .bg(rgb(INK));
+            rim.flex().items_center().justify_center().child(core)
+        };
+        let fade = |angle: f32, from: Rgba, to: Rgba| linear_gradient(angle, linear_color_stop(from, 0.), linear_color_stop(to, 1.));
+        let square = div()
+            .w(px(WIDE))
+            .h(px(TALL))
+            .rounded(px(3.))
+            .bg(fade(90., rgb(0xffffff), pure(hue)))
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, grab(Turn::Shade))
+            .child(div().absolute().inset_0().rounded(px(3.)).bg(fade(180., rgba(0), rgb(0))))
+            .child(ring(vivid * WIDE, (1. - light) * TALL, rgb(k.value as u32)));
+        let band = (0..6).map(|n| div().flex_1().bg(fade(90., pure(n as f32 * 60.), pure(n as f32 * 60. + 60.))));
+        let slider = div()
+            .w(px(WIDE))
+            .h(px(12.))
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, grab(Turn::Hue))
+            .child(div().size_full().flex().rounded(px(6.)).overflow_hidden().children(band))
+            .child(ring(hue / 360. * WIDE, 6., pure(hue)));
+        let chips = [0xffffff, 0]
+            .into_iter()
+            .chain(self.prefs.swatches.iter().copied())
+            .enumerate()
+            .map(|(n, c)| {
+                let chip = div()
+                    .size(px(18.))
+                    .rounded(px(4.))
+                    .border_1()
+                    .border_color(rgb(BORDER))
+                    .bg(rgb(c))
+                    .cursor_pointer();
+                feel::press(chip, ("swatch", n)).on_mouse_down(
+                    MouseButton::Left,
+                    Self::touch(cx, move |this, _, _, cx| {
+                        this.dab(c as f64);
+                        this.watch(cx);
+                    }),
+                )
+            });
+        let tray = div().h(px(18.)).flex().gap(px((WIDE - 180.) / 9.)).children(chips);
+        div()
+            .mb(px(10.))
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(square)
+            .child(slider)
+            .child(tray)
     }
 
     fn hold(&mut self, turn: Turn) {
@@ -531,10 +639,7 @@ impl Origami {
             }
             false => {
                 let spot = |label: &str| found.iter().find(|k| k.label == label);
-                let (hue, far) = match spot("#") {
-                    Some(k) => (hsv(k.value).0, hsv(k.value).1),
-                    None => (spot("hue").map_or(0., |k| k.value as f32), spot("amount").map_or(0., part)),
-                };
+                let (hue, far) = (spot("hue").map_or(0., |k| k.value as f32), spot("amount").map_or(0., part));
                 let (fx, fy) = (hue.to_radians().cos() * far * 0.5 + 0.5, hue.to_radians().sin() * far * 0.5 + 0.5);
                 let wheel = div().absolute().inset_0().child(img(DISC.clone()).size_full());
                 vec![wheel, dot(fx, fy, 12.).border_2().border_color(rgb(INK)).bg(rgb(0xffffff))]
@@ -586,25 +691,33 @@ impl Origami {
                 }),
             )
             .children(marks);
+        let dye = found.iter().find(|k| k.label == "#").map(|k| self.shade(k, cx));
+        let tinted = dye.is_some();
         let both = !found.iter().any(|k| k.label == "1");
         let rows = found.iter().enumerate().map(|(i, k)| {
-            let light = hsv(k.value).2;
-            let (value, start, label, text) = match k.label == "#" {
-                true => (light as f64, light, "light".into(), format!("#{:06x}", k.value as u32)),
-                false => (
-                    k.value.clamp(k.lo, k.hi),
-                    part(k),
-                    said(&call, &k.label, both),
-                    show(k.value, k.lo, k.hi),
+            let (value, wide) = (k.value.clamp(k.lo, k.hi), k.hi - k.lo);
+            match k.label == "#" {
+                true => div()
+                    .h(px(24.))
+                    .flex()
+                    .items_center()
+                    .child(div().w(px(84.)).text_color(rgb(DIM)).child("color"))
+                    .child(
+                        div()
+                            .size(px(18.))
+                            .rounded(px(4.))
+                            .border_1()
+                            .border_color(rgb(BORDER))
+                            .bg(rgb(k.value as u32)),
+                    )
+                    .child(div().pl_2().child(format!("#{:06x}", k.value as u32))),
+                false => rail(said(&call, &k.label, both), part(k), show(k.value, k.lo, k.hi)).on_mouse_down(
+                    MouseButton::Left,
+                    Self::touch(cx, move |this, e: &MouseDownEvent, _, _| {
+                        this.hold(Turn::Slide(i, f32::from(e.position.x), value, wide))
+                    }),
                 ),
-            };
-            let wide = k.hi - k.lo;
-            rail(label, start, text).on_mouse_down(
-                MouseButton::Left,
-                Self::touch(cx, move |this, e: &MouseDownEvent, _, _| {
-                    this.hold(Turn::Slide(i, f32::from(e.position.x), value, wide))
-                }),
-            )
+            }
         });
         let rows: Vec<Div> = match curve {
             true => vec![
@@ -647,7 +760,8 @@ impl Origami {
                         cx.stop_propagation();
                     }),
                 )
-                .children(pad.then_some(board))
+                .children(dye)
+                .children((pad > 0. && !tinted).then_some(board))
                 .children(rows)
                 .children(face),
         )
@@ -837,5 +951,38 @@ mod tests {
         cx.simulate_mouse_move(at(0.9, 0.9), None, Modifiers::default());
         let (line, now) = view.update(cx, |o, _| (o.lines[1].clone(), o.past.len()));
         assert!(line.contains("[[0, 0], [0.7, 0.4], [1, 1]]") && now == past + 1, "{line}");
+    }
+
+    // On a colour, the square picks saturation across and brightness down, so its top-left corner is
+    // white and its bottom edge black, the slider under it turns the hue even while the colour is black,
+    // a swatch sets its colour in one click, and a colour picked by dragging joins the recent swatches.
+    #[gpui::test]
+    fn square(cx: &mut gpui::TestAppContext) {
+        use gpui::{Modifiers, MouseButton, point};
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut app = crate::fresh(cx.focus_handle(), vec![]);
+            app.script = "/tmp/origami-square-test.js".into();
+            app.lines = vec!["stack(".into(), "  color(\"#203040\").for(2),".into(), ")".into()];
+            app
+        });
+        let base = view.update_in(cx, |o, window, cx| {
+            o.cursor = Some((1, 10));
+            o.grasp();
+            cx.notify();
+            o.origin(window).map(|p| (p.0 + 11., p.1 + 11.))
+        });
+        let (bx, by) = base.unwrap();
+        cx.run_until_parked();
+        let mut click = |x: f32, y: f32| {
+            cx.simulate_mouse_down(point(px(bx + x), px(by + y)), MouseButton::Left, Modifiers::default());
+            cx.simulate_mouse_up(point(px(bx + x), px(by + y)), MouseButton::Left, Modifiers::default());
+            view.update(cx, |o, _| (o.lines[1].clone(), o.prefs.swatches.clone()))
+        };
+        assert_eq!(click(0., 0.), ("  color(\"#ffffff\").for(2),".into(), vec![]));
+        assert_eq!(click(40., TALL - 0.2).0, "  color(\"#000000\").for(2),");
+        assert_eq!(click(WIDE / 2., TALL + 16.).0, "  color(\"#000000\").for(2),");
+        assert_eq!(click(WIDE - 0.2, 0.), ("  color(\"#00ffff\").for(2),".into(), vec![0x00ffff]));
+        assert_eq!(click(9., TALL + 41.), ("  color(\"#ffffff\").for(2),".into(), vec![0x00ffff]));
+        assert_eq!(click(69., TALL + 41.).0, "  color(\"#00ffff\").for(2),");
     }
 }
