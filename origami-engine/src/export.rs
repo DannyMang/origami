@@ -230,13 +230,9 @@ fn graph(
             (Some((name, px)), _) => {
                 let file = dir.join(format!("{name}-{i}.bgra")).to_string_lossy().to_string();
                 let _ = fs::write(&file, px);
-                ins.extend(own(&["-stream_loop", "-1", "-t", &len.to_string()]));
                 ins.extend(raw(&format!("{tw}x{th}"), &["-framerate", &tl.fps.to_string(), "-i", &file]));
             }
-            (None, Kind::Image) if video => {
-                let lead = ["-loop", "1", "-t", &len.to_string(), "-protocol_whitelist", "file"];
-                ins.extend(own(&[&lead, literal(&c.src), &["-i", &c.src]].concat()))
-            }
+            (None, Kind::Image) if video => ins.extend(own(&[&["-protocol_whitelist", "file"], literal(&c.src), &["-i", &c.src]].concat())),
             (None, Kind::Video | Kind::Sound) if video && c.video || part.is_none() && c.audio && c.gain > 0. => {
                 let (at, slack) = (c.src_in + skip * c.speed, lead(&c.src));
                 let whole = at < head(&c.src);
@@ -315,6 +311,9 @@ fn graph(
                         s += &format!(",format=rgba,pad=w=iw+{ox}:h=ih+{oy}:x={ox}:y={oy}:color=black@0");
                     }
                     s += ",format=yuva420p";
+                    if c.kind != Kind::Video {
+                        s += &format!(",tpad=stop=-1:stop_mode=clone,trim=duration={len}");
+                    }
                     if c.fade.0 > 0. {
                         s += &format!(",fade=in:st={}:d={}:alpha=1", c.start, c.fade.0);
                     }
