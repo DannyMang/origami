@@ -9,7 +9,8 @@ fail() {
 }
 signed() {
   [ -n "${SIGN_ID:-}" ] || fail "set SIGN_ID to the Developer ID Application identity that signs Origami"
-  team=$(security find-identity -v -p codesigning | awk -v id="$SIGN_ID" 'index($0, id)' | sed -n 's/.*"Developer ID Application: .* (\([A-Z0-9]\{10\}\))"$/\1/p' | sort -u)
+  ids=$(security find-identity -v -p codesigning) || fail "could not list the signing identities in the keychain with security find-identity"
+  team=$(awk -v id="$SIGN_ID" 'index($0, id)' <<< "$ids" | sed -n 's/.*"Developer ID Application: .* (\([A-Z0-9]\{10\}\))"$/\1/p' | sort -u)
   [[ $team =~ ^[A-Z0-9]{10}$ ]] || fail "SIGN_ID names no single Developer ID Application identity in the keychain"
   codesign --verify --strict -R "=identifier \"video.origami.app.3d\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"$team\"" "$1" || fail "$1 is not signed by the team of SIGN_ID as video.origami.app.3d, so Origami would refuse it: build it again with SIGN_ID set"
 }
