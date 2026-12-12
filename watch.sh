@@ -102,7 +102,7 @@ tie() {
   esac
   for sum in "$@"; do
     [ -z "$sum" ] || ! grep -qE "^\"[0-9a-f]+(-[0-9]+)?\" $sum\$" "$seen" || {
-      differs "$url is not $what"
+      differs "$url has another ETag than the verified copy of $what"
       return
     }
   done
