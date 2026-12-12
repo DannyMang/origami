@@ -11,17 +11,24 @@ fn hash(x: i64, y: i64, seed: i64) -> f64 {
     ((n ^ (n >> 32)) & 0xff_ffff) as f64 / 0xff_ffff as f64
 }
 
-fn field(x: f64, y: f64, seed: i64) -> f64 {
+type Corners = Option<([i64; 3], [f64; 4])>;
+
+fn field(x: f64, y: f64, seed: i64, memo: &mut Corners) -> f64 {
     let ((ix, iy), ease) = ((x.floor(), y.floor()), |f: f64| f * f * (3. - 2. * f));
-    let ((fx, fy), at) = ((ease(x - ix), ease(y - iy)), |ox, oy| hash(ix as i64 + ox, iy as i64 + oy, seed));
-    let (top, low) = (at(0, 0) + (at(1, 0) - at(0, 0)) * fx, at(0, 1) + (at(1, 1) - at(0, 1)) * fx);
+    let (fx, fy, key) = (ease(x - ix), ease(y - iy), [ix as i64, iy as i64, seed]);
+    let at = |(ox, oy)| hash(key[0] + ox, key[1] + oy, seed);
+    let [a, b, c, d] = match *memo {
+        Some((k, v)) if k == key => v,
+        _ => memo.insert((key, [(0, 0), (1, 0), (0, 1), (1, 1)].map(at))).1,
+    };
+    let (top, low) = (a + (b - a) * fx, c + (d - c) * fx);
     top + (low - top) * fy
 }
 
-fn fractal(x: f64, y: f64, seed: i64, layers: i64, gain: f64, ratio: f64) -> f64 {
+fn fractal(x: f64, y: f64, seed: i64, gain: f64, ratio: f64, memo: &mut [Corners]) -> f64 {
     let (mut sum, mut a, mut g) = (0., 1., 1.);
-    for k in 0..layers {
-        sum += a * (field(x * g, y * g, seed * 31 + k) - 0.5);
+    for (k, memo) in (0..).zip(memo) {
+        sum += a * (field(x * g, y * g, seed * 31 + k, memo) - 0.5);
         (a, g) = (a * gain, g * ratio);
     }
     sum
@@ -67,12 +74,13 @@ fn sample(px: &[u8], size: (usize, usize), u: f64, v: f64) -> [u8; 4] {
     }
 }
 
-fn each(px: &[u8], w: usize, f: impl Fn(f64, f64, &[u8]) -> [u8; 4] + Sync) -> Vec<u8> {
+fn each<S: Default>(px: &[u8], w: usize, f: impl Fn(f64, f64, &[u8], &mut S) -> [u8; 4] + Sync) -> Vec<u8> {
     let mut out = vec![0; px.len()];
     spread(&mut out, w * 4, |from, rows| {
+        let mut memo = S::default();
         for (y, row) in (from / (w * 4)..).zip(rows.chunks_exact_mut(w * 4)) {
             for (x, d) in row.chunks_exact_mut(4).enumerate() {
-                d.copy_from_slice(&f(x as f64 + 0.5, y as f64 + 0.5, &px[(y * w + x) * 4..][..4]));
+                d.copy_from_slice(&f(x as f64 + 0.5, y as f64 + 0.5, &px[(y * w + x) * 4..][..4], &mut memo));
             }
         }
     });
@@ -81,7 +89,7 @@ fn each(px: &[u8], w: usize, f: impl Fn(f64, f64, &[u8]) -> [u8; 4] + Sync) -> V
 
 fn lens(px: &[u8], (w, h): (usize, usize), fov: f64) -> Vec<u8> {
     let (f, (cx, cy)) = (w as f64 / 2. / (fov.abs().to_radians() / 2.).tan(), (w as f64 / 2., h as f64 / 2.));
-    each(px, w, |x, y, _| {
+    each(px, w, |x, y, _, _: &mut ()| {
         let (dx, dy) = (x - cx, y - cy);
         let turn = dx.hypot(dy) / f;
         if fov > 0. && turn >= FRAC_PI_2 {
@@ -203,18 +211,18 @@ fn depth(px: &[u8], (w, h): (usize, usize), most: f32) -> Vec<f32> {
 
 fn roughen(px: &[u8], (w, h): (usize, usize), k: f64, border: f64, scale: f64, sharp: f64, seed: i64) -> Vec<u8> {
     let (deep, soft, cell) = (depth(px, (w, h), (border * k) as f32 + 1.), (0.25 / sharp).min(1.), 0.1 * scale * k);
-    each(px, w, |x, y, p| {
+    each(px, w, |x, y, p, memo: &mut [Corners; 2]| {
         let edge = ((deep[(y as usize) * w + x as usize] as f64 - 0.5) / (border * k).max(1e-6)).clamp(0., 1.);
-        let n = 0.5 + fractal(x / cell, y / cell, seed, 2, 0.5, 2.) / 1.5;
+        let n = 0.5 + fractal(x / cell, y / cell, seed, 0.5, 2., memo) / 1.5;
         let m = ((edge - n * (1. - soft)) / soft).clamp(0., 1.);
         [p[0], p[1], p[2], (p[3] as f64 * m) as u8]
     })
 }
 
 fn displace(px: &[u8], (w, h): (usize, usize), k: f64, amount: f64, size: f64, seed: i64) -> Vec<u8> {
-    each(px, w, |x, y, _| {
+    each(px, w, |x, y, _, [a, b]: &mut [Corners; 2]| {
         let (u, v) = (x / (size * k), y / (size * k));
-        let (dx, dy) = (field(u, v, seed * 2) * 2. - 1., field(u, v, seed * 2 + 1) * 2. - 1.);
+        let (dx, dy) = (field(u, v, seed * 2, a) * 2. - 1., field(u, v, seed * 2 + 1, b) * 2. - 1.);
         sample(px, (w, h), x + dx * amount * k - 0.5, y + dy * amount * k - 0.5)
     })
 }
@@ -244,22 +252,22 @@ pub fn paint(fx: &[Fx], mut px: Arc<Vec<u8>>, size: (usize, usize), k: f64) -> A
             Fx::Levels(black, white, alpha) => {
                 let map: [u8; 256] =
                     std::array::from_fn(|v| ((v as f64 / 255. - black) / (white - black).max(1e-6) * 255.).clamp(0., 255.) as u8);
-                each(&px, size.0, |_, _, p| match alpha {
+                each(&px, size.0, |_, _, p, _: &mut ()| match alpha {
                     true => [p[0], p[1], p[2], map[p[3] as usize]],
                     false => [map[p[0] as usize], map[p[1] as usize], map[p[2] as usize], p[3]],
                 })
             }
             Fx::Noise(amount, seed) => {
                 let seed = whole(seed);
-                each(&px, size.0, |x, y, p| {
+                each(&px, size.0, |x, y, p, _: &mut ()| {
                     let add = (hash((x / k) as i64, (y / k) as i64, seed) - 0.5) * 510. * amount;
                     [0, 1, 2, 3].map(|c| if c < 3 { (p[c] as f64 + add).clamp(0., 255.) as u8 } else { p[3] })
                 })
             }
             Fx::Fractal { scale, seed } => {
                 let (cell, seed) = (scale * k * 2. / 3., whole(seed));
-                each(&px, size.0, |x, y, p| {
-                    let v = ((0.5 + fractal(x / cell, y / cell, seed, 6, 0.7, 1. / 0.56)) * 255.).clamp(0., 255.) as u8;
+                each(&px, size.0, |x, y, p, memo: &mut [Corners; 6]| {
+                    let v = ((0.5 + fractal(x / cell, y / cell, seed, 0.7, 1. / 0.56, memo)) * 255.).clamp(0., 255.) as u8;
                     [v, v, v, p[3]]
                 })
             }
