@@ -647,19 +647,24 @@ static HELPER: Mutex<Option<Helper>> = Mutex::new(None);
 
 unsafe extern "C" {
     fn proc_pid_rusage(pid: i32, flavor: i32, info: *mut [u64; 12]) -> i32;
-    fn proc_listchildpids(pid: i32, kids: *mut [i32; 256], size: i32) -> i32;
+    fn proc_listpids(kind: u32, group: u32, pids: *mut [i32; 256], size: i32) -> i32;
     fn kill(pid: i32, sig: i32) -> i32;
     fn _exit(code: i32) -> !;
 }
 
 fn heft(pid: u32) -> u64 {
-    let (mut info, mut kids) = ([0; 12], [0; 256]);
-    let own = match unsafe { proc_pid_rusage(pid as i32, 0, &mut info) } {
+    let mut info = [0; 12];
+    match unsafe { proc_pid_rusage(pid as i32, 0, &mut info) } {
         0 => info[9],
         _ => 0,
-    };
-    let n = unsafe { proc_listchildpids(pid as i32, &mut kids, size_of_val(&kids) as i32) };
-    own + kids[..n.clamp(0, 256) as usize].iter().map(|k| heft(*k as u32)).sum::<u64>()
+    }
+}
+
+fn family(group: u32) -> u64 {
+    let (own, mut pids) = (heft(group), [0; 256]);
+    let n = unsafe { proc_listpids(2, group, &mut pids, size_of_val(&pids) as i32) } / 4;
+    let others = pids[..n.clamp(0, 256) as usize].iter().filter(|p| **p as u32 != group);
+    own + others.map(|p| heft(*p as u32).saturating_sub(own.min(kin::SLIM))).sum::<u64>()
 }
 
 fn reading<T>(path: &Path, read: impl FnOnce() -> T) -> T {
@@ -798,7 +803,7 @@ fn wait(h: &Helper) -> Result<Vec<u8>> {
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return Err(crashed()),
         }
-        if heft(h.0.id()) > HEAVY {
+        if family(h.0.id()) > HEAVY {
             bail!("script used too much memory: stopped at {} MB", HEAVY >> 20)
         }
         let over = since.elapsed() > LIMIT * 3;
@@ -2332,9 +2337,9 @@ stack(
         assert_eq!(eval(&file, false, size).unwrap().duration, 3.);
     }
 
-    // a script runner that uses too much memory, itself or in the programs it starts, dies or never answers
-    // is stopped with a message and those programs with it, one stuck opening a file is reported as that
-    // file not being read instead of a slow script, and an updated app asks to be restarted
+    // a script runner that uses too much memory, itself or in programs it starts (even after it exits), dies or never
+    // answers is stopped with a message and those programs with it, memory they only share with it counts once, one stuck
+    // opening a file is reported as that file not being read instead of a slow script, and an updated app asks to restart
     #[test]
     fn stuck_helpers_are_stopped() {
         let run = |sh: &str| {
@@ -2357,6 +2362,10 @@ stack(
             unsafe { kill(pid, 0) != 0 }
         });
         assert!(gone);
+        let gone = "/usr/bin/perl -e '$x = \"a\" x 4e8; sleep 60' & exit 0";
+        assert_eq!(run(gone), "script used too much memory: stopped at 256 MB");
+        let share = r#"exec /usr/bin/perl -e '$x = "a" x 1e8; for (1..4) { fork or do { $n = ($x =~ tr/a//); sleep 60; exit } } sleep 1; syswrite STDOUT, "\x0b" . "\0" x 7 . "\x01\xff" . "\0" x 7 . "{}"; sleep 60'"#;
+        assert_eq!(run(share), crashed().to_string());
         assert_eq!(run("exit 3"), crashed().to_string());
         let lie = "printf '\\013\\0\\0\\0\\0\\0\\0\\0\\001\\377\\0\\0\\0\\0\\0\\0\\0{}'; exec sleep 60";
         assert_eq!(run(lie), crashed().to_string());
