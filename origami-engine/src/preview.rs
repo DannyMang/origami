@@ -432,6 +432,13 @@ fn reach(src: &str) -> i64 {
     if src.ends_with(".LRF") { 20 } else { 30 }
 }
 
+fn begin(src: &str, from: i64) -> i64 {
+    let (.., late, _, _, ts) = probe(src);
+    let open = (late > 0 && !ts).then(|| keys(src)).flatten();
+    let open = open.and_then(|(keys, _)| keys.iter().filter(|&&j| j + 2 <= from).max().map(|j| j + 2));
+    (from - late).max(open.unwrap_or(0))
+}
+
 fn keys(src: &str) -> Option<(Arc<[i64]>, i64)> {
     let mut known = KEYS.lock().unwrap();
     if let Some(keys) = known.get(src) {
@@ -802,14 +809,14 @@ impl Preview {
         let found = match self.near(key, k) {
             Some(i) => self.decoders.remove(i),
             None => {
-                let (lead, down, .., tb, late, start, stamps, _) = probe(&key.0);
+                let (lead, down, .., tb, _, start, stamps, _) = probe(&key.0);
                 let (at, pick) = match stamps.is_empty() {
                     false => {
                         let k = stamps.iter().take(from as usize + 1).rposition(|s| s.1).unwrap_or(0);
                         ((stamps[k].0 / tb - 5e-4).max(0.), format!("trim=start_frame={}", from - k as i64))
                     }
                     true => {
-                        let seek = (from - late).max(0);
+                        let seek = begin(&key.0, from);
                         let fill = format!("fps={n}/{d}:start_time={}", (from - seek) as f64 * d / n);
                         (seek as f64 * d / n + start, fill)
                     }
@@ -2174,6 +2181,36 @@ mod tests {
         let far = pv.frame(&tl, 2., (128, 72));
         assert_eq!((first.len(), ids(&pv), pv.frames.len()), (1, first, 2));
         assert!(far == Preview::default().frame(&tl, 2., (128, 72)));
+    }
+
+    // a picture just after a keyframe of a video with reordered pictures is read from that keyframe, and matches reading from the start
+    #[test]
+    fn seeks_just_past_a_keyframe_start_there() {
+        let file = scratch("open").join("a.mp4");
+        film(&file, "testsrc=s=64x36:r=30:d=2", &["-bf", "2", "-g", "30", "-sc_threshold", "0"]);
+        let src: String = file.to_string_lossy().into();
+        let tl = timeline(
+            30,
+            (64, 36),
+            2.,
+            vec![Clip {
+                src: src.clone(),
+                w: 64,
+                h: 36,
+                end: 2.,
+                ..clip("video", "")
+            }],
+        );
+        for _ in 0..500 {
+            if keys(&src).is_some() {
+                break;
+            }
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let mut pv = Preview::default();
+        let read = (0..=35).map(|i| pv.frame(&tl, i as f64 / 30., (64, 36))).last();
+        assert_eq!(begin(&src, 35), 32);
+        assert!(read.unwrap() == Preview::default().frame(&tl, 35. / 30., (64, 36)));
     }
 
     // during playback, videos whose clips have ended are closed, keeping only the current one and the next
