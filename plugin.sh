@@ -3,6 +3,44 @@ set -euo pipefail
 
 cd "$(dirname "$0")"
 export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$HOME=~ --remap-path-prefix=$PWD=origami"
+fail() {
+  echo "$1" >&2
+  exit 1
+}
+if [ "${1:-}" = publish ]; then
+  [ -f dist/3d.json ] || fail "dist/3d.json is missing: build first with ./plugin.sh"
+  version=$(jq -r .version dist/3d.json)
+  name=plugins/origami-3d-$version
+  plugin=$PWD/dist/origami-3d-$version
+  [ -f "$plugin" ] || fail "$plugin is missing: build first with ./plugin.sh"
+  [ "$(jq -r .url dist/3d.json)" = "https://origami.video/$name" ] || fail "dist/3d.json does not point at https://origami.video/$name"
+  [ "$(shasum -a 256 "$plugin" | cut -d' ' -f1)" = "$(jq -r .sha256 dist/3d.json)" ] || fail "the SHA-256 in dist/3d.json is not that of $plugin: build again with ./plugin.sh"
+  [ "$("$plugin" --version)" = "$version" ] || fail "$plugin does not report version $version"
+  bucket=$(sed -n 's/.*"bucket_name": "\([^"]*\)".*/\1/p' docs/wrangler.jsonc)
+  [ -n "$bucket" ] || fail "docs/wrangler.jsonc names no bucket"
+  put() {
+    if [ "${dry:-}" = --dry-run ]; then
+      echo "dry run: would upload $1 as $2"
+    else
+      (cd docs && bun x wrangler r2 object put "$bucket/$2" --file "$1" --content-type "$3" --remote)
+    fi
+  }
+  dry=${2:-}
+  work=$(mktemp -d)
+  trap 'rm -rf "$work"' EXIT
+  found=$(curl -s -o "$work/kept" -w '%{http_code}' "https://origami.video/$name")
+  case $found in
+    200) cmp -s "$work/kept" "$plugin" || fail "$name is already stored and differs from $plugin: a stored version is never replaced, so raise the version in origami-3d/Cargo.toml" ;;
+    404)
+      put "$plugin" "$name" application/octet-stream
+      [ -n "$dry" ] || curl -fsS "https://origami.video/$name" | cmp -s - "$plugin" || fail "https://origami.video/$name does not serve what was uploaded: the feed was left as it is"
+      ;;
+    *) fail "could not ask origami.video for $name: HTTP $found" ;;
+  esac
+  echo "feed: $(curl -fsS https://origami.video/plugins/3d.json | jq -r .version) -> $version"
+  put "$PWD/dist/3d.json" plugins/3d.json application/json
+  exit
+fi
 version=$(sed -n 's/^version = "\(.*\)"$/\1/p' origami-3d/Cargo.toml | head -1)
 plugin=dist/origami-3d-$version
 
@@ -16,3 +54,4 @@ echo "{ \"version\": \"$version\", \"url\": \"https://origami.video/plugins/orig
 
 echo "plugin: $PWD/$plugin"
 echo "feed: $PWD/dist/3d.json"
+echo "to put it on origami.video: ./plugin.sh publish"

@@ -24,7 +24,7 @@ while IFS= read -r built; do
 done < ffmpeg/configure.txt
 cargo build --profile dist --manifest-path origami-app/Cargo.toml
 
-rm -rf dist
+rm -rf dist/Origami.app dist/Origami.dmg dist/dmg
 mkdir -p "$bin" "$app/Contents/Resources"
 cp "${CARGO_TARGET_DIR:-origami-app/target}/dist/origami-app" "$bin/"
 ln -s origami-app "$bin/origami"
