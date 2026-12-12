@@ -26,7 +26,7 @@ run() {
   fi
 }
 fingerprint() {
-  git diff --no-ext-diff --no-textconv --binary "$1" | shasum -a 256 | cut -d' ' -f1
+  git diff --no-ext-diff --no-textconv --no-color --binary "$@" | shasum -a 256 | cut -d' ' -f1
 }
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "usage: ./release.sh <version, such as 0.2.0> [--dry-run] [--adhoc], then ./release.sh publish <version> [--dry-run]"
 tag=v$version
@@ -54,11 +54,12 @@ if [ -n "$publish" ]; then
   gh auth status > /dev/null || fail "sign in to GitHub first with gh auth login"
   live=$(curl -fsS https://origami.video/latest.json | jq -er .version) || fail "could not read https://origami.video/latest.json"
   [ "$(printf '%s\n' "$live" "$version" | sort -V | head -1)" = "$live" ] || fail "origami.video already offers $live, which is newer than $version"
+  read -r built print < dist/head
   if git rev-parse -q --verify "refs/tags/$tag" > /dev/null; then
     [ -z "$(git status --porcelain)" ] || fail "$tag exists but the tree has changes: commit or discard them"
     git merge-base --is-ancestor "$tag^{commit}" HEAD || fail "$tag is not part of main"
+    [ "$(fingerprint "$built" "$tag^{commit}")" = "$print" ] || fail "$tag does not hold exactly the changes ./release.sh $version built dist/Origami.dmg with"
   else
-    read -r built print < dist/head
     made=(latest.json "$log" "${crates[@]/%//Cargo.toml}" "${crates[@]/%//Cargo.lock}")
     extra=$(git status --porcelain | cut -c4- | grep -vxFf <(printf '%s\n' "${made[@]}") || true)
     [ -z "$extra" ] || fail "the tree has changes the build did not make: $extra"
