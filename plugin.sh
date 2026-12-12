@@ -22,7 +22,7 @@ if [ "${1:-}" = publish ]; then
     if [ "${dry:-}" = --dry-run ]; then
       echo "dry run: would upload $1 as $2"
     else
-      (cd docs && bun x wrangler r2 object put "$bucket/$2" --file "$1" --content-type "$3" --remote)
+      (cd docs && bun install --frozen-lockfile && bun x wrangler r2 object put "$bucket/$2" --file "$1" --content-type "$3" --remote)
     fi
   }
   dry=${2:-}
@@ -44,7 +44,7 @@ fi
 version=$(sed -n 's/^version = "\(.*\)"$/\1/p' origami-3d/Cargo.toml | head -1)
 plugin=dist/origami-3d-$version
 
-cargo build --release --manifest-path origami-3d/Cargo.toml
+cargo build --release --locked --manifest-path origami-3d/Cargo.toml
 mkdir -p dist
 cp "${CARGO_TARGET_DIR:-origami-3d/target}/release/origami-3d" "$plugin"
 [ "$(strings -a "$plugin" | grep -cF "$HOME/")" = 0 ] || { echo "the plugin contains $HOME" >&2; exit 1; }
