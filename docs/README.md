@@ -21,7 +21,7 @@ The site at https://origami.video is static and hosted on Cloudflare. The landin
 bun run deploy
 ```
 
-The deploy (`deploy.sh`) builds the landing page and the docs into `../origami-site/out`, copies `../latest.json` and `_redirects` there, and uploads `../origami-site/out`. The version shown on the landing page and the download page is read from `../latest.json` when the site is built, so it always matches the feed that is uploaded with it. `_redirects` sends the addresses the docs had before they moved under `/docs/` to the new ones. The build reads the git-ignored `../.env` when it exists; page analytics is on only when that file sets `ORIGAMI_BEACON`, and the deploy says which.
+The deploy (`deploy.sh`) installs `wrangler` at the version in `bun.lockb`, builds the landing page and the docs into `../origami-site/out`, copies `../latest.json` and `_redirects` there, and uploads `../origami-site/out`. The version shown on the landing page and the download page is read from `../latest.json` when the site is built, so it always matches the feed that is uploaded with it. `_redirects` sends the addresses the docs had before they moved under `/docs/` to the new ones. The build reads the git-ignored `../.env` when it exists; page analytics is on only when that file sets `ORIGAMI_BEACON`, and the deploy says which.
 
 The site is where people download Origami and where the app checks for a newer version, by reading `latest.json`. The deploy never uploads a disk image: the dmg is kept in object storage, which `worker.ts` serves for any address that is not a file of the site, and only `../image.sh publish` puts one there (see Release in `../CONTRIBUTING.md`). So the deploy refuses when:
 

@@ -56,7 +56,7 @@ put() {
   if [ "$flag" = --dry-run ]; then
     echo "dry run: would upload $dmg as $1"
   else
-    (cd docs && bun x wrangler r2 object put "$bucket/$1" --file "$dmg" --content-type application/x-apple-diskimage --remote)
+    (cd docs && bun install --frozen-lockfile && bun x wrangler r2 object put "$bucket/$1" --file "$dmg" --content-type application/x-apple-diskimage --remote)
   fi
 }
 kept=Origami-$version.dmg

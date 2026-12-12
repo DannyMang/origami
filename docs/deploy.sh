@@ -42,5 +42,6 @@ if [ -n "${ORIGAMI_BEACON:-}" ]; then
 else
   echo "page analytics: off, ORIGAMI_BEACON is not set in .env"
 fi
+bun install --frozen-lockfile
 bun run site
 bun x wrangler deploy
