@@ -50,12 +50,25 @@ pub fn blit(
         let at = |u: usize| x0 + cols.partition_point(|c| *c < (part[0] + u) as f64 - 1.);
         Some((at(first), at(last + 2)))
     };
+    let edge = |a: f64, b: f64, from: usize, n: usize| match b.abs() > 1e-9 {
+        true => {
+            let (p, q) = ((from as f64 - 1. - a) / b, ((from + n) as f64 - a) / b);
+            (p.min(q), p.max(q))
+        }
+        false => (f64::MIN, f64::MAX),
+    };
+    let inside = |dy: f64| {
+        let (u0, u1) = edge(dy * sin / k + hw - 0.5, cos / k, part[0], part[2]);
+        let (v0, v1) = edge(dy * cos / k + hh - 0.5, -sin / k, part[1], part[3]);
+        let at = |d: f64| (d + cx - 0.5).floor().max(x0 as f64).min(x1 as f64) as usize;
+        (at(u0.max(v0) - 1.), at(u1.min(v1) + 2.))
+    };
     let paint = |from: usize, rows: &mut [u8]| {
         for (y, row) in (y0 + from / (pw * 4)..).zip(rows.chunks_exact_mut(pw * 4)) {
             let dy = y as f64 + 0.5 - cy;
             let flat = uv(0., dy).1;
             let (lo, hi) = if cols.is_empty() {
-                (x0, x1)
+                inside(dy)
             } else {
                 inked(flat).unwrap_or((x0, x0))
             };
@@ -196,6 +209,43 @@ mod tests {
                 let mut out = [50, 60, 70, 200].repeat(256);
                 blit(&mut out, (16, 16), px, (9, 7), k, 0., (cx, cy), 0.8, false, part);
                 assert!(out == slow && (cx == 1. || out != [50, 60, 70, 200].repeat(256)));
+            }
+        }
+    }
+
+    // a turned layer paints every pixel it reaches, out to the edges of its picture, and nothing else
+    #[test]
+    fn turned_layers_reach_every_pixel() {
+        let solid: Vec<u8> = (0..9 * 7).flat_map(|i| [i as u8 * 3, 255 - i as u8, 90, 255]).collect();
+        let mut sparse = vec![0; 9 * 7 * 4];
+        for (x, y) in [(3, 2), (4, 2), (6, 4), (2, 5)] {
+            sparse[(y * 9 + x) * 4..][..4].copy_from_slice(&[10, 200, 90, 250 - 40 * x as u8]);
+        }
+        let rows = sparse.chunks_exact(36).skip(2).take(4);
+        let cut = rows.flat_map(|row| &row[8..28]).copied().collect::<Vec<_>>();
+        let layers = [
+            (&solid, &solid, [0, 0, 9, 7]),
+            (&sparse, &sparse, [0, 0, 9, 7]),
+            (&sparse, &cut, [2, 2, 5, 4]),
+        ];
+        for deg in [7., 30., 45., 90., 135., 180., 251., 333.] {
+            for (cx, cy, k) in [(12., 12., 1.), (11.3, 12.6, 1.7), (12.5, 11.25, 0.6), (3., 20., 1.3)] {
+                let (sin, cos) = f64::to_radians(deg).sin_cos();
+                for (src, px, part) in layers {
+                    let mut slow = [50, 60, 70, 200].repeat(576);
+                    for (i, d) in slow.chunks_exact_mut(4).enumerate() {
+                        let (dx, dy) = ((i % 24) as f64 + 0.5 - cx, (i / 24) as f64 + 0.5 - cy);
+                        let (u, v) = ((dx * cos + dy * sin) / k + 4.5 - 0.5, (dy * cos - dx * sin) / k + 3.5 - 0.5);
+                        let sum = fx::taps(src, [0, 0, 9, 7], u, v);
+                        for n in 0..3 {
+                            d[n] = (sum[n] * 0.8 + d[n] as f64 * (1. - sum[3] * 0.8)) as u8;
+                        }
+                        d[3] = (d[3] as f64 + (255. - d[3] as f64) * sum[3] * 0.8) as u8;
+                    }
+                    let mut out = [50, 60, 70, 200].repeat(576);
+                    blit(&mut out, (24, 24), px, (9, 7), k, deg, (cx, cy), 0.8, false, part);
+                    assert!(out == slow && out != [50, 60, 70, 200].repeat(576));
+                }
             }
         }
     }
