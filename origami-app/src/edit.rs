@@ -112,6 +112,7 @@ impl Origami {
             let text = self.text();
             if let Err(e) = origami_lang::save(&self.script, &text) {
                 self.dirty = true;
+                crate::journal::log(&format!("save failed: {e}"));
                 self.note = format!("could not save {}: {e}", place(&self.script).0);
             } else if self.note.starts_with("could not save") {
                 self.note.clear();

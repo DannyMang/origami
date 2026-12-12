@@ -1,8 +1,8 @@
 use crate::{
-    Origami, agent,
+    Origami, agent, journal,
     prefs::{COMMANDS, Prefs},
     pulse,
-    release::{Update, VERSION, latest},
+    release::{Update, VERSION, back, latest},
     view::DOCS,
 };
 use gpui::{
@@ -20,7 +20,7 @@ actions!(
     origami,
     [
         About, Updates, Settings, Hide, HideOthers, Quit, New, Open, Export, History, Close, Minimize, Zoom, FullScreen, Docs, WhatsNew,
-        Share, Connect
+        Share, Connect, Report, Reveal
     ]
 );
 
@@ -160,6 +160,9 @@ pub fn menus(recent: &[PathBuf]) -> Vec<Menu> {
                 MenuItem::action("What's New", WhatsNew),
                 MenuItem::separator(),
                 MenuItem::action("Copy Agent Setup Command", Connect),
+                MenuItem::separator(),
+                MenuItem::action("Report a Bug\u{2026}", Report),
+                MenuItem::action("Show Crash Log", Reveal),
             ],
         ),
     ]
@@ -194,6 +197,8 @@ pub fn install(cx: &mut App) {
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &Docs, cx| cx.open_url(DOCS));
     cx.on_action(|_: &WhatsNew, cx| cx.open_url(&format!("{DOCS}/changelog.html")));
+    cx.on_action(|_: &Report, cx| cx.open_url(&journal::mail()));
+    cx.on_action(|_: &Reveal, cx| cx.reveal_path(&journal::shown()));
     route(cx, |_, _: &About, window, cx| {
         let version = format!("Version {VERSION}");
         drop(window.prompt(PromptLevel::Info, "Origami", Some(&version), &[PromptButton::ok("OK")], cx));
@@ -279,7 +284,7 @@ impl Origami {
     }
 
     fn check(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let found = cx.background_executor().spawn(async { latest() });
+        let found = cx.background_executor().spawn(async { latest(true) });
         cx.spawn_in(window, async move |this, cx| {
             let found = found.await;
             this.update_in(cx, |this, window, cx| this.offer(found, true, window, cx))
@@ -293,6 +298,12 @@ impl Origami {
             cx.notify();
         }
         let (said, detail) = match &found {
+            Some(Some((tag, _, true))) if back(tag) => (
+                format!("Origami v{VERSION} was withdrawn"),
+                Some(format!(
+                    "It has a problem that is being fixed. Download v{tag} to go back to the last good version; your scripts stay as they are."
+                )),
+            ),
             Some(Some((tag, _, true))) => (
                 format!("Origami v{tag} is available"),
                 Some(format!(
@@ -542,7 +553,8 @@ mod tests {
         assert_eq!(bound, 0);
     }
 
-    // on the launch screen the editing, save and export menu items are off, and cmd+n still starts a new project
+    // on the launch screen the editing, save and export menu items are off, cmd+n still starts a new project,
+    // and report a bug opens a message to support
     #[gpui::test]
     fn launch_menus(cx: &mut TestAppContext) {
         cx.update(install);
@@ -557,6 +569,9 @@ mod tests {
         assert_eq!([on(&New), on(&Open), on(&Quit), on(&Updates)], [true; 4]);
         assert!(!press(cx, "cmd-z") && press(cx, "cmd-n"));
         assert!(view.update(cx, |o, _| o.begin.is_some()));
+        cx.dispatch_action(Report);
+        let mail = cx.cx.opened_url().unwrap_or_default();
+        assert!(mail.starts_with("mailto:support@origami.video?subject=Origami%20"), "{mail}");
     }
 
     // quitting while an export runs asks first, and cancel keeps both the app and the export going;
@@ -703,7 +718,8 @@ mod tests {
     }
 
     // check for updates says when it could not check instead of claiming you are up to date,
-    // and a version that is no longer supported is told to download the new one
+    // a version that is no longer supported is told to download the new one,
+    // and a withdrawn version is told to go back to the one the feed names
     #[gpui::test]
     fn offers_updates(cx: &mut TestAppContext) {
         let (view, cx, _) = project(cx, "offer");
@@ -731,6 +747,11 @@ mod tests {
         assert!(said == "Origami v99.0.0 is available" && detail.starts_with(&format!("v{VERSION} is no longer supported")));
         cx.simulate_prompt_answer("Download");
         cx.run_until_parked();
-        assert_eq!(cx.opened_url(), Some(get));
+        assert_eq!(cx.opened_url(), Some(get.clone()));
+        offer(cx, Some(Some(("0.0.1".into(), get, true))), false);
+        let (said, detail) = cx.pending_prompt().unwrap();
+        assert!(said == format!("Origami v{VERSION} was withdrawn") && detail.starts_with("It has a problem"));
+        assert!(detail.contains("Download v0.0.1 to go back"));
+        cx.simulate_prompt_answer("Later");
     }
 }

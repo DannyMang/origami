@@ -12,6 +12,7 @@ mod fold;
 mod full;
 mod graph;
 mod input;
+mod journal;
 mod keys;
 mod knob;
 mod land;
@@ -434,6 +435,7 @@ impl Origami {
                 self.err.clear();
                 self.bad = 0;
                 if let Some(gone) = origami_lang::missing() {
+                    journal::log(&gone);
                     self.note = gone;
                 }
                 let sel = self.sel;
@@ -965,7 +967,7 @@ fn main() {
                 cx.spawn_in(window, async move |this, cx| {
                     let latest = cx.background_executor().spawn(async move {
                         pulse::launch();
-                        release::latest().filter(|_| check)
+                        release::latest(check)
                     });
                     let latest = latest.await;
                     this.update_in(cx, |this, window, cx| this.offer(latest, false, window, cx))

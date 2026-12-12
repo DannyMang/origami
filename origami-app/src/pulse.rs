@@ -1,5 +1,5 @@
 use crate::{
-    Origami, crash,
+    Origami, crash, journal,
     menu::menus,
     release::VERSION,
     view::{BAR, DIM, TEXT},
@@ -21,6 +21,7 @@ use std::{
 };
 
 const HOST: &str = "https://us.i.posthog.com";
+const PRIVACY: &str = "https://origami.video/privacy";
 const NOFOLLOW_NONBLOCK: i32 = 0x0100 | 0x0004;
 const KEY: &str = match option_env!("ORIGAMI_POSTHOG_KEY") {
     Some(key) => key,
@@ -31,7 +32,7 @@ type Said = (String, String, usize);
 
 static SAID: LazyLock<Mutex<Said>> = LazyLock::new(|| Mutex::new(read(&file())));
 
-static MAC: LazyLock<String> = LazyLock::new(|| crash::reply(Command::new("/usr/bin/sw_vers").arg("-productVersion")));
+pub static MAC: LazyLock<String> = LazyLock::new(|| crash::reply(Command::new("/usr/bin/sw_vers").arg("-productVersion")));
 
 fn file() -> PathBuf {
     crash::home().join("Library/Application Support/Origami/pulse")
@@ -138,13 +139,17 @@ const SHAPES: &str = concat!(
     r"|capacity overflow$)"
 );
 
+pub fn shape(what: &str) -> String {
+    let known = Regex::new(SHAPES).ok().and_then(|shapes| shapes.find(what));
+    known.map_or("panic", |m| m.as_str()).to_string()
+}
+
 fn crash(log: &str) -> Option<(String, String)> {
-    let (at, what) = log.rsplit_once(crash::MARK)?.1.lines().next()?.split_once('\t')?;
+    let (at, what) = log.split_once(crash::MARK)?.1.lines().next()?.split_once('\t')?;
     let from = at.rfind("/src/").and_then(|i| at[..i].rfind('/'));
     let from = from.or(at.rfind('/').filter(|_| at.starts_with('/'))).map_or(0, |i| i + 1);
-    let fixed = |shape: &str, s: &str, or: &str| Some(Regex::new(shape).ok()?.find(s).map_or(or, |m| m.as_str()).to_string());
-    let what = fixed(SHAPES, what, "panic")?;
-    Some((what, fixed(r"^[a-z0-9_./-]+\.rs:\d+:\d+$", &at[from..], "unknown")?))
+    let at = Regex::new(r"^[a-z0-9_./-]+\.rs:\d+:\d+$").ok()?.find(&at[from..]);
+    Some((shape(what), at.map_or("unknown", |m| m.as_str()).to_string()))
 }
 
 fn tail(log: &Path, mark: u64) -> Option<(String, u64)> {
@@ -159,7 +164,7 @@ fn tail(log: &Path, mark: u64) -> Option<(String, u64)> {
 
 pub fn launch() {
     let mark = said().2;
-    let (log, end) = tail(&crash::journal(), mark as u64).unwrap_or_default();
+    let (log, end) = tail(&journal::path(), mark as u64).unwrap_or_default();
     if mark as u64 != end {
         said().2 = end as usize;
         write(&file(), &said());
@@ -201,6 +206,14 @@ impl Origami {
                 .text_size(px(12.))
                 .text_color(rgb(DIM))
                 .child("Help improve Origami? Send anonymous usage and crash reports.")
+                .child(
+                    div()
+                        .underline()
+                        .cursor_pointer()
+                        .hover(|s| s.text_color(rgb(TEXT)))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.open_url(PRIVACY))
+                        .child("What is sent"),
+                )
                 .child(pick("Yes", true))
                 .child(pick("No thanks", false))
         })
@@ -252,13 +265,14 @@ mod tests {
     }
 
     // a crash report keeps only a standard error message and where in the code it happened,
-    // never file names or text from the project
+    // never file names or text from the project, and names the first failure of the run, not the abort that follows it
     #[test]
     fn scrubs_a_crash() {
         let log = |at: &str, what: &str| {
             let first = what.lines().next().unwrap_or_default();
+            let cause = "/rustc/abc/library/core/src/panicking.rs:225:5\tpanic in a function that cannot unwind";
             format!(
-                "Mon thread 'main' panicked at old.rs:1:1:\nold\n\u{1e}old.rs:1:1\told\nTue thread 'main' panicked at {at}:\n{what}\n   0: frame\n\u{1e}{at}\t{first}\n"
+                "Mon export failed\nTue thread 'main' panicked at {at}: {first}\n   0: frame\n\u{1e}{at}\t{first}\nTue thread 'main' panicked\n\u{1e}{cause}\n"
             )
         };
         let report = |at: &str, what: &str| crash(&log(at, what)).unwrap();
@@ -339,14 +353,14 @@ mod tests {
         let read = |mark| tail(&log, mark).map(|(text, end)| (text.len(), end));
         let want = [(1 << 20, 3 << 20), (5, 3 << 20), (1 << 20, 3 << 20)].map(Some);
         assert_eq!([0, (3 << 20) - 5, 4 << 20].map(read), want);
-        fs::write(&log, vec![b'x'; 5 << 20]).unwrap();
-        crash::record("panicked at a.rs:1:1:\nboom", "a.rs:1:1\tboom", &log);
-        let (text, end) = tail(&log, 5 << 20).unwrap();
+        fs::write(&log, vec![b'x'; 1 << 20]).unwrap();
+        crash::record("panicked at a.rs:1:1: boom", "a.rs:1:1\tboom", &log);
+        let (text, end) = tail(&log, 1 << 20).unwrap();
         assert_eq!(
             (crash(&text), end as usize),
             (Some(("panic".into(), "a.rs:1:1".into())), text.len())
         );
-        assert_eq!(fs::metadata(dir.join("origami.log.old")).unwrap().len(), 5 << 20);
+        assert_eq!(fs::metadata(dir.join("origami.log.old")).unwrap().len(), 1 << 20);
         fs::remove_file(&log).unwrap();
         std::os::unix::fs::symlink(dir.join("origami.log.old"), &log).unwrap();
         assert_eq!(tail(&log, 0), None);

@@ -21,9 +21,14 @@ The site at https://origami.video is static and hosted on Cloudflare. The landin
 bun run deploy
 ```
 
-The deploy builds the landing page and the docs into `../origami-site/out`, copies `../latest.json` and `_redirects` there, and uploads `../origami-site/out`. The version shown on the landing page and the download page is read from `../latest.json` when the site is built, so it always matches the feed that is uploaded with it. `_redirects` sends the addresses the docs had before they moved under `/docs/` to the new ones.
+The deploy (`deploy.sh`) builds the landing page and the docs into `../origami-site/out`, copies `../latest.json` and `_redirects` there, and uploads `../origami-site/out`. The version shown on the landing page and the download page is read from `../latest.json` when the site is built, so it always matches the feed that is uploaded with it. `_redirects` sends the addresses the docs had before they moved under `/docs/` to the new ones. The build reads the git-ignored `../.env` when it exists; page analytics is on only when that file sets `ORIGAMI_BEACON`, and the deploy says which.
 
-The site is where people download Origami and where the app checks for a newer version, by reading `latest.json`. The deploy uploads `../dist/Origami.dmg` to the R2 bucket `origami-downloads`, because the dmg is larger than the 25 MiB a static file here may be; `worker.ts` serves any address that is not a file of the site from that bucket. The deploy stops if `../dist/Origami.dmg` is missing, so run `../bundle.sh` or `../release.sh` first.
+The site is where people download Origami and where the app checks for a newer version, by reading `latest.json`. The deploy never uploads a disk image: the dmg is kept in object storage, which `worker.ts` serves for any address that is not a file of the site, and only `../image.sh publish` puts one there (see Release in `../CONTRIBUTING.md`). So the deploy refuses when:
+
+- the branch is not `main` or the tree has changes: `--allow-any-tree` publishes it anyway;
+- `../latest.json` names another version than the live `https://origami.video/latest.json`. A higher one is a release, which `../release.sh publish` does; `--allow-version-change` forces it. A lower one would withdraw a version, which `../rollback.sh` does; `--allow-version-downgrade` forces it. Either way the image of that version must already be stored.
+
+Pass a flag as `bun run deploy --allow-any-tree`. `bun run downloads` prints the daily download counts and needs `CLOUDFLARE_READ_TOKEN` set to an API token that may read account analytics.
 
 ## Add a page
 

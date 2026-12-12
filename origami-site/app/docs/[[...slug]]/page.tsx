@@ -9,6 +9,7 @@ import "../docs.css";
 type Props = PageProps<"/docs/[[...slug]]">;
 
 const description = "Origami is a video editor for the Mac where the edit is a short JavaScript file.";
+const privacy = "What Origami and origami.video send, what stays on your Mac, and how to turn each request off.";
 
 const find = async (params: Props["params"]) => {
   const { slug = [] } = await params;
@@ -21,10 +22,11 @@ export const generateStaticParams = () => pages().map(({ slug }) => ({ slug }));
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { page } = await find(params);
   const title = `${page.name} · Origami Docs`;
+  const about = page.slug[0] === "privacy" ? privacy : description;
   return {
     title,
-    description,
-    openGraph: { title, description, type: "website", url: `https://origami.video${page.href}` },
+    description: about,
+    openGraph: { title, description: about, type: "website", url: `https://origami.video${page.href}` },
   };
 }
 

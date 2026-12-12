@@ -2,11 +2,11 @@
 
 ## Supported versions
 
-Only the newest release gets fixes. Origami checks for a newer version each time it opens, and Origami › Check for Updates… checks on demand.
+Only the newest release gets fixes. Origami checks for a newer version each time it opens unless you switch that off in Settings, and Origami › Check for Updates… checks on demand.
 
 ## Reporting a problem
 
-Please do not open a public issue for a security problem. Use **Report a vulnerability** on the [Security tab](https://github.com/DannyMang/origami/security/advisories/new), which reaches the maintainer privately.
+Please do not open a public issue for a security problem. Use **Report a vulnerability** on the [Security tab](https://github.com/DannyMang/origami/security/advisories/new), which reaches the maintainer privately. If you cannot use GitHub, write to support@origami.video.
 
 Include the Origami version shown on the launch screen, your macOS version, what someone could do with the problem, and the smallest script, media file or steps that show it. The fix is released first; the report is then made public, crediting you unless you would rather not be named.
 
@@ -17,7 +17,7 @@ A script is code you run, so Origami keeps it inside limits. Any way around them
 - A script can read a file your account can read only by naming it, and cannot reach the network, run programs or write files other than its own `origami.lock`.
 - A script that runs too long or uses too much memory is stopped without taking Origami down with it.
 - The update check downloads one small file, `https://origami.video/latest.json`, and only ever offers an address under `https://origami.video/` to open.
-- Usage and crash reports are sent only after a yes, and carry only what the README lists: never script contents, file names, paths or your user name.
+- Usage and crash reports are sent only after a yes, and carry only what the [privacy page](https://origami.video/privacy) lists: never script contents, file names, paths or your user name.
 - While it is open, Origami answers coding agents on `127.0.0.1:47600`. Only programs on your Mac can reach it, a request sent by a web page is refused, and nothing it offers changes a script or footage: it reads the open project and your comments on it, can check a comment off, and can ask Origami to open another script your account owns.
 - The 3D plugin is downloaded only when you ask for it in Settings, from an address under `https://origami.video/`, and is kept only if it has the SHA-256 the site's plugin list gives for it.
 - Origami never deletes, truncates or writes over footage, and writes a script only when it is saved.
