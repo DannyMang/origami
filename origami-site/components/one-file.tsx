@@ -9,7 +9,7 @@ const points = [
   },
   {
     title: "Stays on your Mac",
-    body: "All your data is kept locally on your machine.",
+    body: "Your scripts, footage and exports are kept locally on your machine.",
   },
 ];
 

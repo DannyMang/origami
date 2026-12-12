@@ -6,6 +6,7 @@ export const links = {
   dmg: "https://origami.video/Origami.dmg",
   docs: "/docs",
   changelog: "/docs/changelog",
+  privacy: "/docs/privacy",
   github: "https://github.com/DannyMang/origami",
   install: "/docs/start",
   author: "https://x.com/DanielUng19",

@@ -65,7 +65,7 @@ The app is also the `origami` command-line tool, which renders a script without 
 
 Read the guide and language reference at https://origami.video/docs/, where every example is rendered and the links between pages work.
 
-Their source is in [`docs/pages`](docs/pages), one Markdown file per page: [Intro](docs/pages/00-intro.md), [Get started](docs/pages/00-start.md), [Basics](docs/pages/01-basics.md), [Video](docs/pages/02-video.md), [Arranging](docs/pages/03-arranging.md), [Methods](docs/pages/04-methods.md), [Color](docs/pages/05-color.md), [Editor](docs/pages/06-editor.md), [Motion](docs/pages/07-motion.md), [3D](docs/pages/07-space.md), [Agents](docs/pages/07-using-an-agent.md), [Supported formats](docs/pages/07-supported-formats.md) and the [Changelog](docs/pages/08-changelog.md).
+Their source is in [`docs/pages`](docs/pages), one Markdown file per page: [Intro](docs/pages/00-intro.md), [Get started](docs/pages/00-start.md), [Basics](docs/pages/01-basics.md), [Video](docs/pages/02-video.md), [Arranging](docs/pages/03-arranging.md), [Methods](docs/pages/04-methods.md), [Color](docs/pages/05-color.md), [Editor](docs/pages/06-editor.md), [Motion](docs/pages/07-motion.md), [3D](docs/pages/07-space.md), [Agents](docs/pages/07-using-an-agent.md), [Supported formats](docs/pages/07-supported-formats.md), the [Changelog](docs/pages/08-changelog.md) and [Privacy](docs/pages/09-privacy.md).
 
 `CONTRIBUTING.md` maps the code and `docs/README.md` explains how to build the docs.
 
@@ -80,12 +80,11 @@ Your scripts, footage and exports stay on your Mac. Origami keeps:
 
 What it sends, in short:
 
-- **Update check.** Each time it opens, Origami downloads one small file from origami.video to see if a newer version is out. It sends nothing about you or your project; Cloudflare, which hosts the site, sees the request come from your internet address, as with any download. Start it with `ORIGAMI_NO_UPDATE_CHECK=1` to turn this off.
-- **Usage and crash reports, only if you say yes.** The launch screen asks once. Nothing is sent before you click Yes or after you click No thanks. After a yes, a few anonymous events go to PostHog, such as "app opened" and "exported", with a random install id and no script contents, file names, paths or user name. Each carries the Origami and macOS versions and the kind of chip; "exported" adds the format, size, length and whether it worked, and a crash report only the kind of error and the file and line in Origami's own code where it happened. Origami › Share Usage and Crash Reports turns them off, and `ORIGAMI_NO_TELEMETRY=1` sends nothing and never asks.
-- `ORIGAMI_NO_TELEMETRY` and `ORIGAMI_NO_UPDATE_CHECK` only apply when Origami is started from a terminal that sets them, such as `ORIGAMI_NO_TELEMETRY=1 /Applications/Origami.app/Contents/MacOS/origami-app`; opening it from the Dock or Finder does not read them.
-- **Built from source:** a copy you build yourself never asks and never sends reports, unless you add your own PostHog key. It still checks for updates unless you turn that off.
-- **Microphone:** used only while you record a voiceover.
-- **Scripts** can read any file your account can read when they name it, but cannot use the network, run programs or write files other than their own `origami.lock`. Open scripts from people you trust.
+- **Update check.** Each time it opens, Origami downloads one small file from origami.video to see if a newer version is out. Turn it off in Settings, or start it with `ORIGAMI_NO_UPDATE_CHECK=1`.
+- **Usage and crash reports, only if you say yes.** The launch screen asks once. After a yes, a few anonymous events go to PostHog with a random install id and no script contents, file names, paths or user name. Origami › Share Usage and Crash Reports turns them off, and `ORIGAMI_NO_TELEMETRY=1` sends nothing and never asks. A copy you build yourself never asks and never sends reports.
+- **3D plugin.** Downloaded from origami.video only when you ask for it in Settings.
+
+The [privacy page](https://origami.video/privacy) lists every request, every event and field, what the website records, and how to delete what Origami keeps.
 
 ## Known limits
 
