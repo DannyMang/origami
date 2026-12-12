@@ -16,9 +16,11 @@ use rmcp::{
 use serde::Deserialize;
 use serde_json::json;
 use std::{
+    ffi::{CStr, CString, c_char, c_void},
     fs,
-    os::unix::fs::MetadataExt,
+    os::unix::{ffi::OsStrExt, fs::MetadataExt},
     path::{Path, PathBuf},
+    ptr,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU16, Ordering::Relaxed},
@@ -30,7 +32,18 @@ use std::{
 
 unsafe extern "C" {
     fn getuid() -> u32;
+    fn statfs(path: *const c_char, out: *mut [u32; 542]) -> i32;
+    fn acl_get_link_np(path: *const c_char, kind: u32) -> *mut c_void;
+    fn acl_get_entry(acl: *mut c_void, id: i32, entry: *mut *mut c_void) -> i32;
+    fn acl_get_tag_type(entry: *mut c_void, tag: *mut u32) -> i32;
+    fn acl_get_permset(entry: *mut c_void, perms: *mut *mut c_void) -> i32;
+    fn acl_get_perm_np(perms: *mut c_void, perm: u32) -> i32;
+    fn acl_free(acl: *mut c_void) -> i32;
 }
+
+const LOCAL: u32 = 0x1000;
+const OWNERLESS: u32 = 0x200000;
+const CHANGE: u32 = 1 << 2 | 1 << 4 | 1 << 5 | 1 << 6 | 1 << 8 | 1 << 10 | 1 << 12 | 1 << 13;
 
 static PORT: AtomicU16 = AtomicU16::new(47600);
 static LIVE: AtomicBool = AtomicBool::new(false);
@@ -128,17 +141,43 @@ fn real(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or(path.into())
 }
 
-fn ours(path: &Path) -> bool {
-    let me = unsafe { getuid() };
-    path.ancestors().enumerate().all(|(i, p)| {
+fn granted(path: &CStr) -> bool {
+    let (acl, mut id, mut entry, mut any) = (unsafe { acl_get_link_np(path.as_ptr(), 0x100) }, 0, ptr::null_mut(), false);
+    while !acl.is_null() && unsafe { acl_get_entry(acl, id, &mut entry) } == 0 {
+        let (mut tag, mut perms) = (0, ptr::null_mut());
+        any |= unsafe {
+            acl_get_tag_type(entry, &mut tag) == 0
+                && tag == 1
+                && acl_get_permset(entry, &mut perms) == 0
+                && acl_get_perm_np(perms, CHANGE) == 1
+        };
+        id = -1;
+    }
+    if !acl.is_null() {
+        unsafe { acl_free(acl) };
+    }
+    any
+}
+
+fn ours(path: &Path) -> Result<(), &'static str> {
+    let (me, mut disk) = (unsafe { getuid() }, [0; 542]);
+    let c = |p: &Path| CString::new(p.as_os_str().as_bytes()).unwrap_or_default();
+    if fs::symlink_metadata(path).is_err() {
+        return Err("does not exist");
+    }
+    if unsafe { statfs(c(path).as_ptr(), &mut disk) } != 0 || disk[16] & (LOCAL | OWNERLESS) != LOCAL {
+        return Err("is on a network share or a drive that ignores who owns files, so other accounts could change it");
+    }
+    let held = path.ancestors().enumerate().all(|(i, p)| {
         fs::symlink_metadata(p).is_ok_and(|m| {
             let (held, shut) = (
                 m.uid() == me || i > 0 && m.uid() == 0,
                 m.mode() & 0o022 == 0 || i > 0 && m.mode() & 0o1000 != 0,
             );
-            held && shut && if i == 0 { m.is_file() } else { m.is_dir() }
+            held && shut && !granted(&c(p)) && if i == 0 { m.is_file() } else { m.is_dir() }
         })
-    })
+    });
+    held.then_some(()).ok_or("is not a file only your account can change")
 }
 
 fn shrunk(size: (u32, u32)) -> (usize, usize) {
@@ -229,8 +268,8 @@ impl Agent {
     ) -> Result<String, String> {
         mark(&by, "asked to open a project");
         let path = real(Path::new(&path));
-        if !ours(&path) {
-            return Err(format!("{} is not a file only your account can change", path.display()));
+        if let Err(why) = ours(&path) {
+            return Err(format!("{} {why}", path.display()));
         }
         let told = format!("asked Origami to open {}: call list_projects to see that it did", path.display());
         *ARRIVED.lock().unwrap() = Some(path);
@@ -577,21 +616,36 @@ mod tests {
         let state: Value = serde_json::from_str(&text(&call("get_project", json!({})))).unwrap();
         assert_eq!(state["comments"], 0);
         assert_eq!(call("get_project", json!({ "project": "/no/such.js" }))["isError"], true);
-        assert_eq!(call("open_project", json!({ "path": "/no/such.js" }))["isError"], true);
+        assert_eq!(
+            text(&call("open_project", json!({ "path": "/no/such.js" }))),
+            "/no/such.js does not exist"
+        );
         assert_eq!(call("open_project", json!({ "path": "/etc/hosts" }))["isError"], true);
-        let (shared, loose) = (
+        let (shared, listed, loose) = (
             script.with_file_name("origami-shared-test"),
+            script.with_file_name("origami-listed-test"),
             script.with_file_name("origami-loose-test.js"),
         );
-        let _ = fs::remove_dir_all(&shared);
-        fs::create_dir(&shared).unwrap();
+        for dir in [&shared, &listed] {
+            let _ = fs::remove_dir_all(dir);
+            fs::create_dir(dir).unwrap();
+            fs::write(dir.join("edit.js"), "").unwrap();
+        }
         fs::set_permissions(&shared, fs::Permissions::from_mode(0o777)).unwrap();
-        fs::write(shared.join("edit.js"), "").unwrap();
+        Command::new("/bin/chmod")
+            .args(["+a", "everyone allow add_file,delete_child"])
+            .arg(&listed)
+            .status()
+            .unwrap();
         fs::write(&loose, "").unwrap();
         fs::set_permissions(&loose, fs::Permissions::from_mode(0o666)).unwrap();
-        assert_eq!(call("open_project", json!({ "path": shared.join("edit.js") }))["isError"], true);
-        assert_eq!(call("open_project", json!({ "path": loose }))["isError"], true);
-        assert!(ours(&script));
+        for path in [shared.join("edit.js"), listed.join("edit.js"), loose.clone()] {
+            assert_eq!(call("open_project", json!({ "path": path }))["isError"], true, "{}", path.display());
+        }
+        assert_eq!(ours(&script), Ok(()));
+        (fs::remove_dir_all(shared), fs::remove_dir_all(listed), fs::remove_file(loose))
+            .0
+            .unwrap();
         assert_eq!(
             callers().first().map(|c| (c.0.as_str(), c.1)),
             Some(("curl", "asked to open a project"))
