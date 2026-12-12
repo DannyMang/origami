@@ -238,10 +238,11 @@ pub fn paint(fx: &[Fx], mut px: Arc<Vec<u8>>, size: (usize, usize), k: f64) -> A
             Fx::Blur(r) if r.at(0) * k >= 0.5 => blur(&px, size.0, (r.at(0) * k).round().min(size.0.max(size.1) as f64) as usize),
             Fx::Lens(_) | Fx::Blur(_) => continue,
             Fx::Levels(black, white, alpha) => {
-                let map = |v: u8| ((v as f64 / 255. - black) / (white - black).max(1e-6) * 255.).clamp(0., 255.) as u8;
+                let map: [u8; 256] =
+                    std::array::from_fn(|v| ((v as f64 / 255. - black) / (white - black).max(1e-6) * 255.).clamp(0., 255.) as u8);
                 each(&px, size.0, |_, _, p| match alpha {
-                    true => [p[0], p[1], p[2], map(p[3])],
-                    false => [map(p[0]), map(p[1]), map(p[2]), p[3]],
+                    true => [p[0], p[1], p[2], map[p[3] as usize]],
+                    false => [map[p[0] as usize], map[p[1] as usize], map[p[2] as usize], p[3]],
                 })
             }
             Fx::Noise(amount, seed) => {
