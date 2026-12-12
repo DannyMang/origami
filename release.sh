@@ -25,6 +25,9 @@ run() {
     "$@"
   fi
 }
+fingerprint() {
+  git diff --no-ext-diff --no-textconv --binary "$1" | shasum -a 256 | cut -d' ' -f1
+}
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "usage: ./release.sh <version, such as 0.2.0> [--dry-run] [--adhoc], then ./release.sh publish <version> [--dry-run]"
 tag=v$version
 source=dist/ffmpeg-$(sed -n 's/^VERSION=//p' ffmpeg.sh).tar.xz
@@ -55,11 +58,11 @@ if [ -n "$publish" ]; then
     [ -z "$(git status --porcelain)" ] || fail "$tag exists but the tree has changes: commit or discard them"
     git merge-base --is-ancestor "$tag^{commit}" HEAD || fail "$tag is not part of main"
   else
-    built=$(cat dist/head)
-    [ "$built" = "$(git rev-parse HEAD)" ] || [ "$(git log -1 --format='%P %s')" = "$built Release $version" ] || fail "main has moved since ./release.sh $version built dist/Origami.dmg: build it again"
+    read -r built print < dist/head
     made=(latest.json "$log" "${crates[@]/%//Cargo.toml}" "${crates[@]/%//Cargo.lock}")
     extra=$(git status --porcelain | cut -c4- | grep -vxFf <(printf '%s\n' "${made[@]}") || true)
     [ -z "$extra" ] || fail "the tree has changes the build did not make: $extra"
+    [ "$(fingerprint "$built")" = "$print" ] || fail "main or the tree has changed since ./release.sh $version built dist/Origami.dmg: undo those changes, or build it again"
     [ -z "$(git status --porcelain)" ] || run git commit -am "Release $version"
     run git tag -a "$tag" -m "Origami $version"
   fi
@@ -132,7 +135,7 @@ done
 awk -v h="## $version ($date)" '$0 == h { on = 1; next } /^## / { on = 0 } on' "$log" > dist/notes.md
 [ -z "$adhoc" ] || printf '\nOrigami is not signed with an Apple Developer ID yet: the README says how to open it the first time.\n' >> dist/notes.md
 printf '\nSHA-256 of Origami.dmg: %s\n' "$(shasum -a 256 dist/Origami.dmg | cut -d' ' -f1)" >> dist/notes.md
-git rev-parse HEAD > dist/head
+echo "$(git rev-parse HEAD) $(fingerprint HEAD)" > dist/head
 
 cat <<EOF
 
