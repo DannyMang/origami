@@ -57,7 +57,14 @@ if [ -n "$publish" ]; then
   run git push origin main
   run git push origin "$tag"
   if gh release view "$tag" > /dev/null 2>&1; then
-    run gh release upload "$tag" dist/Origami.dmg "$source" "$dav1d" --clobber
+    for file in dist/Origami.dmg "$source" "$dav1d"; do
+      kept=$(gh release view "$tag" --json assets --jq ".assets[] | select(.name == \"${file##*/}\") | .digest")
+      if [ -z "$kept" ]; then
+        run gh release upload "$tag" "$file"
+      else
+        [ "$kept" = "sha256:$(shasum -a 256 "$file" | cut -d' ' -f1)" ] || fail "${file##*/} on the GitHub release $tag differs from $file: a published file is never replaced"
+      fi
+    done
   else
     run gh release create "$tag" dist/Origami.dmg "$source" "$dav1d" --verify-tag --title "Origami $version" --notes-file dist/notes.md
   fi
