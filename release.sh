@@ -101,6 +101,8 @@ done
 
 echo "version: $(sed -n 's/^version = "\(.*\)"$/\1/p' origami-app/Cargo.toml | head -1) -> $version"
 echo "changelog: $heading -> ## $version ($date)"
+echo "commits GitHub does not have yet, which this release will push: $(git rev-list --count origin/main..HEAD)"
+git log --format='  %h %an: %s' origin/main..HEAD
 if [ -f .env ]; then
   echo "reports: .env is present, so this build asks people about usage and crash reports"
 else
