@@ -109,6 +109,8 @@ impl Origami {
             this.update(cx, |this, cx| {
                 if have == Some(None) {
                     this.plug.said = STRANGER.into();
+                } else if this.plug.said == STRANGER {
+                    this.plug.said = "".into();
                 }
                 (this.plug.have, this.plug.feed) = (have.flatten(), feed.or(this.plug.feed.take()));
                 cx.notify();
@@ -194,8 +196,8 @@ mod tests {
         assert_eq!(read(b""), None);
     }
 
-    // a plugin download is installed only when its checksum matches, remove asks first,
-    // and a failed download says so and installs nothing
+    // a plugin download is installed only when its checksum matches, a "not signed" warning clears once none is refused,
+    // remove asks first, and a failed download says so and installs nothing
     #[gpui::test]
     fn only_a_matching_download_is_installed(cx: &mut TestAppContext) {
         let (part, wrong) = (part(), "0".repeat(64));
@@ -218,6 +220,12 @@ mod tests {
         assert_eq!(fs::metadata(place()).unwrap().permissions().mode() & 0o777, 0o755);
         assert_eq!(version(&place()), Some("0.1.0".into()));
         let (view, cx) = window(cx, "plug", "stack(color('#203040').for(1))");
+        view.update(cx, |o, cx| {
+            o.plug.said = STRANGER.into();
+            o.stock(false, cx);
+        });
+        cx.run_until_parked();
+        assert!(view.update(cx, |o, _| o.plug.said.is_empty()));
         let show = |cx: &mut VisualTestContext, have: Option<&str>| {
             view.update(cx, |o, cx| {
                 if o.desk.is_none() {

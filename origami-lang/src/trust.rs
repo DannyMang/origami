@@ -150,14 +150,24 @@ mod tests {
         assert!(!vouched(&text, "ABCDE12345"));
         vouch(&text);
         let (twin, when) = (dir.join("twin"), fs::metadata(&text).unwrap().modified().unwrap());
+        let backdate = |f: &Path| {
+            fs::File::options()
+                .write(true)
+                .open(f)
+                .unwrap()
+                .set_times(FileTimes::new().set_modified(when))
+                .unwrap()
+        };
         fs::copy(&text, &twin).unwrap();
-        fs::File::options()
-            .write(true)
-            .open(&twin)
-            .unwrap()
-            .set_times(FileTimes::new().set_modified(when))
-            .unwrap();
+        backdate(&twin);
         fs::rename(&twin, &text).unwrap();
+        assert!(!vouched(&text, "ABCDE12345"));
+        vouch(&text);
+        let was = stamp(&text).unwrap();
+        fs::write(&text, fs::read_to_string(&text).unwrap().replace("0.1.0", "0.2.0")).unwrap();
+        backdate(&text);
+        let now = stamp(&text).unwrap();
+        assert_eq!((was.1, was.2, was.3, was.4, was.5), (now.1, now.2, now.3, now.4, now.5));
         assert!(!vouched(&text, "ABCDE12345"));
     }
 }
