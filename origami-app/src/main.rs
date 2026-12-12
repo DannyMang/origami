@@ -49,7 +49,7 @@ use gpui::{
 };
 use image::{Frame, RgbaImage};
 use mouse::Grab;
-use origami_engine::{Look, Player, Preview, footprint, halt, near, peaks, thumb, warm};
+use origami_engine::{Look, Player, Preview, fontless, footprint, halt, near, peaks, thumb, warm};
 use origami_lang::{Clip, Kind, Timeline};
 use std::{
     cell::RefCell,
@@ -435,7 +435,7 @@ impl Origami {
                 self.menu = if self.menu == "clip" { "" } else { self.menu };
                 self.err.clear();
                 self.bad = 0;
-                if let Some(gone) = origami_lang::missing() {
+                if let Some(gone) = origami_lang::missing().or_else(|| fontless(&self.tl.clips)) {
                     journal::log(&gone);
                     self.note = gone;
                 }
@@ -941,7 +941,7 @@ fn main() {
             async {}
         })
         .detach();
-        cx.open_window(options, |window, cx| {
+        let opened = cx.open_window(options, |window, cx| {
             cx.new(|cx: &mut Context<Origami>| {
                 let focus = cx.focus_handle();
                 window.focus(&focus);
@@ -985,8 +985,13 @@ fn main() {
                 }
                 app
             })
-        })
-        .unwrap();
+        });
+        if let Err(e) = opened {
+            journal::log(&format!("the window could not be opened: {e}"));
+            eprintln!("Origami could not open its window: {e}");
+            halt();
+            std::process::exit(1);
+        }
         cx.activate(true);
     });
 }
