@@ -1,5 +1,5 @@
 use crate::{
-    Origami, crash,
+    Origami, crash, journal,
     release::{curl, ours, plain},
     view::{RED, TEXT},
 };
@@ -114,7 +114,12 @@ impl Origami {
 
     pub fn fetch(&mut self, cx: &mut Context<Self>) {
         (self.plug.busy, self.plug.said) = (true, "");
-        let got = cx.background_executor().spawn(async { (get(), plugin().map(|p| version(&p))) });
+        let got = cx.background_executor().spawn(async {
+            (
+                get().inspect_err(|e| journal::log(&format!("plugin download failed: {e}"))),
+                plugin().map(|p| version(&p)),
+            )
+        });
         cx.spawn(async move |this, cx| {
             let (got, have) = got.await;
             this.update(cx, |this, cx| {

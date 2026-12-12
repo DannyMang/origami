@@ -1,5 +1,5 @@
 use crate::{
-    Origami, agent,
+    Origami, agent, journal,
     prefs::{COMMANDS, Prefs},
     pulse,
     release::{Update, VERSION, latest},
@@ -20,7 +20,7 @@ actions!(
     origami,
     [
         About, Updates, Settings, Hide, HideOthers, Quit, New, Open, Export, History, Close, Minimize, Zoom, FullScreen, Docs, WhatsNew,
-        Share, Connect
+        Share, Connect, Report, Reveal
     ]
 );
 
@@ -160,6 +160,9 @@ pub fn menus(recent: &[PathBuf]) -> Vec<Menu> {
                 MenuItem::action("What's New", WhatsNew),
                 MenuItem::separator(),
                 MenuItem::action("Copy Agent Setup Command", Connect),
+                MenuItem::separator(),
+                MenuItem::action("Report a Bug\u{2026}", Report),
+                MenuItem::action("Show Crash Log", Reveal),
             ],
         ),
     ]
@@ -194,6 +197,8 @@ pub fn install(cx: &mut App) {
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &Docs, cx| cx.open_url(DOCS));
     cx.on_action(|_: &WhatsNew, cx| cx.open_url(&format!("{DOCS}/changelog.html")));
+    cx.on_action(|_: &Report, cx| cx.open_url(&journal::mail()));
+    cx.on_action(|_: &Reveal, cx| cx.reveal_path(&journal::shown()));
     route(cx, |_, _: &About, window, cx| {
         let version = format!("Version {VERSION}");
         drop(window.prompt(PromptLevel::Info, "Origami", Some(&version), &[PromptButton::ok("OK")], cx));
@@ -542,7 +547,8 @@ mod tests {
         assert_eq!(bound, 0);
     }
 
-    // on the launch screen the editing, save and export menu items are off, and cmd+n still starts a new project
+    // on the launch screen the editing, save and export menu items are off, cmd+n still starts a new project,
+    // and report a bug opens a message to support
     #[gpui::test]
     fn launch_menus(cx: &mut TestAppContext) {
         cx.update(install);
@@ -557,6 +563,9 @@ mod tests {
         assert_eq!([on(&New), on(&Open), on(&Quit), on(&Updates)], [true; 4]);
         assert!(!press(cx, "cmd-z") && press(cx, "cmd-n"));
         assert!(view.update(cx, |o, _| o.begin.is_some()));
+        cx.dispatch_action(Report);
+        let mail = cx.cx.opened_url().unwrap_or_default();
+        assert!(mail.starts_with("mailto:support@origami.video?subject=Origami%20"), "{mail}");
     }
 
     // quitting while an export runs asks first, and cancel keeps both the app and the export going;
