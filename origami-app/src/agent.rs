@@ -498,8 +498,8 @@ mod tests {
         );
     }
 
-    // an ai assistant connected to the app can read the open project, its timeline, frames and comments,
-    // while web pages, files another account owns or could change and floods of connections are refused
+    // an ai assistant connected to the app reads the open project, its timeline, frames and comments, while web
+    // pages (by origin or by a site name pointed here), files another account could change and floods are refused
     #[gpui::test]
     fn agent_reads_the_open_project(cx: &mut TestAppContext) {
         cx.update(crate::menu::install);
@@ -607,16 +607,12 @@ mod tests {
         assert_eq!(connect(&view, cx), "copied");
         let list = post(&view, cx, json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }), "X-None: 1").0;
         assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 8);
-        assert_eq!(
-            post(
-                &view,
-                cx,
-                json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
-                "Origin: https://example.com"
-            )
-            .1,
-            "403"
-        );
+        for page in ["Origin: https://example.com", "Origin: null", "Host: rebind.example"] {
+            assert_eq!(
+                post(&view, cx, json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }), page).1,
+                "403"
+            );
+        }
         let crowd: Vec<_> = (0..40).flat_map(|_| TcpStream::connect(host())).collect();
         crowd.iter().for_each(|s| s.set_nonblocking(true).unwrap());
         let shut = || crowd.iter().filter(|s| matches!(s.peek(&mut [0]), Ok(0))).count();
