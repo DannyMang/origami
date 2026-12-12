@@ -2,3 +2,6 @@ contact_links:
   - name: Security problem
     url: https://github.com/DannyMang/origami/security/advisories/new
     about: Report it privately, as SECURITY.md describes, not in a public issue.
+  - name: Question or private report
+    url: mailto:support@origami.video
+    about: Write to the maintainer when an issue is not the right place.
