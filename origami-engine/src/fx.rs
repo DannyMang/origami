@@ -179,39 +179,50 @@ fn blur(px: &[u8], w: usize, r: usize) -> Vec<u8> {
 
 fn depth(px: &[u8], (w, h): (usize, usize), most: f32) -> Vec<f32> {
     let mut d: Vec<f32> = px.chunks_exact(4).map(|p| if p[3] < 128 { 0. } else { most }).collect();
-    let diag = std::f32::consts::SQRT_2;
-    let pass = |d: &mut [f32], y: usize, back: bool| {
+    let lit = |row: &[f32]| match most < 0. {
+        true => Some((0, row.len())),
+        false => Some((row.iter().position(|v| *v != 0.)?, row.iter().rposition(|v| *v != 0.)? + 1)),
+    };
+    let ys: Vec<_> = (0..h).filter_map(|y| Some((y, lit(&d[y * w..][..w])?))).collect();
+    let (x0, x1) = ys.iter().fold((w, 0), |(a, b), (_, (l, r))| (a.min(*l), b.max(*r)));
+    let (diag, mut pad) = (std::f32::consts::SQRT_2, vec![0f32; w + 2]);
+    let mut pass = |d: &mut [f32], y: usize, back: bool| {
         let (before, rest) = d.split_at_mut(y * w);
         let (row, after) = rest.split_at_mut(w);
         let done = if back {
-            &after[..w.min(after.len())]
+            after.get(..w)
         } else {
-            &before[before.len().saturating_sub(w)..]
+            before.get(before.len().wrapping_sub(w)..)
         };
-        let at = |x: Option<usize>, s: f32| x.and_then(|x| done.get(x)).map_or(s, |v| v + s);
-        for k in 0..w {
-            let (x, near, far) = if back {
-                (w - 1 - k, Some(w - k), (w - 1 - k).checked_sub(1))
-            } else {
-                (k, k.checked_sub(1), Some(k + 1))
-            };
-            let v = [
-                at(Some(x), 1.),
-                at(near, diag),
-                at(far, diag),
-                near.and_then(|n| row.get(n)).map_or(1., |v| v + 1.),
-            ];
-            row[x] = v.into_iter().fold(row[x], f32::min);
+        match done {
+            Some(done) => pad[1..=w].copy_from_slice(done),
+            None => pad.fill(0.),
+        }
+        let sides = pad[x0..x1].iter().zip(&pad[x0 + 1..]).zip(&pad[x0 + 2..]);
+        for (v, ((l, m), r)) in row[x0..x1].iter_mut().zip(sides) {
+            *v = v.min(m + 1.).min(l + diag).min(r + diag);
+        }
+        let mut near = 0.;
+        let mut step = |v: &mut f32| {
+            *v = v.min(near + 1.);
+            near = *v;
+        };
+        match back {
+            true => row[x0..x1].iter_mut().rev().for_each(&mut step),
+            false => row[x0..x1].iter_mut().for_each(&mut step),
         }
     };
-    (0..h).for_each(|y| pass(&mut d, y, false));
-    (0..h).rev().for_each(|y| pass(&mut d, y, true));
+    ys.iter().for_each(|&(y, _)| pass(&mut d, y, false));
+    ys.iter().rev().for_each(|&(y, _)| pass(&mut d, y, true));
     d
 }
 
 fn roughen(px: &[u8], (w, h): (usize, usize), k: f64, border: f64, scale: f64, sharp: f64, seed: i64) -> Vec<u8> {
     let (deep, soft, cell) = (depth(px, (w, h), (border * k) as f32 + 1.), (0.25 / sharp).min(1.), 0.1 * scale * k);
     each(px, w, |x, y, p, memo: &mut [Corners; 2]| {
+        if p[3] == 0 {
+            return [p[0], p[1], p[2], 0];
+        }
         let edge = ((deep[(y as usize) * w + x as usize] as f64 - 0.5) / (border * k).max(1e-6)).clamp(0., 1.);
         let n = 0.5 + fractal(x / cell, y / cell, seed, 0.5, 2., memo) / 1.5;
         let m = ((edge - n * (1. - soft)) / soft).clamp(0., 1.);
