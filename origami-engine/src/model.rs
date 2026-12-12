@@ -7,7 +7,7 @@ use crate::{
 };
 use anyhow::{Result, bail};
 use lru::LruCache;
-use origami_lang::{Clip, Kind, NEEDS, Timeline, Val, ffmpeg, heft, info, start};
+use origami_lang::{Clip, Kind, NEEDS, Timeline, Val, ffmpeg, heavy, info, start};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -25,7 +25,6 @@ use std::{
     sync::{
         LazyLock, Mutex, Once,
         atomic::{AtomicU64, Ordering::Relaxed},
-        mpsc::{self, RecvTimeoutError},
     },
     thread,
     time::{Duration, SystemTime},
@@ -377,16 +376,7 @@ fn render(tool: Option<PathBuf>, key: u64, run: u64, mut job: Value, all: &[Path
             let _ = io::copy(&mut err, &mut io::sink());
             String::from_utf8_lossy(&said).into_owned()
         });
-        let (stop, stopped) = mpsc::channel::<()>();
-        let watch = thread::spawn(move || {
-            while let Err(RecvTimeoutError::Timeout) = stopped.recv_timeout(Duration::from_millis(100)) {
-                if heft(pid) > HEAVY {
-                    end(pid);
-                    return true;
-                }
-            }
-            false
-        });
+        let over = heavy(pid, HEAVY);
         for line in BufReader::new(child.stdout.take().unwrap()).lines().map_while(Result::ok) {
             let words: Vec<_> = line.split(' ').collect();
             if let ["frame", k, n] = words[..]
@@ -395,17 +385,14 @@ fn render(tool: Option<PathBuf>, key: u64, run: u64, mut job: Value, all: &[Path
                 set(&|j| j.state = Film::Rendering(k, n));
             }
         }
-        drop(stop);
+        let over = over();
         let done = child.wait()?.success();
         set(&|j| j.pid = 0);
         if let Some(mut t) = tie {
             let _ = (t.kill(), t.wait());
         }
-        let (over, said) = (watch.join().unwrap_or(false), err.join().unwrap_or_default());
-        Ok(match over {
-            true => (false, format!("the 3D model used too much memory: stopped at {} MB", HEAVY >> 20)),
-            false => (done, said),
-        })
+        let said = err.join().unwrap_or_default();
+        Ok(over.map_or((done, said), |why| (false, why)))
     });
     sweep(Some(key));
     let why = said(ran, all);
