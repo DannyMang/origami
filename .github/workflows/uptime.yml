@@ -2,7 +2,7 @@ name: Uptime
 
 on:
   schedule:
-    - cron: "*/15 * * * *"
+    - cron: "7,22,37,52 * * * *"
     - cron: "40 5 * * *"
   workflow_dispatch:
 
@@ -11,12 +11,13 @@ permissions: {}
 jobs:
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
       - name: origami.video answers
         run: |
-          curl --fail --silent --show-error --location --max-time 30 --retry 2 --retry-delay 10 --output "$RUNNER_TEMP/page.html" https://origami.video/
+          curl --fail --silent --show-error --location --max-time 30 --retry 3 --retry-delay 10 --retry-all-errors --output "$RUNNER_TEMP/page.html" https://origami.video/
           grep -q "<title>" "$RUNNER_TEMP/page.html"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -41,8 +42,9 @@ jobs:
           key: seen-${{ hashFiles('seen') }}
 
   signed:
-    if: github.event.schedule != '*/15 * * * *'
+    if: github.event.schedule == '40 5 * * *' || github.event_name == 'workflow_dispatch'
     runs-on: macos-15
+    timeout-minutes: 20
     permissions:
       contents: read
     steps:
