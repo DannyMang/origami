@@ -44,6 +44,7 @@ fi
 version=$(sed -n 's/^version = "\(.*\)"$/\1/p' origami-3d/Cargo.toml | head -1)
 plugin=dist/origami-3d-$version
 
+sed -i '' "/^name = \"origami-3d\"$/{n;s/^version = \".*\"$/version = \"$version\"/;}" origami-3d/Cargo.lock
 cargo build --release --locked --manifest-path origami-3d/Cargo.toml
 mkdir -p dist
 cp "${CARGO_TARGET_DIR:-origami-3d/target}/release/origami-3d" "$plugin"
