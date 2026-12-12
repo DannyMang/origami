@@ -11,6 +11,8 @@ export const links = {
   author: "https://x.com/DanielUng19",
   language: "/docs/methods",
   cli: "/docs/basics",
+  help: "/docs/troubleshooting",
+  contact: "mailto:support@origami.video",
   license: "https://github.com/DannyMang/origami/blob/main/LICENSE",
 };
 

@@ -24,7 +24,8 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   return {
     title,
     description,
-    openGraph: { title, description, type: "website", url: `https://origami.video${page.href}` },
+    alternates: { canonical: page.href },
+    openGraph: { title, description, type: "website", url: page.href, siteName: "Origami" },
   };
 }
 

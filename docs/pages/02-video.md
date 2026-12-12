@@ -45,6 +45,8 @@ text("summer 2026", { size: 96, color: "#ffcc00" }).for(3)
 
 `font` takes a .ttf, .otf or .ttc file, or the name of an installed font. Works on `caption` too.
 
+Text is drawn left to right in Latin, Cyrillic, Greek, Chinese, Japanese and Korean. Right-to-left writing such as Arabic and Hebrew is not joined or reordered yet, and emoji show as empty boxes.
+
 Text supports Latin, Cyrillic, Greek, Chinese, Japanese and Korean. Arabic, Hebrew, Indic scripts and emoji are not supported yet.
 
 ```js

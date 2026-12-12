@@ -1,32 +1,34 @@
 import type { Metadata } from "next";
 import { links, version } from "@/components/links";
 import { Logo } from "@/components/logo";
+import { Start } from "@/components/start";
 
-export const metadata: Metadata = { title: "Download Origami" };
+export const metadata: Metadata = { title: "Download Origami", alternates: { canonical: "/download" } };
 
 export default function Download() {
   return (
     <main className="get">
-      <iframe src={links.dmg} hidden />
       <div className="get-steps">
         <a href="/" className="get-brand">
           <Logo size={22} />
           origami
         </a>
-        <div className="get-body">
-          <h1>Open Origami in 3 steps</h1>
-          <ol>
-            <li>Open your Downloads folder</li>
-            <li>Double-click Origami.dmg</li>
-            <li>
-              Drag Origami into Applications and open it
-              <span>Signed and notarized by Apple: macOS will ask once before opening it.</span>
-            </li>
-          </ol>
-          <p>
-            Download didn&apos;t start? <a href={links.dmg}>Try again</a>
-          </p>
-        </div>
+        <Start dmg={links.dmg} docs={links.docs}>
+          <div className="get-body">
+            <h1>Open Origami in 3 steps</h1>
+            <ol>
+              <li>Open your Downloads folder</li>
+              <li>Double-click Origami.dmg</li>
+              <li>
+                Drag Origami into Applications and open it
+                <span>Signed and notarized by Apple: macOS will ask once before opening it.</span>
+              </li>
+            </ol>
+            <p>
+              Download didn&apos;t start? <a href={links.dmg}>Try again</a>
+            </p>
+          </div>
+        </Start>
         <p>{version} · Apple silicon · macOS 15 or later</p>
       </div>
       <div className="get-art" aria-hidden="true">
