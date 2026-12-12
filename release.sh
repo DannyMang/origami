@@ -45,8 +45,8 @@ if [ -n "$publish" ]; then
   for file in dist/Origami.dmg dist/notes.md dist/head "$source" "$dav1d"; do
     [ -f "$file" ] || fail "$file is missing: build first with ./release.sh $version"
   done
-  [ "$(./image.sh check dist/Origami.dmg)" = "$version" ] || fail "dist/Origami.dmg does not hold $version"
   grep -qxF "SHA-256 of Origami.dmg: $(shasum -a 256 dist/Origami.dmg | cut -d' ' -f1)" dist/notes.md || fail "dist/Origami.dmg is not the image ./release.sh $version built: build it again"
+  [ "$(./image.sh check dist/Origami.dmg)" = "$version" ] || fail "dist/Origami.dmg does not hold $version"
   gh auth status > /dev/null || fail "sign in to GitHub first with gh auth login"
   if git rev-parse -q --verify "refs/tags/$tag" > /dev/null; then
     [ -z "$(git status --porcelain)" ] || fail "$tag exists but the tree has changes: commit or discard them"
