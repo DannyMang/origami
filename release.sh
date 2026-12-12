@@ -36,6 +36,7 @@ heading=$(grep -m1 '^## .* (not yet released)$' "$log" || true)
 
 [ "$(git branch --show-current)" = main ] || fail "check out main first"
 git fetch -q origin main
+(cd docs && bun install --frozen-lockfile)
 
 if [ -n "$publish" ]; then
   [ -z "$adhoc" ] || fail "an ad-hoc build is never published"
