@@ -761,7 +761,8 @@
     const clips = P.map(ir)
     if (kid) return ''
     while (took && checked < far.length) check()
-    return JSON.stringify({ fps: S.fps, size: W, duration: D, preview: S.preview, proxy: S.proxy, shutter: S.shutter, note, clips })
+    const tl = { fps: S.fps, size: W, duration: D, preview: S.preview, proxy: S.proxy, shutter: S.shutter, note, clips }
+    return __json(tl) ?? JSON.stringify(tl)
   }
-  for (const k of ['__prep', '__late', '__out', '__n', '__d', '__used', '__probe', '__read', '__file', '__model', '__lut', '__font', '__measure', '__assigns', '__tag', '__plain', '__dots', '__ramp', '__keep', '__claim', '__give', '__take']) Object.defineProperty(globalThis, k, { writable: false, configurable: false })
+  for (const k of ['__prep', '__late', '__out', '__n', '__d', '__used', '__probe', '__read', '__file', '__model', '__lut', '__font', '__measure', '__assigns', '__tag', '__plain', '__dots', '__ramp', '__keep', '__json', '__claim', '__give', '__take']) Object.defineProperty(globalThis, k, { writable: false, configurable: false })
 })()

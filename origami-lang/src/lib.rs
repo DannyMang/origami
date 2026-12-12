@@ -9,8 +9,11 @@ mod tool;
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use boa_engine::{
-    Context, JsArgs, JsError, JsNativeError, JsResult, JsString, JsValue, NativeFunction, Source, js_string, object::builtins::JsArray,
-    property::Attribute, script::Script,
+    Context, JsArgs, JsError, JsNativeError, JsResult, JsString, JsValue, JsVariant, NativeFunction, Source, js_string,
+    object::builtins::JsArray,
+    property::{Attribute, PropertyKey},
+    script::Script,
+    string::{CodePoint, JsStr},
 };
 pub use disk::{load, save};
 pub use error::Error;
@@ -659,6 +662,98 @@ fn timed(cx: &mut Context, code: &str, path: Option<&Path>) -> Result<JsResult<J
     }
 }
 
+fn json(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
+    let mut out = String::new();
+    Ok(match put(&mut out, args.get_or_undefined(0), 0, cx)? {
+        Some(true) => JsString::from(out).into(),
+        _ => JsValue::undefined(),
+    })
+}
+
+fn quote(out: &mut String, s: JsStr) {
+    out.push('"');
+    for c in s.code_points() {
+        match c {
+            CodePoint::Unicode(c @ ('"' | '\\')) => {
+                out.push('\\');
+                out.push(c);
+            }
+            CodePoint::Unicode('\u{8}') => out.push_str("\\b"),
+            CodePoint::Unicode('\t') => out.push_str("\\t"),
+            CodePoint::Unicode('\n') => out.push_str("\\n"),
+            CodePoint::Unicode('\u{c}') => out.push_str("\\f"),
+            CodePoint::Unicode('\r') => out.push_str("\\r"),
+            CodePoint::Unicode(c) if c >= ' ' => out.push(c),
+            c => out.push_str(&format!("\\u{:04x}", c.as_u32())),
+        }
+    }
+    out.push('"');
+}
+
+fn put(out: &mut String, v: &JsValue, depth: u32, cx: &mut Context) -> JsResult<Option<bool>> {
+    if let Some(o) = v.as_object()
+        && o.get(js_string!("toJSON"), cx)?.is_callable()
+    {
+        return Ok(None);
+    }
+    match v.variant() {
+        JsVariant::Undefined | JsVariant::Symbol(_) => return Ok(Some(false)),
+        JsVariant::Null => out.push_str("null"),
+        JsVariant::Boolean(b) => out.push_str(if b { "true" } else { "false" }),
+        JsVariant::Float64(x) if !x.is_finite() => out.push_str("null"),
+        JsVariant::Integer32(_) | JsVariant::Float64(_) => out.push_str(&v.to_string(cx)?.to_std_string_escaped()),
+        JsVariant::String(s) => quote(out, s.as_str()),
+        JsVariant::Object(o) if o.is_callable() => return Ok(Some(false)),
+        JsVariant::Object(o) if depth < 64 && o.is_array() => {
+            out.push('[');
+            for i in 0..JsArray::from_object(o.clone())?.length(cx)? {
+                if i > 0 {
+                    out.push(',');
+                }
+                match put(out, &o.get(i, cx)?, depth + 1, cx)? {
+                    None => return Ok(None),
+                    Some(false) => out.push_str("null"),
+                    Some(true) => {}
+                }
+            }
+            out.push(']');
+        }
+        JsVariant::Object(o) if depth < 64 && o.is_ordinary() => {
+            out.push('{');
+            for key in o.own_property_keys(cx)? {
+                let held = o.borrow().properties().get(&key);
+                let Some(held) = held.filter(|h| h.enumerable() == Some(true)) else {
+                    continue;
+                };
+                let Some(e) = held.value().cloned() else {
+                    return Ok(None);
+                };
+                let mark = out.len();
+                if !out.ends_with('{') {
+                    out.push(',');
+                }
+                match &key {
+                    PropertyKey::String(s) => quote(out, s.as_str()),
+                    PropertyKey::Index(i) => out.push_str(&format!("\"{}\"", i.get())),
+                    PropertyKey::Symbol(_) => {
+                        out.truncate(mark);
+                        continue;
+                    }
+                }
+                out.push(':');
+                match put(out, &e, depth + 1, cx)? {
+                    None => return Ok(None),
+                    Some(false) => out.truncate(mark),
+                    Some(true) => {}
+                }
+            }
+            out.push('}');
+        }
+        _ => return Ok(None),
+    }
+    Ok(Some(true))
+}
+
 fn boot() -> Context {
     let mut cx = Context::default();
     cx.runtime_limits_mut().set_loop_iteration_limit(10_000_000);
@@ -681,6 +776,7 @@ fn boot() -> Context {
         (js_string!("__dots"), dots),
         (js_string!("__ramp"), ramp),
         (js_string!("__keep"), keep),
+        (js_string!("__json"), json),
         (js_string!("__claim"), kin::claim),
         (js_string!("__give"), kin::give),
         (js_string!("__take"), kin::take),
@@ -1341,6 +1437,22 @@ const k = [[0.1, 123456789.123, 'overshootOut'], [0.6, 0, 'overshootOut'], [0.9,
 const f = keys(...k), all = __ramp(k, 4, 240, 60, [1 / 3])
 if (!all.every((v, i) => Object.is(v, f(i / 60 - 1 / 3, 4)))) throw new Error('eased keys differ')
 text('a')");
+    }
+
+    // the timeline is written as the very same text JSON.stringify writes, and swapping JSON.stringify does not change it
+    #[test]
+    fn timeline_text_matches_json_stringify() {
+        tl(
+            r#"const v = [0, -0, 1 / 3, 1e21, 1e20, 1e-7, 1e-6, 5e-324, -1.7976931348623157e308, NaN, -Infinity, 2 ** 31, -(2 ** 31),
+  'a"b\\c\n\t\r\b\f\u0001\u001f\u007f\u00ff é😀\u2028', '\ud800x\udc00', '', true, false, null, [undefined, () => 1, Symbol(), , 3],
+  { a: undefined, b: () => 1, [Symbol()]: 1, 2: 'x', 1: 'y', '-1': 0, 'k"\n': [[{}], []] }, Object.defineProperty({ c: 1 }, 'h', { value: 1 }),
+  Object.assign([1, 2], { x: 1 }), Object.create(null)]
+const odd = [new Date(0), { a: { toJSON: () => 1 } }, new Proxy({}, {}), new Number(1), Object.defineProperty({}, 'g', { get: () => 1, enumerable: true }), 1n]
+if (__json(v) !== JSON.stringify(v) || odd.some(o => __json(o) !== undefined) || __json(undefined) !== undefined) throw new Error('differs')
+text('a')"#,
+        );
+        let swapped = "const j = JSON.stringify\nJSON.stringify = v => j({ ...v, size: [4e8, 4e8] })\ntext('a')";
+        assert_eq!(tl(swapped), tl("const j = JSON.stringify\nconst k = j\ntext('a')"));
     }
 
     // keys held back with delay() animate exactly like the same delayed keys wrapped in a function of time
@@ -2152,7 +2264,8 @@ stack(
                 "line 1: t is a sound, which has no picture to draw",
             ),
             (
-                "const j = JSON.stringify\nJSON.stringify = v => j({ ...v, size: [4e8, 4e8] })\ntext('a')".into(),
+                "const j = JSON.stringify\nJSON.stringify = v => j({ ...v, size: [4e8, 4e8] })\nObject.prototype.toJSON = function () { return this }\ntext('a')"
+                    .into(),
                 "fps 30, size (400000000, 400000000) or length 5 is out of range",
             ),
             (
