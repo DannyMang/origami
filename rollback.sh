@@ -31,7 +31,7 @@ trap 'rm -rf "$work"' EXIT
 dmg=$work/Origami.dmg
 
 curl -fsS -o "$dmg" "https://origami.video/Origami-$version.dmg" || fail "no disk image is stored for $version: only versions published with ./image.sh can be gone back to"
-[ "$(./image.sh check "$dmg" --released)" = "$version" ] || fail "the image stored for $version does not hold $version"
+[ "$(./image.sh check "$dmg" --released)" = "$version" ] || fail "the image stored for $version fails ./image.sh check or does not hold $version, so nothing was changed"
 bad=$(jq -r .version latest.json)
 if [ "$bad" = "$version" ]; then
   bad=$(jq -r '.withdrawn[-1] // empty' latest.json)

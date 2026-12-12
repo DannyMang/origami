@@ -50,7 +50,7 @@ if [ -n "$publish" ]; then
     [ -f "$file" ] || fail "$file is missing: build first with ./release.sh $version"
   done
   grep -qxF "SHA-256 of Origami.dmg: $(shasum -a 256 dist/Origami.dmg | cut -d' ' -f1)" dist/notes.md || fail "dist/Origami.dmg is not the image ./release.sh $version built: build it again"
-  [ "$(./image.sh check dist/Origami.dmg)" = "$version" ] || fail "dist/Origami.dmg does not hold $version"
+  [ "$(./image.sh check dist/Origami.dmg)" = "$version" ] || fail "dist/Origami.dmg fails ./image.sh check or does not hold $version"
   gh auth status > /dev/null || fail "sign in to GitHub first with gh auth login"
   live=$(curl -fsS https://origami.video/latest.json | jq -er .version) || fail "could not read https://origami.video/latest.json"
   [ "$(printf '%s\n' "$live" "$version" | sort -V | head -1)" = "$live" ] || fail "origami.video already offers $live, which is newer than $version"
@@ -131,7 +131,7 @@ for crate in "${crates[@]}"; do
   cargo test --release --locked --manifest-path "$crate/Cargo.toml"
 done
 ./bundle.sh
-[ "$(./image.sh check dist/Origami.dmg $adhoc)" = "$version" ] || fail "dist/Origami.dmg does not hold $version"
+[ "$(./image.sh check dist/Origami.dmg $adhoc)" = "$version" ] || fail "dist/Origami.dmg fails ./image.sh check or does not hold $version"
 awk -v h="## $version ($date)" '$0 == h { on = 1; next } /^## / { on = 0 } on' "$log" > dist/notes.md
 [ -z "$adhoc" ] || printf '\nOrigami is not signed with an Apple Developer ID yet: the README says how to open it the first time.\n' >> dist/notes.md
 printf '\nSHA-256 of Origami.dmg: %s\n' "$(shasum -a 256 dist/Origami.dmg | cut -d' ' -f1)" >> dist/notes.md
