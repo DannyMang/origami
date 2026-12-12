@@ -48,7 +48,15 @@ pub fn read(feed: &[u8]) -> Option<Option<Update>> {
     }
     let least = found["minimum"].as_str().map(|m| m.trim_start_matches('v')).filter(|m| plain(m));
     let must = least.is_some_and(|m| newer(m, VERSION) && !newer(m, tag));
-    Some(newer(tag, VERSION).then(|| (tag.to_string(), url.to_string(), must)))
+    let pulled = found["withdrawn"]
+        .as_array()
+        .is_some_and(|w| w.iter().any(|v| v.as_str() == Some(VERSION)));
+    let offered = newer(tag, VERSION) || pulled && back(tag);
+    Some(offered.then(|| (tag.to_string(), url.to_string(), must || pulled)))
+}
+
+pub fn back(tag: &str) -> bool {
+    newer(VERSION, tag)
 }
 
 pub fn latest(check: bool) -> Option<Option<Update>> {
@@ -85,7 +93,8 @@ mod tests {
     }
 
     // the update feed is trusted only with a plain version number and a download address on the official site,
-    // and anything else counts as could not check
+    // and anything else counts as could not check; a version the feed lists as withdrawn is sent to the feed's
+    // version even when that one is lower, and no other version is ever offered a lower one
     #[test]
     fn reads() {
         let feed = |s: &str| read(s.as_bytes());
@@ -99,6 +108,16 @@ mod tests {
             found.flatten().unwrap().2
         };
         assert!(must("98.0.0") && must("v99.0") && !must(VERSION) && !must("100.0.0") && !must("98.0.0 now"));
+        let pulled = |to: &str, gone: &str| feed(&format!(r#"{{ "version": "{to}", "withdrawn": {gone}, "url": "{get}" }}"#));
+        let mine = format!(r#"["0.0.2", "{VERSION}"]"#);
+        assert_eq!(pulled("0.0.1", &mine), Some(Some(("0.0.1".into(), get.into(), true))));
+        assert_eq!(pulled("99.0.0", &mine), Some(Some(("99.0.0".into(), get.into(), true))));
+        assert_eq!(pulled(VERSION, &mine), Some(None));
+        for others in [r#"["0.0.2"]"#, "[]", &format!(r#""{VERSION}""#), "[7]"] {
+            assert_eq!(pulled("0.0.1", others), Some(None));
+            assert_eq!(pulled("99.0.0", others), Some(Some(("99.0.0".into(), get.into(), false))));
+        }
+        assert!(back("0.0.1") && !back(VERSION) && !back("99.0.0"));
         for far in [
             "https://example.com/get",
             "https://origami.video.evil.com/",

@@ -2,9 +2,9 @@
   "private": true,
   "scripts": {
     "site": "bun install --cwd ../origami-site --frozen-lockfile && bun run --cwd ../origami-site build && cp ../latest.json _redirects ../origami-site/out/",
-    "deploy": "bun run site && wrangler r2 object put origami-downloads/Origami.dmg --file ../dist/Origami.dmg --content-type application/x-apple-diskimage --remote && wrangler deploy",
+    "deploy": "./deploy.sh",
     "preview": "wrangler dev",
-    "downloads": "curl -s https://api.cloudflare.com/client/v4/accounts/$(wrangler whoami --json | jq -r '.accounts[0].id')/analytics_engine/sql -H \"Authorization: Bearer $(security find-generic-password -s cloudflare-read -w)\" --data-binary @downloads.sql"
+    "downloads": "curl -s https://api.cloudflare.com/client/v4/accounts/$(wrangler whoami --json | jq -r '.accounts[0].id')/analytics_engine/sql -H \"Authorization: Bearer ${CLOUDFLARE_READ_TOKEN:?set CLOUDFLARE_READ_TOKEN to an API token that may read account analytics}\" --data-binary @downloads.sql"
   },
   "devDependencies": {
     "wrangler": "^4.165.0"

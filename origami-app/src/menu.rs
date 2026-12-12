@@ -2,7 +2,7 @@ use crate::{
     Origami, agent,
     prefs::{COMMANDS, Prefs},
     pulse,
-    release::{Update, VERSION, latest},
+    release::{Update, VERSION, back, latest},
     view::DOCS,
 };
 use gpui::{
@@ -293,6 +293,12 @@ impl Origami {
             cx.notify();
         }
         let (said, detail) = match &found {
+            Some(Some((tag, _, true))) if back(tag) => (
+                format!("Origami v{VERSION} was withdrawn"),
+                Some(format!(
+                    "It has a problem that is being fixed. Download v{tag} to go back to the last good version; your scripts stay as they are."
+                )),
+            ),
             Some(Some((tag, _, true))) => (
                 format!("Origami v{tag} is available"),
                 Some(format!(
@@ -703,7 +709,8 @@ mod tests {
     }
 
     // check for updates says when it could not check instead of claiming you are up to date,
-    // and a version that is no longer supported is told to download the new one
+    // a version that is no longer supported is told to download the new one,
+    // and a withdrawn version is told to go back to the one the feed names
     #[gpui::test]
     fn offers_updates(cx: &mut TestAppContext) {
         let (view, cx, _) = project(cx, "offer");
@@ -731,6 +738,11 @@ mod tests {
         assert!(said == "Origami v99.0.0 is available" && detail.starts_with(&format!("v{VERSION} is no longer supported")));
         cx.simulate_prompt_answer("Download");
         cx.run_until_parked();
-        assert_eq!(cx.opened_url(), Some(get));
+        assert_eq!(cx.opened_url(), Some(get.clone()));
+        offer(cx, Some(Some(("0.0.1".into(), get, true))), false);
+        let (said, detail) = cx.pending_prompt().unwrap();
+        assert!(said == format!("Origami v{VERSION} was withdrawn") && detail.starts_with("It has a problem"));
+        assert!(detail.contains("Download v0.0.1 to go back"));
+        cx.simulate_prompt_answer("Later");
     }
 }

@@ -4,9 +4,13 @@ set -euo pipefail
 cd "$(dirname "$0")"
 version=
 dry=
+adhoc=
+publish=
 for arg in "$@"; do
   case $arg in
     --dry-run) dry=1 ;;
+    --adhoc) adhoc=--adhoc ;;
+    publish) publish=1 ;;
     *) version=$arg ;;
   esac
 done
@@ -14,7 +18,14 @@ fail() {
   echo "$1" >&2
   exit 1
 }
-[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "usage: ./release.sh <version, such as 0.2.0> [--dry-run]"
+run() {
+  if [ -n "$dry" ]; then
+    echo "dry run: $*"
+  else
+    "$@"
+  fi
+}
+[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "usage: ./release.sh <version, such as 0.2.0> [--dry-run] [--adhoc], then ./release.sh publish <version> [--dry-run]"
 tag=v$version
 source=dist/ffmpeg-$(sed -n 's/^VERSION=//p' ffmpeg.sh).tar.xz
 dav1d=dist/dav1d-$(sed -n 's/^DAV1D=//p' ffmpeg.sh).tar.xz
@@ -24,9 +35,54 @@ date=$(date '+%b %-d, %Y')
 heading=$(grep -m1 '^## .* (not yet released)$' "$log" || true)
 
 [ "$(git branch --show-current)" = main ] || fail "check out main first"
+git fetch -q origin main
+
+if [ -n "$publish" ]; then
+  [ -z "$adhoc" ] || fail "an ad-hoc build is never published"
+  git merge-base --is-ancestor origin/main HEAD || fail "main on GitHub has moved since the build: pull it and build $version again"
+  feed=$(jq -r .version latest.json)
+  [ "$feed" = "$version" ] || fail "latest.json names $feed: build first with ./release.sh $version"
+  for file in dist/Origami.dmg dist/notes.md "$source" "$dav1d"; do
+    [ -f "$file" ] || fail "$file is missing: build first with ./release.sh $version"
+  done
+  [ "$(./image.sh check dist/Origami.dmg)" = "$version" ] || fail "dist/Origami.dmg does not hold $version"
+  gh auth status > /dev/null || fail "sign in to GitHub first with gh auth login"
+  if git rev-parse -q --verify "refs/tags/$tag" > /dev/null; then
+    [ -z "$(git status --porcelain)" ] || fail "$tag exists but the tree has changes: commit or discard them"
+    git merge-base --is-ancestor "$tag^{commit}" HEAD || fail "$tag is not part of main"
+  else
+    [ -z "$(git status --porcelain)" ] || run git commit -am "Release $version"
+    run git tag -a "$tag" -m "Origami $version"
+  fi
+  run git push origin main
+  run git push origin "$tag"
+  if gh release view "$tag" > /dev/null 2>&1; then
+    run gh release upload "$tag" dist/Origami.dmg "$source" "$dav1d" --clobber
+  else
+    run gh release create "$tag" dist/Origami.dmg "$source" "$dav1d" --verify-tag --title "Origami $version" --notes-file dist/notes.md
+  fi
+  if [ -n "$dry" ]; then
+    echo "dry run: ./image.sh publish dist/Origami.dmg"
+  else
+    ./image.sh publish dist/Origami.dmg
+  fi
+  run docs/deploy.sh --allow-version-change
+  exit
+fi
+
+git merge-base --is-ancestor origin/main HEAD || fail "main is behind GitHub: pull first"
 [ -z "$(git status --porcelain)" ] || fail "commit or discard your changes first"
 ! git rev-parse -q --verify "refs/tags/$tag" > /dev/null || fail "$tag already exists"
-[ -n "$heading" ] || fail "$log has no \"(not yet released)\" heading"
+[ -n "$heading" ] || fail "$log has no heading for this release: put the line \"## $version (not yet released)\" above the newest \"## \" heading, with this version's changes under it, and commit"
+if [ -n "$adhoc" ]; then
+  export SIGN_ID=
+  echo "signing: ad-hoc, a test build that ./release.sh publish refuses"
+else
+  [ -n "${SIGN_ID:-}" ] && [ -n "${NOTARY_PROFILE:-}" ] || fail "set SIGN_ID to the Developer ID Application identity and NOTARY_PROFILE to the notarytool keychain profile, or pass --adhoc for a test build that cannot be published"
+  security find-identity -v -p codesigning | grep -qF "$SIGN_ID" || fail "the keychain has no signing identity named by SIGN_ID"
+  xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" > /dev/null || fail "notarytool cannot sign in with NOTARY_PROFILE"
+  echo "signing: Developer ID, notarised"
+fi
 for crate in "${crates[@]}"; do
   cargo fmt --check --manifest-path "$crate/Cargo.toml"
 done
@@ -38,44 +94,33 @@ if [ -f .env ]; then
 else
   echo "reports: no .env, so this build never asks about usage and crash reports"
 fi
-if [ -n "${SIGN_ID:-}" ]; then
-  echo "signing: Developer ID, notarised"
-else
-  echo "signing: ad-hoc, people approve it in Privacy & Security on first open"
-fi
 
 if [ -n "$dry" ]; then
-  echo "dry run: would set the version in ${crates[*]/%//Cargo.toml} latest.json, retitle the changelog, test each crate and run ./bundle.sh"
-  sum="<sha-256 of dist/Origami.dmg>"
-else
-  for crate in "${crates[@]}"; do
-    sed -i '' "1,/^version = /s/^version = \".*\"$/version = \"$version\"/" "$crate/Cargo.toml"
-  done
-  sed -i '' "s/\"version\": \".*\"/\"version\": \"$version\"/" latest.json
-  sed -i '' "s/^## .* (not yet released)$/## $version ($date)/" "$log"
-  for crate in "${crates[@]}"; do
-    cargo test --release --manifest-path "$crate/Cargo.toml"
-  done
-  ./bundle.sh
-  sum=$(shasum -a 256 dist/Origami.dmg | cut -d' ' -f1)
-  awk -v h="## $version ($date)" '$0 == h { on = 1; next } /^## / { on = 0 } on' "$log" > dist/notes.md
-  [ -n "${SIGN_ID:-}" ] || printf '\nOrigami is not signed with an Apple Developer ID yet: the README says how to open it the first time.\n' >> dist/notes.md
-  printf '\nSHA-256 of Origami.dmg: %s\n' "$sum" >> dist/notes.md
+  echo "dry run: would set the version in ${crates[*]/%//Cargo.toml} latest.json, retitle the changelog, test each crate, run ./bundle.sh and check the image"
+  [ ! -f dist/Origami.dmg ] || echo "dry run: the image in dist now holds $(./image.sh check dist/Origami.dmg $adhoc) and passes the checks the new one must pass"
+  exit
 fi
+for crate in "${crates[@]}"; do
+  sed -i '' "1,/^version = /s/^version = \".*\"$/version = \"$version\"/" "$crate/Cargo.toml"
+done
+sed -i '' "s/\"version\": \".*\"/\"version\": \"$version\"/" latest.json
+sed -i '' "s/^## .* (not yet released)$/## $version ($date)/" "$log"
+for crate in "${crates[@]}"; do
+  cargo test --release --manifest-path "$crate/Cargo.toml"
+done
+./bundle.sh
+[ "$(./image.sh check dist/Origami.dmg $adhoc)" = "$version" ] || fail "dist/Origami.dmg does not hold $version"
+awk -v h="## $version ($date)" '$0 == h { on = 1; next } /^## / { on = 0 } on' "$log" > dist/notes.md
+[ -z "$adhoc" ] || printf '\nOrigami is not signed with an Apple Developer ID yet: the README says how to open it the first time.\n' >> dist/notes.md
+printf '\nSHA-256 of Origami.dmg: %s\n' "$(shasum -a 256 dist/Origami.dmg | cut -d' ' -f1)" >> dist/notes.md
 
 cat <<EOF
 
 dmg: $PWD/dist/Origami.dmg
-sha-256: $sum
 ffmpeg source: $PWD/$source
 dav1d source: $PWD/$dav1d
 
-Check dist/notes.md and git diff, then run:
+Check dist/notes.md and git diff. When this version should ship, run:
 
-git commit -am "Release $version"
-git tag -a $tag -m "Origami $version"
-git push origin $tag
-gh release create $tag dist/Origami.dmg $source $dav1d --verify-tag --title "Origami $version" --notes-file dist/notes.md
-git push origin main
-(cd docs && bun run deploy)
+./release.sh publish $version
 EOF
