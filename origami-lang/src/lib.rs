@@ -838,7 +838,7 @@ unsafe extern "C" {
     fn _exit(code: i32) -> !;
 }
 
-fn heft(pid: u32) -> u64 {
+pub fn heft(pid: u32) -> u64 {
     let mut info = [0; 12];
     match unsafe { proc_pid_rusage(pid as i32, 0, &mut info) } {
         0 => info[9],
