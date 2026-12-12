@@ -1091,6 +1091,7 @@ impl Origami {
         };
         let (color, info) = match (&self.take, focus, self.filmed()) {
             (Some(take), ..) => (RED, take.about()),
+            _ if !self.failed.is_empty() => (RED, format!("export failed: {} \u{b7} esc dismisses", self.failed)),
             _ if !hint.is_empty() && self.note.is_empty() => (TEXT, hint.into()),
             _ if !self.err.is_empty() => (RED, self.err.clone()),
             _ if !self.note.is_empty() => (TEXT, self.note.clone()),
@@ -1668,6 +1669,32 @@ mod tests {
         });
         let done = "exported out.mp4".to_string();
         assert_eq!(said, ((true, Some(done.clone())), None, done));
+    }
+
+    // a failed export stays in the status bar as an error through other keys, until escape or the next export
+    #[gpui::test]
+    fn failed_export_stays_until_dismissed(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = crate::tests::window(cx, "failed", "color('#ff0000').for(1)");
+        let fail = |cx: &mut gpui::VisualTestContext| {
+            view.update_in(cx, |o, window, cx| {
+                o.export = Some(std::sync::Arc::new(std::sync::Mutex::new(("disk full".to_string(), true))));
+                o.tick(window, cx);
+            });
+        };
+        view.update_in(cx, |o, window, _| window.focus(&o.focus));
+        fail(cx);
+        cx.simulate_keystrokes("j k");
+        let kept = view.update(cx, |o, _| (o.failed.clone(), o.export.is_some()));
+        assert_eq!(kept, ("disk full".into(), false));
+        cx.simulate_keystrokes("escape");
+        assert_eq!(view.update(cx, |o, _| o.failed.clone()), "");
+        fail(cx);
+        let out = std::env::temp_dir().join("origami-failed-test.mp4").to_string_lossy().to_string();
+        view.update(cx, |o, cx| o.send(out, Default::default(), cx));
+        assert_eq!(
+            view.update(cx, |o, _| (o.failed.clone(), o.export.is_some())),
+            (String::new(), true)
+        );
     }
 
     // thumbnails not shown recently are let go so memory does not keep growing, while waveforms are kept

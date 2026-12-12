@@ -197,6 +197,7 @@ struct Origami {
     jobs: Vec<(String, String, Option<f64>)>,
     loading: usize,
     export: Option<Arc<Mutex<(String, bool)>>>,
+    failed: String,
     parting: bool,
     ship: Option<ship::Ship>,
     begin: Option<begin::Begin>,
@@ -660,7 +661,10 @@ impl Origami {
         }
         if let Some(job) = self.export.clone() {
             let (note, done) = mem::take(&mut *job.lock().unwrap());
-            if !note.is_empty() {
+            if done && !note.starts_with("exported ") {
+                self.failed = note;
+                cx.notify();
+            } else if !note.is_empty() {
                 self.note = note;
                 cx.notify();
             }
@@ -811,6 +815,7 @@ fn fresh(focus: FocusHandle, recent: Vec<PathBuf>) -> Origami {
         jobs: vec![],
         loading: 0,
         export: None,
+        failed: String::new(),
         parting: false,
         ship: None,
         begin: None,
