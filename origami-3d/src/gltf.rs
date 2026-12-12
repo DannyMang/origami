@@ -13,7 +13,36 @@ use gltf::{
     texture::{MagFilter, WrappingMode},
 };
 use serde_json::Value;
-use std::{f32::consts::FRAC_PI_4, fs, path::Path};
+use std::{
+    f32::consts::FRAC_PI_4,
+    fs,
+    path::{Path, PathBuf},
+};
+
+fn decoded(uri: &str) -> Option<String> {
+    let (bytes, mut out, mut i) = (uri.as_bytes(), vec![], 0);
+    while let Some(&b) = bytes.get(i) {
+        let hex = uri
+            .get(i + 1..i + 3)
+            .filter(|_| b == b'%')
+            .and_then(|h| u8::from_str_radix(h, 16).ok());
+        out.push(hex.unwrap_or(b));
+        i += if hex.is_some() { 3 } else { 1 };
+    }
+    String::from_utf8(out).ok()
+}
+
+fn near(home: &Path, uri: &str) -> Option<String> {
+    let path = match uri.strip_prefix("file://").or(uri.strip_prefix("file:")) {
+        Some(path) => PathBuf::from(path),
+        None if uri.contains(':') => return Some(uri.into()),
+        None => home.join(decoded(uri)?),
+    };
+    match fs::metadata(&path) {
+        Ok(m) if !m.is_file() => None,
+        _ => Some(format!("file:{}", path.to_str()?)),
+    }
+}
 
 pub fn load(src: &str, animation: Option<&str>, drawn: bool) -> Result<Scene> {
     let name = Path::new(src).file_name().unwrap_or_default().to_string_lossy();
@@ -41,14 +70,19 @@ pub fn load(src: &str, animation: Option<&str>, drawn: bool) -> Result<Scene> {
             bail!("{name} {what}, which is not supported: export it again {fix}");
         }
     }
-    let root: gltf::json::Root = serde_json::from_slice(&text).map_err(|_| junk())?;
+    let mut root: gltf::json::Root = serde_json::from_slice(&text).map_err(|_| junk())?;
     let mut sound = true;
     root.validate(&root, gltf::json::Path::new, &mut |_, e| sound &= e == Unsupported);
     if !sound {
         bail!("{name} is damaged and cannot be read: export it again");
     }
-    let doc = gltf::Document::from_json_without_validation(root);
     let home = Path::new(src).parent();
+    let shown = root.images.iter_mut().filter(|_| drawn).map(|i| &mut i.uri);
+    for uri in root.buffers.iter_mut().map(|b| &mut b.uri).chain(shown).flatten() {
+        let found = near(home.unwrap_or(Path::new("")), uri);
+        *uri = found.ok_or_else(|| anyhow!("{name} reads {uri:?}, which is not a file: export it again as a single .glb file"))?;
+    }
+    let doc = gltf::Document::from_json_without_validation(root);
     let buffers = gltf::import_buffers(&doc, home, blob)
         .map_err(|_| anyhow!("{name} is missing the .bin file that belongs to it: export it again as a single .glb file"))?;
     let images = if drawn {

@@ -21,7 +21,9 @@ fn read(texture: &Texture, home: &Path) -> Option<Picture> {
         .map(String::as_str)
         .chain(bare)
         .filter(|n| !n.is_empty())
-        .find_map(|n| fs::read(home.join(n)).ok());
+        .map(|n| home.join(n))
+        .filter(|p| p.is_file())
+        .find_map(|p| fs::read(p).ok());
     let bytes = if texture.content.is_empty() {
         found?
     } else {

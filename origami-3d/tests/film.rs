@@ -1,8 +1,11 @@
 use serde_json::{Value, json};
 use std::{
     env, fs,
+    io::Read,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
+    thread,
+    time::Duration,
 };
 
 const FLIP: [f32; 12] = [320., 0., 0., 0., 0., -320., 0., 0., 0., 0., 320., 320.];
@@ -78,16 +81,20 @@ fn red() -> Value {
     json!({ "emissiveFactor": [1, 0, 0], "pbrMetallicRoughness": { "baseColorFactor": [0, 0, 0, 1], "metallicFactor": 0 } })
 }
 
-fn render(dir: &Path, src: &str, views: &[[f32; 12]], times: &[f32], more: Value) -> (bool, String, String) {
+fn job(dir: &Path, src: &str, views: &[[f32; 12]], times: &[f32], more: Value) -> PathBuf {
     let mut job = json!({
         "src": dir.join(src), "out": dir.join("out.mov"), "ffmpeg": ffmpeg(),
         "size": [320, 180], "fps": 30, "zoom": 320, "views": views, "times": times
     });
     job.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
     fs::write(dir.join("job.json"), job.to_string()).unwrap();
+    dir.join("job.json")
+}
+
+fn render(dir: &Path, src: &str, views: &[[f32; 12]], times: &[f32], more: Value) -> (bool, String, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_origami-3d"))
         .arg("render")
-        .arg(dir.join("job.json"))
+        .arg(job(dir, src, views, times, more))
         .output()
         .unwrap();
     (
@@ -600,4 +607,56 @@ Connections: { C: "OO",2,0  C: "OO",1,2  C: "OO",3,2 }
         !ok && why == "broken.fbx cannot be read (Unsupported version): export it again\n",
         "{why}"
     );
+}
+
+fn soon(job: &Path) -> Option<(bool, String)> {
+    let mut run = Command::new(env!("CARGO_BIN_EXE_origami-3d"))
+        .arg("render")
+        .arg(job)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let ended = (0..100).find_map(|_| {
+        thread::sleep(Duration::from_millis(100));
+        run.try_wait().unwrap()
+    });
+    let _ = (run.kill(), run.wait());
+    let mut err = String::new();
+    run.stderr.take()?.read_to_string(&mut err).ok()?;
+    Some((ended?.success(), err))
+}
+
+// A model whose buffer, picture or material file is a pipe or anything else that is not a plain file, or is
+// named with escapes that do not spell text, is refused in one plain line or drawn without it, and never waited on.
+#[test]
+fn models_read_only_plain_files() {
+    let dir = scratch("plain");
+    for pipe in ["pipe.png", "pipe.mtl"] {
+        assert!(Command::new("mkfifo").arg(dir.join(pipe)).status().unwrap().success());
+    }
+    let (mut piped, bin) = model(json!({ "pbrMetallicRoughness": { "baseColorTexture": { "index": 0 } } }));
+    (piped["textures"], piped["images"]) = (json!([{ "source": 0 }]), json!([{ "uri": "pipe.png" }]));
+    fs::write(dir.join("piped.glb"), pack((piped, bin))).unwrap();
+    let (mut odd, _) = model(red());
+    odd["buffers"][0]["uri"] = json!("%ff");
+    fs::write(dir.join("odd.gltf"), odd.to_string()).unwrap();
+    let corner = "v 0 0 0\nv 0.5 0 0\nv 0.5 0.5 0\nvt 0 0\nvt 1 0\nvt 1 1\n";
+    fs::write(dir.join("square.obj"), format!("mtllib pipe.mtl\n{corner}f 1/1 2/2 3/3\n")).unwrap();
+    fs::write(dir.join("paint.mtl"), "newmtl paint\nKd 1 1 1\nmap_Kd pipe.png\n").unwrap();
+    fs::write(
+        dir.join("framed.obj"),
+        format!("mtllib paint.mtl\n{corner}usemtl paint\nf 1/1 2/2 3/3\n"),
+    )
+    .unwrap();
+    let refused = |name: &str, uri: &str| format!("{name} reads {uri:?}, which is not a file: export it again as a single .glb file\n");
+    for (src, said) in [
+        ("piped.glb", Some(refused("piped.glb", "pipe.png"))),
+        ("odd.gltf", Some(refused("odd.gltf", "%ff"))),
+        ("square.obj", None),
+        ("framed.obj", None),
+    ] {
+        let ended = soon(&job(&dir, src, &[FLIP], &[0.], json!({})));
+        assert_eq!(ended, Some((said.is_none(), said.unwrap_or_default())), "{src}");
+    }
 }
