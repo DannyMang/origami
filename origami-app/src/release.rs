@@ -51,8 +51,8 @@ pub fn read(feed: &[u8]) -> Option<Option<Update>> {
     Some(newer(tag, VERSION).then(|| (tag.to_string(), url.to_string(), must)))
 }
 
-pub fn latest() -> Option<Option<Update>> {
-    if env::var_os("ORIGAMI_NO_UPDATE_CHECK").is_some() {
+pub fn latest(check: bool) -> Option<Option<Update>> {
+    if !check || env::var_os("ORIGAMI_NO_UPDATE_CHECK").is_some() {
         return None;
     }
     read(&origami_lang::output(&mut curl("5", "65536", FEED)).ok()?.stdout)
@@ -76,6 +76,12 @@ mod tests {
         assert!(!newer("0.0.9", "0.1.0"));
         assert!(!newer("0.1.0-beta", "0.1.0"));
         assert!(!newer("junk", "0.1.0"));
+    }
+
+    // with the check switched off nothing is fetched, so there is never an answer
+    #[test]
+    fn stays_quiet_when_off() {
+        assert_eq!(latest(false), None);
     }
 
     // the update feed is trusted only with a plain version number and a download address on the official site,

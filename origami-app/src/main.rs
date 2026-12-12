@@ -960,7 +960,7 @@ fn main() {
                 cx.spawn_in(window, async move |this, cx| {
                     let latest = cx.background_executor().spawn(async move {
                         pulse::launch();
-                        release::latest().filter(|_| check)
+                        release::latest(check)
                     });
                     let latest = latest.await;
                     this.update_in(cx, |this, window, cx| this.offer(latest, false, window, cx))
