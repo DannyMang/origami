@@ -17,7 +17,7 @@ use serde::Deserialize;
 use serde_json::json;
 use std::{
     ffi::{CStr, CString, c_char, c_void},
-    fs,
+    fs, io,
     os::unix::{ffi::OsStrExt, fs::MetadataExt},
     path::{Path, PathBuf},
     ptr,
@@ -38,7 +38,9 @@ unsafe extern "C" {
     fn acl_get_tag_type(entry: *mut c_void, tag: *mut u32) -> i32;
     fn acl_get_permset(entry: *mut c_void, perms: *mut *mut c_void) -> i32;
     fn acl_get_perm_np(perms: *mut c_void, perm: u32) -> i32;
+    fn acl_get_qualifier(entry: *mut c_void) -> *mut c_void;
     fn acl_free(acl: *mut c_void) -> i32;
+    fn mbr_uid_to_uuid(uid: u32, uuid: *mut [u8; 16]) -> i32;
 }
 
 const LOCAL: u32 = 0x1000;
@@ -141,7 +143,7 @@ fn real(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or(path.into())
 }
 
-fn granted(path: &CStr) -> bool {
+fn granted(path: &CStr, me: &[u8; 16]) -> bool {
     let (acl, mut id, mut entry, mut any) = (unsafe { acl_get_link_np(path.as_ptr(), 0x100) }, 0, ptr::null_mut(), false);
     while !acl.is_null() && unsafe { acl_get_entry(acl, id, &mut entry) } == 0 {
         let (mut tag, mut perms) = (0, ptr::null_mut());
@@ -150,6 +152,14 @@ fn granted(path: &CStr) -> bool {
                 && tag == 1
                 && acl_get_permset(entry, &mut perms) == 0
                 && acl_get_perm_np(perms, CHANGE) == 1
+                && {
+                    let who = acl_get_qualifier(entry);
+                    let other = who.is_null() || *who.cast::<[u8; 16]>() != *me;
+                    if !who.is_null() {
+                        acl_free(who);
+                    }
+                    other
+                }
         };
         id = -1;
     }
@@ -160,24 +170,32 @@ fn granted(path: &CStr) -> bool {
 }
 
 fn ours(path: &Path) -> Result<(), &'static str> {
-    let (me, mut disk) = (unsafe { getuid() }, [0; 542]);
-    let c = |p: &Path| CString::new(p.as_os_str().as_bytes()).unwrap_or_default();
-    if fs::symlink_metadata(path).is_err() {
-        return Err("does not exist");
+    let (uid, mut me, mut disk) = (unsafe { getuid() }, [0; 16], [0; 542]);
+    unsafe { mbr_uid_to_uuid(uid, &mut me) };
+    for (i, p) in path.ancestors().enumerate() {
+        let gone = |e: io::Error| {
+            if i == 0 && e.kind() == io::ErrorKind::NotFound {
+                "does not exist"
+            } else {
+                "cannot be read"
+            }
+        };
+        let (m, at) = (
+            fs::symlink_metadata(p).map_err(gone)?,
+            CString::new(p.as_os_str().as_bytes()).unwrap_or_default(),
+        );
+        if unsafe { statfs(at.as_ptr(), &mut disk) } != 0 || disk[16] & (LOCAL | OWNERLESS) != LOCAL {
+            return Err("is on a network share or a drive that ignores who owns files, so other accounts could change it");
+        }
+        let (held, shut) = (
+            m.uid() == uid || i > 0 && m.uid() == 0,
+            m.mode() & 0o022 == 0 || i > 0 && m.mode() & 0o1000 != 0,
+        );
+        if !(held && shut && !granted(&at, &me) && if i == 0 { m.is_file() } else { m.is_dir() }) {
+            return Err("is not a file only your account can change");
+        }
     }
-    if unsafe { statfs(c(path).as_ptr(), &mut disk) } != 0 || disk[16] & (LOCAL | OWNERLESS) != LOCAL {
-        return Err("is on a network share or a drive that ignores who owns files, so other accounts could change it");
-    }
-    let held = path.ancestors().enumerate().all(|(i, p)| {
-        fs::symlink_metadata(p).is_ok_and(|m| {
-            let (held, shut) = (
-                m.uid() == me || i > 0 && m.uid() == 0,
-                m.mode() & 0o022 == 0 || i > 0 && m.mode() & 0o1000 != 0,
-            );
-            held && shut && !granted(&c(p)) && if i == 0 { m.is_file() } else { m.is_dir() }
-        })
-    });
-    held.then_some(()).ok_or("is not a file only your account can change")
+    Ok(())
 }
 
 fn shrunk(size: (u32, u32)) -> (usize, usize) {
@@ -621,31 +639,42 @@ mod tests {
             "/no/such.js does not exist"
         );
         assert_eq!(call("open_project", json!({ "path": "/etc/hosts" }))["isError"], true);
-        let (shared, listed, loose) = (
-            script.with_file_name("origami-shared-test"),
-            script.with_file_name("origami-listed-test"),
-            script.with_file_name("origami-loose-test.js"),
-        );
-        for dir in [&shared, &listed] {
+        let me = String::from_utf8(Command::new("/usr/bin/id").arg("-un").output().unwrap().stdout).unwrap();
+        let [shared, listed, staff, own, locked] =
+            ["shared", "listed", "staff", "own", "locked"].map(|n| script.with_file_name(format!("origami-{n}-test")));
+        let loose = script.with_file_name("origami-loose-test.js");
+        for dir in [&shared, &listed, &staff, &own, &locked] {
+            let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o755));
             let _ = fs::remove_dir_all(dir);
             fs::create_dir(dir).unwrap();
             fs::write(dir.join("edit.js"), "").unwrap();
         }
         fs::set_permissions(&shared, fs::Permissions::from_mode(0o777)).unwrap();
-        Command::new("/bin/chmod")
-            .args(["+a", "everyone allow add_file,delete_child"])
-            .arg(&listed)
-            .status()
-            .unwrap();
+        for (dir, who) in [
+            (&listed, "everyone"),
+            (&staff, "group:staff"),
+            (&own, &*format!("user:{}", me.trim())),
+        ] {
+            let rule = format!("{who} allow add_file,delete_child");
+            assert!(Command::new("/bin/chmod").args(["+a", &rule]).arg(dir).status().unwrap().success());
+        }
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0)).unwrap();
         fs::write(&loose, "").unwrap();
         fs::set_permissions(&loose, fs::Permissions::from_mode(0o666)).unwrap();
-        for path in [shared.join("edit.js"), listed.join("edit.js"), loose.clone()] {
+        for path in [shared.join("edit.js"), listed.join("edit.js"), staff.join("edit.js"), loose.clone()] {
             assert_eq!(call("open_project", json!({ "path": path }))["isError"], true, "{}", path.display());
         }
-        assert_eq!(ours(&script), Ok(()));
-        (fs::remove_dir_all(shared), fs::remove_dir_all(listed), fs::remove_file(loose))
-            .0
-            .unwrap();
+        let shut = locked.join("edit.js");
+        assert_eq!(
+            text(&call("open_project", json!({ "path": shut }))),
+            format!("{} cannot be read", shut.display())
+        );
+        assert_eq!((ours(&script), ours(&own.join("edit.js"))), (Ok(()), Ok(())));
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        for dir in [&shared, &listed, &staff, &own, &locked] {
+            fs::remove_dir_all(dir).unwrap();
+        }
+        fs::remove_file(loose).unwrap();
         assert_eq!(
             callers().first().map(|c| (c.0.as_str(), c.1)),
             Some(("curl", "asked to open a project"))
