@@ -65,7 +65,7 @@ static KNOWN: LazyLock<Mutex<HashMap<String, (Info, u32)>>> = LazyLock::new(Mute
 static LANDS: LazyLock<Mutex<HashMap<(String, u64), (f64, u32)>>> = LazyLock::new(Mutex::default);
 static TURNS: LazyLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = LazyLock::new(Mutex::default);
 static KEYS: LazyLock<Mutex<HashMap<String, Option<(Arc<[i64]>, i64)>>>> = LazyLock::new(Mutex::default);
-static SCAN: Mutex<()> = Mutex::new(());
+static SCANS: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
 unsafe extern "C" {
     fn sysctlbyname(name: *const c_char, old: *mut c_void, size: *mut usize, new: *const c_void, len: usize) -> i32;
     fn setsockopt(socket: i32, level: i32, name: i32, value: *const c_void, len: u32) -> i32;
@@ -455,16 +455,20 @@ fn keys(src: &str) -> Option<(Arc<[i64]>, i64)> {
     if let Some(keys) = known.get(src) {
         return keys.clone();
     }
+    if !SCANS.lock().unwrap().insert(src.into()) {
+        return None;
+    }
     known.insert(src.into(), None);
-    let src = src.to_string();
+    let (src, mut cmd) = (src.to_string(), asking(src, "packet=pts,flags"));
+    let stamp = |cmd: &Command, src: &str| key(cmd, src).map(|k| k + "\nkeys");
+    let asked = stamp(&cmd, &src);
     thread::spawn(move || {
         let (_, _, n, d, _, tb, ..) = probe(&src);
         let sized = ask(&src, "stream=width,height,pix_fmt");
         let mut sides = sized.split(',').map(|s| s.parse::<i64>().unwrap_or(0));
         let area = sides.next().unwrap_or(0) * sides.next().unwrap_or(0);
-        let mut cmd = asking(&src, "packet=pts,flags");
-        let told = memo(key(&cmd, &src).map(|k| k + "\nkeys"), || {
-            let _one = SCAN.lock();
+        let mut fresh = true;
+        let told = memo(asked.clone(), || {
             let told = output(&mut cmd).map_or_else(|_| vec![], |o| o.stdout);
             let packets: Vec<(f64, bool)> = String::from_utf8_lossy(&told)
                 .lines()
@@ -479,12 +483,17 @@ fn keys(src: &str) -> Option<(Arc<[i64]>, i64)> {
                 .filter(|p| p.1)
                 .map(|p| (((p.0 - first) / tb * n / d).round() as i64).to_string())
                 .collect();
-            (keys.join(" "), tb > 0. && n > 0. && d > 0. && !keys.is_empty())
+            fresh = stamp(&cmd, &src) == asked;
+            (keys.join(" "), fresh && tb > 0. && n > 0. && d > 0. && !keys.is_empty())
         });
         let keys: Arc<[i64]> = told.split(' ').filter_map(|k| k.parse().ok()).collect();
-        if tb > 0. && n > 0. && d > 0. && area > 0 && !keys.is_empty() {
-            KEYS.lock().unwrap().insert(src, Some((keys, area)));
+        let mut known = KEYS.lock().unwrap();
+        if !fresh {
+            known.remove(&src);
+        } else if tb > 0. && n > 0. && d > 0. && area > 0 && !keys.is_empty() {
+            known.insert(src.clone(), Some((keys, area)));
         }
+        SCANS.lock().unwrap().remove(&src);
     });
     None
 }
@@ -2362,6 +2371,38 @@ mod tests {
         }
         let kept = key(&asking(&src, "packet=pts,flags"), &src).map(|k| k + "\nkeys");
         assert_eq!(memo(kept, || (String::new(), false)), "0 30");
+    }
+
+    // keyframes read while their video changes on disk are not kept, and a video already being read is not read twice at once
+    #[test]
+    fn keyframes_of_a_changing_video_are_read_once_and_dropped() {
+        let file = scratch("changing").join("a.mp4");
+        film(&file, "testsrc=s=64x36:r=30:d=2", &["-bf", "2", "-g", "30", "-sc_threshold", "0"]);
+        let src: String = file.to_string_lossy().into();
+        let asked = || key(&asking(&src, "packet=pts,flags"), &src).map(|k| k + "\nkeys");
+        let kept = |asked: Option<String>| memo(asked, || (String::new(), false));
+        let wait = || {
+            let busy = || SCANS.lock().unwrap().contains(&src);
+            (0..500)
+                .take_while(|_| busy())
+                .for_each(|_| thread::sleep(std::time::Duration::from_millis(10)));
+        };
+        let (gate, was) = (turn(src.clone()), asked());
+        let held = gate.lock();
+        assert!(keys(&src).is_none());
+        let at = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1 << 30);
+        fs::File::options().append(true).open(&file).unwrap().set_modified(at).unwrap();
+        drop(held);
+        wait();
+        assert!(kept(was).is_empty() && kept(asked()).is_empty() && !KEYS.lock().unwrap().contains_key(&src));
+        let held = gate.lock();
+        KNOWN.lock().unwrap().remove(&src);
+        assert!(keys(&src).is_none());
+        KEYS.lock().unwrap().remove(&src);
+        assert!(keys(&src).is_none() && !KEYS.lock().unwrap().contains_key(&src));
+        drop(held);
+        wait();
+        assert!(keys(&src).is_some() && kept(asked()) == "0 30");
     }
 
     // during playback, videos whose clips have ended are closed, keeping only the current one and the next
