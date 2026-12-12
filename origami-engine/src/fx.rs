@@ -11,17 +11,24 @@ fn hash(x: i64, y: i64, seed: i64) -> f64 {
     ((n ^ (n >> 32)) & 0xff_ffff) as f64 / 0xff_ffff as f64
 }
 
-fn field(x: f64, y: f64, seed: i64) -> f64 {
+type Corners = Option<([i64; 3], [f64; 4])>;
+
+fn field(x: f64, y: f64, seed: i64, memo: &mut Corners) -> f64 {
     let ((ix, iy), ease) = ((x.floor(), y.floor()), |f: f64| f * f * (3. - 2. * f));
-    let ((fx, fy), at) = ((ease(x - ix), ease(y - iy)), |ox, oy| hash(ix as i64 + ox, iy as i64 + oy, seed));
-    let (top, low) = (at(0, 0) + (at(1, 0) - at(0, 0)) * fx, at(0, 1) + (at(1, 1) - at(0, 1)) * fx);
+    let (fx, fy, key) = (ease(x - ix), ease(y - iy), [ix as i64, iy as i64, seed]);
+    let at = |(ox, oy)| hash(key[0] + ox, key[1] + oy, seed);
+    let [a, b, c, d] = match *memo {
+        Some((k, v)) if k == key => v,
+        _ => memo.insert((key, [(0, 0), (1, 0), (0, 1), (1, 1)].map(at))).1,
+    };
+    let (top, low) = (a + (b - a) * fx, c + (d - c) * fx);
     top + (low - top) * fy
 }
 
-fn fractal(x: f64, y: f64, seed: i64, layers: i64, gain: f64, ratio: f64) -> f64 {
+fn fractal(x: f64, y: f64, seed: i64, gain: f64, ratio: f64, memo: &mut [Corners]) -> f64 {
     let (mut sum, mut a, mut g) = (0., 1., 1.);
-    for k in 0..layers {
-        sum += a * (field(x * g, y * g, seed * 31 + k) - 0.5);
+    for (k, memo) in (0..).zip(memo) {
+        sum += a * (field(x * g, y * g, seed * 31 + k, memo) - 0.5);
         (a, g) = (a * gain, g * ratio);
     }
     sum
@@ -67,12 +74,13 @@ fn sample(px: &[u8], size: (usize, usize), u: f64, v: f64) -> [u8; 4] {
     }
 }
 
-fn each(px: &[u8], w: usize, f: impl Fn(f64, f64, &[u8]) -> [u8; 4] + Sync) -> Vec<u8> {
+fn each<S: Default>(px: &[u8], w: usize, f: impl Fn(f64, f64, &[u8], &mut S) -> [u8; 4] + Sync) -> Vec<u8> {
     let mut out = vec![0; px.len()];
     spread(&mut out, w * 4, |from, rows| {
+        let mut memo = S::default();
         for (y, row) in (from / (w * 4)..).zip(rows.chunks_exact_mut(w * 4)) {
             for (x, d) in row.chunks_exact_mut(4).enumerate() {
-                d.copy_from_slice(&f(x as f64 + 0.5, y as f64 + 0.5, &px[(y * w + x) * 4..][..4]));
+                d.copy_from_slice(&f(x as f64 + 0.5, y as f64 + 0.5, &px[(y * w + x) * 4..][..4], &mut memo));
             }
         }
     });
@@ -81,7 +89,7 @@ fn each(px: &[u8], w: usize, f: impl Fn(f64, f64, &[u8]) -> [u8; 4] + Sync) -> V
 
 fn lens(px: &[u8], (w, h): (usize, usize), fov: f64) -> Vec<u8> {
     let (f, (cx, cy)) = (w as f64 / 2. / (fov.abs().to_radians() / 2.).tan(), (w as f64 / 2., h as f64 / 2.));
-    each(px, w, |x, y, _| {
+    each(px, w, |x, y, _, _: &mut ()| {
         let (dx, dy) = (x - cx, y - cy);
         let turn = dx.hypot(dy) / f;
         if fov > 0. && turn >= FRAC_PI_2 {
@@ -126,20 +134,21 @@ fn blur(px: &[u8], w: usize, r: usize) -> Vec<u8> {
     });
     for _ in 0..3 {
         spread(&mut a, w * 4, |_, rows| {
-            let mut src = vec![0.; w * 4];
+            let mut src = vec![0.; (w + 3 * r + 1) * 4];
+            let step = |sum: &mut [f32; 4], (add, old): (&[f32], &[f32])| {
+                for c in 0..4 {
+                    sum[c] += add[c] - old[c];
+                }
+            };
             for row in rows.chunks_exact_mut(w * 4) {
                 let mut sum = [0.; 4];
-                src.copy_from_slice(row);
-                for x in 0..w + r {
-                    let add = if x < w { &src[x * 4..][..4] } else { &[0.; 4] };
-                    let old = if x > 2 * r { &src[(x - 2 * r - 1) * 4..][..4] } else { &[0.; 4] };
+                src[(2 * r + 1) * 4..][..w * 4].copy_from_slice(row);
+                let mut pairs = src[(2 * r + 1) * 4..].chunks_exact(4).zip(src.chunks_exact(4));
+                pairs.by_ref().take(r).for_each(|p| step(&mut sum, p));
+                for (d, p) in row.chunks_exact_mut(4).zip(pairs) {
+                    step(&mut sum, p);
                     for c in 0..4 {
-                        sum[c] += add[c] - old[c];
-                    }
-                    if x >= r {
-                        for c in 0..4 {
-                            row[(x - r) * 4 + c] = sum[c] / n;
-                        }
+                        d[c] = sum[c] / n;
                     }
                 }
             }
@@ -155,7 +164,10 @@ fn blur(px: &[u8], w: usize, r: usize) -> Vec<u8> {
         }
         thread::scope(|s| parts.into_iter().for_each(|rows| drop(s.spawn(move || down(rows, r, n)))));
     }
-    let post = |p: &[f32]| [0, 1, 2, 3].map(|i| if i < 3 && p[3] > 0. { p[i] * 255. / p[3] } else { p[i] }.min(255.) as u8);
+    let post = |p: &[f32]| {
+        let un = |v: f32| if p[3] > 0. { v * 255. / p[3] } else { v }.min(255.) as u8;
+        [un(p[0]), un(p[1]), un(p[2]), p[3].min(255.) as u8]
+    };
     let mut out = vec![0; px.len()];
     spread(&mut out, 4, |from, part| {
         for (d, p) in part.chunks_exact_mut(4).zip(a[from..].chunks_exact(4)) {
@@ -167,50 +179,61 @@ fn blur(px: &[u8], w: usize, r: usize) -> Vec<u8> {
 
 fn depth(px: &[u8], (w, h): (usize, usize), most: f32) -> Vec<f32> {
     let mut d: Vec<f32> = px.chunks_exact(4).map(|p| if p[3] < 128 { 0. } else { most }).collect();
-    let diag = std::f32::consts::SQRT_2;
-    let pass = |d: &mut [f32], y: usize, back: bool| {
+    let lit = |row: &[f32]| match most < 0. {
+        true => Some((0, row.len())),
+        false => Some((row.iter().position(|v| *v != 0.)?, row.iter().rposition(|v| *v != 0.)? + 1)),
+    };
+    let ys: Vec<_> = (0..h).filter_map(|y| Some((y, lit(&d[y * w..][..w])?))).collect();
+    let (x0, x1) = ys.iter().fold((w, 0), |(a, b), (_, (l, r))| (a.min(*l), b.max(*r)));
+    let (diag, mut pad) = (std::f32::consts::SQRT_2, vec![0f32; w + 2]);
+    let mut pass = |d: &mut [f32], y: usize, back: bool| {
         let (before, rest) = d.split_at_mut(y * w);
         let (row, after) = rest.split_at_mut(w);
         let done = if back {
-            &after[..w.min(after.len())]
+            after.get(..w)
         } else {
-            &before[before.len().saturating_sub(w)..]
+            before.get(before.len().wrapping_sub(w)..)
         };
-        let at = |x: Option<usize>, s: f32| x.and_then(|x| done.get(x)).map_or(s, |v| v + s);
-        for k in 0..w {
-            let (x, near, far) = if back {
-                (w - 1 - k, Some(w - k), (w - 1 - k).checked_sub(1))
-            } else {
-                (k, k.checked_sub(1), Some(k + 1))
-            };
-            let v = [
-                at(Some(x), 1.),
-                at(near, diag),
-                at(far, diag),
-                near.and_then(|n| row.get(n)).map_or(1., |v| v + 1.),
-            ];
-            row[x] = v.into_iter().fold(row[x], f32::min);
+        match done {
+            Some(done) => pad[1..=w].copy_from_slice(done),
+            None => pad.fill(0.),
+        }
+        let sides = pad[x0..x1].iter().zip(&pad[x0 + 1..]).zip(&pad[x0 + 2..]);
+        for (v, ((l, m), r)) in row[x0..x1].iter_mut().zip(sides) {
+            *v = v.min(m + 1.).min(l + diag).min(r + diag);
+        }
+        let mut near = 0.;
+        let mut step = |v: &mut f32| {
+            *v = v.min(near + 1.);
+            near = *v;
+        };
+        match back {
+            true => row[x0..x1].iter_mut().rev().for_each(&mut step),
+            false => row[x0..x1].iter_mut().for_each(&mut step),
         }
     };
-    (0..h).for_each(|y| pass(&mut d, y, false));
-    (0..h).rev().for_each(|y| pass(&mut d, y, true));
+    ys.iter().for_each(|&(y, _)| pass(&mut d, y, false));
+    ys.iter().rev().for_each(|&(y, _)| pass(&mut d, y, true));
     d
 }
 
 fn roughen(px: &[u8], (w, h): (usize, usize), k: f64, border: f64, scale: f64, sharp: f64, seed: i64) -> Vec<u8> {
     let (deep, soft, cell) = (depth(px, (w, h), (border * k) as f32 + 1.), (0.25 / sharp).min(1.), 0.1 * scale * k);
-    each(px, w, |x, y, p| {
+    each(px, w, |x, y, p, memo: &mut [Corners; 2]| {
+        if p[3] == 0 {
+            return [p[0], p[1], p[2], 0];
+        }
         let edge = ((deep[(y as usize) * w + x as usize] as f64 - 0.5) / (border * k).max(1e-6)).clamp(0., 1.);
-        let n = 0.5 + fractal(x / cell, y / cell, seed, 2, 0.5, 2.) / 1.5;
+        let n = 0.5 + fractal(x / cell, y / cell, seed, 0.5, 2., memo) / 1.5;
         let m = ((edge - n * (1. - soft)) / soft).clamp(0., 1.);
         [p[0], p[1], p[2], (p[3] as f64 * m) as u8]
     })
 }
 
 fn displace(px: &[u8], (w, h): (usize, usize), k: f64, amount: f64, size: f64, seed: i64) -> Vec<u8> {
-    each(px, w, |x, y, _| {
+    each(px, w, |x, y, _, [a, b]: &mut [Corners; 2]| {
         let (u, v) = (x / (size * k), y / (size * k));
-        let (dx, dy) = (field(u, v, seed * 2) * 2. - 1., field(u, v, seed * 2 + 1) * 2. - 1.);
+        let (dx, dy) = (field(u, v, seed * 2, a) * 2. - 1., field(u, v, seed * 2 + 1, b) * 2. - 1.);
         sample(px, (w, h), x + dx * amount * k - 0.5, y + dy * amount * k - 0.5)
     })
 }
@@ -238,23 +261,24 @@ pub fn paint(fx: &[Fx], mut px: Arc<Vec<u8>>, size: (usize, usize), k: f64) -> A
             Fx::Blur(r) if r.at(0) * k >= 0.5 => blur(&px, size.0, (r.at(0) * k).round().min(size.0.max(size.1) as f64) as usize),
             Fx::Lens(_) | Fx::Blur(_) => continue,
             Fx::Levels(black, white, alpha) => {
-                let map = |v: u8| ((v as f64 / 255. - black) / (white - black).max(1e-6) * 255.).clamp(0., 255.) as u8;
-                each(&px, size.0, |_, _, p| match alpha {
-                    true => [p[0], p[1], p[2], map(p[3])],
-                    false => [map(p[0]), map(p[1]), map(p[2]), p[3]],
+                let map: [u8; 256] =
+                    std::array::from_fn(|v| ((v as f64 / 255. - black) / (white - black).max(1e-6) * 255.).clamp(0., 255.) as u8);
+                each(&px, size.0, |_, _, p, _: &mut ()| match alpha {
+                    true => [p[0], p[1], p[2], map[p[3] as usize]],
+                    false => [map[p[0] as usize], map[p[1] as usize], map[p[2] as usize], p[3]],
                 })
             }
             Fx::Noise(amount, seed) => {
                 let seed = whole(seed);
-                each(&px, size.0, |x, y, p| {
+                each(&px, size.0, |x, y, p, _: &mut ()| {
                     let add = (hash((x / k) as i64, (y / k) as i64, seed) - 0.5) * 510. * amount;
                     [0, 1, 2, 3].map(|c| if c < 3 { (p[c] as f64 + add).clamp(0., 255.) as u8 } else { p[3] })
                 })
             }
             Fx::Fractal { scale, seed } => {
                 let (cell, seed) = (scale * k * 2. / 3., whole(seed));
-                each(&px, size.0, |x, y, p| {
-                    let v = ((0.5 + fractal(x / cell, y / cell, seed, 6, 0.7, 1. / 0.56)) * 255.).clamp(0., 255.) as u8;
+                each(&px, size.0, |x, y, p, memo: &mut [Corners; 6]| {
+                    let v = ((0.5 + fractal(x / cell, y / cell, seed, 0.7, 1. / 0.56, memo)) * 255.).clamp(0., 255.) as u8;
                     [v, v, v, p[3]]
                 })
             }

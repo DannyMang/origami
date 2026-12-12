@@ -4,8 +4,9 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use origami_lang::{Timeline, ffmpeg, start};
 use std::{
     collections::VecDeque,
-    io::Read,
-    process::{ChildStdout, Stdio},
+    io::{self, Read},
+    path::Path,
+    process::{Child, ChildStdout, Stdio},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
@@ -31,7 +32,7 @@ pub struct Player {
     speed: f64,
 }
 
-pub struct Plan(cpal::Device, cpal::SampleRate, Vec<String>, f64, f64);
+pub struct Plan(cpal::Device, cpal::SampleRate, Vec<(Vec<String>, u64)>, f64, f64);
 
 static OUT: Mutex<String> = Mutex::new(String::new());
 
@@ -49,6 +50,52 @@ fn glide((played, last, at): (u64, u64, Option<Instant>), now: Instant, rate: f6
     (played - last) as f64 + (since * rate).min(last as f64)
 }
 
+fn feeds(tl: &Timeline, t: f64, rate: u32, speed: f64) -> Vec<(Vec<String>, u64)> {
+    let all = audio_args(tl, t, rate, speed);
+    let files = |a: &[String]| a.windows(2).filter(|w| w[0] == "-i").map(|w| w[1].clone()).collect::<Vec<_>>();
+    let ins = files(&all);
+    let lead = 1. + ins.len() as f64 / 100.;
+    let near = Timeline {
+        fps: tl.fps,
+        size: tl.size,
+        duration: tl.duration,
+        clips: tl.clips.iter().filter(|c| c.start < t + (lead + 1.) * speed).cloned().collect(),
+        ..Default::default()
+    };
+    let soon = audio_args(&near, t, rate, speed);
+    match files(&soon).len() < ins.len() && ins.iter().all(|f| Path::new(f).is_file()) {
+        true => vec![(soon, (lead * rate as f64) as u64 / 1024 * 8192), (all, u64::MAX)],
+        false => vec![(all, u64::MAX)],
+    }
+}
+
+fn spawn(args: &[String]) -> io::Result<Child> {
+    start(
+        ffmpeg()
+            .args(["-v", "error"])
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null()),
+    )
+}
+
+fn pour(feeds: Vec<(ChildStdout, u64)>, mut take: impl FnMut(&[u8]) -> bool) {
+    let (mut b, mut done) = ([0; 8192], 0);
+    for (mut out, keep) in feeds {
+        if io::copy(&mut (&mut out).take(done), &mut io::sink()).ok() != Some(done) {
+            return;
+        }
+        let mut out = out.take(keep);
+        while out.read_exact(&mut b).is_ok() {
+            if !take(&b) {
+                return;
+            }
+            done += b.len() as u64;
+        }
+    }
+}
+
 fn device() -> Option<cpal::Device> {
     let (host, want) = (cpal::default_host(), OUT.lock().unwrap().clone());
     let named = host.output_devices().ok().filter(|_| !want.is_empty());
@@ -64,29 +111,35 @@ impl Player {
     pub fn plan(tl: &Timeline, t: f64, speed: f64) -> Result<Plan> {
         let dev = device().context("no audio device")?;
         let rate = dev.default_output_config()?.sample_rate();
-        let args = audio_args(tl, t, rate.0, speed);
-        Ok(Plan(dev, rate, args, t, speed))
+        Ok(Plan(dev, rate, feeds(tl, t, rate.0, speed), t, speed))
     }
 
-    pub fn new(Plan(dev, rate, args, t, speed): Plan) -> Result<Self> {
+    pub fn new(Plan(dev, rate, feeds, t, speed): Plan) -> Result<Self> {
         let (meter, (host, stop), (tell, made)) = (Arc::<Meter>::default(), mpsc::channel(), mpsc::channel());
         let own = meter.clone();
-        let mut child = start(
-            ffmpeg()
-                .args(["-v", "error"])
-                .args(args)
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null()),
-        )?;
+        let mut kids = vec![];
+        for (args, keep) in feeds {
+            match spawn(&args) {
+                Ok(child) => kids.push((child, keep)),
+                Err(e) => {
+                    for (mut child, _) in kids {
+                        let _ = (child.kill(), child.wait());
+                    }
+                    return Err(e.into());
+                }
+            }
+        }
         thread::spawn(move || {
-            let (stream, told) = match Self::open(dev, rate, child.stdout.take().unwrap(), own) {
+            let outs = kids.iter_mut().map(|(c, keep)| (c.stdout.take().unwrap(), *keep)).collect();
+            let (stream, told) = match Self::open(dev, rate, outs, own) {
                 Ok(stream) => (Some(stream), Ok(())),
                 Err(e) => (None, Err(e)),
             };
             let _ = (tell.send(told), stop.recv());
             drop(stream);
-            let _ = (child.kill(), child.wait());
+            for (mut child, _) in kids {
+                let _ = (child.kill(), child.wait());
+            }
         });
         made.recv()??;
         Ok(Self {
@@ -98,13 +151,12 @@ impl Player {
         })
     }
 
-    fn open(dev: cpal::Device, rate: cpal::SampleRate, mut out: ChildStdout, meter: Arc<Meter>) -> Result<cpal::Stream> {
+    fn open(dev: cpal::Device, rate: cpal::SampleRate, outs: Vec<(ChildStdout, u64)>, meter: Arc<Meter>) -> Result<cpal::Stream> {
         let buf = Arc::new(Mutex::new(VecDeque::<f32>::new()));
         thread::spawn({
             let (buf, meter) = (buf.clone(), meter.clone());
             move || {
-                let mut b = [0; 8192];
-                while Arc::strong_count(&buf) > 1 && out.read_exact(&mut b).is_ok() {
+                pour(outs, |b| {
                     buf.lock()
                         .unwrap()
                         .extend(b.chunks_exact(4).map(|s| f32::from_le_bytes(s.try_into().unwrap())));
@@ -112,7 +164,8 @@ impl Player {
                     while Arc::strong_count(&buf) > 1 && buf.lock().unwrap().len() > rate.0 as usize * 2 {
                         thread::sleep(Duration::from_millis(10));
                     }
-                }
+                    Arc::strong_count(&buf) > 1
+                });
                 meter.eof.store(true, Relaxed);
             }
         });
@@ -163,6 +216,7 @@ mod tests {
     use crate::tests::{film, scratch, script};
     use std::{
         collections::HashSet,
+        fs,
         process::{self, Command},
     };
 
@@ -265,11 +319,11 @@ mod tests {
             let rows = all.lines().map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "));
             rows.filter(|r| r.starts_with(&mine)).collect::<Vec<_>>()
         };
-        let Ok(Plan(dev, _, args, t, speed)) = Player::plan(&tl, 0., 1.) else {
+        let Ok(Plan(dev, _, feeds, t, speed)) = Player::plan(&tl, 0., 1.) else {
             return;
         };
         let before = dead();
-        if Player::new(Plan(dev, cpal::SampleRate(3_000_000), args, t, speed)).is_ok() {
+        if Player::new(Plan(dev, cpal::SampleRate(3_000_000), feeds, t, speed)).is_ok() {
             return;
         }
         thread::sleep(Duration::from_secs(1));
@@ -278,5 +332,36 @@ mod tests {
             dead().iter().any(|p| !before.contains(p))
         };
         assert!(!(0..20).all(left), "before {before:?}, now {:?}", dead());
+    }
+
+    // playback starts on the sounds heard first and hands over to the whole mix sample for sample, unless a sound file is gone
+    #[test]
+    fn quick_starts_sound_the_same() {
+        let dir = scratch("quick");
+        film(&dir.join("a.wav"), "sine=f=440:r=48000", &["-t", "8", "-ac", "2"]);
+        film(&dir.join("b.wav"), "sine=f=1234:r=44100", &["-t", "1"]);
+        let tl = script(
+            &dir,
+            "stack(sound('a.wav'), sound('b.wav').at(6), sound('b.wav').at(9).fade(0.3), sound('a.wav').trim(1, 3).at(12).volume(0.5))",
+        );
+        for (t, rate, speed) in [(0.5, 48000, 1.), (0.5, 44100, 2.), (8.2, 48000, 0.5)] {
+            let feeds = feeds(&tl, t, rate, speed);
+            let (mut heard, mut whole, mut one) = (vec![], vec![], spawn(&feeds[feeds.len() - 1].0).unwrap());
+            one.stdout.take().unwrap().read_to_end(&mut whole).unwrap();
+            one.wait().unwrap();
+            whole.truncate(whole.len() / 8192 * 8192);
+            let mut kids: Vec<Child> = feeds.iter().map(|(a, _)| spawn(a).unwrap()).collect();
+            let outs = kids.iter_mut().zip(&feeds).map(|(k, f)| (k.stdout.take().unwrap(), f.1));
+            pour(outs.collect(), |b| {
+                heard.extend_from_slice(b);
+                true
+            });
+            for mut k in kids {
+                let _ = (k.kill(), k.wait());
+            }
+            assert!(feeds.len() == 2 && heard.len() > 1 << 20 && heard == whole, "{t} {rate} {speed}");
+        }
+        fs::remove_file(dir.join("b.wav")).unwrap();
+        assert_eq!(feeds(&tl, 0.5, 48000, 1.).len(), 1);
     }
 }

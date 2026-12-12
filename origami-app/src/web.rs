@@ -160,7 +160,11 @@ impl Origami {
                 }
             }
         };
-        let nodes = tl.clips.iter().enumerate().map(|(i, c)| {
+        let seen = |i: &usize| {
+            let (x, y) = (spots[*i].0 - dx, spots[*i].1 - dy);
+            x < room.0 + PAD && y < room.1 + PAD && y + tall[*i] + PAD > 0.
+        };
+        let nodes = tl.clips.iter().enumerate().filter(|(i, _)| seen(i)).map(|(i, c)| {
             let (z, on) = (c.z, self.sel == Some(c.z));
             let pin = |right: bool, lit: bool| {
                 div()
