@@ -382,8 +382,16 @@ fn still(path: &str, w: usize, h: usize, native: bool) -> Option<Vec<u8>> {
         .or_else(|| get(&[]))
 }
 
+fn png(path: &str) -> bool {
+    let mut sig = [0; 8];
+    fs::File::open(path).and_then(|mut f| f.read_exact(&mut sig)).is_ok() && sig == *b"\x89PNG\r\n\x1a\n"
+}
+
 pub fn thumb(path: &str, t: f64, w: usize, h: usize, native: bool) -> Option<Vec<u8>> {
     let from = |path: &str| {
+        if t == 0. && png(path) {
+            return still(path, w, h, false);
+        }
         let ((lead, down, ..), (seek, cut)) = (probe(path), seek(path, t));
         let (vf, seek): (_, Vec<&str>) = (cut + &sized(path, down, w, h), seek.iter().map(String::as_str).collect());
         let grab = |seek: &[&str]| raw(&[lead, seek, literal(path), &["-i", path, "-vf", &vf]].concat(), w * h * 4);
@@ -1884,6 +1892,19 @@ mod tests {
         assert!(still(&at("a.png"), 40, 30, false).is_some_and(|px| Some(px) == still(&at("plain"), 40, 30, false)));
         assert_eq!(still(&at("named.png"), 40, 30, false), still(&at("b.jpg"), 40, 30, false));
         assert!(still(&at("named.png"), 40, 30, false).is_some() && still(&at("c.png"), 40, 30, false).is_some());
+    }
+
+    // a png thumbnail is read like a still without asking ffprobe first, while a jpeg named .png is still asked
+    #[test]
+    fn png_thumbnails_skip_the_probe() {
+        let dir = scratch("png-thumb");
+        let at = |name: &str| dir.join(name).to_string_lossy().to_string();
+        film(Path::new(&at("a.png")), "testsrc=s=64x36", &["-frames:v", "1"]);
+        film(Path::new(&at("b.jpg")), "testsrc=s=64x36", &["-frames:v", "1"]);
+        fs::copy(at("b.jpg"), at("named.png")).unwrap();
+        assert!(thumb(&at("a.png"), 0., 40, 30, false).is_some_and(|px| Some(px) == still(&at("a.png"), 40, 30, false)));
+        assert_eq!(thumb(&at("named.png"), 0., 40, 30, false), thumb(&at("b.jpg"), 0., 40, 30, false));
+        assert!(!known(&at("a.png")) && known(&at("named.png")));
     }
 
     // in a montage of very short clips, the clip on screen stays open while the next one is prepared

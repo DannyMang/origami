@@ -89,7 +89,7 @@ struct Origami {
     tl: Arc<Timeline>,
     rev: usize,
     scans: RefCell<(u64, Rc<view::Scans>)>,
-    linted: RefCell<Vec<(String, (usize, usize), Vec<lint::Issue>)>>,
+    linted: RefCell<Vec<(String, f64, Vec<lint::Issue>)>>,
     err: String,
     bad: u32,
     note: String,
@@ -667,6 +667,10 @@ impl Origami {
         if !self.refresh(cx) && was != (self.t, self.player.is_some()) {
             cx.notify();
         }
+        self.fill(cx);
+    }
+
+    fn fill(&mut self, cx: &mut Context<Self>) {
         while self.boot.is_none()
             && self.loading < 4
             && let Some(i) = self.jobs.iter().rposition(|j| j.2.is_some()).or(self.jobs.len().checked_sub(1))
@@ -685,6 +689,7 @@ impl Origami {
                 this.update(cx, |this, cx| {
                     this.assets.insert(key, asset);
                     this.loading -= 1;
+                    this.fill(cx);
                     cx.notify();
                 })
             })
