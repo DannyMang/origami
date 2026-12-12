@@ -36,7 +36,7 @@ pub fn shown() -> PathBuf {
     dir
 }
 
-fn quote(text: &str) -> String {
+pub fn quote(text: &str) -> String {
     let plain = |b: u8| b.is_ascii_alphanumeric() || b"-._~".contains(&b);
     text.bytes()
         .map(|b| if plain(b) { (b as char).to_string() } else { format!("%{b:02X}") })

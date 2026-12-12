@@ -483,7 +483,7 @@ impl Origami {
         let (tone, state) = match &plug.have {
             _ if plug.busy && got > 0 => (MUTED, format!("Downloading\u{2026} {}", size(got))),
             _ if plug.busy => (MUTED, "Downloading\u{2026}".into()),
-            _ if !plug.said.is_empty() => (ORANGE, plug.said.into()),
+            _ if !plug.said.is_empty() => (ORANGE, plug.said.clone()),
             Some(v) if v.is_empty() => (MUTED, "Installed".into()),
             Some(v) => (MUTED, format!("Installed \u{b7} v{v}")),
             None => (MUTED, "Not installed".into()),

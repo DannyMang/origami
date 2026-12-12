@@ -1,6 +1,6 @@
 use crate::{
     Origami, crash, journal,
-    release::{curl, ours, plain},
+    release::{VERSION, curl, newer, ours, plain},
     view::{RED, TEXT},
 };
 use gpui::Context;
@@ -18,7 +18,7 @@ const REACH: &str = "Could not reach origami.video";
 const DAMAGED: &str = "The download was damaged: nothing installed";
 const SAVE: &str = "Could not save the plugin";
 
-pub type Feed = (String, String, String);
+pub type Feed = (String, String, String, String);
 type Shot = (u32, u32, Film);
 
 #[derive(Default)]
@@ -26,7 +26,7 @@ pub struct Plug {
     pub have: Option<String>,
     pub feed: Option<Feed>,
     pub busy: bool,
-    pub said: &'static str,
+    pub said: String,
     shots: Vec<Shot>,
 }
 
@@ -41,11 +41,22 @@ pub fn part() -> PathBuf {
 pub fn read(feed: &[u8]) -> Option<Feed> {
     let found: serde_json::Value = serde_json::from_slice(feed).ok()?;
     let (tag, url, sum) = (found["version"].as_str()?, found["url"].as_str()?, found["sha256"].as_str()?);
+    let needs = match found.get("needs") {
+        Some(needs) => needs.as_str()?.trim_start_matches('v'),
+        None => "",
+    };
     let (tag, hex) = (
         tag.trim_start_matches('v'),
         sum.len() == 64 && sum.bytes().all(|b| b.is_ascii_hexdigit()),
     );
-    (ours(url) && plain(tag) && hex).then(|| (tag.into(), url.into(), sum.to_ascii_lowercase()))
+    (ours(url) && plain(tag) && plain(needs) && hex).then(|| (tag.into(), url.into(), sum.to_ascii_lowercase(), needs.into()))
+}
+
+fn suits(needs: &str, app: &str) -> Result<(), String> {
+    match newer(needs, app) {
+        true => Err(format!("This plugin needs Origami {needs} or later")),
+        false => Ok(()),
+    }
 }
 
 fn feed() -> Option<Feed> {
@@ -73,12 +84,13 @@ fn seat(part: &Path, sum: &str, got: bool) -> Result<(), &'static str> {
     .inspect_err(|_| drop(fs::remove_file(part)))
 }
 
-fn get() -> Result<(), &'static str> {
+fn get() -> Result<(), String> {
     let (feed, part) = (feed().ok_or(REACH)?, part());
+    suits(&feed.3, VERSION)?;
     let _ = fs::remove_file(&part);
     let _ = part.parent().map(|d| fs::DirBuilder::new().recursive(true).mode(0o700).create(d));
     let got = origami_lang::status(curl("600", "268435456", &feed.1).arg("-o").arg(&part));
-    seat(&part, &feed.2, got.is_ok_and(|s| s.success()))
+    Ok(seat(&part, &feed.2, got.is_ok_and(|s| s.success()))?)
 }
 
 fn turned(was: &[Shot], now: &[Shot]) -> bool {
@@ -113,7 +125,7 @@ impl Origami {
     }
 
     pub fn fetch(&mut self, cx: &mut Context<Self>) {
-        (self.plug.busy, self.plug.said) = (true, "");
+        (self.plug.busy, self.plug.said) = (true, String::new());
         let got = cx.background_executor().spawn(async {
             (
                 get().inspect_err(|e| journal::log(&format!("plugin download failed: {e}"))),
@@ -123,7 +135,7 @@ impl Origami {
         cx.spawn(async move |this, cx| {
             let (got, have) = got.await;
             this.update(cx, |this, cx| {
-                (this.plug.busy, this.plug.said, this.plug.have) = (false, got.err().unwrap_or(""), have);
+                (this.plug.busy, this.plug.said, this.plug.have) = (false, got.err().unwrap_or_default(), have);
                 cx.notify();
             })
         })
@@ -132,7 +144,7 @@ impl Origami {
 
     pub fn unplug(&mut self, cx: &mut Context<Self>) {
         let _ = fs::remove_file(place());
-        self.plug.said = "";
+        self.plug.said.clear();
         self.stock(false, cx);
     }
 
@@ -159,13 +171,29 @@ mod tests {
     use crate::{settings::PLUGINS, tests::window};
     use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext};
 
-    // the plugin feed is trusted only with a plain version, a download address on the official site and a checksum
+    // the plugin feed is trusted only with a plain version, a download address on the official site and a checksum,
+    // and a plugin whose feed asks for a newer Origami than this one is refused by name, while a feed that asks
+    // for nothing installs as before
     #[test]
     fn reads() {
         let (get, sum) = ("https://origami.video/plugins/origami-3d-0.1.0", "AB".repeat(32));
         let feed =
             |tag: &str, url: &str, sum: &str| read(format!(r#"{{ "version": "{tag}", "url": "{url}", "sha256": "{sum}" }}"#).as_bytes());
-        assert_eq!(feed("v0.1.0", get, &sum), Some(("0.1.0".into(), get.into(), "ab".repeat(32))));
+        assert_eq!(
+            feed("v0.1.0", get, &sum),
+            Some(("0.1.0".into(), get.into(), "ab".repeat(32), String::new()))
+        );
+        let asks = |needs: &str| {
+            let feed = format!(r#"{{ "version": "0.2.0", "url": "{get}", "sha256": "{sum}", "needs": {needs} }}"#);
+            read(feed.as_bytes()).map(|f| f.3)
+        };
+        assert_eq!([asks(r#""v0.4.0""#), asks(r#""""#)], [Some("0.4.0".into()), Some(String::new())]);
+        assert_eq!([asks("4"), asks(r#""0.4 or so""#), asks("null")], [None, None, None]);
+        assert_eq!(suits("0.4.0", "0.3.9"), Err("This plugin needs Origami 0.4.0 or later".into()));
+        assert_eq!(
+            [suits("0.4.0", "0.4.0"), suits("0.4.0", "0.10.0"), suits("", "0.3.0")],
+            [Ok(()), Ok(()), Ok(())]
+        );
         for far in [
             "http://origami.video/plugins/origami-3d",
             "https://example.com/origami-3d",

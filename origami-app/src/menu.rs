@@ -10,6 +10,7 @@ use gpui::{
     PathPromptOptions, Pixels, PromptButton, PromptLevel, Window, actions, canvas, prelude::*, px, size,
 };
 use std::{
+    env,
     ffi::OsStr,
     fs,
     path::{Path, PathBuf},
@@ -200,8 +201,16 @@ pub fn install(cx: &mut App) {
     cx.on_action(|_: &Report, cx| cx.open_url(&journal::mail()));
     cx.on_action(|_: &Reveal, cx| cx.reveal_path(&journal::shown()));
     route(cx, |_, _: &About, window, cx| {
-        let version = format!("Version {VERSION}");
-        drop(window.prompt(PromptLevel::Info, "Origami", Some(&version), &[PromptButton::ok("OK")], cx));
+        let about = format!("Version {VERSION}\n\u{a9} 2026 Daniel Ung \u{b7} GPL-3.0-only");
+        let picks = [PromptButton::ok("OK"), PromptButton::new("Third-Party Notices")];
+        let answer = window.prompt(PromptLevel::Info, "Origami", Some(&about), &picks, cx);
+        cx.spawn(async move |_, cx| {
+            if answer.await == Ok(1) {
+                cx.update(|cx| cx.open_url(&notices(env::current_exe().ok().as_deref())))?;
+            }
+            anyhow::Ok(())
+        })
+        .detach();
     });
     route(cx, |this, _: &Connect, _, cx| {
         this.note = match agent::port() {
@@ -223,6 +232,14 @@ pub fn install(cx: &mut App) {
     });
     route(cx, |this, _: &Open, window, cx| this.browse(window, cx));
     route(cx, |this, Reopen(path): &Reopen, window, cx| this.switch(path.clone(), window, cx));
+}
+
+fn notices(app: Option<&Path>) -> String {
+    let held = app.and_then(|a| Some(a.parent()?.parent()?.join("Resources/THIRD-PARTY.md")));
+    match held.filter(|f| f.is_file()).as_deref().and_then(Path::to_str) {
+        Some(file) => format!("file://{}", file.split('/').map(journal::quote).collect::<Vec<_>>().join("/")),
+        None => "https://github.com/DannyMang/origami/blob/main/THIRD-PARTY.md".into(),
+    }
 }
 
 fn route<A: Action + Clone>(cx: &mut App, f: fn(&mut Origami, &A, &mut Window, &mut Context<Origami>)) {
@@ -439,7 +456,7 @@ impl Origami {
 mod tests {
     use super::*;
     use gpui::{ClipboardItem, Entity, TestAppContext, VisualTestContext};
-    use std::{env, sync::Arc};
+    use std::sync::Arc;
 
     fn items(menu: &Menu) -> Vec<(String, Box<dyn Action>)> {
         let item = |i: &MenuItem| match i {
@@ -566,6 +583,48 @@ mod tests {
         cx.dispatch_action(Report);
         let mail = cx.cx.opened_url().unwrap_or_default();
         assert!(mail.starts_with("mailto:support@origami.video?subject=Origami%20"), "{mail}");
+    }
+
+    // after a crash the launch screen says so, and clicking the line starts a bug report
+    #[gpui::test]
+    fn launch_tells_of_a_crash(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| crate::fresh(cx.focus_handle(), vec![]));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("crashed").is_none());
+        view.update(cx, |o, cx| {
+            o.crashed = true;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let at = cx.debug_bounds("crashed").unwrap().center();
+        cx.simulate_mouse_down(at, gpui::MouseButton::Left, gpui::Modifiers::default());
+        let mail = cx.cx.opened_url().unwrap_or_default();
+        assert!(mail.starts_with("mailto:support@origami.video?subject=Origami%20"), "{mail}");
+    }
+
+    // the about box names the version, the copyright and the licence, and its second button opens the notices
+    // for the open-source parts: the copy inside the app when there is one, the one on GitHub otherwise
+    #[gpui::test]
+    fn about_shows_the_licence(cx: &mut TestAppContext) {
+        let (_, cx, path) = project(cx, "about");
+        cx.dispatch_action(About);
+        cx.run_until_parked();
+        let about = format!("Version {VERSION}\n\u{a9} 2026 Daniel Ung \u{b7} GPL-3.0-only");
+        assert_eq!(cx.pending_prompt(), Some(("Origami".into(), about)));
+        cx.simulate_prompt_answer("Third-Party Notices");
+        cx.run_until_parked();
+        let online = "https://github.com/DannyMang/origami/blob/main/THIRD-PARTY.md";
+        assert_eq!(cx.cx.opened_url().as_deref(), Some(online));
+        let app = path.with_file_name("Origami 2.app/Contents");
+        fs::create_dir_all(app.join("Resources")).unwrap();
+        assert_eq!(notices(Some(&app.join("MacOS/origami-app"))), online);
+        fs::write(app.join("Resources/THIRD-PARTY.md"), "").unwrap();
+        let held = notices(Some(&app.join("MacOS/origami-app")));
+        assert!(
+            held.starts_with("file:///") && held.ends_with("/Origami%202.app/Contents/Resources/THIRD-PARTY.md"),
+            "{held}"
+        );
+        assert_eq!(notices(None), online);
     }
 
     // quitting while an export runs asks first, and cancel keeps both the app and the export going;
