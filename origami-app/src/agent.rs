@@ -1,7 +1,12 @@
 use crate::{Origami, comment::Comment, complete::DEFS, menu::ARRIVED};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use gpui::Context;
-use hyper::http::request::Parts;
+use hyper::{
+    Request,
+    body::{Body, Incoming},
+    http::request::Parts,
+    service::{Service, service_fn},
+};
 use hyper_util::{
     rt::{TokioIo, TokioTimer},
     service::TowerToHyperService,
@@ -20,8 +25,11 @@ use serde::Deserialize;
 use serde_json::json;
 use std::{
     fs,
+    future::poll_fn,
+    io,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
+    pin::Pin,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU16, Ordering::Relaxed},
@@ -387,6 +395,16 @@ pub fn link() -> String {
     format!("claude mcp add --transport http origami http://{}/mcp", host())
 }
 
+async fn whole(mut body: Incoming) -> io::Result<String> {
+    let mut bytes = vec![];
+    while let Some(frame) = poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)).await {
+        if let Ok(data) = frame.map_err(io::Error::other)?.into_data() {
+            bytes.extend_from_slice(&data);
+        }
+    }
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
 pub fn serve(port: u16) {
     PORT.store(port, Relaxed);
     thread::spawn(|| {
@@ -415,7 +433,15 @@ pub fn serve(port: u16) {
                 if Arc::strong_count(&open) > 16 {
                     continue;
                 }
-                let (service, held) = (TowerToHyperService::new(service.clone()), open.clone());
+                let (rmcp, held) = (TowerToHyperService::new(service.clone()), open.clone());
+                let service = service_fn(move |ask: Request<Incoming>| {
+                    let rmcp = rmcp.clone();
+                    async move {
+                        let (head, body) = ask.into_parts();
+                        let body = tokio::time::timeout(IDLE, whole(body)).await.map_err(io::Error::other)??;
+                        rmcp.call(Request::from_parts(head, body)).await.map_err(io::Error::other)
+                    }
+                });
                 tokio::spawn(async move {
                     let served = hyper::server::conn::http1::Builder::new()
                         .timer(TokioTimer::new())
@@ -437,6 +463,7 @@ mod tests {
     use gpui::{Entity, TestAppContext, VisualTestContext};
     use serde_json::{Value, json};
     use std::{
+        io::{self, Read, Write},
         net::TcpStream,
         process::Command,
         thread,
@@ -490,7 +517,7 @@ mod tests {
     }
 
     // an ai assistant connected to the app can read the open project, its timeline, frames and comments, while web
-    // pages, other people's files and floods of connections are refused and connections left idle are closed
+    // pages, other people's files and floods of connections are refused and connections that stall are closed
     #[gpui::test]
     fn agent_reads_the_open_project(cx: &mut TestAppContext) {
         cx.update(crate::menu::install);
@@ -609,5 +636,24 @@ mod tests {
         assert_eq!(shut(), 40);
         let list = post(&view, cx, json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }), "X-None: 1").0;
         assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 8);
+        let mut slow = TcpStream::connect(host()).unwrap();
+        let ask = "Content-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: 64";
+        slow.write_all(format!("POST /mcp HTTP/1.1\r\nHost: {}\r\n{ask}\r\n\r\n", host()).as_bytes())
+            .unwrap();
+        slow.set_read_timeout(Some(Duration::from_millis(250))).unwrap();
+        let waiting = |r: &io::Result<usize>| {
+            r.as_ref()
+                .is_err_and(|e| matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut))
+        };
+        let (start, mut got) = (Instant::now(), slow.read(&mut [0]));
+        while waiting(&got) && start.elapsed() < Duration::from_secs(4) {
+            let _ = slow.write_all(b" ");
+            got = slow.read(&mut [0]);
+        }
+        assert!(
+            !waiting(&got) && !matches!(got, Ok(1)) && start.elapsed() < IDLE * 3,
+            "{got:?} {:?}",
+            start.elapsed()
+        );
     }
 }
