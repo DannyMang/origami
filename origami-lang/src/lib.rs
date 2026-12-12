@@ -140,6 +140,33 @@ fn stat(path: &Path) -> Result<(u64, u64)> {
     Ok((meta.len(), meta.modified()?.duration_since(UNIX_EPOCH)?.as_secs()))
 }
 
+fn png(path: &Path) -> Option<(u32, u32)> {
+    if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("png")) || path.to_string_lossy().contains('%') {
+        return None;
+    }
+    let mut file = io::BufReader::new(fs::File::open(path).ok()?);
+    let (mut head, mut chunk) = ([0; 24], [0; 8]);
+    file.read_exact(&mut head).ok()?;
+    let size = (
+        u32::from_be_bytes(head[16..20].try_into().ok()?),
+        u32::from_be_bytes(head[20..24].try_into().ok()?),
+    );
+    if head[..16] != *b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR" || size.0 == 0 || size.1 == 0 {
+        return None;
+    }
+    file.seek_relative(9).ok()?;
+    loop {
+        file.read_exact(&mut chunk).ok()?;
+        match &chunk[4..] {
+            b"IEND" => return Some(size),
+            b"acTL" => return None,
+            _ => file
+                .seek_relative(u32::from_be_bytes(chunk[..4].try_into().ok()?) as i64 + 4)
+                .ok()?,
+        }
+    }
+}
+
 fn scan(path: &Path, prev: Option<&Media>, relock: bool, rel: &str) -> Result<Media> {
     let ((size, mtime), mut hash, mut file) = (stat(path)?, Sha256::new(), fs::File::open(path)?);
     BUSY.store(true, Relaxed);
@@ -169,14 +196,19 @@ fn scan(path: &Path, prev: Option<&Media>, relock: bool, rel: &str) -> Result<Me
         });
     }
     let named = literal(&path.to_string_lossy());
-    let out = output(
-        ffprobe()
-            .args(["-v", "error", "-of", "json", "-show_entries"])
-            .arg("format=duration:stream=codec_type,codec_name,width,height:stream_side_data=rotation")
-            .args(named)
-            .arg(path),
-    )?;
-    let v: serde_json::Value = serde_json::from_slice(&out.stdout)?;
+    let v: serde_json::Value = match png(path) {
+        Some((w, h)) => serde_json::json!({ "streams": [{ "codec_type": "video", "width": w, "height": h }] }),
+        None => serde_json::from_slice(
+            &output(
+                ffprobe()
+                    .args(["-v", "error", "-of", "json", "-show_entries"])
+                    .arg("format=duration:stream=codec_type,codec_name,width,height:stream_side_data=rotation")
+                    .args(named)
+                    .arg(path),
+            )?
+            .stdout,
+        )?,
+    };
     let streams = v["streams"].as_array().cloned().unwrap_or_default();
     let has = |t| streams.iter().any(|s| s["codec_type"] == t);
     let dim = |k| streams.iter().find_map(|s| s[k].as_u64()).unwrap_or(0) as u32;
@@ -2530,6 +2562,32 @@ stack(
         fs::write(dir.join("bad.mp4"), "not a film").unwrap();
         fs::write(dir.join("bad.srt"), "1\n00:00:01,000 --> 00:00:02,000\nfine\n\n2\nxx --> yy\nodd\n").unwrap();
         dir
+    }
+
+    // a png's size is read from its header, and an animated, cut short, mislabelled or numbered png is left to ffprobe
+    #[test]
+    fn png_size_comes_from_its_header() {
+        let dir = scratch("png");
+        let make = |args: &[&str]| {
+            let made = status(
+                ffmpeg()
+                    .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=s=7x5:d=1"])
+                    .args(args)
+                    .current_dir(&dir),
+            );
+            assert!(made.unwrap().success());
+        };
+        make(&["-frames:v", "1", "-pix_fmt", "rgb48be", "deep.png"]);
+        make(&["-frames:v", "1", "-pix_fmt", "gray", "grey.png"]);
+        make(&["-frames:v", "1", "-pix_fmt", "pal8", "palette.png"]);
+        make(&["-plays", "0", "-f", "apng", "moving.png"]);
+        make(&["-frames:v", "1", "-f", "mjpeg", "photo.png"]);
+        let deep = fs::read(dir.join("deep.png")).unwrap();
+        fs::write(dir.join("short.png"), &deep[..40]).unwrap();
+        fs::write(dir.join("frame%d.png"), &deep).unwrap();
+        let names = ["deep", "grey", "palette", "moving", "photo", "short", "frame%d"];
+        let sizes = names.map(|n| png(&dir.join(format!("{n}.png"))));
+        assert_eq!(sizes, [Some((7, 5)), Some((7, 5)), Some((7, 5)), None, None, None, None]);
     }
 
     // opening a project reads its media files once and remembers them, even in a read-only folder, and a
