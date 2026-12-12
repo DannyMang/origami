@@ -198,6 +198,7 @@ struct Origami {
     loading: usize,
     export: Option<Arc<Mutex<(String, bool)>>>,
     failed: String,
+    crashed: bool,
     parting: bool,
     ship: Option<ship::Ship>,
     begin: Option<begin::Begin>,
@@ -816,6 +817,7 @@ fn fresh(focus: FocusHandle, recent: Vec<PathBuf>) -> Origami {
         loading: 0,
         export: None,
         failed: String::new(),
+        crashed: false,
         parting: false,
         ship: None,
         begin: None,
@@ -965,12 +967,15 @@ fn main() {
                 .detach();
                 let check = prefs.updates;
                 cx.spawn_in(window, async move |this, cx| {
-                    let latest = cx.background_executor().spawn(async move {
-                        pulse::launch();
-                        release::latest().filter(|_| check)
-                    });
-                    let latest = latest.await;
-                    this.update_in(cx, |this, window, cx| this.offer(latest, false, window, cx))
+                    let seen = cx
+                        .background_executor()
+                        .spawn(async move { (pulse::launch(), release::latest().filter(|_| check)) });
+                    let (crashed, latest) = seen.await;
+                    this.update_in(cx, |this, window, cx| {
+                        this.crashed = crashed;
+                        cx.notify();
+                        this.offer(latest, false, window, cx)
+                    })
                 })
                 .detach();
                 let mut app = fresh(focus, recent);

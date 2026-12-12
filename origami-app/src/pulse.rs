@@ -161,17 +161,19 @@ fn tail(log: &Path, mark: u64) -> Option<(String, u64)> {
     Some((String::from_utf8_lossy(&buf).into(), end))
 }
 
-pub fn launch() {
+pub fn launch() -> bool {
     let mark = said().2;
     let (log, end) = tail(&journal::path(), mark as u64).unwrap_or_default();
     if mark as u64 != end {
         said().2 = end as usize;
         write(&file(), &said());
     }
-    if let Some((message, at)) = crash(&log) {
+    let crashed = crash(&log);
+    if let Some((message, at)) = &crashed {
         post("crash", json!({ "message": message, "at": at }));
     }
     beat("app opened");
+    crashed.is_some()
 }
 
 impl Origami {

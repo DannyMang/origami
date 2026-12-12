@@ -3,6 +3,7 @@ use crate::{
     feel::{ENTER, enter, press},
     fold::Region,
     full::corners,
+    journal,
     keys::stamp,
     lint::Issue,
     menu::place,
@@ -1217,7 +1218,17 @@ impl Origami {
                             .cursor_pointer()
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.open_url(&format!("{TAGS}v{VERSION}")))
                             .child(format!("v{VERSION}")),
-                    }),
+                    })
+                    .children(self.crashed.then(|| {
+                        div()
+                            .text_size(px(12.))
+                            .text_color(rgb(BLUE))
+                            .underline()
+                            .cursor_pointer()
+                            .debug_selector(|| "crashed".into())
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.open_url(&journal::mail()))
+                            .child("Origami quit unexpectedly last time \u{b7} Report a Bug")
+                    })),
             )
             .child(
                 div()

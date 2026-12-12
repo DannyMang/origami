@@ -585,6 +585,23 @@ mod tests {
         assert!(mail.starts_with("mailto:support@origami.video?subject=Origami%20"), "{mail}");
     }
 
+    // after a crash the launch screen says so, and clicking the line starts a bug report
+    #[gpui::test]
+    fn launch_tells_of_a_crash(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| crate::fresh(cx.focus_handle(), vec![]));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("crashed").is_none());
+        view.update(cx, |o, cx| {
+            o.crashed = true;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let at = cx.debug_bounds("crashed").unwrap().center();
+        cx.simulate_mouse_down(at, gpui::MouseButton::Left, gpui::Modifiers::default());
+        let mail = cx.cx.opened_url().unwrap_or_default();
+        assert!(mail.starts_with("mailto:support@origami.video?subject=Origami%20"), "{mail}");
+    }
+
     // the about box names the version, the copyright and the licence, and its second button opens the notices
     // for the open-source parts: the copy inside the app when there is one, the one on GitHub otherwise
     #[gpui::test]
