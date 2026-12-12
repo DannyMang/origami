@@ -1,4 +1,4 @@
-use crate::{Look, Preview, footprint, guard, render, shell, wait};
+use crate::{Look, Preview, footprint, guard, memo::store, render, shell, wait};
 use anyhow::{Result, bail};
 use std::{env, io::Write, process::Stdio};
 
@@ -76,5 +76,6 @@ pub fn cli() -> Result<()> {
             "usage: origami render <script> <out.mp4> [--dry-run] [--relock] | origami frame <script> <seconds> <out.png> [--view=free|top|front|side] | origami ir <script>"
         ),
     }
+    store();
     Ok(())
 }
