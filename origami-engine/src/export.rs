@@ -196,11 +196,7 @@ fn graph(
     (k, (w, h)): (f64, (usize, usize)),
 ) -> (Vec<String>, String) {
     let size = (w as f64, h as f64);
-    let (mut ins, mut f, mut mix, mut b0) = (vec![], vec![], String::new(), 0);
-    if video {
-        let cut = part.map_or(String::new(), |(a, b)| format!(",trim=start_frame={a}:end_frame={b}"));
-        f.push(format!("color=black:s={w}x{h}:r={}:d={}{cut}[b0]", tl.fps, tl.duration));
-    }
+    let (mut ins, mut f, mut mix, mut b0, mut fills, mut films) = (vec![], vec![], String::new(), 0, 0, vec![]);
     learn(tl, from);
     let seen = |c: &Clip| {
         part.is_none_or(|(a, b)| {
@@ -234,14 +230,13 @@ fn graph(
             (Some((name, px)), _) => {
                 let file = dir.join(format!("{name}-{i}.bgra")).to_string_lossy().to_string();
                 let _ = fs::write(&file, px);
-                ins.extend(own(&["-stream_loop", "-1", "-t", &len.to_string()]));
                 ins.extend(raw(&format!("{tw}x{th}"), &["-framerate", &tl.fps.to_string(), "-i", &file]));
             }
-            (None, Kind::Image) if video => {
-                let lead = ["-loop", "1", "-t", &len.to_string(), "-protocol_whitelist", "file"];
-                ins.extend(own(&[&lead, literal(&c.src), &["-i", &c.src]].concat()))
-            }
+            (None, Kind::Image) if video => ins.extend(own(&[&["-protocol_whitelist", "file"], literal(&c.src), &["-i", &c.src]].concat())),
             (None, Kind::Video | Kind::Sound) if video && c.video || part.is_none() && c.audio && c.gain > 0. => {
+                if video && c.video {
+                    films.push((ins.len(), c.start, c.end, if c.w * c.h > 1920 * 1080 { "4" } else { "2" }));
+                }
                 let (at, slack) = (c.src_in + skip * c.speed, lead(&c.src));
                 let whole = at < head(&c.src);
                 let lead = if whole { at } else { slack.min(at) };
@@ -275,6 +270,12 @@ fn graph(
                 ins.extend(raw(&format!("{tw}x{th}"), &["-i", &file]));
                 m
             });
+            let paint = solid && mask.is_none();
+            if fills == b0 && fills > 0 && !paint {
+                f.push(format!("[b{b0}]scale={w}:{h}:flags=neighbor[b{}]", b0 + 1));
+                b0 += 1;
+            }
+            fills += usize::from(fills == b0 && paint);
             f.push(match solid {
                 true => {
                     let [r, g, b, _] = text::rgba(&c.src);
@@ -313,6 +314,9 @@ fn graph(
                         s += &format!(",format=rgba,pad=w=iw+{ox}:h=ih+{oy}:x={ox}:y={oy}:color=black@0");
                     }
                     s += ",format=yuva420p";
+                    if c.kind != Kind::Video {
+                        s += &format!(",tpad=stop=-1:stop_mode=clone,trim=duration={len}");
+                    }
                     if c.fade.0 > 0. {
                         s += &format!(",fade=in:st={}:d={}:alpha=1", c.start, c.fade.0);
                     }
@@ -344,6 +348,13 @@ fn graph(
             mix += &format!("[a{i}]");
         }
     }
+    if films.len() > thread::available_parallelism().map_or(8, usize::from) {
+        for &(at, on, off, n) in films.iter().rev() {
+            if films.iter().any(|f| f.0 != at && f.1 < off && on < f.2) {
+                ins.splice(at..at, own(&["-threads", n]));
+            }
+        }
+    }
     let n = mix.matches('[').count();
     if part.is_none() {
         f.push(match n {
@@ -355,6 +366,12 @@ fn graph(
         });
     }
     if video {
+        let cut = part.map_or(String::new(), |(a, b)| format!(",trim=start_frame={a}:end_frame={b}"));
+        let base = match fills > 0 && b0 > fills {
+            true => format!("2x2:r={}:d={}{cut},format=yuv420p", tl.fps, tl.duration),
+            false => format!("{w}x{h}:r={}:d={}{cut}", tl.fps, tl.duration),
+        };
+        f.insert(0, format!("color=black:s={base}[b0]"));
         f.push(format!("[b{b0}]null[v]"));
     }
     (ins, f.join(";"))

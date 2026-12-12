@@ -5,7 +5,10 @@ use std::{
     os::unix::fs::{DirBuilderExt, MetadataExt},
     path::{Path, PathBuf},
     process::Command,
-    sync::{LazyLock, Mutex},
+    sync::{
+        LazyLock, Mutex,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    },
     thread,
     time::Duration,
 };
@@ -14,7 +17,8 @@ const CAP: usize = 4 << 20;
 
 type Memo = LruCache<String, String>;
 
-static MEMO: LazyLock<Mutex<(Memo, bool)>> = LazyLock::new(|| Mutex::new((read(&load(&file()).unwrap_or_default()), false)));
+static MEMO: LazyLock<Mutex<Memo>> = LazyLock::new(|| Mutex::new(read(&load(&file()).unwrap_or_default())));
+static FRESH: AtomicBool = AtomicBool::new(false);
 
 pub fn home() -> PathBuf {
     #[cfg(test)]
@@ -72,14 +76,16 @@ pub fn key(cmd: &Command, src: &str) -> Option<String> {
 }
 
 pub fn memo(key: Option<String>, make: impl FnOnce() -> (String, bool)) -> String {
-    let known = key.as_ref().and_then(|k| MEMO.lock().unwrap().0.get(k).cloned());
+    let known = key.as_ref().and_then(|k| MEMO.lock().unwrap().get(k).cloned());
     known.unwrap_or_else(|| {
         let (told, keep) = make();
         if let Some(key) = key.filter(|_| keep) {
-            let mut memo = MEMO.lock().unwrap();
-            memo.0.put(key, told.clone());
-            if !std::mem::replace(&mut memo.1, true) {
-                thread::spawn(store);
+            MEMO.lock().unwrap().put(key, told.clone());
+            if !FRESH.swap(true, Relaxed) {
+                thread::spawn(|| {
+                    thread::sleep(Duration::from_secs(2));
+                    store();
+                });
             }
         }
         told
@@ -92,18 +98,16 @@ pub fn remembered() -> u64 {
 }
 
 pub fn forget() {
-    MEMO.lock().unwrap().0.clear();
+    MEMO.lock().unwrap().clear();
     let _ = fs::remove_file(file());
     made().for_each(|f| drop(fs::remove_file(f)));
 }
 
-fn store() {
-    thread::sleep(Duration::from_secs(2));
-    let text = {
-        let mut memo = MEMO.lock().unwrap();
-        memo.1 = false;
-        write(&mut memo.0)
-    };
+pub fn store() {
+    if !FRESH.swap(false, Relaxed) {
+        return;
+    }
+    let text = write(&mut MEMO.lock().unwrap());
     let file = file();
     let _ = file.parent().map(|d| fs::DirBuilder::new().recursive(true).mode(0o700).create(d));
     let _ = save(&file, text);
