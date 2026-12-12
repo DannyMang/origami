@@ -126,20 +126,21 @@ fn blur(px: &[u8], w: usize, r: usize) -> Vec<u8> {
     });
     for _ in 0..3 {
         spread(&mut a, w * 4, |_, rows| {
-            let mut src = vec![0.; w * 4];
+            let mut src = vec![0.; (w + 3 * r + 1) * 4];
+            let step = |sum: &mut [f32; 4], (add, old): (&[f32], &[f32])| {
+                for c in 0..4 {
+                    sum[c] += add[c] - old[c];
+                }
+            };
             for row in rows.chunks_exact_mut(w * 4) {
                 let mut sum = [0.; 4];
-                src.copy_from_slice(row);
-                for x in 0..w + r {
-                    let add = if x < w { &src[x * 4..][..4] } else { &[0.; 4] };
-                    let old = if x > 2 * r { &src[(x - 2 * r - 1) * 4..][..4] } else { &[0.; 4] };
+                src[(2 * r + 1) * 4..][..w * 4].copy_from_slice(row);
+                let mut pairs = src[(2 * r + 1) * 4..].chunks_exact(4).zip(src.chunks_exact(4));
+                pairs.by_ref().take(r).for_each(|p| step(&mut sum, p));
+                for (d, p) in row.chunks_exact_mut(4).zip(pairs) {
+                    step(&mut sum, p);
                     for c in 0..4 {
-                        sum[c] += add[c] - old[c];
-                    }
-                    if x >= r {
-                        for c in 0..4 {
-                            row[(x - r) * 4 + c] = sum[c] / n;
-                        }
+                        d[c] = sum[c] / n;
                     }
                 }
             }
@@ -155,7 +156,10 @@ fn blur(px: &[u8], w: usize, r: usize) -> Vec<u8> {
         }
         thread::scope(|s| parts.into_iter().for_each(|rows| drop(s.spawn(move || down(rows, r, n)))));
     }
-    let post = |p: &[f32]| [0, 1, 2, 3].map(|i| if i < 3 && p[3] > 0. { p[i] * 255. / p[3] } else { p[i] }.min(255.) as u8);
+    let post = |p: &[f32]| {
+        let un = |v: f32| if p[3] > 0. { v * 255. / p[3] } else { v }.min(255.) as u8;
+        [un(p[0]), un(p[1]), un(p[2]), p[3].min(255.) as u8]
+    };
     let mut out = vec![0; px.len()];
     spread(&mut out, 4, |from, part| {
         for (d, p) in part.chunks_exact_mut(4).zip(a[from..].chunks_exact(4)) {
