@@ -31,7 +31,7 @@ pub struct Lamp {
 
 pub type Shed = (usize, Vec<[f64; 2]>);
 
-pub type Sheds = (f64, Vec<Shed>, Vec<Vec<Option<[[f64; 2]; 4]>>>);
+pub type Sheds = (f64, Vec<Shed>, Vec<Option<Vec<(usize, Option<[[f64; 2]; 4]>)>>>);
 
 fn span(all: &[[f64; 2]], y: usize) -> Option<(f64, f64)> {
     let (top, low) = (y as f64 - 2., y as f64 + 3.);
@@ -58,10 +58,14 @@ pub fn near(sheds: &[Shed], y: usize) -> Vec<(usize, f64, f64)> {
     sheds.iter().filter_map(|(i, all)| span(all, y).map(|(a, b)| (*i, a, b))).collect()
 }
 
-pub fn onto(near: &[(usize, f64, f64)], falls: &[Option<[[f64; 2]; 4]>], y: usize) -> Vec<(usize, f64, f64)> {
-    let cut = |&(i, a, b): &(usize, f64, f64)| match falls.get(i).and_then(Option::as_ref) {
-        Some(fall) => span(fall, y).map(|(c, d)| (i, a.max(c), b.min(d))),
-        None => Some((i, a, b)),
+pub fn onto(near: &[(usize, f64, f64)], falls: Option<&[(usize, Option<[[f64; 2]; 4]>)]>, y: usize) -> Vec<(usize, f64, f64)> {
+    let Some(falls) = falls else {
+        return near.to_vec();
+    };
+    let cut = |&(i, a, b): &(usize, f64, f64)| match falls.binary_search_by_key(&i, |f| f.0).map(|k| &falls[k].1) {
+        Ok(Some(fall)) => span(fall, y).map(|(c, d)| (i, a.max(c), b.min(d))),
+        Ok(None) => Some((i, a, b)),
+        Err(_) => None,
     };
     near.iter().filter_map(cut).collect()
 }
@@ -179,13 +183,26 @@ impl Lamp {
         });
         let pad = 3. * lod.exp2() + 1.;
         let shed = |(i, s): (usize, &Sheet)| (i, self.shed(s, pad, e, mid).unwrap_or_default());
-        let onto = |(o, r): (usize, &Sheet)| match r.takes > 0 && r.depth.is_none() {
-            true => sheets
-                .iter()
-                .enumerate()
-                .map(|(i, c)| (i != o && casts(&(i, c))).then(|| self.fall(r, c, pad, e, mid)).flatten())
-                .collect(),
-            false => vec![],
+        let meets = |f: &[[f64; 2]; 4], s: [usize; 4]| {
+            let b = f.iter().fold([f64::MAX, f64::MIN, f64::MAX, f64::MIN], |b, p| {
+                [b[0].min(p[0]), b[1].max(p[0]), b[2].min(p[1]), b[3].max(p[1])]
+            });
+            b[1] + 3. >= s[0] as f64 && b[0] - 3. <= s[1] as f64 && b[3] + 4. >= s[2] as f64 && b[2] - 4. <= s[3] as f64
+        };
+        let mut room = 32 * sheets.len();
+        let onto = |(o, r): (usize, &Sheet)| {
+            let kept: Vec<_> = match r.takes > 0 {
+                true => sheets
+                    .iter()
+                    .enumerate()
+                    .filter(|c| c.0 != o && casts(c))
+                    .map(|(i, c)| (i, r.depth.is_none().then(|| self.fall(r, c, pad, e, mid)).flatten()))
+                    .filter(|(_, f)| f.as_ref().is_none_or(|f| meets(f, r.span)))
+                    .collect(),
+                false => vec![],
+            };
+            room = room.checked_sub(kept.len())?;
+            Some(kept)
         };
         (
             lod,
@@ -315,13 +332,15 @@ mod tests {
                 for (own, i) in (0..6).flat_map(|o| (0..160 * 90).map(move |i| (o, i))) {
                     let (x, y) = (i % 160 * 2, i / 160 * 2);
                     let q = sheets[own].back.map(|b| b[0] * (x as f64 + 0.5) + b[1] * (y as f64 + 0.5) + b[2]);
-                    if q[2] <= 0. || q[2] * e.near() > 1. {
+                    let on = sheets[own].span;
+                    if q[2] <= 0. || q[2] * e.near() > 1. || !(on[0]..on[1]).contains(&x) || !(on[2]..on[3]).contains(&y) {
                         continue;
                     }
                     let z = 1. / q[2];
                     let p = [(x as f64 + 0.5 - mid.0) * z / e.zoom, (y as f64 + 0.5 - mid.1) * z / e.zoom, z];
                     let wide = super::near(&sheds, y);
-                    let some = onto(&wide, &mine[own], y);
+                    let some = onto(&wide, mine[own].as_deref(), y);
+                    assert_eq!(onto(&wide, None, y), wide);
                     let left = lamp.left(p, &sheets, own, (lod, &some), &e, mid);
                     assert_eq!(left, lamp.left(p, &sheets, own, (lod, &every), &e, mid));
                     (lit, few, many) = (lit + (left[0] < 1.) as usize, few + some.len(), many + wide.len());

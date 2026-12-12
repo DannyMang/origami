@@ -464,7 +464,7 @@ pub fn cast<'a>(
                             .zip(sheds)
                             .zip(&near)
                             .fold([1.; 3], |lit, ((l, (.., falls)), (lod, near, mine))| {
-                                let mine = mine[own].get_or_init(|| onto(near, &falls[own], y));
+                                let mine = mine[own].get_or_init(|| onto(near, falls[own].as_deref(), y));
                                 let left = l.left(p, sheets, own, (*lod, mine), e, mid);
                                 [0, 1, 2].map(|i| lit[i] * left[i])
                             });
