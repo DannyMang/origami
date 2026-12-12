@@ -22,7 +22,12 @@ hdiutil attach -quiet -readonly -nobrowse -noautoopen -mountpoint "$work/at" "$d
 app=$work/at/Origami.app
 bin=$app/Contents/MacOS
 codesign --verify --deep --strict "$app" || fail "the app in $dmg fails its signature check"
-[ "$flag" = --adhoc ] || spctl -a -t exec "$app" || fail "Gatekeeper refuses the app in $dmg"
+if [ "$flag" != --adhoc ]; then
+  spctl -a -t exec "$app" || fail "Gatekeeper refuses the app in $dmg"
+  team=$(codesign -dv "$app" 2>&1 | sed -n 's/^TeamIdentifier=//p')
+  ids=$(security find-identity -v -p codesigning)
+  grep -q "\"Developer ID Application: .*($team)\"$" <<< "$ids" || fail "the app in $dmg is signed by team $team, and this Mac holds no Developer ID of that team"
+fi
 [ "$(readlink "$bin/origami")" = origami-app ] || fail "origami is not a link to origami-app in $dmg"
 [ "$(readlink "$bin/ffprobe")" = ffmpeg ] || fail "ffprobe is not a link to ffmpeg in $dmg"
 [ "$(readlink "$work/at/Applications")" = /Applications ] || fail "$dmg has no link to Applications"
