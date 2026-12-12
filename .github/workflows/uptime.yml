@@ -1,0 +1,24 @@
+name: Uptime
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: origami.video answers
+        run: |
+          site=https://origami.video
+          get() { curl --fail --silent --show-error --location --max-time 30 --retry 2 --retry-delay 10 "$@"; }
+          get --output page.html "$site/"
+          grep -q "<title>" page.html
+          get --output latest.json "$site/latest.json"
+          version=$(jq -er .version latest.json)
+          get --head --output /dev/null "$(jq -er .url latest.json)"
+          get "$site/plugins/3d.json" | jq -e . > /dev/null
+          echo "origami $version"
