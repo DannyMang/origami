@@ -130,6 +130,7 @@ sed -i '' "s/\"version\": \".*\"/\"version\": \"$version\"/" latest.json
 sed -i '' "s/^## .* (not yet released)$/## $version ($date)/" "$log"
 built=$(git rev-parse HEAD)
 print=$(fingerprint HEAD)
+rm -f dist/head
 for crate in "${crates[@]}"; do
   cargo test --release --locked --manifest-path "$crate/Cargo.toml"
 done
