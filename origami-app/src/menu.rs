@@ -279,7 +279,7 @@ impl Origami {
     }
 
     fn check(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let found = cx.background_executor().spawn(async { latest() });
+        let found = cx.background_executor().spawn(async { latest(true) });
         cx.spawn_in(window, async move |this, cx| {
             let found = found.await;
             this.update_in(cx, |this, window, cx| this.offer(found, true, window, cx))

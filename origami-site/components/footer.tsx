@@ -8,6 +8,7 @@ const columns = [
       ["Download", links.download],
       ["Changelog", links.changelog],
       ["Install guide", links.install],
+      ["Privacy", links.privacy],
     ],
   },
   {

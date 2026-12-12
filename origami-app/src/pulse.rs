@@ -21,6 +21,7 @@ use std::{
 };
 
 const HOST: &str = "https://us.i.posthog.com";
+const PRIVACY: &str = "https://origami.video/privacy";
 const NOFOLLOW_NONBLOCK: i32 = 0x0100 | 0x0004;
 const KEY: &str = match option_env!("ORIGAMI_POSTHOG_KEY") {
     Some(key) => key,
@@ -201,6 +202,14 @@ impl Origami {
                 .text_size(px(12.))
                 .text_color(rgb(DIM))
                 .child("Help improve Origami? Send anonymous usage and crash reports.")
+                .child(
+                    div()
+                        .underline()
+                        .cursor_pointer()
+                        .hover(|s| s.text_color(rgb(TEXT)))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.open_url(PRIVACY))
+                        .child("What is sent"),
+                )
                 .child(pick("Yes", true))
                 .child(pick("No thanks", false))
         })
