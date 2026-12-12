@@ -473,6 +473,22 @@ fn dated(c: &Clip) -> [Option<Stamp>; 4] {
     }
 }
 
+fn bare(c: &Clip) -> Clip {
+    Clip {
+        id: 0,
+        into: 0,
+        z: 0,
+        line: 0,
+        label: String::new(),
+        pos: (None, None),
+        rotate: Val::Fixed(0.),
+        opacity: Val::Fixed(1.),
+        blend: String::new(),
+        matte: None,
+        ..c.clone()
+    }
+}
+
 fn showing(tl: &Timeline, t: f64) -> usize {
     let films = |c: &Clip| match c.kind {
         Kind::Video => 1,
@@ -545,6 +561,7 @@ pub struct Preview {
     was: (HashMap<String, Option<Px>>, HashMap<String, Laid>),
     mips: [HashMap<usize, Arc<Mips>>; 2],
     groups: [HashMap<Spot, Held>; 2],
+    twins: Vec<(Clip, String, Px)>,
     depths: [HashMap<usize, Arc<Depth>>; 2],
     spare: Vec<Vec<u8>>,
     stamps: HashMap<String, (Option<(u64, SystemTime)>, Option<bool>)>,
@@ -575,6 +592,7 @@ impl Default for Preview {
             was: Default::default(),
             mips: Default::default(),
             groups: Default::default(),
+            twins: vec![],
             depths: Default::default(),
             spare: vec![],
             stamps: HashMap::new(),
@@ -1102,11 +1120,11 @@ impl Preview {
             }
         };
         self.rough |= n > 0;
+        let key = || if n > 0 { format!("{}|{n}", done(&base)) } else { done(&base) };
         let px = match (now.is_empty() || px.len() < len, c.kind != Kind::Video || c.step > 0.) {
             (true, _) => px,
             (false, true) => {
-                let key = if n > 0 { format!("{}|{n}", done(&base)) } else { done(&base) };
-                let px = kept(&mut self.stills, &mut self.was.0, key, || {
+                let px = kept(&mut self.stills, &mut self.was.0, key(), || {
                     Some(fx::paint(&now, shrink(px), (tw, th), k))
                 })?;
                 if fixed {
@@ -1117,7 +1135,20 @@ impl Preview {
                 }
                 px
             }
-            (false, false) => fx::paint(&now, shrink(px), (tw, th), k),
+            (false, false) => {
+                let (me, key) = (bare(c), key());
+                match self.twins.iter().find(|o| o.0 == me && o.1 == key) {
+                    Some(o) => o.2.clone(),
+                    None => {
+                        let px = fx::paint(&now, shrink(px), (tw, th), k);
+                        let twin = |m: &Clip| m.video && !ptr::eq(m, c) && m.src == c.src && live(m, t) && bare(m) == me;
+                        if tl.clips.iter().any(twin) {
+                            self.twins.push((me, key, px.clone()));
+                        }
+                        px
+                    }
+                }
+            }
         };
         (px.len() >= len).then_some((px, (tw, th), (x as i64, y as i64), cut))
     }
@@ -1658,6 +1689,7 @@ impl Preview {
             self.ahead(&key, end + 1, rate);
         }
         self.spare.clear();
+        self.twins.clear();
         out
     }
 }
