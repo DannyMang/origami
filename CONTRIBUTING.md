@@ -135,7 +135,7 @@ Building a version and shipping it are two steps, and nothing reaches GitHub or 
 
 `./image.sh publish <dmg>` is the only thing that uploads a disk image. It refuses unless the image passes the checks above, holds the version `latest.json` names, and that version's tag is part of the branch. A stored `Origami-<version>.dmg` is never replaced. The site deploy (`docs/README.md`) never touches the image.
 
-The 3D plugin ships apart from the app: `./plugin.sh` builds it and its feed into `dist`, and `./plugin.sh publish` uploads the plugin and then the feed, refusing when the feed's SHA-256 is not the plugin's or when that version is already stored with other contents. `--dry-run` prints the uploads.
+The 3D plugin ships apart from the app: `SIGN_ID="Developer ID Application: …" ./plugin.sh` builds it, signs it with that identity under the name `video.origami.app.3d` and writes its feed into `dist`, and without `SIGN_ID` makes an unsigned test build. `SIGN_ID=… ./plugin.sh publish` uploads the plugin and then the feed, refusing when the plugin is not signed by the team of `SIGN_ID`, when the feed's SHA-256 is not the plugin's or when that version is already stored with other contents. `--dry-run` prints the uploads. An app signed with a Developer ID installs and runs only a plugin signed by its own team, which it reads from its own signature; a build without a team checks the SHA-256 alone.
 
 To tell older versions they should update, add `"minimum": "<oldest supported version>"` to `latest.json`: a version below it says so in an alert each time it opens, with Download and Later, and keeps working.
 
