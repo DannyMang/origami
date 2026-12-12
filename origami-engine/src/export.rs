@@ -493,6 +493,9 @@ pub fn render(tl: &Timeline, out: &str, o: &Opts, mut progress: impl FnMut(f64))
             bail!("line {}: {file} is not a .cube file with a 0 to 1 domain", c.line);
         }
     }
+    if let Some(lost) = text::fontless(&tl.clips) {
+        bail!(lost);
+    }
     let (k, size) = sized(tl, o);
     if let Some(c) = tl.clips.iter().find(|c| {
         let (w, h, ..) = place(c, (size.0 as f64, size.1 as f64), k);

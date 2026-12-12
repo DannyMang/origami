@@ -14,6 +14,7 @@ use std::{
 use ttf_parser::Face;
 
 const SPARE: &str = "/System/Library/Fonts/Supplemental/Arial Unicode.ttf";
+const PLAIN: &str = "/System/Library/Fonts/HelveticaNeue.ttc";
 const TYPED: [char; 7] = ['\n', '\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}'];
 
 type Kept = (Arc<Font>, BTreeSet<char>);
@@ -55,22 +56,30 @@ fn few(mut data: Vec<u8>, asked: &BTreeSet<char>) -> Option<Font> {
     Font::from_bytes(data, settings).ok().filter(|_| fits)
 }
 
-fn face(path: &str, text: &str) -> Arc<Font> {
+fn face(path: &str, text: &str) -> Option<Arc<Font>> {
+    found(path, text, PLAIN)
+}
+
+fn found(path: &str, text: &str, plain: &str) -> Option<Arc<Font>> {
     let id = fs::metadata(path)
         .ok()
         .filter(|m| m.is_file() && m.len() < 1 << 27)
         .map(|m| (m.dev(), m.ino()));
-    let plain = "/System/Library/Fonts/HelveticaNeue.ttc";
     let mut fonts = FONTS.lock().unwrap();
     if let Some(f) = fonts.get(&id).filter(|f| text.chars().all(|c| f.1.contains(&c))) {
-        return f.0.clone();
+        return Some(f.0.clone());
     }
     let mut asked = fonts.pop(&id).map_or_else(|| (' '..='~').collect(), |f| f.1);
     asked.extend(text.chars());
     let load = |p: &str| few(fs::read(p).ok()?, &asked).map(Arc::new);
-    let font = id.and_then(|_| load(path)).or_else(|| load(plain)).unwrap();
+    let font = id.and_then(|_| load(path)).or_else(|| load(plain))?;
     fonts.put(id, (font.clone(), asked));
-    font
+    Some(font)
+}
+
+pub fn fontless(all: &[Clip]) -> Option<String> {
+    let bare = all.iter().any(|c| c.kind == Kind::Text && face(&c.font, "").is_none());
+    bare.then(|| format!("text cannot be drawn: the system font {PLAIN} is missing or unreadable"))
 }
 
 fn lacks(font: &Font, text: &str) -> String {
@@ -82,7 +91,10 @@ pub fn learn(all: &[Clip]) {
     for c in all.iter().filter(|c| c.kind == Kind::Text) {
         *said.entry(&c.font).or_default() += &c.src;
     }
-    let odd: String = said.iter().map(|(font, text)| lacks(&face(font, text), text)).collect();
+    let odd: String = said
+        .iter()
+        .filter_map(|(font, text)| Some(lacks(&*face(font, text)?, text)))
+        .collect();
     if !odd.is_empty() {
         face(SPARE, &odd);
     }
@@ -134,9 +146,12 @@ pub struct Glyph {
 
 pub fn glyphs(c: &Clip, k: f64, ink: bool) -> (Vec<Glyph>, usize, usize) {
     let mut layout = Layout::new(CoordinateSystem::PositiveYDown);
-    let (main, size) = (face(&c.font, &c.src), c.size * c.scale.max() * k);
-    let odd = lacks(&main, &c.src);
-    let fonts: Vec<Arc<Font>> = [main].into_iter().chain((!odd.is_empty()).then(|| face(SPARE, &odd))).collect();
+    let Some(main) = face(&c.font, &c.src) else { return (vec![], 0, 0) };
+    let (odd, size) = (lacks(&main, &c.src), c.size * c.scale.max() * k);
+    let fonts: Vec<Arc<Font>> = [main]
+        .into_iter()
+        .chain(Some(&odd).filter(|o| !o.is_empty()).and_then(|o| face(SPARE, o)))
+        .collect();
     let pick = |ch| (fonts[0].lookup_glyph_index(ch) == 0 && fonts.get(1).is_some_and(|f| f.lookup_glyph_index(ch) != 0)) as usize;
     let mut runs: Vec<(usize, usize)> = vec![];
     for (i, ch) in c.src.char_indices() {
@@ -253,6 +268,10 @@ pub fn raster(c: &Clip, k: f64) -> (Vec<u8>, usize, usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn face(path: &str, text: &str) -> Arc<Font> {
+        super::face(path, text).unwrap()
+    }
 
     // hex colours like #f80 or #ff880080 are understood, with or without transparency, and bad ones rejected
     #[test]
@@ -468,6 +487,15 @@ mod tests {
         assert!(Arc::ptr_eq(&face(bold, ""), &face(spelled, "")));
         let a = |path| face(path, "").metrics('a', 40.);
         assert_eq!([a("/nowhere.ttf"), a("")], [a("/System/Library/Fonts/HelveticaNeue.ttc"); 2]);
+    }
+
+    // when neither the asked font nor the system's own can be read, text is left out and a message says why,
+    // rather than the app closing
+    #[test]
+    fn a_missing_system_font_is_reported() {
+        let _tidy = crate::tests::TIDY.write();
+        assert!(found("/nowhere.ttf", "\u{f8fe}", "/nowhere.ttc").is_none());
+        assert!(found("/nowhere.ttf", "a", PLAIN).is_some() && fontless(&[crate::tests::clip("text", "")]).is_none());
     }
 
     // only the letters actually used are loaded from a font, and they look exactly like the full font's letters
