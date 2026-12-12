@@ -1516,10 +1516,18 @@ impl Preview {
             (size.0 / 2., size.1 / 2.),
             self.halt.clone(),
         );
-        let sheds: Vec<Vec<Sheds>> = all
+        let pairs: Vec<_> = all
             .iter()
-            .map(|(sheets, e, lamps)| lamps.iter().map(|l| l.sheds(sheets, e, mid)).collect())
+            .flat_map(|(sheets, e, lamps)| lamps.iter().map(move |l| (sheets, e, l)))
             .collect();
+        let mut flat: Vec<Option<Sheds>> = pairs.iter().map(|_| None).collect();
+        spread(&mut flat, 1, |from, part| {
+            for (s, (sheets, e, l)) in part.iter_mut().zip(&pairs[from..]) {
+                *s = Some(l.sheds(sheets, e, mid));
+            }
+        });
+        let mut flat = flat.into_iter().flatten();
+        let sheds: Vec<Vec<Sheds>> = all.iter().map(|s| flat.by_ref().take(s.2.len()).collect()).collect();
         spread(out, pw * 4, |from, rows| {
             let (top, n) = (from / (pw * 4), all.len());
             if halt.load(Ordering::Relaxed) {
