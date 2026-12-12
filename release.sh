@@ -42,15 +42,20 @@ if [ -n "$publish" ]; then
   git merge-base --is-ancestor origin/main HEAD || fail "main on GitHub has moved since the build: pull it and build $version again"
   feed=$(jq -r .version latest.json)
   [ "$feed" = "$version" ] || fail "latest.json names $feed: build first with ./release.sh $version"
-  for file in dist/Origami.dmg dist/notes.md "$source" "$dav1d"; do
+  for file in dist/Origami.dmg dist/notes.md dist/head "$source" "$dav1d"; do
     [ -f "$file" ] || fail "$file is missing: build first with ./release.sh $version"
   done
   [ "$(./image.sh check dist/Origami.dmg)" = "$version" ] || fail "dist/Origami.dmg does not hold $version"
+  grep -qxF "SHA-256 of Origami.dmg: $(shasum -a 256 dist/Origami.dmg | cut -d' ' -f1)" dist/notes.md || fail "dist/Origami.dmg is not the image ./release.sh $version built: build it again"
   gh auth status > /dev/null || fail "sign in to GitHub first with gh auth login"
   if git rev-parse -q --verify "refs/tags/$tag" > /dev/null; then
     [ -z "$(git status --porcelain)" ] || fail "$tag exists but the tree has changes: commit or discard them"
     git merge-base --is-ancestor "$tag^{commit}" HEAD || fail "$tag is not part of main"
   else
+    [ "$(cat dist/head)" = "$(git rev-parse HEAD)" ] || fail "main has moved since ./release.sh $version built dist/Origami.dmg: build it again"
+    made=(latest.json "$log" "${crates[@]/%//Cargo.toml}" "${crates[@]/%//Cargo.lock}")
+    extra=$(git status --porcelain --untracked-files=no | cut -c4- | grep -vxFf <(printf '%s\n' "${made[@]}") || true)
+    [ -z "$extra" ] || fail "the tree has changes the build did not make: $extra"
     [ -z "$(git status --porcelain)" ] || run git commit -am "Release $version"
     run git tag -a "$tag" -m "Origami $version"
   fi
@@ -121,6 +126,7 @@ done
 awk -v h="## $version ($date)" '$0 == h { on = 1; next } /^## / { on = 0 } on' "$log" > dist/notes.md
 [ -z "$adhoc" ] || printf '\nOrigami is not signed with an Apple Developer ID yet: the README says how to open it the first time.\n' >> dist/notes.md
 printf '\nSHA-256 of Origami.dmg: %s\n' "$(shasum -a 256 dist/Origami.dmg | cut -d' ' -f1)" >> dist/notes.md
+git rev-parse HEAD > dist/head
 
 cat <<EOF
 
