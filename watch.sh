@@ -39,23 +39,29 @@ answer() {
   get --no-fail -I -o /dev/null -w '%{http_code}' "$1" || true
 }
 etag() {
-  tr -d '\r' | awk 'tolower($1) == "etag:" { print $2 }' | tail -1
+  tr -d '\r' < "$1" | awk '/^HTTP\// { e = "" } tolower($1) == "etag:" && $2 ~ /^"[0-9a-f]+(-[0-9]+)?"$/ { e = $2 } END { print e }'
+}
+look() {
+  get -I -o "$work/head" "$1" && etag "$work/head"
+}
+has() {
+  [[ $1 != *$'\n'* ]] && grep -qxF -- "$1" "$seen"
 }
 same() {
   local url=$1 keep=$2 what=$3 now got sum
   shift 3
-  now=$(get -I "$url" | etag) || {
+  now=$(look "$url") || {
     differs "$url does not answer"
     return
   }
   [ -n "$now" ] || {
-    differs "$url sends no ETag, so it is not downloaded"
+    differs "$url sends no storage ETag, so it is not downloaded"
     return
   }
   for sum in "$@"; do
-    [ -z "$sum" ] || ! grep -qxF "$now $sum" "$seen" || return 0
+    [ -z "$sum" ] || ! has "$now $sum" || return 0
   done
-  get -D "$work/head" -o "$work/got" "$url" || {
+  get -D "$work/sent" -o "$work/got" "$url" || {
     differs "could not download $url"
     return
   }
@@ -63,8 +69,12 @@ same() {
   for sum in "$@"; do
     if [ -n "$sum" ] && [ "$got" = "$sum" ]; then
       mv "$work/got" "$keep"
-      now=$(etag < "$work/head")
-      [ -z "$now" ] || echo "$now $sum" >> "$seen"
+      now=$(etag "$work/sent")
+      [ -n "$now" ] || {
+        differs "$url sent no storage ETag with its download, so nothing can be tied to it"
+        return
+      }
+      echo "$now $sum" >> "$seen"
       return
     fi
   done
@@ -73,23 +83,30 @@ same() {
 tie() {
   local url=$1 what=$2 now sum
   shift 2
-  now=$(get -I "$url" | etag) || {
+  now=$(look "$url") || {
     differs "$url does not answer"
     return
   }
   [ -n "$now" ] || {
-    differs "$url sends no ETag, so it cannot be compared"
+    differs "$url sends no storage ETag, so it cannot be compared"
     return
   }
   for sum in "$@"; do
-    [ -z "$sum" ] || ! grep -qxF "$now $sum" "$seen" || return 0
+    [ -z "$sum" ] || ! has "$now $sum" || return 0
   done
+  case $now in
+    *-*)
+      differs "$url was stored in parts, so its ETag cannot show whether it is $what"
+      return
+      ;;
+  esac
   for sum in "$@"; do
-    [ -z "$sum" ] || ! grep -qF " $sum" "$seen" || {
+    [ -z "$sum" ] || ! grep -qE "^\"[0-9a-f]+(-[0-9]+)?\" $sum\$" "$seen" || {
       differs "$url is not $what"
       return
     }
   done
+  differs "$url has no verified copy to be compared with"
 }
 pin() {
   local was
@@ -117,6 +134,11 @@ done < "$work/said"
 api --paginate "repos/$repo/git/matching-refs/tags/v" --jq '.[] | .ref + " " + .object.sha' > "$work/tags" || fail "could not read the tags of $repo from GitHub"
 while read -r ref sha; do
   tag=${ref#refs/tags/}
+  [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+    differs "tag $tag is not named like v1.2.3"
+    continue
+  }
+  [[ $sha =~ ^[0-9a-f]{40}$ ]] || fail "GitHub names no commit for $tag"
   pin "$ref" "$sha" "$tag has moved since an earlier check"
   on=$(api "repos/$repo/compare/main...$ref" --jq '.status + " " + (.merge_base_commit.commit.message | split("\n")[0])') || fail "could not compare $tag with main on GitHub"
   case $on in
@@ -126,12 +148,14 @@ while read -r ref sha; do
   esac
 done < "$work/tags"
 
-get "$site/plugins/3d.json" > "$work/3d.json" || fail "could not read $site/plugins/3d.json"
+get -o "$work/3d.json" "$site/plugins/3d.json" || fail "could not read $site/plugins/3d.json"
 plug=$(jq -er .version "$work/3d.json") || fail "$site/plugins/3d.json names no version"
 sum=$(jq -er '.sha256 | ascii_downcase' "$work/3d.json") || fail "$site/plugins/3d.json names no sha256"
 from=$(jq -er .url "$work/3d.json") || fail "$site/plugins/3d.json names no url"
 if [[ ! $plug =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
   differs "$site/plugins/3d.json names the version \"$plug\""
+elif [[ ! $sum =~ ^[0-9a-f]{64}$ ]]; then
+  differs "$site/plugins/3d.json names no SHA-256 of 64 hex digits"
 elif [ "$from" != "$site/plugins/origami-3d-$plug" ]; then
   differs "$site/plugins/3d.json names $from, not $site/plugins/origami-3d-$plug"
 else
@@ -143,13 +167,15 @@ api "repos/$repo/releases/latest" > "$work/latest" || fail "could not read the l
 newest=$(jq -r .tag_name "$work/latest")
 newer=$(jq -r '.assets[] | select(.name == "Origami.dmg") | .digest' "$work/latest")
 fresh=$(jq 'now - (.published_at | fromdateiso8601) < 3600' "$work/latest")
-get "$site/latest.json" > "$work/feed" || fail "could not read $site/latest.json"
+[[ $newer =~ ^sha256:[0-9a-f]{64}$ ]] || newer=
+get -o "$work/feed" "$site/latest.json" || fail "could not read $site/latest.json"
 version=$(jq -er .version "$work/feed") || fail "$site/latest.json names no version"
 url=$(jq -er .url "$work/feed") || fail "$site/latest.json names no url"
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "$site/latest.json names the version \"$version\""
 [ "v$version" = "$newest" ] || [ "$fresh" = true ] || differs "$site/latest.json offers $version, but the latest release on GitHub is $newest"
 [ "$url" = "$site/Origami.dmg" ] || differs "$site/latest.json sends downloads to $url, not $site/Origami.dmg"
 want=$(jq -r --arg tag "v$version" 'select(.tag_name == $tag) | .assets[] | select(.name == "Origami.dmg") | .digest' "$work/releases")
+[[ $want =~ ^sha256:[0-9a-f]{64}$ ]] || want=
 what="the Origami.dmg of GitHub release v$version"
 kept=$site/Origami-$version.dmg
 if [ -z "$want" ]; then
@@ -157,7 +183,7 @@ if [ -z "$want" ]; then
 else
   case $(answer "$kept") in
     200) same "$kept" "$work/image" "$what" "$want" ;;
-    404) differs "$kept is missing: ./rollback.sh $version cannot go back to it, and $site/Origami.dmg has no stored copy to be compared with" ;;
+    404) differs "$kept is missing, so ./rollback.sh $version cannot go back to it" ;;
     *) differs "$kept does not answer" ;;
   esac
 fi
