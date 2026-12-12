@@ -196,7 +196,7 @@ fn graph(
     (k, (w, h)): (f64, (usize, usize)),
 ) -> (Vec<String>, String) {
     let size = (w as f64, h as f64);
-    let (mut ins, mut f, mut mix, mut b0, mut fills) = (vec![], vec![], String::new(), 0, 0);
+    let (mut ins, mut f, mut mix, mut b0, mut fills, mut films) = (vec![], vec![], String::new(), 0, 0, vec![]);
     learn(tl, from);
     let seen = |c: &Clip| {
         part.is_none_or(|(a, b)| {
@@ -234,6 +234,9 @@ fn graph(
             }
             (None, Kind::Image) if video => ins.extend(own(&[&["-protocol_whitelist", "file"], literal(&c.src), &["-i", &c.src]].concat())),
             (None, Kind::Video | Kind::Sound) if video && c.video || part.is_none() && c.audio && c.gain > 0. => {
+                if video && c.video {
+                    films.push((ins.len(), c.start, c.end, if c.w * c.h > 1920 * 1080 { "4" } else { "2" }));
+                }
                 let (at, slack) = (c.src_in + skip * c.speed, lead(&c.src));
                 let whole = at < head(&c.src);
                 let lead = if whole { at } else { slack.min(at) };
@@ -343,6 +346,13 @@ fn graph(
                 ((c.start - from).max(0.) * 1000.).round()
             ));
             mix += &format!("[a{i}]");
+        }
+    }
+    if films.len() > thread::available_parallelism().map_or(8, usize::from) {
+        for &(at, on, off, n) in films.iter().rev() {
+            if films.iter().any(|f| f.0 != at && f.1 < off && on < f.2) {
+                ins.splice(at..at, own(&["-threads", n]));
+            }
         }
     }
     let n = mix.matches('[').count();
