@@ -1,11 +1,11 @@
 use crate::{
-    fbxmat::Shelf,
+    fbxmat::{Shelf, regular},
     mat::Mat,
     scene::{Eye, Lamp, Node, Part, Scene, Track, corners, lost},
 };
 use anyhow::{Result, anyhow};
 use gltf::animation::Interpolation::Linear;
-use std::{collections::HashMap, f32::consts::PI, fs::File, path::Path};
+use std::{collections::HashMap, f32::consts::PI, path::Path};
 use ufbx::{LightType, Matrix, Vec3};
 
 fn wide(m: &Matrix) -> Mat {
@@ -113,7 +113,7 @@ fn part(mesh: &ufbx::Mesh, faces: &ufbx::MeshPart, material: Option<usize>) -> O
 
 pub fn load(src: &str, animation: Option<&str>, drawn: bool) -> Result<Scene> {
     let name = Path::new(src).file_name().unwrap_or_default().to_string_lossy();
-    let open = |path: &str, _: &ufbx::OpenFileInfo| Some(ufbx::Stream::File(Path::new(path).is_file().then(|| File::open(path).ok())??));
+    let open = |path: &str, _: &ufbx::OpenFileInfo| regular(Path::new(path)).map(ufbx::Stream::File);
     let opts = ufbx::LoadOpts {
         open_file_cb: ufbx::OpenFileCb::Ref(&open),
         target_axes: ufbx::CoordinateAxes::right_handed_y_up(),

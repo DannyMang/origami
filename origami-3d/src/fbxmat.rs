@@ -1,11 +1,26 @@
 use crate::scene::{Look, MAPS, Map, Picture, plain};
-use std::{collections::HashMap, fs, path::Path};
+use std::{
+    collections::HashMap,
+    fs::{File, OpenOptions},
+    io::Read,
+    os::unix::fs::OpenOptionsExt,
+    path::Path,
+};
 use ufbx::{MaterialMap, Texture};
+
+const NONBLOCK: i32 = 4;
 
 pub struct Shelf<'a> {
     home: &'a Path,
     held: HashMap<(u32, u32, u8), Option<usize>>,
     pub pictures: Vec<Picture>,
+}
+
+pub fn regular(path: &Path) -> Option<File> {
+    let file = path
+        .is_file()
+        .then(|| OpenOptions::new().read(true).custom_flags(NONBLOCK).open(path).ok())??;
+    file.metadata().ok()?.is_file().then_some(file)
 }
 
 fn file(from: &MaterialMap) -> Option<&Texture> {
@@ -22,8 +37,11 @@ fn read(texture: &Texture, home: &Path) -> Option<Picture> {
         .chain(bare)
         .filter(|n| !n.is_empty())
         .map(|n| home.join(n))
-        .filter(|p| p.is_file())
-        .find_map(|p| fs::read(p).ok());
+        .find_map(|p| {
+            let mut bytes = vec![];
+            regular(&p)?.read_to_end(&mut bytes).ok()?;
+            Some(bytes)
+        });
     let bytes = if texture.content.is_empty() {
         found?
     } else {
