@@ -6,7 +6,7 @@ Only the newest release gets fixes. Origami checks for a newer version each time
 
 ## Reporting a problem
 
-Please do not open a public issue for a security problem. Use **Report a vulnerability** on the [Security tab](https://github.com/DannyMang/origami/security/advisories/new), which reaches the maintainer privately.
+Please do not open a public issue for a security problem. Use **Report a vulnerability** on the [Security tab](https://github.com/DannyMang/origami/security/advisories/new), which reaches the maintainer privately. If you cannot use GitHub, write to support@origami.video.
 
 Include the Origami version shown on the launch screen, your macOS version, what someone could do with the problem, and the smallest script, media file or steps that show it. The fix is released first; the report is then made public, crediting you unless you would rather not be named.
 
