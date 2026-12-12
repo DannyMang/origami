@@ -3,7 +3,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use gpui::Context;
 use hyper::{
     Request,
-    body::{Body, Incoming},
+    body::{Body, Bytes, Frame, Incoming},
     http::request::Parts,
     service::{Service, service_fn},
 };
@@ -24,9 +24,7 @@ use rmcp::{
 use serde::Deserialize;
 use serde_json::json;
 use std::{
-    fs,
-    future::poll_fn,
-    io,
+    fs, io,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     pin::Pin,
@@ -35,6 +33,7 @@ use std::{
         atomic::{AtomicBool, AtomicU16, Ordering::Relaxed},
         mpsc,
     },
+    task::{self, Poll},
     thread,
     time::{Duration, Instant},
 };
@@ -395,14 +394,19 @@ pub fn link() -> String {
     format!("claude mcp add --transport http origami http://{}/mcp", host())
 }
 
-async fn whole(mut body: Incoming) -> io::Result<String> {
-    let mut bytes = vec![];
-    while let Some(frame) = poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)).await {
-        if let Ok(data) = frame.map_err(io::Error::other)?.into_data() {
-            bytes.extend_from_slice(&data);
+struct Due(Incoming, Pin<Box<tokio::time::Sleep>>);
+
+impl Body for Due {
+    type Data = Bytes;
+    type Error = io::Error;
+
+    fn poll_frame(self: Pin<&mut Self>, cx: &mut task::Context) -> Poll<Option<io::Result<Frame<Bytes>>>> {
+        let Due(body, due) = self.get_mut();
+        match due.as_mut().poll(cx) {
+            Poll::Ready(()) => Poll::Ready(Some(Err(io::ErrorKind::TimedOut.into()))),
+            Poll::Pending => Pin::new(body).poll_frame(cx).map_err(io::Error::other),
         }
     }
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 pub fn serve(port: u16) {
@@ -435,12 +439,8 @@ pub fn serve(port: u16) {
                 }
                 let (rmcp, held) = (TowerToHyperService::new(service.clone()), open.clone());
                 let service = service_fn(move |ask: Request<Incoming>| {
-                    let rmcp = rmcp.clone();
-                    async move {
-                        let (head, body) = ask.into_parts();
-                        let body = tokio::time::timeout(IDLE, whole(body)).await.map_err(io::Error::other)??;
-                        rmcp.call(Request::from_parts(head, body)).await.map_err(io::Error::other)
-                    }
+                    let (head, body) = ask.into_parts();
+                    rmcp.call(Request::from_parts(head, Due(body, Box::pin(tokio::time::sleep(IDLE)))))
                 });
                 tokio::spawn(async move {
                     let served = hyper::server::conn::http1::Builder::new()
@@ -517,7 +517,7 @@ mod tests {
     }
 
     // an ai assistant connected to the app can read the open project, its timeline, frames and comments, while web
-    // pages, other people's files and floods of connections are refused and connections that stall are closed
+    // pages, other people's files, floods of connections, oversized or garbled requests and stalled connections are refused
     #[gpui::test]
     fn agent_reads_the_open_project(cx: &mut TestAppContext) {
         cx.update(crate::menu::install);
@@ -636,10 +636,18 @@ mod tests {
         assert_eq!(shut(), 40);
         let list = post(&view, cx, json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }), "X-None: 1").0;
         assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 8);
+        let ask = |more: &str| {
+            let heads = "Content-Type: application/json\r\nAccept: application/json, text/event-stream";
+            format!("POST /mcp HTTP/1.1\r\nHost: {}\r\n{heads}\r\n{more}\r\n\r\n", host()).into_bytes()
+        };
+        let answer = |s: &mut TcpStream| {
+            let mut said = vec![];
+            let _ = s.set_read_timeout(Some(Duration::from_secs(3)));
+            let _ = s.read_to_end(&mut said);
+            String::from_utf8_lossy(&said).into_owned()
+        };
         let mut slow = TcpStream::connect(host()).unwrap();
-        let ask = "Content-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: 64";
-        slow.write_all(format!("POST /mcp HTTP/1.1\r\nHost: {}\r\n{ask}\r\n\r\n", host()).as_bytes())
-            .unwrap();
+        slow.write_all(&ask("Content-Length: 64")).unwrap();
         slow.set_read_timeout(Some(Duration::from_millis(250))).unwrap();
         let waiting = |r: &io::Result<usize>| {
             r.as_ref()
@@ -650,10 +658,23 @@ mod tests {
             let _ = slow.write_all(b" ");
             got = slow.read(&mut [0]);
         }
-        assert!(
-            !waiting(&got) && !matches!(got, Ok(1)) && start.elapsed() < IDLE * 3,
-            "{got:?} {:?}",
-            start.elapsed()
-        );
+        assert!(!waiting(&got) && start.elapsed() < IDLE * 3, "{got:?} {:?}", start.elapsed());
+        let odd = [
+            &br#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"x":""#[..],
+            &[0xff, 0xfe],
+            br#""}}"#,
+        ]
+        .concat();
+        let mut bad = TcpStream::connect(host()).unwrap();
+        bad.write_all(&[ask(&format!("Content-Length: {}\r\nConnection: close", odd.len())), odd].concat())
+            .unwrap();
+        let said = answer(&mut bad);
+        assert!(said.starts_with("HTTP/1.1 400") && said.contains("Parse error"), "{said}");
+        let mut big = TcpStream::connect(host()).unwrap();
+        big.write_all(&ask("Content-Length: 67108864")).unwrap();
+        big.set_write_timeout(Some(Duration::from_secs(1))).unwrap();
+        let sent = (0..1024).take_while(|_| big.write_all(&[b' '; 1 << 16]).is_ok()).count();
+        let said = answer(&mut big);
+        assert!(sent < 256 && said.starts_with("HTTP/1.1 413"), "{sent} {said}");
     }
 }
