@@ -141,7 +141,7 @@ To tell older versions they should update, add `"minimum": "<oldest supported ve
 
 ### Taking a release back
 
-`./rollback.sh <last good version>` withdraws the version `latest.json` names. It downloads the stored image of the good version and checks it like a new one, sets `latest.json` back to that version with the bad one under `"withdrawn"`, commits that, puts the good image at `Origami.dmg`, marks the good GitHub release as Latest and the bad one as a withdrawn pre-release without its dmg, deploys the site and pushes `main`. It can be run again after a failure. `--dry-run` checks the stored image and prints the rest; run it before each launch.
+`./rollback.sh <last good version>` withdraws the version `latest.json` names. It downloads the stored image of the good version and checks it like a new one, sets `latest.json` back to that version with the bad one under `"withdrawn"`, commits that, puts the good image at `Origami.dmg`, marks the good GitHub release as Latest and the bad one as a withdrawn pre-release without its dmg (a release GitHub keeps immutable keeps its dmg), deploys the site and pushes `main`. It can be run again after a failure. `--dry-run` checks the stored image and prints the rest; run it before each launch.
 
 - New downloads get the good version as soon as the image is put back, before the site deploy finishes.
 - Someone running a withdrawn version is told at each start that it was withdrawn, with a download of the good one, if their version reads the `withdrawn` list: every version after 0.3.0 does. 0.3.0 and older ignore the list and are never offered a lower version, so they can only be reached by a higher version, with `minimum` to make it insistent.

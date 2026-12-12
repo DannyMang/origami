@@ -52,7 +52,7 @@ else
   ./image.sh publish "$dmg"
 fi
 run gh release edit "v$version" --latest
-if gh release view "v$bad" --json assets --jq '.assets[].name' > "$work/assets"; then
+if gh release view "v$bad" --json assets,isImmutable --jq 'if .isImmutable then empty else .assets[].name end' > "$work/assets"; then
   run gh release edit "v$bad" --prerelease --title "Origami $bad (withdrawn)"
   ! grep -qx Origami.dmg "$work/assets" || run gh release delete-asset "v$bad" Origami.dmg --yes
 fi
