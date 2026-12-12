@@ -55,7 +55,8 @@ if [ -n "$publish" ]; then
     [ -z "$(git status --porcelain)" ] || fail "$tag exists but the tree has changes: commit or discard them"
     git merge-base --is-ancestor "$tag^{commit}" HEAD || fail "$tag is not part of main"
   else
-    [ "$(cat dist/head)" = "$(git rev-parse HEAD)" ] || fail "main has moved since ./release.sh $version built dist/Origami.dmg: build it again"
+    built=$(cat dist/head)
+    [ "$built" = "$(git rev-parse HEAD)" ] || [ "$(git log -1 --format='%P %s')" = "$built Release $version" ] || fail "main has moved since ./release.sh $version built dist/Origami.dmg: build it again"
     made=(latest.json "$log" "${crates[@]/%//Cargo.toml}" "${crates[@]/%//Cargo.lock}")
     extra=$(git status --porcelain | cut -c4- | grep -vxFf <(printf '%s\n' "${made[@]}") || true)
     [ -z "$extra" ] || fail "the tree has changes the build did not make: $extra"
