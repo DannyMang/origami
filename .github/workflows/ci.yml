@@ -19,7 +19,7 @@ jobs:
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
       RUSTFLAGS: -Dwarnings
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - run: brew install ffmpeg
