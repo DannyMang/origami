@@ -17,6 +17,7 @@ const FEED: &str = "https://origami.video/plugins/3d.json";
 const REACH: &str = "Could not reach origami.video";
 const DAMAGED: &str = "The download was damaged: nothing installed";
 const FOREIGN: &str = "The download is not signed by Origami: nothing installed";
+const STRANGER: &str = "The installed plugin is not signed by Origami: download it again";
 const SAVE: &str = "Could not save the plugin";
 
 pub type Feed = (String, String, String);
@@ -102,11 +103,14 @@ impl Origami {
         let ask = online && env::var_os("ORIGAMI_NO_UPDATE_CHECK").is_none();
         let seen = cx
             .background_executor()
-            .spawn(async move { (plugin().and_then(|p| version(&p)), ask.then(feed).flatten()) });
+            .spawn(async move { (plugin().map(|p| version(&p)), ask.then(feed).flatten()) });
         cx.spawn(async move |this, cx| {
             let (have, feed) = seen.await;
             this.update(cx, |this, cx| {
-                (this.plug.have, this.plug.feed) = (have, feed.or(this.plug.feed.take()));
+                if have == Some(None) {
+                    this.plug.said = STRANGER.into();
+                }
+                (this.plug.have, this.plug.feed) = (have.flatten(), feed.or(this.plug.feed.take()));
                 cx.notify();
             })
         })

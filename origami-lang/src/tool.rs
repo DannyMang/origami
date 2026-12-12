@@ -1,3 +1,4 @@
+use crate::trust::{UNTRUSTED, trusted};
 use anyhow::{Result, anyhow, bail};
 use std::{
     collections::HashMap,
@@ -128,36 +129,6 @@ pub fn plugin(home: &Path) -> Option<PathBuf> {
     found(&HERE, home)
 }
 
-static TEAM: LazyLock<Option<String>> = LazyLock::new(|| {
-    let said = output(Command::new("/usr/bin/codesign").arg("-dv").arg(env::current_exe().ok()?)).ok()?;
-    team(&String::from_utf8_lossy(&said.stderr))
-});
-
-fn team(said: &str) -> Option<String> {
-    let id = said.lines().find_map(|l| l.strip_prefix("TeamIdentifier="))?;
-    (id.len() == 10 && id.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())).then(|| id.into())
-}
-
-fn rule(team: &str) -> String {
-    format!(
-        "=identifier \"video.origami.app.3d\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists \
-         and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"{team}\""
-    )
-}
-
-fn signed(tool: &Path, team: &str) -> bool {
-    let check = output(
-        Command::new("/usr/bin/codesign")
-            .args(["--verify", "--strict", "-R", &rule(team)])
-            .arg(tool),
-    );
-    check.is_ok_and(|o| o.status.success())
-}
-
-pub fn trusted(tool: &Path) -> bool {
-    TEAM.as_deref().is_none_or(|team| signed(tool, team))
-}
-
 pub fn info(file: &Path, fps: &str, animation: &str) -> Result<String> {
     static TOLD: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Mutex::default);
     let home = match cfg!(test) {
@@ -171,7 +142,7 @@ pub fn info(file: &Path, fps: &str, animation: &str) -> Result<String> {
         return Ok(told.clone());
     }
     if !trusted(&tool) {
-        bail!(NEEDS);
+        bail!(UNTRUSTED);
     }
     let mut cmd = Command::new(&tool);
     cmd.arg("info").arg(file).args(["--fps", fps]);
@@ -356,41 +327,6 @@ mod tests {
         std::os::unix::fs::symlink(app.join("origami-app"), bin.join("origami")).unwrap();
         assert_eq!(here(&bin.join("origami")), app);
         assert_eq!(here(&bin.join("gone")), bin);
-    }
-
-    // a signed app runs only a 3d plugin its own team signed under the plugin's name; a build without a team checks nothing
-    #[test]
-    fn plugins_need_the_apps_own_team() {
-        let said = |id: &str| team(&format!("Identifier=video.origami.app\nTeamIdentifier={id}\nSealed Resources=none"));
-        assert_eq!(said("ABCDE12345"), Some("ABCDE12345".into()));
-        for odd in ["not set", "", "abcde12345", "ABCDE1234", "ABCDE123456", "ABCDE 1234", "A\" or true"] {
-            assert_eq!(said(odd), None, "{odd}");
-        }
-        let shown = output(Command::new("/usr/bin/csreq").args(["-r", &rule("ABCDE12345"), "-t"])).unwrap();
-        assert_eq!(
-            String::from_utf8_lossy(&shown.stdout).trim(),
-            "identifier \"video.origami.app.3d\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] \
-             /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = ABCDE12345"
-        );
-        let dir = crate::tests::scratch("plugin-team");
-        let (me, copy, text) = (env::current_exe().unwrap(), dir.join("origami-3d"), dir.join("text"));
-        fs::copy("/bin/ls", &copy).unwrap();
-        let adhoc = output(
-            Command::new("/usr/bin/codesign")
-                .args(["-fs", "-", "--identifier", "video.origami.app.3d"])
-                .arg(&copy),
-        );
-        assert!(adhoc.unwrap().status.success());
-        fs::write(&text, "#!/bin/sh\necho 0.1.0\n").unwrap();
-        for tool in [Path::new("/bin/ls"), &me, &copy, &text, &dir.join("gone")] {
-            assert!(!signed(tool, "ABCDE12345"), "{tool:?}");
-        }
-        for exe in [Path::new("/bin/ls"), &me] {
-            let said = output(Command::new("/usr/bin/codesign").arg("-dv").arg(exe)).unwrap();
-            assert_eq!(team(&String::from_utf8_lossy(&said.stderr)), None, "{exe:?}");
-        }
-        assert_eq!(*TEAM, None);
-        assert!(trusted(&text));
     }
 
     // a program that prints nothing for too long is stopped with a message, while one that keeps printing
