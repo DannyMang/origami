@@ -52,7 +52,7 @@ if [ -n "$publish" ]; then
   grep -qxF "SHA-256 of Origami.dmg: $(shasum -a 256 dist/Origami.dmg | cut -d' ' -f1)" dist/notes.md || fail "dist/Origami.dmg is not the image ./release.sh $version built: build it again"
   [ "$(./image.sh check dist/Origami.dmg)" = "$version" ] || fail "dist/Origami.dmg does not hold $version"
   gh auth status > /dev/null || fail "sign in to GitHub first with gh auth login"
-  live=$(curl -fsS https://origami.video/latest.json | jq -r .version) || fail "could not read https://origami.video/latest.json"
+  live=$(curl -fsS https://origami.video/latest.json | jq -er .version) || fail "could not read https://origami.video/latest.json"
   [ "$(printf '%s\n' "$live" "$version" | sort -V | head -1)" = "$live" ] || fail "origami.video already offers $live, which is newer than $version"
   if git rev-parse -q --verify "refs/tags/$tag" > /dev/null; then
     [ -z "$(git status --porcelain)" ] || fail "$tag exists but the tree has changes: commit or discard them"
