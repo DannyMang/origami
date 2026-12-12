@@ -128,6 +128,19 @@ fn real(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or(path.into())
 }
 
+fn ours(path: &Path) -> bool {
+    let me = unsafe { getuid() };
+    path.ancestors().enumerate().all(|(i, p)| {
+        fs::symlink_metadata(p).is_ok_and(|m| {
+            let (held, shut) = (
+                m.uid() == me || i > 0 && m.uid() == 0,
+                m.mode() & 0o022 == 0 || i > 0 && m.mode() & 0o1000 != 0,
+            );
+            held && shut && if i == 0 { m.is_file() } else { m.is_dir() }
+        })
+    })
+}
+
 fn shrunk(size: (u32, u32)) -> (usize, usize) {
     let (w, h) = (size.0 as f64, size.1 as f64);
     let n = (8. * WIDE / w).ceil().clamp(1., 8.) / 8.;
@@ -216,8 +229,8 @@ impl Agent {
     ) -> Result<String, String> {
         mark(&by, "asked to open a project");
         let path = real(Path::new(&path));
-        if !fs::metadata(&path).is_ok_and(|m| m.is_file() && m.uid() == unsafe { getuid() }) {
-            return Err(format!("{} is not a file your account owns", path.display()));
+        if !ours(&path) {
+            return Err(format!("{} is not a file only your account can change", path.display()));
         }
         let told = format!("asked Origami to open {}: call list_projects to see that it did", path.display());
         *ARRIVED.lock().unwrap() = Some(path);
@@ -426,12 +439,14 @@ pub fn serve(port: u16) {
 
 #[cfg(test)]
 mod tests {
-    use super::{callers, host, mark, serve, shrunk};
+    use super::{callers, host, mark, ours, serve, shrunk};
     use crate::{Origami, comment::Comment, tests::window};
     use gpui::{Entity, TestAppContext, VisualTestContext};
     use serde_json::{Value, json};
     use std::{
+        fs,
         net::TcpStream,
+        os::unix::fs::PermissionsExt,
         process::Command,
         thread,
         time::{Duration, Instant},
@@ -484,7 +499,7 @@ mod tests {
     }
 
     // an ai assistant connected to the app can read the open project, its timeline, frames and comments,
-    // while web pages, other people's files and floods of connections are refused
+    // while web pages, files another account owns or could change and floods of connections are refused
     #[gpui::test]
     fn agent_reads_the_open_project(cx: &mut TestAppContext) {
         cx.update(crate::menu::install);
@@ -564,6 +579,19 @@ mod tests {
         assert_eq!(call("get_project", json!({ "project": "/no/such.js" }))["isError"], true);
         assert_eq!(call("open_project", json!({ "path": "/no/such.js" }))["isError"], true);
         assert_eq!(call("open_project", json!({ "path": "/etc/hosts" }))["isError"], true);
+        let (shared, loose) = (
+            script.with_file_name("origami-shared-test"),
+            script.with_file_name("origami-loose-test.js"),
+        );
+        let _ = fs::remove_dir_all(&shared);
+        fs::create_dir(&shared).unwrap();
+        fs::set_permissions(&shared, fs::Permissions::from_mode(0o777)).unwrap();
+        fs::write(shared.join("edit.js"), "").unwrap();
+        fs::write(&loose, "").unwrap();
+        fs::set_permissions(&loose, fs::Permissions::from_mode(0o666)).unwrap();
+        assert_eq!(call("open_project", json!({ "path": shared.join("edit.js") }))["isError"], true);
+        assert_eq!(call("open_project", json!({ "path": loose }))["isError"], true);
+        assert!(ours(&script));
         assert_eq!(
             callers().first().map(|c| (c.0.as_str(), c.1)),
             Some(("curl", "asked to open a project"))
