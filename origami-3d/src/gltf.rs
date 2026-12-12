@@ -19,24 +19,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-fn decoded(uri: &str) -> Option<String> {
-    let (bytes, mut out, mut i) = (uri.as_bytes(), vec![], 0);
-    while let Some(&b) = bytes.get(i) {
-        let hex = uri
-            .get(i + 1..i + 3)
-            .filter(|_| b == b'%')
-            .and_then(|h| u8::from_str_radix(h, 16).ok());
-        out.push(hex.unwrap_or(b));
-        i += if hex.is_some() { 3 } else { 1 };
-    }
-    String::from_utf8(out).ok()
-}
-
 fn near(home: &Path, uri: &str) -> Option<String> {
     let path = match uri.strip_prefix("file://").or(uri.strip_prefix("file:")) {
         Some(path) => PathBuf::from(path),
         None if uri.contains(':') => return Some(uri.into()),
-        None => home.join(decoded(uri)?),
+        None => home.join(&*urlencoding::decode(uri).ok()?),
     };
     match fs::metadata(&path) {
         Ok(m) if !m.is_file() => None,

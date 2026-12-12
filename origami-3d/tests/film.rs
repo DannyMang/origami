@@ -661,13 +661,14 @@ fn models_read_only_plain_files() {
     }
 }
 
-// A model can name its buffer by an absolute path in any spelling a URI allows, and the file read is the one
-// that was checked, wherever the plugin is started from.
+// A model can name its buffer by an absolute path in any spelling a URI allows, or by a name with a percent sign
+// that starts no escape, and the file read is the one that was checked, wherever the plugin is started from.
 #[test]
 fn models_read_the_file_they_name_from_anywhere() {
     let (dir, (text, bin)) = (scratch("anywhere"), model(red()));
     let far = dir.join("far.bin");
-    fs::write(&far, bin).unwrap();
+    fs::write(&far, &bin).unwrap();
+    fs::write(dir.join("b%+1.bin"), bin).unwrap();
     let from = dir.join("from");
     fs::create_dir_all(from.join(far.strip_prefix("/").unwrap())).unwrap();
     let bare = far.to_str().unwrap().trim_start_matches('/');
@@ -676,6 +677,7 @@ fn models_read_the_file_they_name_from_anywhere() {
         format!("file:////{bare}"),
         format!("%2F%2F{bare}"),
         format!("%2F{bare}"),
+        "b%+1.bin".into(),
     ] {
         let mut named = text.clone();
         named["buffers"][0]["uri"] = json!(uri);
