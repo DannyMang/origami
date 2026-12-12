@@ -102,11 +102,12 @@ if [ -n "$dry" ]; then
 fi
 for crate in "${crates[@]}"; do
   sed -i '' "1,/^version = /s/^version = \".*\"$/version = \"$version\"/" "$crate/Cargo.toml"
+  sed -i '' -E "/^name = \"origami-(lang|engine|app)\"$/{n;s/^version = \".*\"$/version = \"$version\"/;}" "$crate/Cargo.lock"
 done
 sed -i '' "s/\"version\": \".*\"/\"version\": \"$version\"/" latest.json
 sed -i '' "s/^## .* (not yet released)$/## $version ($date)/" "$log"
 for crate in "${crates[@]}"; do
-  cargo test --release --manifest-path "$crate/Cargo.toml"
+  cargo test --release --locked --manifest-path "$crate/Cargo.toml"
 done
 ./bundle.sh
 [ "$(./image.sh check dist/Origami.dmg $adhoc)" = "$version" ] || fail "dist/Origami.dmg does not hold $version"

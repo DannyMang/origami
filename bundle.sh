@@ -22,7 +22,7 @@ while IFS= read -r built; do
   grep -qF "${built#*: }" THIRD-PARTY.md && grep -qF "$source.tar.xz" THIRD-PARTY.md || { echo "THIRD-PARTY.md does not name $source and how it was built" >&2; exit 1; }
   sources+=("ffmpeg/$source.tar.xz")
 done < ffmpeg/configure.txt
-cargo build --profile dist --manifest-path origami-app/Cargo.toml
+cargo build --profile dist --locked --manifest-path origami-app/Cargo.toml
 
 rm -rf dist/Origami.app dist/Origami.dmg dist/dmg
 mkdir -p "$bin" "$app/Contents/Resources"
