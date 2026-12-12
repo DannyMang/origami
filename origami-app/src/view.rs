@@ -7,7 +7,7 @@ use crate::{
     lint::Issue,
     menu::place,
     quill::trail,
-    release::VERSION,
+    release::{VERSION, back},
     settings::gear,
     stage::{draw, letterbox},
     words::mark,
@@ -1209,7 +1209,11 @@ impl Origami {
                             .underline()
                             .cursor_pointer()
                             .on_mouse_down(MouseButton::Left, move |_, _, cx| cx.open_url(&url))
-                            .child(format!("v{VERSION} \u{b7} v{tag} available")),
+                            .child(if back(&tag) {
+                                format!("v{VERSION} withdrawn \u{b7} get v{tag}")
+                            } else {
+                                format!("v{VERSION} \u{b7} v{tag} available")
+                            }),
                         None => div()
                             .text_size(px(12.))
                             .text_color(rgb(DIM))
