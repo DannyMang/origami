@@ -40,7 +40,7 @@ fn near(home: &Path, uri: &str) -> Option<String> {
     };
     match fs::metadata(&path) {
         Ok(m) if !m.is_file() => None,
-        _ => Some(format!("file:{}", path.to_str()?)),
+        _ => Some(format!("file://{}", path.to_str()?)),
     }
 }
 

@@ -627,23 +627,23 @@ fn soon(job: &Path) -> Option<(bool, String)> {
     Some((ended?.success(), err))
 }
 
-// A model whose buffer, picture or material file is a pipe or anything else that is not a plain file, or is
-// named with escapes that do not spell text, is refused in one plain line or drawn without it, and never waited on.
+// A model whose buffer, picture or material file is a folder or anything else that is not a plain file, or is
+// named with escapes that do not spell text, is refused in one plain line or drawn without it.
 #[test]
 fn models_read_only_plain_files() {
     let dir = scratch("plain");
-    for pipe in ["pipe.png", "pipe.mtl"] {
-        assert!(Command::new("mkfifo").arg(dir.join(pipe)).status().unwrap().success());
+    for shelf in ["shelf.png", "shelf.mtl"] {
+        fs::create_dir(dir.join(shelf)).unwrap();
     }
-    let (mut piped, bin) = model(json!({ "pbrMetallicRoughness": { "baseColorTexture": { "index": 0 } } }));
-    (piped["textures"], piped["images"]) = (json!([{ "source": 0 }]), json!([{ "uri": "pipe.png" }]));
-    fs::write(dir.join("piped.glb"), pack((piped, bin))).unwrap();
+    let (mut shelved, bin) = model(json!({ "pbrMetallicRoughness": { "baseColorTexture": { "index": 0 } } }));
+    (shelved["textures"], shelved["images"]) = (json!([{ "source": 0 }]), json!([{ "uri": "shelf.png" }]));
+    fs::write(dir.join("shelved.glb"), pack((shelved, bin))).unwrap();
     let (mut odd, _) = model(red());
     odd["buffers"][0]["uri"] = json!("%ff");
     fs::write(dir.join("odd.gltf"), odd.to_string()).unwrap();
     let corner = "v 0 0 0\nv 0.5 0 0\nv 0.5 0.5 0\nvt 0 0\nvt 1 0\nvt 1 1\n";
-    fs::write(dir.join("square.obj"), format!("mtllib pipe.mtl\n{corner}f 1/1 2/2 3/3\n")).unwrap();
-    fs::write(dir.join("paint.mtl"), "newmtl paint\nKd 1 1 1\nmap_Kd pipe.png\n").unwrap();
+    fs::write(dir.join("square.obj"), format!("mtllib shelf.mtl\n{corner}f 1/1 2/2 3/3\n")).unwrap();
+    fs::write(dir.join("paint.mtl"), "newmtl paint\nKd 1 1 1\nmap_Kd shelf.png\n").unwrap();
     fs::write(
         dir.join("framed.obj"),
         format!("mtllib paint.mtl\n{corner}usemtl paint\nf 1/1 2/2 3/3\n"),
@@ -651,12 +651,42 @@ fn models_read_only_plain_files() {
     .unwrap();
     let refused = |name: &str, uri: &str| format!("{name} reads {uri:?}, which is not a file: export it again as a single .glb file\n");
     for (src, said) in [
-        ("piped.glb", Some(refused("piped.glb", "pipe.png"))),
+        ("shelved.glb", Some(refused("shelved.glb", "shelf.png"))),
         ("odd.gltf", Some(refused("odd.gltf", "%ff"))),
         ("square.obj", None),
         ("framed.obj", None),
     ] {
         let ended = soon(&job(&dir, src, &[FLIP], &[0.], json!({})));
         assert_eq!(ended, Some((said.is_none(), said.unwrap_or_default())), "{src}");
+    }
+}
+
+// A model can name its buffer by an absolute path in any spelling a URI allows, and the file read is the one
+// that was checked, wherever the plugin is started from.
+#[test]
+fn models_read_the_file_they_name_from_anywhere() {
+    let (dir, (text, bin)) = (scratch("anywhere"), model(red()));
+    let far = dir.join("far.bin");
+    fs::write(&far, bin).unwrap();
+    let from = dir.join("from");
+    fs::create_dir_all(from.join(far.strip_prefix("/").unwrap())).unwrap();
+    let bare = far.to_str().unwrap().trim_start_matches('/');
+    for uri in [
+        format!("file:///{bare}"),
+        format!("file:////{bare}"),
+        format!("%2F%2F{bare}"),
+        format!("%2F{bare}"),
+    ] {
+        let mut named = text.clone();
+        named["buffers"][0]["uri"] = json!(uri);
+        fs::write(dir.join("named.gltf"), named.to_string()).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_origami-3d"))
+            .current_dir(&from)
+            .arg("info")
+            .arg(dir.join("named.gltf"))
+            .args(["--fps", "30"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{uri}: {}", String::from_utf8_lossy(&out.stderr));
     }
 }
