@@ -881,9 +881,9 @@ impl Draw {
                     .get_mapped_range(..)?
                     .chunks_exact(row(film))
                     .take(film.size.1 as usize)
-                    .flat_map(|r| &r[..film.size.0 as usize * film.wide])
-                    .copied()
-                    .collect();
+                    .map(|r| &r[..film.size.0 as usize * film.wide])
+                    .collect::<Vec<_>>()
+                    .concat();
                 film.read.unmap();
                 Ok(px)
             })
