@@ -26,7 +26,7 @@ use std::{
         unix::net::UnixStream,
     },
     path::Path,
-    process::{Child, Stdio},
+    process::{Child, Command, Stdio},
     ptr,
     sync::{
         Arc, LazyLock, Mutex,
@@ -62,6 +62,7 @@ static PIPE: i32 = 4 << 20;
 static KNOWN: LazyLock<Mutex<HashMap<String, (Info, u32)>>> = LazyLock::new(Mutex::default);
 static LANDS: LazyLock<Mutex<HashMap<(String, u64), (f64, u32)>>> = LazyLock::new(Mutex::default);
 static TURNS: LazyLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = LazyLock::new(Mutex::default);
+static KEYS: LazyLock<Mutex<HashMap<String, Option<(Arc<[i64]>, i64)>>>> = LazyLock::new(Mutex::default);
 unsafe extern "C" {
     fn sysctlbyname(name: *const c_char, old: *mut c_void, size: *mut usize, new: *const c_void, len: usize) -> i32;
     fn setsockopt(socket: i32, level: i32, name: i32, value: *const c_void, len: u32) -> i32;
@@ -103,10 +104,15 @@ fn turn(key: String) -> Arc<Mutex<()>> {
     TURNS.lock().unwrap().entry(key).or_default().clone()
 }
 
-fn ask(path: &str, show: &str) -> String {
+fn asking(path: &str, show: &str) -> Command {
     let args = ["-v", "error", "-select_streams", "v:0", "-show_entries", show, "-of", "csv=p=0"];
     let mut cmd = ffprobe();
     cmd.args(lean(path)).args(args).args(literal(path)).arg(path);
+    cmd
+}
+
+fn ask(path: &str, show: &str) -> String {
+    let mut cmd = asking(path, show);
     memo(key(&cmd, path), || {
         let (text, ok) = output(&mut cmd).map_or_else(|_| (vec![], false), |o| (o.stdout, o.status.success()));
         (String::from_utf8_lossy(&text).into(), ok && !text.is_empty())
@@ -426,6 +432,39 @@ fn reach(src: &str) -> i64 {
     if src.ends_with(".LRF") { 20 } else { 30 }
 }
 
+fn keys(src: &str) -> Option<(Arc<[i64]>, i64)> {
+    let mut known = KEYS.lock().unwrap();
+    if let Some(keys) = known.get(src) {
+        return keys.clone();
+    }
+    known.insert(src.into(), None);
+    let src = src.to_string();
+    thread::spawn(move || {
+        let (_, _, n, d, _, tb, ..) = probe(&src);
+        let sized = ask(&src, "stream=width,height,pix_fmt");
+        let mut sides = sized.split(',').map(|s| s.parse::<i64>().unwrap_or(0));
+        let area = sides.next().unwrap_or(0) * sides.next().unwrap_or(0);
+        let told = output(&mut asking(&src, "packet=pts,flags")).map_or_else(|_| vec![], |o| o.stdout);
+        let packets: Vec<(f64, bool)> = String::from_utf8_lossy(&told)
+            .lines()
+            .filter_map(|l| {
+                let (pts, flags) = l.split_once(',')?;
+                Some((pts.parse::<f64>().ok().filter(|p| p.is_finite())?, flags.starts_with('K')))
+            })
+            .collect();
+        let first = packets.iter().map(|p| p.0).reduce(f64::min).unwrap_or(0.);
+        let keys: Arc<[i64]> = packets
+            .iter()
+            .filter(|p| p.1)
+            .map(|p| ((p.0 - first) / tb * n / d).round() as i64)
+            .collect();
+        if tb > 0. && n > 0. && d > 0. && area > 0 && !keys.is_empty() {
+            KEYS.lock().unwrap().insert(src, Some((keys, area)));
+        }
+    });
+    None
+}
+
 fn reuse(spare: &mut Vec<Vec<u8>>, len: usize) -> Vec<u8> {
     match spare.iter().position(|v| v.len() == len) {
         Some(i) => spare.swap_remove(i),
@@ -609,6 +648,7 @@ impl Preview {
         };
         if was != now {
             KNOWN.lock().unwrap().remove(src);
+            KEYS.lock().unwrap().remove(src);
             LANDS.lock().unwrap().retain(|k, _| k.0 != src);
             for stills in [&mut self.stills, &mut self.was.0] {
                 stills.retain(|k, _| !k.contains(src));
@@ -627,6 +667,23 @@ impl Preview {
         self.decoders
             .iter()
             .position(|(o, d)| o == key && d.next <= k && k <= d.next + reach(&key.0))
+    }
+
+    fn onward(&self, key: &Key, k: i64) -> Option<usize> {
+        let reach = reach(&key.0);
+        let (i, next) = self
+            .decoders
+            .iter()
+            .enumerate()
+            .filter(|(_, (o, d))| o == key && d.next <= k)
+            .map(|(i, (_, d))| (i, d.next))
+            .max_by_key(|&(_, next)| next)
+            .filter(|&(_, next)| k > next + reach && self.shown <= 2)?;
+        let (keys, area) = keys(&key.0)?;
+        let from = k - probe(&key.0).6;
+        let last = keys.iter().filter(|&&j| j <= from).max()?;
+        let shown = (key.1 * key.2) as i64;
+        ((k - next) * (area + 2 * shown) <= (reach + k - last) * area).then_some(i)
     }
 
     fn gather<'a>(&mut self, tl: &'a Timeline, t: f64, (pw, ph): (usize, usize)) {
@@ -702,7 +759,10 @@ impl Preview {
             let (key, i, rate) = Self::cell(c, t, tl.fps, (tw as usize, th as usize), false);
             if !self.frames.contains(&(key.clone(), i)) && self.near(&key, i).is_none() {
                 all = false;
-                if (t != self.at || self.decoders.iter().all(|(o, _)| o.0 != key.0)) && self.lap(&key, i) == 0 {
+                if (t != self.at || self.decoders.iter().all(|(o, _)| o.0 != key.0))
+                    && self.lap(&key, i) == 0
+                    && self.onward(&key, i).is_none()
+                {
                     self.decoder(&key, i, i, rate);
                 }
             }
@@ -884,7 +944,17 @@ impl Preview {
 
     fn read(&mut self, key: &Key, k: i64, lap: i64, rate: (f64, f64)) -> Option<Px> {
         let len = bytes(key);
-        self.decoder(key, k, (k - lap).max(0), rate)?;
+        let skip = match self.onward(key, k) {
+            Some(i) => {
+                let found = self.decoders.remove(i);
+                self.decoders.push(found);
+                k
+            }
+            None => {
+                self.decoder(key, k, (k - lap).max(0), rate)?;
+                0
+            }
+        };
         let (_, mut d) = self.decoders.pop()?;
         let mut again = true;
         while d.next <= k {
@@ -907,7 +977,10 @@ impl Preview {
                 }
                 break;
             };
-            self.keep((key.clone(), d.next), px);
+            match d.next < skip {
+                true => self.spare.push(px),
+                false => self.keep((key.clone(), d.next), px),
+            }
             d.next += 1;
         }
         self.decoders.push((key.clone(), d));
@@ -2063,6 +2136,44 @@ mod tests {
         let next = pv.frame(&tl, 1. / 30., (256, 144));
         assert_eq!((first.len(), ids(&pv)), (1, first));
         assert!(next == Preview::default().frame(&tl, 1. / 30., (256, 144)));
+    }
+
+    // a long jump forward that lands before the next keyframe reads on with the open video, keeping only the frame it lands on
+    #[test]
+    fn jumps_between_keyframes_keep_the_video() {
+        let file = scratch("gap").join("a.mp4");
+        film(&file, "testsrc=s=512x288:r=30:d=4", &["-g", "300", "-sc_threshold", "0"]);
+        let src: String = file.to_string_lossy().into();
+        let tl = timeline(
+            30,
+            (512, 288),
+            4.,
+            vec![Clip {
+                src: src.clone(),
+                w: 512,
+                h: 288,
+                end: 4.,
+                ..clip("video", "")
+            }],
+        );
+        let ids = |pv: &Preview| {
+            pv.decoders
+                .iter()
+                .flat_map(|(_, d)| d.child.as_ref().map(Child::id))
+                .collect::<Vec<_>>()
+        };
+        let mut pv = Preview::default();
+        pv.frame(&tl, 0., (128, 72));
+        let first = ids(&pv);
+        for _ in 0..500 {
+            if keys(&src).is_some() {
+                break;
+            }
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let far = pv.frame(&tl, 2., (128, 72));
+        assert_eq!((first.len(), ids(&pv), pv.frames.len()), (1, first, 2));
+        assert!(far == Preview::default().frame(&tl, 2., (128, 72)));
     }
 
     // during playback, videos whose clips have ended are closed, keeping only the current one and the next
