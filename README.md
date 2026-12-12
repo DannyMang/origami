@@ -65,7 +65,7 @@ The app is also the `origami` command-line tool, which renders a script without 
 
 Read the guide and language reference at https://origami.video/docs/, where every example is rendered and the links between pages work.
 
-Their source is in [`docs/pages`](docs/pages), one Markdown file per page: [Intro](docs/pages/00-intro.md), [Get started](docs/pages/00-start.md), [Basics](docs/pages/01-basics.md), [Video](docs/pages/02-video.md), [Arranging](docs/pages/03-arranging.md), [Methods](docs/pages/04-methods.md), [Color](docs/pages/05-color.md), [Editor](docs/pages/06-editor.md), [Motion](docs/pages/07-motion.md), [3D](docs/pages/07-space.md), [Agents](docs/pages/07-using-an-agent.md), [Supported formats](docs/pages/07-supported-formats.md) and the [Changelog](docs/pages/08-changelog.md).
+Their source is in [`docs/pages`](docs/pages), one Markdown file per page: [Intro](docs/pages/00-intro.md), [Get started](docs/pages/00-start.md), [Basics](docs/pages/01-basics.md), [Video](docs/pages/02-video.md), [Arranging](docs/pages/03-arranging.md), [Methods](docs/pages/04-methods.md), [Color](docs/pages/05-color.md), [Editor](docs/pages/06-editor.md), [Motion](docs/pages/07-motion.md), [3D](docs/pages/07-space.md), [Agents](docs/pages/07-using-an-agent.md), [Supported formats](docs/pages/07-supported-formats.md), [Troubleshooting](docs/pages/07-troubleshooting.md) and the [Changelog](docs/pages/08-changelog.md).
 
 `CONTRIBUTING.md` maps the code and `docs/README.md` explains how to build the docs.
 
@@ -95,7 +95,7 @@ What it sends, in short:
 
 ## Report a bug
 
-Open an issue at [github.com/DannyMang/origami/issues](https://github.com/DannyMang/origami/issues) with your macOS version, the Origami version shown on the launch screen, what you did and what happened, and the smallest script that shows it. If Origami crashed, attach `~/Library/Logs/Origami/origami.log` after checking it for anything private; if it quit without writing there, attach the newest `origami-app` report in `~/Library/Logs/DiagnosticReports` instead, checked the same way.
+Open an issue at [github.com/DannyMang/origami/issues](https://github.com/DannyMang/origami/issues), or write to support@origami.video, with your macOS version, the Origami version shown on the launch screen, what you did and what happened, and the smallest script that shows it. If Origami crashed, attach `~/Library/Logs/Origami/origami.log` after checking it for anything private; if it quit without writing there, attach the newest `origami-app` report in `~/Library/Logs/DiagnosticReports` instead, checked the same way.
 
 Report security problems privately, as [SECURITY.md](SECURITY.md) describes, not in an issue.
 
