@@ -7,7 +7,7 @@ use crate::{
 };
 use anyhow::{Result, bail};
 use lru::LruCache;
-use origami_lang::{Clip, Kind, NEEDS, Timeline, Val, ffmpeg, info, start};
+use origami_lang::{Clip, Kind, NEEDS, Timeline, Val, ffmpeg, info, start, trusted};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -336,6 +336,10 @@ fn render(tool: Option<PathBuf>, key: u64, run: u64, mut job: Value, all: &[Path
         JOBS.lock().unwrap().retain(|k, j| (*k, j.run) != (key, run));
         return;
     };
+    if !trusted(&tool) {
+        set(&|j| j.state = Film::Missing);
+        return;
+    }
     let _turn = TURN.lock();
     if !set(&|_| {}) {
         return;
