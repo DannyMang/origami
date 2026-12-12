@@ -6,7 +6,7 @@ use crate::{
     model::{self, wait},
     shape, text,
 };
-use anyhow::{Result, bail};
+use anyhow::{Result, anyhow, bail};
 use origami_lang::{Clip, Kind, Timeline, Val, ffmpeg, literal, lost, picture, start, stop};
 use std::{
     env,
@@ -616,7 +616,9 @@ pub fn render(tl: &Timeline, out: &str, o: &Opts, mut progress: impl FnMut(f64))
             .iter()
             .find(|c| matches!(c.kind, Kind::Video | Kind::Sound | Kind::Image) && err.contains(&c.src));
         let at = clip.map_or(String::new(), |c| format!(" at line {} ({})", c.line, c.name()));
-        bail!("export of {out} failed{at}: {}", why.chars().take(200).collect::<String>());
+        let last = err.char_indices().rev().nth(1999).map_or(&*err, |c| &err[c.0..]);
+        let told = format!("export of {out} failed{at}: {}", why.chars().take(200).collect::<String>());
+        return Err(anyhow!("{}", last.trim()).context(told));
     }
     if shaky {
         bail!("export of {out} failed: reading the media took too long while the Mac was busy, so frames could be wrong: try again");

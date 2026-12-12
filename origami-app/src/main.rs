@@ -12,6 +12,7 @@ mod fold;
 mod full;
 mod graph;
 mod input;
+mod journal;
 mod keys;
 mod knob;
 mod land;
@@ -434,6 +435,7 @@ impl Origami {
                 self.err.clear();
                 self.bad = 0;
                 if let Some(gone) = origami_lang::missing() {
+                    journal::log(&gone);
                     self.note = gone;
                 }
                 let sel = self.sel;

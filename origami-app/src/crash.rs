@@ -1,11 +1,9 @@
-use crate::Origami;
+use crate::{Origami, journal, pulse};
 use gpui::Context;
 use std::{
     backtrace::Backtrace,
-    env,
-    fs::{self, OpenOptions},
+    env, fs,
     future::{Ready, ready},
-    io::Write,
     os::unix::ffi::OsStrExt,
     panic,
     path::{Path, PathBuf},
@@ -23,10 +21,6 @@ pub fn home() -> PathBuf {
         true => env::temp_dir().join("origami-home-test"),
         false => env::home_dir().filter(|h| h.is_absolute()).unwrap_or_else(|| "/var/empty".into()),
     }
-}
-
-pub fn journal() -> PathBuf {
-    home().join("Library/Logs/Origami/origami.log")
 }
 
 pub fn reply(cmd: &mut Command) -> String {
@@ -54,7 +48,9 @@ pub fn spare(script: &Path) -> PathBuf {
 fn stash(script: &Path, text: &str) {
     let spare = spare(script);
     let _ = spare.parent().map(fs::create_dir_all);
-    let _ = origami_lang::save(&spare, format!("{}\0{text}", script.to_string_lossy()));
+    if let Err(e) = origami_lang::save(&spare, format!("{}\0{text}", script.to_string_lossy())) {
+        journal::log(&format!("unsaved code was not backed up: {e}"));
+    }
 }
 
 pub fn mind(kept: &mut Option<(PathBuf, String)>, now: Option<(PathBuf, String)>) {
@@ -85,24 +81,10 @@ impl Origami {
 }
 
 pub fn record(what: &str, at: &str, log: &Path) {
-    let when = reply(&mut Command::new("/bin/date"));
     let me = thread::current();
-    let entry = format!(
-        "{} thread '{}' {what}\n{}\n",
-        when,
-        me.name().unwrap_or("<unnamed>"),
-        Backtrace::force_capture()
-    );
-    let entry = format!("{}{MARK}{}\n", entry.replace(MARK, ""), at.replace([MARK, '\n'], " "));
-    let _ = log.parent().map(fs::create_dir_all);
-    if fs::symlink_metadata(log).is_ok_and(|m| m.len() > 4 << 20) {
-        let _ = fs::rename(log, log.with_extension("log.old"));
-    }
-    let _ = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(log)
-        .and_then(|mut f| f.write_all(entry.as_bytes()));
+    let head = format!("thread '{}' {what}", me.name().unwrap_or("<unnamed>"));
+    let (trace, end) = (Backtrace::force_capture().to_string(), at.replace([MARK, '\n'], " "));
+    journal::entry(log, &head, &trace, &format!("\n{MARK}{end}\n"), journal::SPARE);
 }
 
 fn rescue(what: &str, at: &str, log: &Path) {
@@ -113,15 +95,15 @@ fn rescue(what: &str, at: &str, log: &Path) {
 }
 
 pub fn guard() {
-    let log = journal();
+    let log = journal::path();
     let default = panic::take_hook();
     panic::set_hook(Box::new(move |info| {
         origami_engine::halt();
         let at = info
             .location()
             .map_or(String::new(), |l| format!("{}:{}:{}", l.file(), l.line(), l.column()));
-        let first = info.payload_as_str().unwrap_or_default().lines().next().unwrap_or_default();
-        rescue(&info.to_string(), &format!("{at}\t{first}"), &log);
+        let what = pulse::shape(info.payload_as_str().unwrap_or_default().lines().next().unwrap_or_default());
+        rescue(&format!("panicked at {at}: {what}"), &format!("{at}\t{what}"), &log);
         default(info);
     }));
 }
@@ -145,7 +127,7 @@ mod tests {
         fs::create_dir_all(spare(&script).parent().unwrap()).unwrap();
         std::os::unix::fs::symlink(dir.join("other"), spare(&script)).unwrap();
         *UNSAVED.lock().unwrap() = Some((script.clone(), "text(\"b\")\n".into()));
-        rescue("panicked at here:\nboom", "here\tboom", &log);
+        rescue("panicked at here: boom", "here\tboom", &log);
         *UNSAVED.lock().unwrap() = None;
         assert_eq!(
             fs::read_to_string(spare(&script)).unwrap(),
@@ -153,7 +135,8 @@ mod tests {
         );
         assert_eq!(fs::read_to_string(dir.join("other")).unwrap(), "precious");
         let logged = fs::read_to_string(&log).unwrap();
-        assert!(logged.contains("panicked at here:\nboom\n") && logged.ends_with("\u{1e}here\tboom\n"));
+        assert!(logged.contains(" thread '") && logged.contains("' panicked at here: boom\n"));
+        assert!(logged.ends_with("\n\u{1e}here\tboom\n"));
         let (view, cx) = cx.add_window_view(|_, cx| {
             let mut app = crate::fresh(cx.focus_handle(), vec![]);
             app.open(script.clone(), cx);

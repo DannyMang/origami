@@ -1,6 +1,7 @@
 use crate::{
     Origami, crash,
     feel::{DIALOG, Hit, enter, group, knob, press},
+    journal,
     keys::stamp,
     menu::place,
     pulse,
@@ -305,6 +306,9 @@ impl Origami {
                 }
             });
             pulse::exported(&tl, &opts, done.is_ok());
+            if let Some(e) = done.as_ref().err().filter(|e| !e.to_string().starts_with("line ")) {
+                journal::log(&format!("export failed: {}", e.root_cause()));
+            }
             *job.lock().unwrap() = (done.map_or_else(|e| e.to_string(), |_| format!("exported {out}")), true);
         };
         cx.background_executor().spawn(work).detach();
