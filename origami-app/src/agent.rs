@@ -2,7 +2,10 @@ use crate::{Origami, comment::Comment, complete::DEFS, menu::ARRIVED};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use gpui::Context;
 use hyper::http::request::Parts;
-use hyper_util::{rt::TokioIo, service::TowerToHyperService};
+use hyper_util::{
+    rt::{TokioIo, TokioTimer},
+    service::TowerToHyperService,
+};
 use image::{ExtendedColorType, codecs::jpeg::JpegEncoder};
 use origami_engine::{Film, Preview, film};
 use origami_lang::{Kind, Timeline};
@@ -36,6 +39,7 @@ static PORT: AtomicU16 = AtomicU16::new(47600);
 static LIVE: AtomicBool = AtomicBool::new(false);
 static CALLS: Mutex<Vec<(String, &'static str, Instant)>> = Mutex::new(vec![]);
 const WIDE: f64 = 960.;
+const IDLE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 30 });
 const GUIDES: [(&str, &str); 8] = [
     ("basics", include_str!("../../docs/pages/01-basics.md")),
     ("video", include_str!("../../docs/pages/02-video.md")),
@@ -414,6 +418,8 @@ pub fn serve(port: u16) {
                 let (service, held) = (TowerToHyperService::new(service.clone()), open.clone());
                 tokio::spawn(async move {
                     let served = hyper::server::conn::http1::Builder::new()
+                        .timer(TokioTimer::new())
+                        .header_read_timeout(IDLE)
                         .serve_connection(TokioIo::new(stream), service)
                         .await;
                     drop(held);
@@ -426,7 +432,7 @@ pub fn serve(port: u16) {
 
 #[cfg(test)]
 mod tests {
-    use super::{callers, host, mark, serve, shrunk};
+    use super::{IDLE, callers, host, mark, serve, shrunk};
     use crate::{Origami, comment::Comment, tests::window};
     use gpui::{Entity, TestAppContext, VisualTestContext};
     use serde_json::{Value, json};
@@ -483,8 +489,8 @@ mod tests {
         );
     }
 
-    // an ai assistant connected to the app can read the open project, its timeline, frames and comments,
-    // while web pages, other people's files and floods of connections are refused
+    // an ai assistant connected to the app can read the open project, its timeline, frames and comments, while web
+    // pages, other people's files and floods of connections are refused and connections left idle are closed
     #[gpui::test]
     fn agent_reads_the_open_project(cx: &mut TestAppContext) {
         cx.update(crate::menu::install);
@@ -596,6 +602,12 @@ mod tests {
         while shut() < 24 && start.elapsed() < Duration::from_secs(5) {
             thread::yield_now();
         }
-        assert!(crowd.len() == 40 && shut() >= 24, "{}", shut());
+        assert!(crowd.len() == 40 && shut() >= 24 && start.elapsed() < IDLE, "{}", shut());
+        while shut() < 40 && start.elapsed() < Duration::from_secs(5) {
+            thread::yield_now();
+        }
+        assert_eq!(shut(), 40);
+        let list = post(&view, cx, json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }), "X-None: 1").0;
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 8);
     }
 }
