@@ -337,6 +337,53 @@ fn film(
     Some((z, [0, 1, 2, 3].map(|i| front[i] * lit + back[i] * clear)))
 }
 
+fn may(s: &Sheet, e: &Eye, y: f64, (t0, t1): (f64, f64), grain: f64) -> bool {
+    let (b, (w, h)) = (&s.back, s.mips.size());
+    let (g, o) = ([0, 1, 2].map(|r| b[r][0]), [0, 1, 2].map(|r| b[r][1] * y + b[r][2]));
+    let q = |t: f64| g[2] * t + o[2];
+    let lens = |t: f64| {
+        let soft = e.soft(1. / q(t).max(1e-300)).abs();
+        (soft * grain).max(1.) + soft / 2.
+    };
+    let r = lens(t0).max(lens(t1)) * (1. + 1e-6);
+    let pad = |i: usize| {
+        let m = |t: f64| ((b[i][1] * g[2] - b[2][1] * g[i]) * t + b[i][1] * o[2] - b[2][1] * o[i]).abs();
+        ((b[i][0] * o[2] - b[2][0] * o[i]).abs() + m(t0).max(m(t1))) * r * (1. + 1e-6)
+    };
+    let out = |(k, c): (f64, f64), p: f64| {
+        let f = |t: f64| (k * t + c) * q(t);
+        let most = f(t0).max(f(t1)).max(f((-(k * o[2] + c * g[2]) / (2. * k * g[2])).clamp(t0, t1)));
+        let size = (k * t0 + c).abs().max((k * t1 + c).abs()) * q(t0).abs().max(q(t1).abs()) + p;
+        most + p + 1e-6 * size < 0.
+    };
+    let (pu, pv) = (pad(0), pad(1));
+    !(out((g[0] + g[2], o[0] + o[2]), pu)
+        || out(((w + 1.) * g[2] - g[0], (w + 1.) * o[2] - o[0]), pu)
+        || out((g[1] + g[2], o[1] + o[2]), pv)
+        || out(((h + 1.) * g[2] - g[1], (h + 1.) * o[2] - o[1]), pv))
+}
+
+fn trim(s: &Sheet, e: &Eye, y: usize, (mut lo, mut hi): (usize, usize), grain: f64) -> (usize, usize) {
+    let open = |a: usize, b: usize| may(s, e, y as f64 + 0.5, (a as f64 + 0.5, b as f64 - 0.5), grain);
+    let mut k = 8;
+    while lo < hi {
+        match open(lo, (lo + k).min(hi)) {
+            true if k == 8 => break,
+            true => k /= 2,
+            false => (lo, k) = ((lo + k).min(hi), k * 2),
+        }
+    }
+    let mut k = 8;
+    while lo < hi {
+        match open(hi.saturating_sub(k).max(lo), hi) {
+            true if k == 8 => break,
+            true => k /= 2,
+            false => (hi, k) = (hi.saturating_sub(k).max(lo), k * 2),
+        }
+    }
+    (lo, hi)
+}
+
 fn after(hits: &[(f64, [f64; 4], &Sheet)], z: f64) -> usize {
     hits.iter().rposition(|h| h.0 >= z * (1. - 1e-7)).map_or(0, |i| i + 1)
 }
@@ -385,7 +432,14 @@ pub fn cast<'a>(
             .iter()
             .zip(tops.iter().copied())
             .filter(|s| (s.0.span[2]..s.0.span[3]).contains(&y));
-        let on: Vec<_> = rows.map(seen).collect();
+        let cut = |(s, top, lo, hi): (&'a Sheet, usize, usize, usize)| match s.depth {
+            Some(_) => (s, top, lo, hi),
+            None => {
+                let (lo, hi) = trim(s, e, y, (lo, hi), grain);
+                (s, top, lo, hi)
+            }
+        };
+        let on: Vec<_> = rows.map(seen).map(cut).collect();
         let mut cuts: Vec<usize> = on.iter().filter(|s| s.2 < s.3).flat_map(|s| [s.2, s.3]).collect();
         cuts.sort_unstable();
         cuts.dedup();
@@ -507,6 +561,62 @@ mod tests {
         let one = Mips::new(Arc::new([9, 8, 7, 255].repeat(37 * 23)), (37, 23), true);
         assert_eq!(one.flat((18., 11.), (4., 4.)), Some(&[9, 8, 7, 255][..]));
         assert_eq!(one.flat((35., 11.), (4., 4.)), None);
+    }
+
+    // the ends of a row that cannot touch a turned picture are skipped, and no pixel that can touch it is
+    #[test]
+    fn rows_skip_only_empty_space() {
+        let (mips, mut kept, mut skipped) = (Mips::new(Arc::new(vec![255; 40 * 30 * 4]), (40, 30), true), 0, 0);
+        for (iris, grain) in [(0., 1.), (60., 0.5), (300., 0.25)] {
+            let e = Eye {
+                view: [[1., 0., 0., -160.], [0., 1., 0., -90.], [0., 0., 1., 400.]],
+                zoom: 400.,
+                focus: 400.,
+                iris,
+                lens: 50.,
+            };
+            for (deg, at) in [
+                (0., [60., 40., 0.]),
+                (50., [200., 90., -60.]),
+                (-70., [120., 20., 150.]),
+                (89., [250., 60., 30.]),
+                (85., [100., 90., -395.]),
+            ] {
+                let (s, c) = f64::to_radians(deg).sin_cos();
+                let world = [[c * 8., 0., s, at[0]], [0., 8., 0., at[1]], [-s * 8., 0., c, at[2]]];
+                let (back, span) = crate::space::plane(&world, &e, (320, 180), (40., 30.)).unwrap();
+                let (sheet, b) = (
+                    Sheet {
+                        mips: &mips,
+                        depth: None,
+                        casts: false,
+                        takes: 0,
+                        back,
+                        span,
+                        alpha: 1.,
+                        mul: false,
+                    },
+                    &back,
+                );
+                for y in 0..180 {
+                    let pass = |x: &usize| {
+                        let q = [0, 1, 2].map(|r| b[r][0] * (*x as f64 + 0.5) + b[r][1] * (y as f64 + 0.5) + b[r][2]);
+                        let (z, r) = (1. / q[2], (e.soft(1. / q[2]) * grain).max(1.) + e.soft(1. / q[2]) / 2.);
+                        let (u, v) = (q[0] * z, q[1] * z);
+                        let (ax, ay) = (
+                            ((b[0][0] - u * b[2][0]) * z, (b[1][0] - v * b[2][0]) * z),
+                            ((b[0][1] - u * b[2][1]) * z, (b[1][1] - v * b[2][1]) * z),
+                        );
+                        let (ru, rv) = ((ax.0.abs() + ay.0.abs()) * r + 1., (ax.1.abs() + ay.1.abs()) * r + 1.);
+                        q[2] > 0. && q[2] * e.near() <= 1. && u >= -ru && v >= -rv && u <= 40. + ru && v <= 30. + rv
+                    };
+                    let (lo, hi) = trim(&sheet, &e, y, (0, 320), grain);
+                    assert!((0..320).filter(pass).all(|x| (lo..hi).contains(&x)), "{iris} {deg} {y} {lo} {hi}");
+                    (kept, skipped) = (kept + hi.max(lo) - lo, skipped + 320 - (hi.max(lo) - lo));
+                }
+            }
+        }
+        assert!(skipped * 2 > kept, "{kept} {skipped}");
     }
 
     // when a 3d model is looked at coarsely, each area counts as being as close as its closest point
