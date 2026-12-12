@@ -128,6 +128,8 @@ for crate in "${crates[@]}"; do
 done
 sed -i '' "s/\"version\": \".*\"/\"version\": \"$version\"/" latest.json
 sed -i '' "s/^## .* (not yet released)$/## $version ($date)/" "$log"
+built=$(git rev-parse HEAD)
+print=$(fingerprint HEAD)
 for crate in "${crates[@]}"; do
   cargo test --release --locked --manifest-path "$crate/Cargo.toml"
 done
@@ -136,7 +138,8 @@ done
 awk -v h="## $version ($date)" '$0 == h { on = 1; next } /^## / { on = 0 } on' "$log" > dist/notes.md
 [ -z "$adhoc" ] || printf '\nOrigami is not signed with an Apple Developer ID yet: the README says how to open it the first time.\n' >> dist/notes.md
 printf '\nSHA-256 of Origami.dmg: %s\n' "$(shasum -a 256 dist/Origami.dmg | cut -d' ' -f1)" >> dist/notes.md
-echo "$(git rev-parse HEAD) $(fingerprint HEAD)" > dist/head
+[ "$(git rev-parse HEAD) $(fingerprint HEAD)" = "$built $print" ] || fail "main or the tree changed while ./release.sh $version was building: discard the changes and build again"
+echo "$built $print" > dist/head
 
 cat <<EOF
 
