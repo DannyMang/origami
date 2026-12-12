@@ -52,6 +52,12 @@ same() {
   done
   differs "$url is not $what"
 }
+pin() {
+  local was
+  was=$(awk -v name="$1" '$1 == name { print $2; exit }' "$seen")
+  [ -n "$was" ] || echo "$1 $2" >> "$seen"
+  [ -z "$was" ] || [ "$was" = "$2" ] || differs "$3"
+}
 
 gh api --paginate "repos/$repo/releases?per_page=100" --jq '.[] | select(.draft | not)' > "$work/releases" || fail "could not read the releases of $repo from GitHub"
 jq -r --arg owner "$owner" '
@@ -69,9 +75,10 @@ while read -r line; do
   differs "$line"
 done < "$work/said"
 
-gh api --paginate "repos/$repo/git/matching-refs/tags/v" --jq '.[].ref' > "$work/tags" || fail "could not read the tags of $repo from GitHub"
-while read -r ref; do
+gh api --paginate "repos/$repo/git/matching-refs/tags/v" --jq '.[] | .ref + " " + .object.sha' > "$work/tags" || fail "could not read the tags of $repo from GitHub"
+while read -r ref sha; do
   tag=${ref#refs/tags/}
+  pin "$ref" "$sha" "$tag has moved since an earlier check"
   on=$(gh api "repos/$repo/compare/main...$ref" --jq '.status + " " + (.merge_base_commit.commit.message | split("\n")[0])') || fail "could not compare $tag with main on GitHub"
   case $on in
     "behind Release ${tag#v}" | "identical Release ${tag#v}") ;;
@@ -108,6 +115,7 @@ plug=$(jq -er .version "$work/3d.json") || fail "$site/plugins/3d.json names no 
 sum=$(jq -er '.sha256 | ascii_downcase' "$work/3d.json") || fail "$site/plugins/3d.json names no sha256"
 from=$(jq -er .url "$work/3d.json") || fail "$site/plugins/3d.json names no url"
 if [ "$from" = "$site/plugins/origami-3d-$plug" ]; then
+  pin "$from" "sha256:$sum" "$site/plugins/3d.json gives $from another SHA-256 than an earlier check saw"
   same "$from" "$work/plugin" "the file $site/plugins/3d.json names" "sha256:$sum"
 else
   differs "$site/plugins/3d.json names $from, not $site/plugins/origami-3d-$plug"
