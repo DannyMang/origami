@@ -54,7 +54,7 @@ jobs:
           echo 'color("#203040").for(1)' > "$RUNNER_TEMP/edit.js"
           dist/Origami.app/Contents/MacOS/origami render "$RUNNER_TEMP/edit.js" "$RUNNER_TEMP/out.mp4"
           ffprobe -v error -show_entries format=duration -of csv=p=0 "$RUNNER_TEMP/out.mp4"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: github.event_name == 'push'
         with:
           name: Origami-${{ matrix.os }}
