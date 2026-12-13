@@ -436,8 +436,11 @@ fn slot(s: &str, calls: &[Call], name: &str) -> Option<Slot> {
 }
 
 fn read(s: &str, from: usize, kind: Kind, name: &str) -> Option<(Slot, bool)> {
-    let calls = chain(s, from, kind)?;
-    Some((slot(s, &calls, name)?, &s[calls[0].0..calls[0].1] == "caption"))
+    sited(s, &chain(s, from, kind)?, name)
+}
+
+fn sited(s: &str, calls: &[Call], name: &str) -> Option<(Slot, bool)> {
+    Some((slot(s, calls, name)?, &s[calls[0].0..calls[0].1] == "caption"))
 }
 
 fn spread(s: &str, from: usize, kind: Kind) -> Option<(String, usize)> {
@@ -463,8 +466,11 @@ pub fn name(s: &str, from: usize, kind: Kind) -> Option<&str> {
 pub fn ties(s: &str, from: usize, kind: Kind) -> Vec<(&'static str, Link)> {
     let wide = spread(s, from, kind);
     let (s, from) = wide.as_ref().map_or((s, from), |w| (w.0.as_str(), 0));
+    let Some(calls) = chain(s, from, kind) else {
+        return vec![];
+    };
     let tied = |n: &&'static str| {
-        let (slot, _) = read(s, from, kind, n)?;
+        let (slot, _) = sited(s, &calls, n)?;
         Some((*n, link(&s[slot.a..slot.b])?))
     };
     FOLLOWS.iter().filter_map(tied).collect()
@@ -559,6 +565,7 @@ impl Origami {
     pub fn rows_at(&self, c: &Clip, text: &str, from: Option<usize>) -> Vec<Row> {
         let (wide, frame) = (from.and_then(|from| spread(text, from, c.kind)), self.frame(c) as usize);
         let (text, from) = wide.as_ref().map_or((text, from), |w| (w.0.as_str(), Some(0)));
+        let calls = from.and_then(|from| chain(text, from, c.kind));
         let fits = |a: &&(&str, &str, f64, f64, f64, usize)| match (c.kind, a.0) {
             (Kind::Sound, _) | (Kind::Camera | Kind::Light, "scale" | "opacity") => false,
             (_, "rotateX" | "rotateY") => c.depth.is_some(),
@@ -574,7 +581,7 @@ impl Origami {
                 "radius" => c.radius,
                 _ => val.map_or(0., |v| v.at(frame)),
             };
-            let site = from.and_then(|from| read(text, from, c.kind, name));
+            let site = calls.as_ref().and_then(|calls| sited(text, calls, name));
             let (form, now) = match site.as_ref().map(|(s, caption)| (text[s.a..s.b].trim(), *caption)) {
                 None => (Form::Code, live),
                 Some(("" | "null", caption)) => match (name, val) {

@@ -49,7 +49,7 @@ use gpui::{
 };
 use image::{Frame, RgbaImage};
 use mouse::Grab;
-use origami_engine::{Look, Player, Preview, footprint, halt, near, peaks, thumb, warm};
+use origami_engine::{Look, Player, Preview, fontless, footprint, halt, near, peaks, thumb, warm};
 use origami_lang::{Clip, Kind, Timeline};
 use std::{
     cell::RefCell,
@@ -90,7 +90,7 @@ struct Origami {
     tl: Arc<Timeline>,
     rev: usize,
     scans: RefCell<(u64, Rc<view::Scans>)>,
-    linted: RefCell<Vec<(String, (usize, usize), Vec<lint::Issue>)>>,
+    linted: RefCell<Vec<(String, f64, Vec<lint::Issue>)>>,
     err: String,
     bad: u32,
     note: String,
@@ -197,6 +197,8 @@ struct Origami {
     jobs: Vec<(String, String, Option<f64>)>,
     loading: usize,
     export: Option<Arc<Mutex<(String, bool)>>>,
+    failed: String,
+    crashed: bool,
     parting: bool,
     ship: Option<ship::Ship>,
     begin: Option<begin::Begin>,
@@ -434,7 +436,7 @@ impl Origami {
                 self.menu = if self.menu == "clip" { "" } else { self.menu };
                 self.err.clear();
                 self.bad = 0;
-                if let Some(gone) = origami_lang::missing() {
+                if let Some(gone) = origami_lang::missing().or_else(|| fontless(&self.tl.clips)) {
                     journal::log(&gone);
                     self.note = gone;
                 }
@@ -660,7 +662,10 @@ impl Origami {
         }
         if let Some(job) = self.export.clone() {
             let (note, done) = mem::take(&mut *job.lock().unwrap());
-            if !note.is_empty() {
+            if done && !note.starts_with("exported ") {
+                self.failed = note;
+                cx.notify();
+            } else if !note.is_empty() {
                 self.note = note;
                 cx.notify();
             }
@@ -669,6 +674,10 @@ impl Origami {
         if !self.refresh(cx) && was != (self.t, self.player.is_some()) {
             cx.notify();
         }
+        self.fill(cx);
+    }
+
+    fn fill(&mut self, cx: &mut Context<Self>) {
         while self.boot.is_none()
             && self.loading < 4
             && let Some(i) = self.jobs.iter().rposition(|j| j.2.is_some()).or(self.jobs.len().checked_sub(1))
@@ -687,6 +696,7 @@ impl Origami {
                 this.update(cx, |this, cx| {
                     this.assets.insert(key, asset);
                     this.loading -= 1;
+                    this.fill(cx);
                     cx.notify();
                 })
             })
@@ -811,6 +821,8 @@ fn fresh(focus: FocusHandle, recent: Vec<PathBuf>) -> Origami {
         jobs: vec![],
         loading: 0,
         export: None,
+        failed: String::new(),
+        crashed: false,
         parting: false,
         ship: None,
         begin: None,
@@ -936,7 +948,7 @@ fn main() {
             async {}
         })
         .detach();
-        cx.open_window(options, |window, cx| {
+        let opened = cx.open_window(options, |window, cx| {
             cx.new(|cx: &mut Context<Origami>| {
                 let focus = cx.focus_handle();
                 window.focus(&focus);
@@ -960,12 +972,15 @@ fn main() {
                 .detach();
                 let check = prefs.updates;
                 cx.spawn_in(window, async move |this, cx| {
-                    let latest = cx.background_executor().spawn(async move {
-                        pulse::launch();
-                        release::latest(check)
-                    });
-                    let latest = latest.await;
-                    this.update_in(cx, |this, window, cx| this.offer(latest, false, window, cx))
+                    let seen = cx
+                        .background_executor()
+                        .spawn(async move { (pulse::launch(), release::latest(check)) });
+                    let (crashed, latest) = seen.await;
+                    this.update_in(cx, |this, window, cx| {
+                        this.crashed = crashed;
+                        cx.notify();
+                        this.offer(latest, false, window, cx)
+                    })
                 })
                 .detach();
                 let mut app = fresh(focus, recent);
@@ -980,8 +995,13 @@ fn main() {
                 }
                 app
             })
-        })
-        .unwrap();
+        });
+        if let Err(e) = opened {
+            journal::log(&format!("the window could not be opened: {e}"));
+            eprintln!("Origami could not open its window: {e}");
+            halt();
+            std::process::exit(1);
+        }
         cx.activate(true);
     });
 }

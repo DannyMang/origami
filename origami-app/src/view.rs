@@ -3,6 +3,7 @@ use crate::{
     feel::{ENTER, enter, press},
     fold::Region,
     full::corners,
+    journal,
     keys::stamp,
     lint::Issue,
     menu::place,
@@ -13,10 +14,10 @@ use crate::{
     words::mark,
 };
 use gpui::{
-    App, Bounds, ClipboardItem, Context, Div, DragMoveEvent, ElementInputHandler, ExternalPaths, FontWeight, HighlightStyle, IntoElement,
-    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement, Path, PathBuilder, Pixels, Render,
-    ScrollWheelEvent, Stateful, Styled, StyledImage, StyledText, Window, canvas, deferred, div, img, point, prelude::*, px, relative, rgb,
-    rgba,
+    AnyElement, App, Bounds, ClipboardItem, Context, Div, DragMoveEvent, ElementId, ElementInputHandler, ExternalPaths, FontWeight,
+    GlobalElementId, HighlightStyle, InspectorElementId, IntoElement, KeyDownEvent, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ObjectFit, ParentElement, Path, PathBuilder, Pixels, Render, ScrollWheelEvent, Stateful, Styled, StyledImage, StyledText,
+    Window, canvas, deferred, div, img, point, prelude::*, px, relative, rgb, rgba,
 };
 use origami_engine::Look;
 use origami_lang::{Clip, Kind, Timeline};
@@ -27,6 +28,7 @@ use std::{
     hash::{Hash, Hasher},
     mem,
     ops::Range,
+    panic::Location,
     rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
@@ -153,12 +155,16 @@ fn shown(s: &str, cols: Range<usize>) -> (usize, StyledText) {
 }
 
 thread_local! {
-    static WAVES: RefCell<Vec<(Bounds<Pixels>, Vec<f32>, Path<Pixels>)>> = RefCell::default();
+    static WAVES: RefCell<(usize, Vec<(Bounds<Pixels>, Vec<f32>, Path<Pixels>, usize)>)> = RefCell::default();
 }
 
 pub fn wave(bars: Vec<f32>, ink: u32) -> Div {
     let draw = move |b: Bounds<Pixels>, _, window: &mut Window, _: &mut App| {
-        let kept = WAVES.with_borrow(|k| k.iter().find(|k| k.0 == b && k.1 == bars).map(|k| k.2.clone()));
+        let kept = WAVES.with_borrow_mut(|(now, k)| {
+            let k = k.iter_mut().find(|k| k.0 == b && k.1 == bars)?;
+            k.3 = *now;
+            Some(k.2.clone())
+        });
         let shape = kept.or_else(|| {
             let w = b.size.width / bars.len().max(1) as f32;
             let edge = |i: usize, side: f32| {
@@ -170,9 +176,14 @@ pub fn wave(bars: Vec<f32>, ink: u32) -> Div {
             let mut shape = PathBuilder::fill();
             shape.add_polygon(&top.chain(bottom).collect::<Vec<_>>(), true);
             let shape = shape.build().ok()?;
-            WAVES.with_borrow_mut(|k| {
-                k.push((b, bars, shape.clone()));
-                k.drain(..k.len().saturating_sub(64));
+            WAVES.with_borrow_mut(|(now, k)| {
+                k.push((b, bars, shape.clone(), *now));
+                let mut over = k.len().saturating_sub(64);
+                k.retain(|w| {
+                    let gone = over > 0 && w.3 + 1 < *now;
+                    over -= gone as usize;
+                    !gone
+                });
             });
             Some(shape)
         });
@@ -190,6 +201,64 @@ pub fn tint(kind: Kind) -> u32 {
         Kind::Text => PURPLE,
         Kind::Color | Kind::Camera | Kind::Light => DIM,
         Kind::Rect | Kind::Line | Kind::Path | Kind::Star => ORANGE,
+    }
+}
+
+struct Flat(AnyElement);
+
+impl IntoElement for Flat {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for Flat {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (self.0.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.0.prepaint(window, cx);
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        window.paint_layer(bounds, |window| self.0.paint(window, cx));
     }
 }
 
@@ -539,7 +608,8 @@ impl Origami {
                 .text_color(rgb(DIM))
                 .child(s)
         };
-        let lane = |name: String, video: bool, clips: Vec<Div>, new: bool| {
+        let lane = |name: String, video: bool, clips: Vec<Div>, new: bool, flat: bool| {
+            let clips = div().flex_1().overflow_hidden().children(clips);
             div()
                 .h(px(tall(video) * fit))
                 .flex_none()
@@ -547,9 +617,13 @@ impl Origami {
                 .pr_3()
                 .when(new, |l| l.bg(rgba(BLUE << 8 | 0x12)))
                 .child(label(name).when(new, |l| l.text_color(rgb(BLUE))))
-                .child(div().flex_1().overflow_hidden().children(clips))
+                .child(match flat {
+                    true => Flat(clips.into_any_element()).into_any_element(),
+                    false => clips.into_any_element(),
+                })
         };
-        let voice = live.map(|clip| lane(format!("A{}", rows.len() - videos + 1), false, vec![clip], false));
+        let voice = live.map(|clip| lane(format!("A{}", rows.len() - videos + 1), false, vec![clip], false, false));
+        let tops: Vec<f32> = rows.iter().scan(0., |y, r| Some(mem::replace(y, *y + tall(r.0) * fit))).collect();
         let rows = rows.into_iter().enumerate().map(|(i, (video, clips))| {
             let name = if video {
                 format!("V{}", videos - i)
@@ -564,6 +638,7 @@ impl Origami {
                 .map(|(c, i)| (i.reverse_bits(), c))
                 .collect();
             clips.sort_by_key(|c| c.0);
+            let flat = video && clips.iter().all(|(_, (c, g))| *g || !matches!(c.kind, Kind::Video | Kind::Image));
             let clips = clips
                 .into_iter()
                 .map(|(_, (c, g))| match g {
@@ -571,7 +646,10 @@ impl Origami {
                     false => self.clip(c, focus.is_some_and(|f| f.z == c.z), per, cx),
                 })
                 .collect();
-            lane(name, video, clips, new)
+            match tops[i] > self.climb.0 + self.dock || tops[i] + tall(video) * fit < self.climb.0 {
+                true => div().h(px(tall(video) * fit)).flex_none(),
+                false => lane(name, video, clips, new, flat),
+            }
         });
         let rows: Vec<Div> = rows.chain(voice).collect();
         let ink = if self.take.is_some() { RED } else { TEXT };
@@ -1091,6 +1169,7 @@ impl Origami {
         };
         let (color, info) = match (&self.take, focus, self.filmed()) {
             (Some(take), ..) => (RED, take.about()),
+            _ if !self.failed.is_empty() => (RED, format!("export failed: {} \u{b7} esc dismisses", self.failed)),
             _ if !hint.is_empty() && self.note.is_empty() => (TEXT, hint.into()),
             _ if !self.err.is_empty() => (RED, self.err.clone()),
             _ if !self.note.is_empty() => (TEXT, self.note.clone()),
@@ -1220,7 +1299,17 @@ impl Origami {
                             .cursor_pointer()
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.open_url(&format!("{TAGS}v{VERSION}")))
                             .child(format!("v{VERSION}")),
-                    }),
+                    })
+                    .children(self.crashed.then(|| {
+                        div()
+                            .text_size(px(12.))
+                            .text_color(rgb(BLUE))
+                            .underline()
+                            .cursor_pointer()
+                            .debug_selector(|| "crashed".into())
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.open_url(&journal::mail()))
+                            .child("Origami quit unexpectedly last time \u{b7} Report a Bug")
+                    })),
             )
             .child(
                 div()
@@ -1280,6 +1369,7 @@ impl Origami {
 
 impl Render for Origami {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        WAVES.with_borrow_mut(|w| w.0 += 1);
         if !window.is_fullscreen() {
             let (seen, at) = (window.viewport_size(), window.bounds().origin);
             self.prefs.window = (f32::from(seen.width), f32::from(seen.height));
@@ -1586,13 +1676,44 @@ mod tests {
                 cx.notify();
             });
             cx.run_until_parked();
-            super::WAVES.with_borrow(|k| k.len())
+            super::WAVES.with_borrow(|k| k.1.len())
         };
         let first = draw(&|_| {});
         assert!(first > 0);
         assert!((1..6).all(|i| draw(&|o| o.t = i as f64 / 30.) == first));
         let zoomed: Vec<usize> = (1..100).map(|i| draw(&|o| o.zoom = 1. + i as f64 / 20.)).collect();
         assert_eq!((zoomed[0], zoomed[98]), (first + 1, 64));
+    }
+
+    // more waveforms than the cache usually keeps stay kept while they are all on screen, so a redraw builds none again
+    #[gpui::test]
+    fn crowded_waves_stay_cached(cx: &mut gpui::TestAppContext) {
+        let dir = crate::tests::scratch("crowded-waves");
+        crate::tests::film(&dir.join("s.wav"), "anullsrc", &["-t", "1"]);
+        let src = format!(
+            "stack({})",
+            (0..100)
+                .map(|i| format!("sound(\"s.wav\").trim(0, 0.5).at({})", i as f64 / 2.))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        let path = dir.join("edit.js");
+        fs::write(&path, &src).unwrap();
+        let tl = origami_lang::eval(&path, false, origami_engine::footprint).unwrap();
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut app = crate::fresh(cx.focus_handle(), vec![]);
+            (app.script, app.lines, app.tl) = (path.clone(), vec![src.clone()], std::sync::Arc::new(tl));
+            app.assets
+                .insert(app.tl.clips[0].src.clone(), Some(crate::Asset::Wave(vec![0.5; 80])));
+            app
+        });
+        let mut draw = || {
+            view.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked();
+            super::WAVES.with_borrow(|k| k.1.len())
+        };
+        let first = draw();
+        assert!(first >= 100 && draw() == first, "{first}");
     }
 
     // at every allowed window and panel size the timeline toolbar's groups sit side by side without overlapping,
@@ -1674,6 +1795,32 @@ mod tests {
         assert_eq!(said, ((true, Some(done.clone())), None, done));
     }
 
+    // a failed export stays in the status bar as an error through other keys, until escape or the next export
+    #[gpui::test]
+    fn failed_export_stays_until_dismissed(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = crate::tests::window(cx, "failed", "color('#ff0000').for(1)");
+        let fail = |cx: &mut gpui::VisualTestContext| {
+            view.update_in(cx, |o, window, cx| {
+                o.export = Some(std::sync::Arc::new(std::sync::Mutex::new(("disk full".to_string(), true))));
+                o.tick(window, cx);
+            });
+        };
+        view.update_in(cx, |o, window, _| window.focus(&o.focus));
+        fail(cx);
+        cx.simulate_keystrokes("j k");
+        let kept = view.update(cx, |o, _| (o.failed.clone(), o.export.is_some()));
+        assert_eq!(kept, ("disk full".into(), false));
+        cx.simulate_keystrokes("escape");
+        assert_eq!(view.update(cx, |o, _| o.failed.clone()), "");
+        fail(cx);
+        let out = std::env::temp_dir().join("origami-failed-test.mp4").to_string_lossy().to_string();
+        view.update(cx, |o, cx| o.send(out, Default::default(), cx));
+        assert_eq!(
+            view.update(cx, |o, _| (o.failed.clone(), o.export.is_some())),
+            (String::new(), true)
+        );
+    }
+
     // thumbnails not shown recently are let go so memory does not keep growing, while waveforms are kept
     #[gpui::test]
     fn thumbnails_stay_bounded(cx: &mut gpui::TestAppContext) {
@@ -1697,6 +1844,20 @@ mod tests {
             (o.assets.len() + o.aged.len(), kept && o.jobs.is_empty())
         });
         assert!(held <= 1002 && kept, "{held}");
+    }
+
+    // when a thumbnail finishes, the next one waiting starts at once instead of at the next frame
+    #[gpui::test]
+    fn thumbnails_start_as_others_finish(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| crate::fresh(cx.focus_handle(), vec![]));
+        view.update(cx, |o, cx| {
+            o.jobs = (0..6)
+                .map(|i| (format!("gone.mp4@{i}.0"), "gone.mp4".into(), Some(i as f64)))
+                .collect();
+            o.fill(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(view.update(cx, |o, _| (o.jobs.len(), o.loading, o.assets.len())), (0, 0, 6));
     }
 
     // folds, warnings and search matches in the code update when the script, a fold, the error or the search changes

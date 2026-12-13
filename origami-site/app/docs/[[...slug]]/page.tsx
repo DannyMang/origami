@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { links } from "@/components/links";
 import { Copy } from "../copy";
 import { pages } from "../pages";
+import { Search } from "../search";
 import { Spy } from "../spy";
 import "../docs.css";
 
@@ -26,7 +27,8 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   return {
     title,
     description: about,
-    openGraph: { title, description: about, type: "website", url: `https://origami.video${page.href}` },
+    alternates: { canonical: page.href },
+    openGraph: { title, description: about, type: "website", url: page.href, siteName: "Origami" },
   };
 }
 
@@ -47,11 +49,22 @@ export default async function Docs({ params }: Props) {
         <span>DOCS</span>
         <a href={links.github}>Source</a>
         <a href={links.dmg}>Download for Mac</a>
+        <button type="button" popoverTarget="pages">
+          <span>Menu</span>
+          <span>Close</span>
+        </button>
       </header>
       <div className="wrap">
-        <nav dangerouslySetInnerHTML={{ __html: nav.join("") }} />
+        <div id="pages" className="side" popover="auto">
+          <Search />
+          <nav aria-label="Docs pages" dangerouslySetInnerHTML={{ __html: nav.join("") }} />
+          <footer>
+            <a href={links.github}>Source</a>
+            <a href={links.dmg}>Download for Mac</a>
+          </footer>
+        </div>
         <aside dangerouslySetInnerHTML={{ __html: `<b>On this page</b>${toc}` }} />
-        <main dangerouslySetInnerHTML={{ __html: page.body }} />
+        <main data-pagefind-body dangerouslySetInnerHTML={{ __html: page.body }} />
       </div>
       <Spy />
       <Copy />

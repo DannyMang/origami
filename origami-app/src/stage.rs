@@ -73,22 +73,26 @@ fn loose(c: &Clip) -> bool {
 
 pub fn draw(marks: &Marks, sheet: Bounds<Pixels>, window: &mut Window) {
     let to = |&(x, y): &(f64, f64)| sheet.origin + point(sheet.size.width * x as f32, sheet.size.height * y as f32);
-    let dot = |window: &mut Window, at: Point<Pixels>, r: f32, rim: f32| {
-        let b = Bounds::new(at - point(px(r), px(r)), size(px(2. * r), px(2. * r)));
-        window.paint_quad(quad(b, px(r), rgb(TEXT), px(rim), rgb(INK), Default::default()));
-    };
-    let (mut gap, path) = (0., marks.path.iter().map(to).collect::<Vec<_>>());
+    let (mut gap, mut dots, path) = (0., vec![], marks.path.iter().map(to).collect::<Vec<_>>());
     for w in path.windows(2) {
         let (dx, dy) = (f32::from(w[1].x - w[0].x), f32::from(w[1].y - w[0].y));
         let far = dx.hypot(dy);
         while gap < far {
-            dot(window, w[0] + point(px(dx * gap / far), px(dy * gap / far)), 1., 0.);
+            dots.push(w[0] + point(px(dx * gap / far), px(dy * gap / far)));
             gap += 6.;
         }
         gap -= far;
     }
-    for k in &marks.keys {
-        dot(window, to(k), 4., 1.);
+    for (spots, r, rim) in [(dots, 1., 0.), (marks.keys.iter().map(to).collect(), 4., 1.)] {
+        let rect = |at: Point<Pixels>| Bounds::new(at - point(px(r), px(r)), size(px(2. * r), px(2. * r)));
+        let boxes: Vec<Bounds<Pixels>> = spots.into_iter().map(rect).collect();
+        if let Some(all) = boxes.iter().copied().reduce(|a, b| a.union(&b)) {
+            window.paint_layer(all.dilate(px(1.)), |window| {
+                for b in boxes {
+                    window.paint_quad(quad(b, px(r), rgb(TEXT), px(rim), rgb(INK), Default::default()));
+                }
+            });
+        }
     }
     let mut line = PathBuilder::stroke(px(1.));
     line.add_polygon(&marks.corners.each_ref().map(to), true);
@@ -295,5 +299,22 @@ stack(shot, tag, keyed, both, note)";
         assert_eq!(on(4, Kind::Text, [Some(0.27), Some(0.4)], 3.), "");
         let shape = "const shape = path([\n  [0.25, 0.25], [0.75, 0.25], [0.5, 0.75],\n], { curve: true })";
         assert_eq!(drag(shape, 0, Kind::Path, to, (0., 6., 30.)), format!("{shape}.pos(0.3, 0.62)"));
+    }
+    // a selected clip keyed hundreds of times draws its dotted motion path over the preview quickly
+    #[gpui::test]
+    fn long_paths_draw_quickly(cx: &mut gpui::TestAppContext) {
+        let keys: Vec<String> = (0..400).map(|i| format!("[{}, {}]", i as f64 * 0.15, i % 2)).collect();
+        let src = format!("rect(80, 80).pos(keys({}), 0.5).for(60)", keys.join(", "));
+        let (view, cx) = crate::tests::window(cx, "long-paths", &src);
+        view.update(cx, |o, cx| {
+            (o.sel, o.t) = (Some(o.tl.clips[0].z), 1.);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let at = crate::tests::spent();
+        view.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        let most = if cfg!(debug_assertions) { 0.2 } else { 0.02 };
+        assert!(crate::tests::spent() - at < most);
     }
 }
