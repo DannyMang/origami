@@ -9,8 +9,11 @@ mod tool;
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use boa_engine::{
-    Context, JsArgs, JsError, JsNativeError, JsResult, JsString, JsValue, NativeFunction, Source, js_string, object::builtins::JsArray,
-    property::Attribute, script::Script,
+    Context, JsArgs, JsError, JsNativeError, JsResult, JsString, JsValue, JsVariant, NativeFunction, Source, js_string,
+    object::builtins::JsArray,
+    property::{Attribute, PropertyKey},
+    script::Script,
+    string::{CodePoint, JsStr},
 };
 pub use disk::{load, save};
 pub use error::Error;
@@ -137,6 +140,33 @@ fn stat(path: &Path) -> Result<(u64, u64)> {
     Ok((meta.len(), meta.modified()?.duration_since(UNIX_EPOCH)?.as_secs()))
 }
 
+fn png(path: &Path) -> Option<(u32, u32)> {
+    if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("png")) || path.to_string_lossy().contains('%') {
+        return None;
+    }
+    let mut file = io::BufReader::new(fs::File::open(path).ok()?);
+    let (mut head, mut chunk) = ([0; 24], [0; 8]);
+    file.read_exact(&mut head).ok()?;
+    let size = (
+        u32::from_be_bytes(head[16..20].try_into().ok()?),
+        u32::from_be_bytes(head[20..24].try_into().ok()?),
+    );
+    if head[..16] != *b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR" || size.0 == 0 || size.1 == 0 {
+        return None;
+    }
+    file.seek_relative(9).ok()?;
+    loop {
+        file.read_exact(&mut chunk).ok()?;
+        match &chunk[4..] {
+            b"IEND" => return Some(size),
+            b"acTL" => return None,
+            _ => file
+                .seek_relative(u32::from_be_bytes(chunk[..4].try_into().ok()?) as i64 + 4)
+                .ok()?,
+        }
+    }
+}
+
 fn scan(path: &Path, prev: Option<&Media>, relock: bool, rel: &str) -> Result<Media> {
     let ((size, mtime), mut hash, mut file) = (stat(path)?, Sha256::new(), fs::File::open(path)?);
     BUSY.store(true, Relaxed);
@@ -166,14 +196,19 @@ fn scan(path: &Path, prev: Option<&Media>, relock: bool, rel: &str) -> Result<Me
         });
     }
     let named = literal(&path.to_string_lossy());
-    let out = output(
-        ffprobe()
-            .args(["-v", "error", "-of", "json", "-show_entries"])
-            .arg("format=duration:stream=codec_type,codec_name,width,height:stream_side_data=rotation")
-            .args(named)
-            .arg(path),
-    )?;
-    let v: serde_json::Value = serde_json::from_slice(&out.stdout)?;
+    let v: serde_json::Value = match png(path) {
+        Some((w, h)) => serde_json::json!({ "streams": [{ "codec_type": "video", "width": w, "height": h }] }),
+        None => serde_json::from_slice(
+            &output(
+                ffprobe()
+                    .args(["-v", "error", "-of", "json", "-show_entries"])
+                    .arg("format=duration:stream=codec_type,codec_name,width,height:stream_side_data=rotation")
+                    .args(named)
+                    .arg(path),
+            )?
+            .stdout,
+        )?,
+    };
     let streams = v["streams"].as_array().cloned().unwrap_or_default();
     let has = |t| streams.iter().any(|s| s["codec_type"] == t);
     let dim = |k| streams.iter().find_map(|s| s[k].as_u64()).unwrap_or(0) as u32;
@@ -447,7 +482,7 @@ fn list(v: &JsValue) -> Option<JsArray> {
     v.as_object().and_then(|o| JsArray::from_object(o).ok())
 }
 
-fn pairs(keys: &JsValue, d: f64, cx: &mut Context) -> JsResult<Option<Vec<(f64, f64, bool)>>> {
+fn pairs(keys: &JsValue, d: f64, cx: &mut Context) -> JsResult<Option<Vec<(f64, f64, JsValue)>>> {
     let Some(all) = list(keys) else {
         return Ok(None);
     };
@@ -464,14 +499,14 @@ fn pairs(keys: &JsValue, d: f64, cx: &mut Context) -> JsResult<Option<Vec<(f64, 
         });
         let whole = |v: &JsValue| v.as_number().filter(|v| v.is_finite());
         let t = whole(&s).map(|s| if s < 0. { d + s } else { s }).or(share);
-        Ok(t.zip(whole(&v)).map(|(t, v)| (t, v, !e.is_undefined())))
+        Ok(t.zip(whole(&v)).map(|(t, v)| (t, v, e)))
     };
     (0..all.length(cx)?).map(|j| pair(j, cx)).collect()
 }
 
 fn plain(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
     let keys = pairs(args.get_or_undefined(0), 0., cx)?;
-    Ok(keys.is_some_and(|k| k.iter().all(|k| !k.2)).into())
+    Ok(keys.is_some_and(|k| k.iter().all(|k| k.2.is_undefined())).into())
 }
 
 fn dots(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
@@ -489,6 +524,46 @@ fn dots(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
     Ok(fine.into())
 }
 
+const EASES: [&str; 9] = [
+    "linear",
+    "step",
+    "slowIn",
+    "slowOut",
+    "slowInSlowOut",
+    "smooth",
+    "springOut",
+    "overshootOut",
+    "bounceOut",
+];
+
+fn pow(x: f64, n: f64) -> f64 {
+    x.powf(std::hint::black_box(n))
+}
+
+fn ease(e: usize, x: f64) -> f64 {
+    let out = |x: f64| 1. - pow(1. - x, 3.);
+    match e {
+        1 => 0.,
+        2 => pow(x, 3.),
+        3 => out(x),
+        4 if x < 0.5 => 4. * pow(x, 3.),
+        4 => out(2. * x - 1.) / 2. + 0.5,
+        5 => x * x * (3. - 2. * x),
+        6 => 1. - (-6. * x).exp() * (4.5 * std::f64::consts::PI * x).cos(),
+        7 => 1. + 2.70158 * pow(x - 1., 3.) + 1.70158 * pow(x - 1., 2.),
+        8 => {
+            let (c, b) = match x {
+                _ if x < 1. / 2.75 => (0., 0.),
+                _ if x < 2. / 2.75 => (1.5, 0.75),
+                _ if x < 2.5 / 2.75 => (2.25, 0.9375),
+                _ => (2.625, 0.984375),
+            };
+            7.5625 * pow(x - c / 2.75, 2.) + b
+        }
+        _ => x,
+    }
+}
+
 fn ramp(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
     let mut num = |i: usize| args.get_or_undefined(i).to_number(cx);
     let (d, n, fps, mut i) = (num(1)?, num(2)?, num(3)?, 0);
@@ -496,6 +571,22 @@ fn ramp(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
         return Ok(JsValue::undefined());
     };
     let (t, v): (Vec<f64>, Vec<f64>) = keys.iter().map(|k| (k.0, k.1)).unzip();
+    let named = |(j, k): (usize, &(f64, f64, JsValue))| match k.2.as_string() {
+        _ if j == 0 || k.2.is_undefined() => Some(0),
+        Some(s) => EASES.iter().position(|n| s == *n),
+        None => None,
+    };
+    let Some(e) = keys.iter().enumerate().map(named).collect::<Option<Vec<usize>>>() else {
+        return Ok(JsValue::undefined());
+    };
+    let linear = e.iter().all(|e| *e == 0);
+    if !linear && !t.is_sorted() {
+        return Ok(JsValue::undefined());
+    }
+    let lean = |j: usize| match j > 0 && e[j] == 5 && e.get(j + 1) == Some(&5) {
+        true => (v[j + 1] - v[j - 1]) / (t[j + 1] - t[j - 1]),
+        false => 0.,
+    };
     let lag = match list(args.get_or_undefined(4)) {
         Some(l) => (0..l.length(cx)?)
             .map(|j| l.get(j, cx)?.to_number(cx))
@@ -510,7 +601,15 @@ fn ramp(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
         JsValue::from(match i {
             0 => v[0],
             i if i == t.len() => v[i - 1],
-            i => v[i - 1] + (v[i] - v[i - 1]) * ((x - t[i - 1]) / (t[i] - t[i - 1])),
+            i if linear => v[i - 1] + (v[i] - v[i - 1]) * ((x - t[i - 1]) / (t[i] - t[i - 1])),
+            i => {
+                let (h, s) = (t[i] - t[i - 1], (x - t[i - 1]) / (t[i] - t[i - 1]));
+                let glide = match e[i] {
+                    5 => h * (lean(i - 1) * (pow(s, 3.) - 2. * s * s + s) + lean(i) * (pow(s, 3.) - s * s)),
+                    _ => 0.,
+                };
+                v[i - 1] + (v[i] - v[i - 1]) * ease(e[i], s) + glide
+            }
         })
     };
     Ok(JsArray::from_iter((0..(n as usize).min(1 << 25)).map(at).collect::<Vec<_>>(), cx).into())
@@ -601,6 +700,98 @@ fn timed(cx: &mut Context, code: &str, path: Option<&Path>) -> Result<JsResult<J
     }
 }
 
+fn json(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
+    let mut out = String::new();
+    Ok(match put(&mut out, args.get_or_undefined(0), 0, cx)? {
+        Some(true) => JsString::from(out).into(),
+        _ => JsValue::undefined(),
+    })
+}
+
+fn quote(out: &mut String, s: JsStr) {
+    out.push('"');
+    for c in s.code_points() {
+        match c {
+            CodePoint::Unicode(c @ ('"' | '\\')) => {
+                out.push('\\');
+                out.push(c);
+            }
+            CodePoint::Unicode('\u{8}') => out.push_str("\\b"),
+            CodePoint::Unicode('\t') => out.push_str("\\t"),
+            CodePoint::Unicode('\n') => out.push_str("\\n"),
+            CodePoint::Unicode('\u{c}') => out.push_str("\\f"),
+            CodePoint::Unicode('\r') => out.push_str("\\r"),
+            CodePoint::Unicode(c) if c >= ' ' => out.push(c),
+            c => out.push_str(&format!("\\u{:04x}", c.as_u32())),
+        }
+    }
+    out.push('"');
+}
+
+fn put(out: &mut String, v: &JsValue, depth: u32, cx: &mut Context) -> JsResult<Option<bool>> {
+    if let Some(o) = v.as_object()
+        && o.get(js_string!("toJSON"), cx)?.is_callable()
+    {
+        return Ok(None);
+    }
+    match v.variant() {
+        JsVariant::Undefined | JsVariant::Symbol(_) => return Ok(Some(false)),
+        JsVariant::Null => out.push_str("null"),
+        JsVariant::Boolean(b) => out.push_str(if b { "true" } else { "false" }),
+        JsVariant::Float64(x) if !x.is_finite() => out.push_str("null"),
+        JsVariant::Integer32(_) | JsVariant::Float64(_) => out.push_str(&v.to_string(cx)?.to_std_string_escaped()),
+        JsVariant::String(s) => quote(out, s.as_str()),
+        JsVariant::Object(o) if o.is_callable() => return Ok(Some(false)),
+        JsVariant::Object(o) if depth < 64 && o.is_array() => {
+            out.push('[');
+            for i in 0..JsArray::from_object(o.clone())?.length(cx)? {
+                if i > 0 {
+                    out.push(',');
+                }
+                match put(out, &o.get(i, cx)?, depth + 1, cx)? {
+                    None => return Ok(None),
+                    Some(false) => out.push_str("null"),
+                    Some(true) => {}
+                }
+            }
+            out.push(']');
+        }
+        JsVariant::Object(o) if depth < 64 && o.is_ordinary() => {
+            out.push('{');
+            for key in o.own_property_keys(cx)? {
+                let held = o.borrow().properties().get(&key);
+                let Some(held) = held.filter(|h| h.enumerable() == Some(true)) else {
+                    continue;
+                };
+                let Some(e) = held.value().cloned() else {
+                    return Ok(None);
+                };
+                let mark = out.len();
+                if !out.ends_with('{') {
+                    out.push(',');
+                }
+                match &key {
+                    PropertyKey::String(s) => quote(out, s.as_str()),
+                    PropertyKey::Index(i) => out.push_str(&format!("\"{}\"", i.get())),
+                    PropertyKey::Symbol(_) => {
+                        out.truncate(mark);
+                        continue;
+                    }
+                }
+                out.push(':');
+                match put(out, &e, depth + 1, cx)? {
+                    None => return Ok(None),
+                    Some(false) => out.truncate(mark),
+                    Some(true) => {}
+                }
+            }
+            out.push('}');
+        }
+        _ => return Ok(None),
+    }
+    Ok(Some(true))
+}
+
 fn boot() -> Context {
     let mut cx = Context::default();
     cx.runtime_limits_mut().set_loop_iteration_limit(LOOPS);
@@ -623,6 +814,7 @@ fn boot() -> Context {
         (js_string!("__dots"), dots),
         (js_string!("__ramp"), ramp),
         (js_string!("__keep"), keep),
+        (js_string!("__json"), json),
         (js_string!("__claim"), kin::claim),
         (js_string!("__give"), kin::give),
         (js_string!("__take"), kin::take),
@@ -1262,7 +1454,9 @@ stack(
     fn keys_at_once_match_frame_by_frame() {
         let t = tl("settings({ fps: 24 })
 const all = [keys([0.5, 1], [0.2, 0.25], [0.2, 0.75], [-0.3, 0.1]), keys([0, 0], ['40%', 1, 'slowOut'], [2, 0.5]), keys([0.3, 0.7]),
-  keys(['12.5%', 3], ['5.%', 1], ['.5%', 2], ['61.8.9%', 4], ['100%', 0])]
+  keys(['12.5%', 3], ['5.%', 1], ['.5%', 2], ['61.8.9%', 4], ['100%', 0]),
+  keys([0, 0], [0.3, 1, 'step'], [0.5, 0.2, 'slowIn'], [0.7, 0.9, 'slowInSlowOut'], [0.9, -0.4, 'springOut'], [1.1, 0.3, 'overshootOut'], [1.25, 1, 'bounceOut'], [1.3, 0.5, 'linear']),
+  keys([0, 0], [0.2, 0.5, 'smooth'], [0.5, -1, 'smooth'], [0.9, 2, 'smooth'], [1.2, 0, 'slowOut']), keys([0.6, 1, 'smooth'], [0.1, 0, 'smooth'], [0.9, 0.5, 'smooth'])]
 const slow = k => (t, d) => k(t, d)
 stack(all.flatMap(k => [k, slow(k)].map(v => text('a').for(1.3).opacity(0.5).opacity(v).rotate(v))))");
         for pair in t.clips.chunks(2) {
@@ -1270,6 +1464,33 @@ stack(all.flatMap(k => [k, slow(k)].map(v => text('a').for(1.3).opacity(0.5).opa
         }
         assert!(matches!((&t.clips[0].rotate, &t.clips[4].rotate), (Val::Frames(_, s), Val::Fixed(_)) if s.len() == 32));
         assert!(matches!(&t.clips[6].rotate, Val::Frames(_, s) if s[0] == 3. && s[31] < 0.1));
+    }
+
+    // eased keys worked out all at once give the very same numbers as the keys asked frame by frame
+    #[test]
+    fn eased_keys_at_once_are_exact() {
+        tl("settings({ fps: 60 })
+const k = [[0.1, 123456789.123, 'overshootOut'], [0.6, 0, 'overshootOut'], [0.9, -3.5, 'bounceOut'], [1.2, 1e-9, 'springOut'],
+  [1.5, 7, 'smooth'], [1.8, -0, 'smooth'], [2.1, 2, 'slowInSlowOut'], [2.5, 0.25, 'slowIn'], [3, 1, 'step']]
+const f = keys(...k), all = __ramp(k, 4, 240, 60, [1 / 3])
+if (!all.every((v, i) => Object.is(v, f(i / 60 - 1 / 3, 4)))) throw new Error('eased keys differ')
+text('a')");
+    }
+
+    // the timeline is written as the very same text JSON.stringify writes, and swapping JSON.stringify does not change it
+    #[test]
+    fn timeline_text_matches_json_stringify() {
+        tl(
+            r#"const v = [0, -0, 1 / 3, 1e21, 1e20, 1e-7, 1e-6, 5e-324, -1.7976931348623157e308, NaN, -Infinity, 2 ** 31, -(2 ** 31),
+  'a"b\\c\n\t\r\b\f\u0001\u001f\u007f\u00ff é😀\u2028', '\ud800x\udc00', '', true, false, null, [undefined, () => 1, Symbol(), , 3],
+  { a: undefined, b: () => 1, [Symbol()]: 1, 2: 'x', 1: 'y', '-1': 0, 'k"\n': [[{}], []] }, Object.defineProperty({ c: 1 }, 'h', { value: 1 }),
+  Object.assign([1, 2], { x: 1 }), Object.create(null)]
+const odd = [new Date(0), { a: { toJSON: () => 1 } }, new Proxy({}, {}), new Number(1), Object.defineProperty({}, 'g', { get: () => 1, enumerable: true }), 1n]
+if (__json(v) !== JSON.stringify(v) || odd.some(o => __json(o) !== undefined) || __json(undefined) !== undefined) throw new Error('differs')
+text('a')"#,
+        );
+        let swapped = "const j = JSON.stringify\nJSON.stringify = v => j({ ...v, size: [4e8, 4e8] })\ntext('a')";
+        assert_eq!(tl(swapped), tl("const j = JSON.stringify\nconst k = j\ntext('a')"));
     }
 
     // keys held back with delay() animate exactly like the same delayed keys wrapped in a function of time
@@ -2097,7 +2318,8 @@ stack(
                 "line 1: t is a sound, which has no picture to draw",
             ),
             (
-                "const j = JSON.stringify\nJSON.stringify = v => j({ ...v, size: [4e8, 4e8] })\ntext('a')".into(),
+                "const j = JSON.stringify\nJSON.stringify = v => j({ ...v, size: [4e8, 4e8] })\nObject.prototype.toJSON = function () { return this }\ntext('a')"
+                    .into(),
                 "fps 30, size (400000000, 400000000) or length 5 is out of range",
             ),
             (
@@ -2362,6 +2584,32 @@ stack(
         fs::write(dir.join("bad.mp4"), "not a film").unwrap();
         fs::write(dir.join("bad.srt"), "1\n00:00:01,000 --> 00:00:02,000\nfine\n\n2\nxx --> yy\nodd\n").unwrap();
         dir
+    }
+
+    // a png's size is read from its header, and an animated, cut short, mislabelled or numbered png is left to ffprobe
+    #[test]
+    fn png_size_comes_from_its_header() {
+        let dir = scratch("png");
+        let make = |args: &[&str]| {
+            let made = status(
+                ffmpeg()
+                    .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=s=7x5:d=1"])
+                    .args(args)
+                    .current_dir(&dir),
+            );
+            assert!(made.unwrap().success());
+        };
+        make(&["-frames:v", "1", "-pix_fmt", "rgb48be", "deep.png"]);
+        make(&["-frames:v", "1", "-pix_fmt", "gray", "grey.png"]);
+        make(&["-frames:v", "1", "-pix_fmt", "pal8", "palette.png"]);
+        make(&["-plays", "0", "-f", "apng", "moving.png"]);
+        make(&["-frames:v", "1", "-f", "mjpeg", "photo.png"]);
+        let deep = fs::read(dir.join("deep.png")).unwrap();
+        fs::write(dir.join("short.png"), &deep[..40]).unwrap();
+        fs::write(dir.join("frame%d.png"), &deep).unwrap();
+        let names = ["deep", "grey", "palette", "moving", "photo", "short", "frame%d"];
+        let sizes = names.map(|n| png(&dir.join(format!("{n}.png"))));
+        assert_eq!(sizes, [Some((7, 5)), Some((7, 5)), Some((7, 5)), None, None, None, None]);
     }
 
     // opening a project reads its media files once and remembers them, even in a read-only folder, and a

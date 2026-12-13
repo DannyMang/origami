@@ -78,7 +78,7 @@
       if (of.kids || !reads.includes(p) || k.startsWith('each')) throw new Error(lined(`${k} cannot follow ${name} (pos.x, pos.y, depth, scale, rotate, rotateX, rotateY and opacity of one clip can be followed, outside each)`))
       let f
       const led = T => (f ??= read(of, p))(T)
-      v = Object.assign((t, d, T) => led(T), { [run]: (n, d, from) => (f ??= read(of, p)).all(n, from) })
+      v = Object.assign((t, d, T) => led(T), { [run]: (n, d, from) => (f ??= read(of, p)).all(n, from), [calm]: 'drawn' })
     }
     if (typeof v !== 'function' && !(typeof v === 'number' && v - v === 0)) throw new Error(lined(`${k} takes a number or a function of time`))
     return typeof v === 'number' ? v : Object.assign((t, d, T) => v(t, d, T), { line: at || here(), [run]: v[run], [calm]: v[calm] })
@@ -418,7 +418,7 @@
       }
       must(k.length, written)
       if (odd) throw new Error(lined(`"${odd[0]}" is not an ease (${Object.keys(eases).join(', ')}, bezier)`))
-      const linear = e.every((f, i) => !i || f === eases.linear)
+      const calmed = e.every(f => f[calm])
       const lay = d => {
         if (d !== D) [D, T] = [d, k.map(([s]) => typeof s === 'string' ? parseFloat(s) / 100 * d : s < 0 ? d + s : s)]
       }
@@ -444,8 +444,8 @@
         }
         return s
       }
-      const all = (n, d, from, lag = []) => linear && __ramp(k, d, n, S.fps, lag) || slow(n, d, lag)
-      return Object.assign(one, { [run]: all, [calm]: e.every(f => f[calm]), [late]: true })
+      const all = (n, d, from, lag = []) => calmed && __ramp(k, d, n, S.fps, lag) || slow(n, d, lag)
+      return Object.assign(one, { [run]: all, [calm]: calmed, [late]: true })
     }),
     bezier: line(n => (x1, y1, x2, y2) => {
       at = n
@@ -717,7 +717,7 @@
   const reader = (d, k, mid) => {
     const s = Q.get(d.id) ?? { start: 0, end: own(d) ?? D }, n = s.end - s.start, seen = [], runs = {}
     const get = (v, j) => num(v, j / S.fps, n, s.start + j / S.fps)
-    const i = ['x', 'y'].indexOf(k), v = i < 0 ? d[k] : d.pos?.[i]
+    const i = ['x', 'y'].indexOf(k), v = i < 0 ? d[k] : d.pos?.[i], eager = v?.[calm] === true || v?.[calm] === 'drawn' && (s.video || s.gain > 0)
     let all, centre
     const middle = () => {
       const across = d.kind === 'path' ? trace(d, 12).map(q => q[i]) : [0.5]
@@ -739,7 +739,7 @@
       return box[i] * get(d.scale, j) / top / 2 / W[i]
     }
     const look = j => {
-      const own = v?.[calm] ? (all ??= v[run](frames(n), n, s.start))[j] : v != null ? get(v, j) : null
+      const own = eager ? (all ??= v[run](frames(n), n, s.start))[j] : v != null ? get(v, j) : null
       if (i < 0) return own ?? 0
       centre ??= middle()
       return own == null ? mid ? centre : centre - half(j) : !mid === !d.mid ? own : mid ? own + half(j) : own - half(j)
@@ -766,7 +766,8 @@
     const clips = P.map(ir)
     if (kid) return ''
     while (took && checked < far.length) check()
-    return JSON.stringify({ fps: S.fps, size: W, duration: D, preview: S.preview, proxy: S.proxy, shutter: S.shutter, note, clips })
+    const tl = { fps: S.fps, size: W, duration: D, preview: S.preview, proxy: S.proxy, shutter: S.shutter, note, clips }
+    return __json(tl) ?? JSON.stringify(tl)
   }
-  for (const k of ['__prep', '__late', '__out', '__n', '__d', '__used', '__probe', '__read', '__file', '__model', '__lut', '__font', '__measure', '__assigns', '__tag', '__plain', '__dots', '__ramp', '__keep', '__claim', '__give', '__take']) Object.defineProperty(globalThis, k, { writable: false, configurable: false })
+  for (const k of ['__prep', '__late', '__out', '__n', '__d', '__used', '__probe', '__read', '__file', '__model', '__lut', '__font', '__measure', '__assigns', '__tag', '__plain', '__dots', '__ramp', '__keep', '__json', '__claim', '__give', '__take']) Object.defineProperty(globalThis, k, { writable: false, configurable: false })
 })()
