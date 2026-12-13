@@ -152,6 +152,9 @@ impl Origami {
         if k == "escape" && self.key.take().is_some() {
             return cx.notify();
         }
+        if k == "escape" && !mem::take(&mut self.failed).is_empty() {
+            return cx.notify();
+        }
         let free = self.cursor.is_none() && self.finding.is_none();
         match (key.modifiers.platform || save, key.key.as_str()) {
             (true, "s") => {
