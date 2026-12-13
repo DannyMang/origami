@@ -8,6 +8,15 @@ fail() {
   exit 1
 }
 if [ "${1:-}" = publish ]; then
+  dry=
+  down=
+  for arg in "${@:2}"; do
+    case $arg in
+      --dry-run) dry=1 ;;
+      --allow-version-downgrade) down=1 ;;
+      *) fail "usage: ./plugin.sh publish [--dry-run] [--allow-version-downgrade]" ;;
+    esac
+  done
   [ -f dist/3d.json ] || fail "dist/3d.json is missing: build first with ./plugin.sh"
   version=$(jq -r .version dist/3d.json)
   name=plugins/origami-3d-$version
@@ -19,13 +28,16 @@ if [ "${1:-}" = publish ]; then
   bucket=$(sed -n 's/.*"bucket_name": "\([^"]*\)".*/\1/p' docs/wrangler.jsonc)
   [ -n "$bucket" ] || fail "docs/wrangler.jsonc names no bucket"
   put() {
-    if [ "${dry:-}" = --dry-run ]; then
+    if [ -n "$dry" ]; then
       echo "dry run: would upload $1 as $2"
     else
       (cd docs && bun x wrangler r2 object put "$bucket/$2" --file "$1" --content-type "$3" --remote)
     fi
   }
-  dry=${2:-}
+  live=$(curl -fsS https://origami.video/plugins/3d.json | jq -r .version) || fail "could not read https://origami.video/plugins/3d.json"
+  if [ "$version" != "$live" ] && [ "$(printf '%s\n' "$version" "$live" | sort -V | head -1)" = "$version" ]; then
+    [ -n "$down" ] || fail "this would move the plugin feed DOWN from $live to $version and offer the older plugin to everyone. Raise the version in origami-3d/Cargo.toml and build again. --allow-version-downgrade forces it"
+  fi
   work=$(mktemp -d)
   trap 'rm -rf "$work"' EXIT
   found=$(curl -s -o "$work/kept" -w '%{http_code}' "https://origami.video/$name")
@@ -37,7 +49,7 @@ if [ "${1:-}" = publish ]; then
       ;;
     *) fail "could not ask origami.video for $name: HTTP $found" ;;
   esac
-  echo "feed: $(curl -fsS https://origami.video/plugins/3d.json | jq -r .version) -> $version"
+  echo "feed: $live -> $version"
   put "$PWD/dist/3d.json" plugins/3d.json application/json
   exit
 fi

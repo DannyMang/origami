@@ -28,6 +28,8 @@ The site is where people download Origami and where the app checks for a newer v
 - the branch is not `main` or the tree has changes: `--allow-any-tree` publishes it anyway;
 - `../latest.json` names another version than the live `https://origami.video/latest.json`. A higher one is a release, which `../release.sh publish` does; `--allow-version-change` forces it. A lower one would withdraw a version, which `../rollback.sh` does; `--allow-version-downgrade` forces it. Either way the image of that version must already be stored.
 
+The 3D plugin has its own feed, `plugins/3d.json`, which the deploy never touches: `../plugin.sh publish` uploads it and refuses a version lower than the live one unless it is given `--allow-version-downgrade` (see Release in `../CONTRIBUTING.md`).
+
 Pass a flag as `bun run deploy --allow-any-tree`. `bun run downloads` prints the daily download counts and needs `CLOUDFLARE_READ_TOKEN` set to an API token that may read account analytics.
 
 ## Add a page
