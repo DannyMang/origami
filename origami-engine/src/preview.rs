@@ -469,7 +469,8 @@ fn keys(src: &str) -> Option<(Arc<[i64]>, i64)> {
         let area = sides.next().unwrap_or(0) * sides.next().unwrap_or(0);
         let mut fresh = true;
         let told = memo(asked.clone(), || {
-            let told = output(&mut cmd).map_or_else(|_| vec![], |o| o.stdout);
+            let (told, whole) =
+                output(&mut cmd).map_or_else(|_| (vec![], false), |o| (o.stdout, o.status.success() && o.stderr.is_empty()));
             let packets: Vec<(f64, bool)> = String::from_utf8_lossy(&told)
                 .lines()
                 .filter_map(|l| {
@@ -486,7 +487,7 @@ fn keys(src: &str) -> Option<(Arc<[i64]>, i64)> {
             let every = late == 0 && keys.iter().copied().eq(0..packets.len() as i64);
             let kept: Vec<String> = if every { vec![] } else { keys.iter().map(i64::to_string).collect() };
             fresh = stamp(&cmd, &src) == asked;
-            (kept.join(" "), fresh && tb > 0. && n > 0. && d > 0. && !keys.is_empty())
+            (kept.join(" "), whole && fresh && tb > 0. && n > 0. && d > 0. && !keys.is_empty())
         });
         let keys: Arc<[i64]> = told.split(' ').filter_map(|k| k.parse().ok()).collect();
         let mut known = KEYS.lock().unwrap();
@@ -2405,6 +2406,28 @@ mod tests {
         drop(held);
         wait();
         assert!(keys(&src).is_some() && kept(asked()) == "0 30");
+    }
+
+    // keyframes read from a video that ends early are used but not stored, so a read cut short by a failing drive is tried again next time
+    #[test]
+    fn keyframes_of_a_cut_short_video_are_not_stored() {
+        let dir = scratch("cut");
+        let (whole, file) = (dir.join("whole.mp4"), dir.join("a.mp4"));
+        film(
+            &whole,
+            "testsrc=s=64x36:r=30:d=6",
+            &["-bf", "2", "-g", "30", "-sc_threshold", "0", "-movflags", "+faststart"],
+        );
+        let bytes = fs::read(&whole).unwrap();
+        fs::write(&file, &bytes[..bytes.len() / 2]).unwrap();
+        let src: String = file.to_string_lossy().into();
+        assert!(keys(&src).is_none());
+        let busy = || SCANS.lock().unwrap().contains(&src);
+        (0..500)
+            .take_while(|_| busy())
+            .for_each(|_| thread::sleep(std::time::Duration::from_millis(10)));
+        let kept = key(&asking(&src, "packet=pts,flags"), &src).map(|k| k + "\nkeys");
+        assert!(memo(kept, || ("unread".into(), false)) == "unread" && keys(&src).is_some());
     }
 
     // a video where every picture is a keyframe stores an empty keyframe list, since opening at a picture is already the cheapest way to it
