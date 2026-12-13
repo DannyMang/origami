@@ -463,7 +463,7 @@ fn keys(src: &str) -> Option<(Arc<[i64]>, i64)> {
     let stamp = |cmd: &Command, src: &str| key(cmd, src).map(|k| k + "\nkeys");
     let asked = stamp(&cmd, &src);
     thread::spawn(move || {
-        let (_, _, n, d, _, tb, ..) = probe(&src);
+        let (_, _, n, d, _, tb, late, ..) = probe(&src);
         let sized = ask(&src, "stream=width,height,pix_fmt");
         let mut sides = sized.split(',').map(|s| s.parse::<i64>().unwrap_or(0));
         let area = sides.next().unwrap_or(0) * sides.next().unwrap_or(0);
@@ -478,13 +478,15 @@ fn keys(src: &str) -> Option<(Arc<[i64]>, i64)> {
                 })
                 .collect();
             let first = packets.iter().map(|p| p.0).reduce(f64::min).unwrap_or(0.);
-            let keys: Vec<String> = packets
+            let keys: Vec<i64> = packets
                 .iter()
                 .filter(|p| p.1)
-                .map(|p| (((p.0 - first) / tb * n / d).round() as i64).to_string())
+                .map(|p| ((p.0 - first) / tb * n / d).round() as i64)
                 .collect();
+            let every = late == 0 && keys.iter().copied().eq(0..packets.len() as i64);
+            let kept: Vec<String> = if every { vec![] } else { keys.iter().map(i64::to_string).collect() };
             fresh = stamp(&cmd, &src) == asked;
-            (keys.join(" "), fresh && tb > 0. && n > 0. && d > 0. && !keys.is_empty())
+            (kept.join(" "), fresh && tb > 0. && n > 0. && d > 0. && !keys.is_empty())
         });
         let keys: Arc<[i64]> = told.split(' ').filter_map(|k| k.parse().ok()).collect();
         let mut known = KEYS.lock().unwrap();
@@ -2403,6 +2405,21 @@ mod tests {
         drop(held);
         wait();
         assert!(keys(&src).is_some() && kept(asked()) == "0 30");
+    }
+
+    // a video where every picture is a keyframe stores an empty keyframe list, since opening at a picture is already the cheapest way to it
+    #[test]
+    fn intra_videos_store_no_keyframe_list() {
+        let file = scratch("intra").join("a.mov");
+        film(&file, "testsrc=s=64x36:r=30:d=2", &["-c:v", "prores_ks"]);
+        let src: String = file.to_string_lossy().into();
+        assert!(keys(&src).is_none());
+        let busy = || SCANS.lock().unwrap().contains(&src);
+        (0..500)
+            .take_while(|_| busy())
+            .for_each(|_| thread::sleep(std::time::Duration::from_millis(10)));
+        let kept = key(&asking(&src, "packet=pts,flags"), &src).map(|k| k + "\nkeys");
+        assert!(memo(kept, || ("unread".into(), false)).is_empty() && keys(&src).is_none());
     }
 
     // during playback, videos whose clips have ended are closed, keeping only the current one and the next
