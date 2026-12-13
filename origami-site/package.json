@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
-    "build": "next build",
+    "build": "next build && pagefind --site out && rm out/pagefind/pagefind-*ui.* out/pagefind/pagefind-highlight.js",
     "start": "next start"
   },
   "dependencies": {
@@ -17,6 +17,7 @@
     "@types/node": "^20",
     "@types/react": "^19",
     "@types/react-dom": "^19",
+    "pagefind": "1.6.0",
     "typescript": "^5"
   },
   "packageManager": "bun@1.4.4",
