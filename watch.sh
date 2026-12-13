@@ -42,7 +42,7 @@ etag() {
   tr -d '\r' < "$1" | awk '/^HTTP\// { e = "" } tolower($1) == "etag:" && $2 ~ /^"[0-9a-f]+(-[0-9]+)?"$/ { e = $2 } END { print e }'
 }
 look() {
-  get -I -o "$work/head" "$1" && etag "$work/head"
+  get -I -H "Sec-Fetch-Mode: navigate" -o "$work/head" "$1" && etag "$work/head"
 }
 has() {
   [[ $1 != *$'\n'* ]] && grep -qxF -- "$1" "$seen"
