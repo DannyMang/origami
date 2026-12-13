@@ -8,7 +8,9 @@
     "enabled": true
   },
   "assets": {
-    "directory": "../origami-site/out"
+    "directory": "../origami-site/out",
+    "binding": "ASSETS",
+    "not_found_handling": "404-page"
   },
   "r2_buckets": [{ "binding": "DOWNLOADS", "bucket_name": "origami-downloads" }],
   "analytics_engine_datasets": [{ "binding": "COUNTS", "dataset": "origami_downloads" }]

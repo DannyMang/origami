@@ -17,6 +17,7 @@ const columns = [
       ["Docs", links.docs],
       ["Language reference", links.language],
       ["Command line", links.cli],
+      ["Troubleshooting", links.help],
     ],
   },
   {
@@ -25,6 +26,7 @@ const columns = [
       ["GitHub", links.github],
       ["Build from source", links.github],
       ["License", links.license],
+      ["Contact", links.contact],
     ],
   },
 ];

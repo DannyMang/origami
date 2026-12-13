@@ -44,8 +44,8 @@ fn fill(pts: &[(f64, f64)], (ox, oy): (usize, usize), line: &mut [f32], xs: &mut
     (seen.0.min(seen.1), seen.1)
 }
 
-pub fn stroke(pts: &[(f64, f64)], (tw, th): (usize, usize), half: f64, shown: f64, dash: Option<[f64; 3]>) -> Vec<f32> {
-    let (mut cover, mut far) = (vec![0f32; tw * th], vec![0.]);
+pub fn stroke(pts: &[(f64, f64)], half: f64, shown: f64, dash: Option<[f64; 3]>) -> impl Fn(&mut [f32], [usize; 3]) + Sync {
+    let mut far = vec![0.];
     for (a, b) in pts.iter().zip(&pts[1..]) {
         far.push(far[far.len() - 1] + (b.0 - a.0).hypot(b.1 - a.1));
     }
@@ -58,11 +58,11 @@ pub fn stroke(pts: &[(f64, f64)], (tw, th): (usize, usize), half: f64, shown: f6
         }
         None => vec![(0., end)],
     };
-    spread(&mut cover, tw, |top, rows| {
-        let (top, low) = (top / tw, (top + rows.len()) / tw);
+    move |rows: &mut [f32], [ox, top, cw]: [usize; 3]| {
+        let (low, wide) = (top + rows.len() / cw, ox + cw);
         let edge = |v: f64, n: usize| v.clamp(0., n as f64) as usize;
         for (j, (a, b)) in pts.iter().zip(&pts[1..]).enumerate() {
-            if edge(a.1.min(b.1) - half - 1., th) >= low || edge(a.1.max(b.1) + half + 2., th) <= top {
+            if edge(a.1.min(b.1) - half - 1., low) >= low || edge(a.1.max(b.1) + half + 2., low) <= top {
                 continue;
             }
             let hits = runs[runs.partition_point(|r| r.1 <= far[j])..]
@@ -90,28 +90,27 @@ pub fn stroke(pts: &[(f64, f64)], (tw, th): (usize, usize), half: f64, shown: f6
                     _ if lo < 0. && hi > 0. => (f64::MIN, f64::MAX),
                     _ => (1., 0.),
                 };
-                for y in edge(ay.min(by) - half - 1., th).max(top)..edge(ay.max(by) + half + 2., th).min(low) {
+                for y in edge(ay.min(by) - half - 1., low).max(top)..edge(ay.max(by) + half + 2., low) {
                     let py = y as f64 + 0.5 - ay;
                     let (run, side) = (
                         within(ex, tail * long - py * ey, head * long - py * ey),
                         within(ey, py * ex - reach * long, py * ex + reach * long),
                     );
                     let (left, right) = (run.0.max(side.0) + ax - 1.5, run.1.min(side.1) + ax + 1.5);
-                    for x in edge(left.max(ax.min(bx) - half - 1.), tw)..edge(right.min(ax.max(bx) + half + 2.), tw) {
+                    for x in edge(left.max(ax.min(bx) - half - 1.), wide).max(ox)..edge(right.min(ax.max(bx) + half + 2.), wide) {
                         let px = x as f64 + 0.5 - ax;
                         let along = (px * ex + py * ey) / long;
                         let t = (along / long).clamp(0., 1.);
                         let cut = |on: bool, v: f64| if on { (0.5 + v).clamp(0., 1.) } else { 1. };
                         let ink =
                             (0.5 + half - (px - t * ex).hypot(py - t * ey)).clamp(0., 1.) * cut(first, along) * cut(last, long - along);
-                        let d = &mut rows[(y - top) * tw + x];
+                        let d = &mut rows[(y - top) * cw + x - ox];
                         *d = d.max(ink as f32);
                     }
                 }
             }
         }
-    });
-    cover
+    }
 }
 
 pub fn bounds(c: &Clip) -> [f64; 4] {
@@ -176,7 +175,7 @@ pub fn cut(c: &Clip, size: (f64, f64), k: f64, i: usize, part: [usize; 4], [r, g
         (c.radius * s).min(hw).min(hh),
         ((hw - half) * (x2 - x1).signum(), (hh - half) * (y2 - y1).signum()),
     );
-    let (edges, lines) = match c.kind {
+    let pts = match c.kind {
         Kind::Path => {
             let ([x0, y0, x1, y1], grow) = (bounds(c), c.scale.max());
             let to = |p: &(f64, f64)| {
@@ -187,11 +186,7 @@ pub fn cut(c: &Clip, size: (f64, f64), k: f64, i: usize, part: [usize; 4], [r, g
             };
             let mut pts = outline(c, i).iter().map(to).collect::<Vec<_>>();
             pts.extend((c.size > 0. && c.closed).then(|| pts[0]));
-            let dash = (c.dash.len() == 3).then(|| [0, 1, 2].map(|n| c.dash[n].at(i) * s));
-            match c.size > 0. {
-                true => (None, Some(stroke(&pts, (tw, th), half, c.shown.at(i), dash))),
-                false => (Some(pts), None),
-            }
+            pts
         }
         Kind::Star => {
             let (n, turn) = (c.size as usize * 2, std::f64::consts::PI / c.size);
@@ -202,10 +197,15 @@ pub fn cut(c: &Clip, size: (f64, f64), k: f64, i: usize, part: [usize; 4], [r, g
                 );
                 (hw + far * sin, hh - far * cos)
             };
-            (Some((0..n).map(tip).collect::<Vec<_>>()), None)
+            (0..n).map(tip).collect()
         }
-        _ => (None, None),
+        _ => vec![],
     };
+    let line = (c.kind == Kind::Path && c.size > 0.).then(|| {
+        let dash = (c.dash.len() == 3).then(|| [0, 1, 2].map(|n| c.dash[n].at(i) * s));
+        stroke(&pts, half, c.shown.at(i), dash)
+    });
+    let filled = matches!(c.kind, Kind::Path | Kind::Star);
     let far = |x: f64, y: f64| match c.kind {
         Kind::Line => {
             let t = ((x * ex + y * ey) / (ex * ex + ey * ey).max(1e-9)).clamp(-1., 1.);
@@ -219,20 +219,24 @@ pub fn cut(c: &Clip, size: (f64, f64), k: f64, i: usize, part: [usize; 4], [r, g
     let ink = |v: f64| [b, g, r, (a as f64 * v).round() as u8];
     let mut px = vec![0; cw * ch * 4];
     let paint = |from: usize, rows: &mut [u8]| {
-        let (mut line, mut xs) = (vec![0f32; cw], vec![]);
-        for (y, row) in (oy + from / (cw * 4)..).zip(rows.chunks_exact_mut(cw * 4)) {
-            match (&edges, &lines) {
-                (Some(pts), _) => {
-                    let (lo, hi) = fill(pts, (ox, y), &mut line, &mut xs);
-                    row.chunks_exact_mut(4).for_each(|p| p.copy_from_slice(&[b, g, r, 0]));
-                    for (p, v) in row[lo * 4..hi * 4].chunks_exact_mut(4).zip(&mut line[lo..hi]) {
+        let top = oy + from / (cw * 4);
+        let (mut cover, mut xs) = (vec![0f32; if line.is_some() { rows.len() / 4 } else { cw }], vec![]);
+        if let Some(line) = &line {
+            line(&mut cover, [ox, top, cw]);
+        }
+        for (y, row) in (top..).zip(rows.chunks_exact_mut(cw * 4)) {
+            match (&line, filled) {
+                (Some(_), _) => {
+                    for (p, v) in row.chunks_exact_mut(4).zip(&cover[(y - top) * cw..]) {
                         p.copy_from_slice(&ink(*v as f64));
-                        *v = 0.;
                     }
                 }
-                (_, Some(cover)) => {
-                    for (p, v) in row.chunks_exact_mut(4).zip(&cover[y * tw + ox..][..cw]) {
+                (_, true) => {
+                    let (lo, hi) = fill(&pts, (ox, y), &mut cover, &mut xs);
+                    row.chunks_exact_mut(4).for_each(|p| p.copy_from_slice(&[b, g, r, 0]));
+                    for (p, v) in row[lo * 4..hi * 4].chunks_exact_mut(4).zip(&mut cover[lo..hi]) {
                         p.copy_from_slice(&ink(*v as f64));
+                        *v = 0.;
                     }
                 }
                 _ => {
@@ -259,17 +263,21 @@ mod tests {
     // a very thick dashed line thousands of pixels wide draws in moments
     #[test]
     fn wide_dashes_draw_quickly() {
-        let from = std::time::Instant::now();
-        let cover = stroke(&[(0., 0.), (3000., 3000.)], (3000, 3000), 1500., 1., Some([0.5, 0.5, 0.]));
+        let (from, mut cover) = (std::time::Instant::now(), vec![0f32; 3000 * 3000]);
+        let line = stroke(&[(0., 0.), (3000., 3000.)], 1500., 1., Some([0.5, 0.5, 0.]));
+        spread(&mut cover, 3000, |top, rows| line(rows, [0, top / 3000, 3000]));
         assert!(from.elapsed().as_secs() < 5 && cover[1500 * 3000 + 1500] > 0.);
     }
 
     // an absurdly large dash offset draws no dashes instead of hanging
     #[test]
     fn huge_dash_offsets_end() {
-        let line = [(0., 2.), (100., 2.)];
-        assert!(stroke(&line, (100, 4), 1., 1., Some([12., 8., 1e300])).iter().all(|v| *v == 0.));
-        assert!(stroke(&line, (100, 4), 1., 1., Some([12., 8., 30.])).iter().any(|v| *v == 1.));
+        let cover = |slid: f64| {
+            let mut cover = vec![0f32; 400];
+            stroke(&[(0., 2.), (100., 2.)], 1., 1., Some([12., 8., slid]))(&mut cover, [0, 0, 100]);
+            cover
+        };
+        assert!(cover(1e300).iter().all(|v| *v == 0.) && cover(30.).iter().any(|v| *v == 1.));
     }
 
     // drawing just the visible part of a shape looks the same as that part of the whole shape
