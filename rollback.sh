@@ -26,7 +26,7 @@ if [ -z "$dry" ]; then
   [ "$(git branch --show-current)" = main ] || fail "check out main first"
   [ -z "$(git status --porcelain)" ] || fail "commit or discard your changes first"
   git fetch -q origin main
-  [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ] || fail "main here differs from main on GitHub: pull or push first"
+  git merge-base --is-ancestor origin/main HEAD && git diff --quiet origin/main HEAD -- ':!latest.json' || fail "main here differs from main on GitHub: pull or push first"
 fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
