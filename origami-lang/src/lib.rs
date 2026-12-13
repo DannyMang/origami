@@ -2337,6 +2337,19 @@ stack(
         );
     }
 
+    // a script has no way out but the functions origami gives it: nothing that reaches the network, starts a
+    // program or writes a file, and a new one fails here until it is listed
+    #[test]
+    fn scripts_get_only_the_listed_host_functions() {
+        let src = "const names = Object.getOwnPropertyNames(globalThis)
+const out = ['fetch', 'XMLHttpRequest', 'WebSocket', 'require', 'process', 'Deno', 'console'].filter(n => names.includes(n))
+text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
+        assert_eq!(
+            tl(src).clips[0].label,
+            "__assigns __claim __d __dots __file __font __give __json __keep __late __lut __measure __model __n __out __plain __prep __probe __ramp __read __src __tag __take __used"
+        );
+    }
+
     // not-a-number, infinity or text where a number belongs is refused with the line and the call that
     // wanted the number
     #[test]
