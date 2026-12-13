@@ -25,6 +25,8 @@ done
 if [ -z "$dry" ]; then
   [ "$(git branch --show-current)" = main ] || fail "check out main first"
   [ -z "$(git status --porcelain)" ] || fail "commit or discard your changes first"
+  git fetch -q origin main
+  [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ] || fail "main here differs from main on GitHub: pull or push first"
 fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -34,7 +36,7 @@ curl -fsS -o "$dmg" "https://origami.video/Origami-$version.dmg" || fail "no dis
 [ "$(./image.sh check "$dmg")" = "$version" ] || fail "the image stored for $version does not hold $version"
 bad=$(jq -r .version latest.json)
 if [ "$bad" = "$version" ]; then
-  bad=$(jq -r '.withdrawn[-1] // empty' latest.json)
+  bad=$(jq -r '.withdrawn // [] | .[]' latest.json | sort -V | tail -1)
   [ -n "$bad" ] || fail "the image stored for $version passes every check, and latest.json already names $version: there is nothing to withdraw"
 else
   [ "$(printf '%s\n' "$version" "$bad" | sort -V | head -1)" = "$version" ] || fail "$version is not older than $bad"
@@ -52,9 +54,11 @@ else
   ./image.sh publish "$dmg"
 fi
 run gh release edit "v$version" --latest
-if gh release view "v$bad" --json assets --jq '.assets[].name' > "$work/assets"; then
+if gh release view "v$bad" --json assets --jq '.assets[].name' > "$work/assets" 2> "$work/error"; then
   run gh release edit "v$bad" --prerelease --title "Origami $bad (withdrawn)"
   ! grep -qx Origami.dmg "$work/assets" || run gh release delete-asset "v$bad" Origami.dmg --yes
+else
+  grep -q "release not found" "$work/error" || fail "could not read the GitHub release of $bad: $(cat "$work/error")"
 fi
 run docs/deploy.sh --allow-version-downgrade
 run git push origin main
