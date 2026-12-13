@@ -15,15 +15,38 @@ const paperMono = localFont({
   weight: "100 800",
 });
 
+const title = "Origami";
+const description = "A simple, programmatic video editor.";
+const beacon = process.env.ORIGAMI_BEACON;
+
 export const metadata: Metadata = {
-  title: "Origami",
-  description: "A simple, programmatic video editor.",
+  metadataBase: new URL("https://origami.video"),
+  title,
+  description,
+  openGraph: {
+    title,
+    description,
+    url: "/",
+    siteName: title,
+    type: "website",
+    videos: [{ url: "https://origami.video/media/og.mp4", width: 1200, height: 630, type: "video/mp4" }],
+  },
+  twitter: { card: "summary_large_image", title, description },
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html lang="en" className={`${inter.variable} ${paperMono.variable}`}>
-      <body>{children}</body>
+      <body>
+        {children}
+        {beacon && (
+          <script
+            defer
+            src="https://static.cloudflareinsights.com/beacon.min.js"
+            data-cf-beacon={JSON.stringify({ token: beacon })}
+          />
+        )}
+      </body>
     </html>
   );
 }
