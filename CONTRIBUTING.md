@@ -151,6 +151,17 @@ To tell older versions they should update, add `"minimum": "<oldest supported ve
 - Only versions stored by `./image.sh publish` can be gone back to. Putting an older Origami over a newer one keeps scripts and settings as they are.
 - Afterwards, say in the changelog that the version was withdrawn, and fix forward with a new version number: a withdrawn number is not used again.
 
+### Watching what is served
+
+`./watch.sh` checks, reading only, that origami.video serves what the GitHub releases hold:
+
+- Every release and every file on it comes from the owner, and every `v*` tag marks a `Release <version>` commit on `main`.
+- `latest.json` names GitHub's Latest release and `https://origami.video/Origami.dmg`.
+- `Origami-<version>.dmg` has the SHA-256 GitHub gives the release's dmg, and `Origami.dmg` has the same ETag, so it is never downloaded and never counted.
+- The 3D plugin has the SHA-256 its feed gives.
+
+It downloads a file only when its ETag is not in the list `WATCH_SEEN` names. It remembers each tag and plugin version, and reports one that changes. `./watch.sh full`, which needs macOS, keeps no list and also checks that the plugin is signed as `video.origami.app.3d` by the team that signed the app in the release's dmg. The Uptime workflow runs the first every 15 minutes and the second daily.
+
 ## House style
 
 - No comments and no doc comments. Names carry the meaning.
