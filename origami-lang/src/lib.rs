@@ -6,6 +6,7 @@ mod kin;
 mod picture;
 mod sites;
 mod tool;
+mod trust;
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use boa_engine::{
@@ -43,6 +44,7 @@ use std::{
     time::{Duration, Instant, UNIX_EPOCH},
 };
 pub use tool::{NEEDS, ffmpeg, ffprobe, info, literal, lost, missing, output, plugin, prefer, start, status, stop, watch};
+pub use trust::{UNTRUSTED, trusted};
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 struct Media {

@@ -1,3 +1,4 @@
+use crate::trust::{UNTRUSTED, trusted};
 use anyhow::{Result, anyhow, bail};
 use std::{
     collections::HashMap,
@@ -89,18 +90,21 @@ pub fn prefer(ffmpeg: PathBuf) {
     let _ = CHOSEN.set(ffmpeg);
 }
 
+static HERE: LazyLock<PathBuf> = LazyLock::new(|| env::current_exe().map(|me| here(&me)).unwrap_or_default());
+
+fn here(me: &Path) -> PathBuf {
+    let me = fs::canonicalize(me).unwrap_or_else(|_| me.to_path_buf());
+    me.parent().map(Path::to_path_buf).unwrap_or_default()
+}
+
 static TOOLS: LazyLock<[PathBuf; 2]> = LazyLock::new(|| {
-    let exe = env::current_exe()
-        .ok()
-        .and_then(|e| e.parent().map(Path::to_path_buf))
-        .unwrap_or_default();
     let chosen = |name: &str| match name {
         "ffmpeg" => CHOSEN.get().cloned(),
         _ => CHOSEN.get().map(|p| p.with_file_name(name)),
     };
     ["ffmpeg", "ffprobe"].map(|name| {
         let own = chosen(name).filter(|p| p.is_absolute() && p.is_file());
-        own.unwrap_or_else(|| find(name, &exe, &env::var_os("PATH").unwrap_or_default()))
+        own.unwrap_or_else(|| find(name, &HERE, &env::var_os("PATH").unwrap_or_default()))
     })
 });
 
@@ -122,8 +126,7 @@ fn found(exe: &Path, home: &Path) -> Option<PathBuf> {
 }
 
 pub fn plugin(home: &Path) -> Option<PathBuf> {
-    let exe = env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf));
-    found(&exe.unwrap_or_default(), home)
+    found(&HERE, home)
 }
 
 pub fn info(file: &Path, fps: &str, animation: &str) -> Result<String> {
@@ -137,6 +140,9 @@ pub fn info(file: &Path, fps: &str, animation: &str) -> Result<String> {
     let key = format!("{file:?}{:?}{:?}{fps}|{animation}", stamp(file)?, stamp(&tool)?);
     if let Some(told) = TOLD.lock().unwrap().get(&key) {
         return Ok(told.clone());
+    }
+    if !trusted(&tool) {
+        bail!(UNTRUSTED);
     }
     let mut cmd = Command::new(&tool);
     cmd.arg("info").arg(file).args(["--fps", fps]);
@@ -307,6 +313,20 @@ mod tests {
         fs::remove_dir(exe.join("origami-3d")).unwrap();
         fs::write(exe.join("origami-3d"), "").unwrap();
         assert_eq!(found(&exe, &home), Some(exe.join("origami-3d")));
+    }
+
+    // a program started through a link looks for ffmpeg and the 3d plugin beside itself, not beside the link
+    #[test]
+    fn links_lead_to_the_program() {
+        let dir = fs::canonicalize(crate::tests::scratch("program-link")).unwrap();
+        let (app, bin) = (dir.join("app"), dir.join("bin"));
+        for d in [&app, &bin] {
+            fs::create_dir_all(d).unwrap();
+        }
+        fs::write(app.join("origami-app"), "").unwrap();
+        std::os::unix::fs::symlink(app.join("origami-app"), bin.join("origami")).unwrap();
+        assert_eq!(here(&bin.join("origami")), app);
+        assert_eq!(here(&bin.join("gone")), bin);
     }
 
     // a program that prints nothing for too long is stopped with a message, while one that keeps printing
