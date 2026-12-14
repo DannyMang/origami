@@ -97,9 +97,9 @@ pub fn blit(
         }
     };
     let rows = &mut out[y0 * pw * 4..y1 * pw * 4];
-    match (x1 - x0) * (y1 - y0) >> 13 {
+    match ((x1 - x0) * (y1 - y0)) >> 13 {
         0 | 1 => paint(0, rows),
-        n => bands(rows, pw * 4, n.min(64), paint),
+        n => bands(rows, pw * 4, n, paint),
     }
 }
 
