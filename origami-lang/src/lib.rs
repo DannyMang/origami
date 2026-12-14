@@ -1294,6 +1294,14 @@ fn finish(out: &str, kept: Vec<Vec<f32>>, files: Vec<(u32, PathBuf)>, measure: M
     if let Some(e) = tl.clips.iter().find_map(|c| stray(c, |f| opened.contains(Path::new(f)))) {
         bail!("{e}");
     }
+    let long = |s: &str| s.chars().nth(10000).is_some();
+    if let Some(c) = tl.clips.iter().find(|c| long(&c.label) || c.kind == Kind::Text && long(&c.src)) {
+        bail!(
+            "line {}: {} is over 10000 characters: split it into several clips",
+            c.line,
+            c.name()
+        );
+    }
     let frame = (tl.size.0 as f64, tl.size.1 as f64);
     if let Some((c, (w, h))) = tl
         .clips
@@ -3279,6 +3287,24 @@ stack(caption('a'), caption('b', { width: null }), text('c'), text('d', { width:
         assert_eq!(
             fails(&dir, &many(10001)),
             "line 2: path has 10001 points, over 10000: use fewer points"
+        );
+    }
+
+    // a text or name of 10000 characters works, and one character more is refused on its line
+    #[test]
+    fn texts_take_up_to_ten_thousand_characters() {
+        let dir = scratch("long-text");
+        let text = |n| format!("text('a')\ntext('é'.repeat({n}), {{ size: 0 }})");
+        assert_eq!(run(&dir, &text(10000)).unwrap().clips[0].src.chars().count(), 10000);
+        assert_eq!(
+            fails(&dir, &text(10001)),
+            format!("line 2: {} is over 10000 characters: split it into several clips", "é".repeat(40))
+        );
+        let named = |n| format!("text('a')\nconst {} = rect(9, 9)\n{0}", "a".repeat(n));
+        assert!(run(&dir, &named(10000)).is_ok());
+        assert_eq!(
+            fails(&dir, &named(10001)),
+            format!("line 2: {} is over 10000 characters: split it into several clips", "a".repeat(40))
         );
     }
 
