@@ -23,7 +23,7 @@ if [ -z "$tree" ]; then
   [ -z "$(git status --porcelain)" ] || fail "commit or discard your changes first, or pass --allow-any-tree to publish them"
 fi
 ours=$(jq -r .version ../latest.json)
-live=$(curl -fsS https://origami.video/latest.json | jq -r .version) || fail "could not read https://origami.video/latest.json"
+live=$(curl -fsS https://origami.video/latest.json | jq -er .version) || fail "could not read https://origami.video/latest.json"
 if [ "$ours" != "$live" ]; then
   if [ "$(printf '%s\n' "$ours" "$live" | sort -V | head -1)" = "$ours" ]; then
     [ -n "$down" ] || fail "this would move latest.json DOWN from $live to $ours and stop offering $live. Check out a newer main, or use ../rollback.sh to withdraw $live. --allow-version-downgrade forces it"
@@ -42,5 +42,6 @@ if [ -n "${ORIGAMI_BEACON:-}" ]; then
 else
   echo "page analytics: off, ORIGAMI_BEACON is not set in .env"
 fi
+bun install --frozen-lockfile
 bun run site
 bun x wrangler deploy

@@ -16,6 +16,8 @@ use std::{
 const FEED: &str = "https://origami.video/plugins/3d.json";
 const REACH: &str = "Could not reach origami.video";
 const DAMAGED: &str = "The download was damaged: nothing installed";
+const FOREIGN: &str = "The download is not signed by Origami: nothing installed";
+const STRANGER: &str = "The installed plugin is not signed by Origami: download it again";
 const SAVE: &str = "Could not save the plugin";
 
 pub type Feed = (String, String, String, String);
@@ -66,10 +68,9 @@ fn feed() -> Option<Feed> {
     read(&origami_lang::output(&mut curl("5", "65536", FEED)).ok()?.stdout)
 }
 
-fn version(tool: &Path) -> String {
-    Some(crash::reply(Command::new(tool).arg("--version")))
-        .filter(|v| plain(v))
-        .unwrap_or_default()
+fn version(tool: &Path) -> Option<String> {
+    let said = || Some(crash::reply(Command::new(tool).arg("--version"))).filter(|v| plain(v));
+    origami_lang::trusted(tool).then(|| said().unwrap_or_default())
 }
 
 fn seat(part: &Path, sum: &str, got: bool) -> Result<(), &'static str> {
@@ -77,6 +78,7 @@ fn seat(part: &Path, sum: &str, got: bool) -> Result<(), &'static str> {
     match (got, said.split(' ').next() == Some(sum)) {
         (false, _) => Err(REACH),
         (_, false) => Err(DAMAGED),
+        _ if !origami_lang::trusted(part) => Err(FOREIGN),
         _ => fs::set_permissions(part, fs::Permissions::from_mode(0o755))
             .and_then(|_| fs::rename(part, place()))
             .map_err(|_| SAVE),
@@ -117,7 +119,12 @@ impl Origami {
         cx.spawn(async move |this, cx| {
             let (have, feed) = seen.await;
             this.update(cx, |this, cx| {
-                (this.plug.have, this.plug.feed) = (have, feed.or(this.plug.feed.take()));
+                if have == Some(None) {
+                    this.plug.said = STRANGER.into();
+                } else if this.plug.said == STRANGER {
+                    this.plug.said = "".into();
+                }
+                (this.plug.have, this.plug.feed) = (have.flatten(), feed.or(this.plug.feed.take()));
                 cx.notify();
             })
         })
@@ -129,7 +136,7 @@ impl Origami {
         let got = cx.background_executor().spawn(async {
             (
                 get().inspect_err(|e| journal::log(&format!("plugin download failed: {e}"))),
-                plugin().map(|p| version(&p)),
+                plugin().and_then(|p| version(&p)),
             )
         });
         cx.spawn(async move |this, cx| {
@@ -217,8 +224,8 @@ mod tests {
         assert_eq!(read(b""), None);
     }
 
-    // a plugin download is installed only when its checksum matches, remove asks first,
-    // and a failed download says so and installs nothing
+    // a plugin download is installed only when its checksum matches, a "not signed" warning clears once none is refused,
+    // remove asks first, and a failed download says so and installs nothing
     #[gpui::test]
     fn only_a_matching_download_is_installed(cx: &mut TestAppContext) {
         let (part, wrong) = (part(), "0".repeat(64));
@@ -239,8 +246,14 @@ mod tests {
         assert_eq!(seat(&part, sum, true), Ok(()));
         assert!(!part.exists() && place().ends_with("Library/Application Support/Origami/plugins/origami-3d"));
         assert_eq!(fs::metadata(place()).unwrap().permissions().mode() & 0o777, 0o755);
-        assert_eq!(version(&place()), "0.1.0");
+        assert_eq!(version(&place()), Some("0.1.0".into()));
         let (view, cx) = window(cx, "plug", "stack(color('#203040').for(1))");
+        view.update(cx, |o, cx| {
+            o.plug.said = STRANGER.into();
+            o.stock(false, cx);
+        });
+        cx.run_until_parked();
+        assert!(view.update(cx, |o, _| o.plug.said.is_empty()));
         let show = |cx: &mut VisualTestContext, have: Option<&str>| {
             view.update(cx, |o, cx| {
                 if o.desk.is_none() {

@@ -635,6 +635,20 @@ mod tests {
         assert_eq!(fs::read_to_string(&path).unwrap(), "text(\"c\").for(1)\n");
     }
 
+    // an error of a hundred thousand characters shows only its first thousand
+    #[gpui::test]
+    fn long_errors_are_cut(cx: &mut TestAppContext) {
+        let path = crate::tests::scratch("long-error").join("edit.js");
+        fs::write(&path, "throw new Error('x'.repeat(1e5))\n").unwrap();
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut app = crate::fresh(cx.focus_handle(), vec![]);
+            app.open(path.clone(), cx);
+            app
+        });
+        settle(&view, cx);
+        assert_eq!(view.update(cx, |o, _| o.err.clone()), format!("line 1: {}", "x".repeat(992)));
+    }
+
     // the text cursor moves to the last line when a reload or undo leaves the code shorter than where it stood
     #[gpui::test]
     fn caret_stays_in_shorter_code(cx: &mut TestAppContext) {

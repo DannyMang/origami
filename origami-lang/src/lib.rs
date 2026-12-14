@@ -6,6 +6,7 @@ mod kin;
 mod picture;
 mod sites;
 mod tool;
+mod trust;
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use boa_engine::{
@@ -28,7 +29,11 @@ use std::{
     env, fs,
     io::{self, Read, Seek, SeekFrom, Write},
     mem,
-    os::unix::{ffi::OsStrExt, fs::MetadataExt, process::ExitStatusExt},
+    os::unix::{
+        ffi::OsStrExt,
+        fs::MetadataExt,
+        process::{CommandExt, ExitStatusExt},
+    },
     panic,
     path::{Path, PathBuf},
     pin::pin,
@@ -42,7 +47,8 @@ use std::{
     thread,
     time::{Duration, Instant, UNIX_EPOCH},
 };
-pub use tool::{NEEDS, ffmpeg, ffprobe, info, literal, lost, missing, output, plugin, prefer, start, status, stop, watch};
+pub use tool::{NEEDS, ffmpeg, ffprobe, heavy, info, literal, lost, missing, output, plugin, prefer, start, status, stop, watch};
+pub use trust::{UNTRUSTED, trusted};
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 struct Media {
@@ -408,7 +414,7 @@ fn extent(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> 
         })
     })?;
     let read = |f: &str| READ.with_borrow(|r| r.iter().any(|(_, p)| p.as_os_str() == f));
-    if let Some(e) = stray(&clip, read) {
+    if let Some(e) = stray(&clip, read).or_else(|| long(&clip)) {
         return Err(JsNativeError::error().with_message(e).into());
     }
     let (w, h) = ST.with_borrow(|st| st.4).map_or((0., 0.), |f| f(&[clip], (num(1), num(2)))[0]);
@@ -428,6 +434,12 @@ fn stray(c: &Clip, opened: impl Fn(&str) -> bool) -> Option<String> {
         c.line,
         c.name()
     ))
+}
+
+fn long(c: &Clip) -> Option<String> {
+    let over = |s: &str| s.chars().nth(10000).is_some();
+    (over(&c.label) || c.kind == Kind::Text && over(&c.src))
+        .then(|| format!("line {}: {} is over 10000 characters: shorten it", c.line, c.name()))
 }
 
 fn assigns(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
@@ -835,6 +847,8 @@ static HELPER: Mutex<Option<Helper>> = Mutex::new(None);
 
 unsafe extern "C" {
     fn proc_pid_rusage(pid: i32, flavor: i32, info: *mut [u64; 12]) -> i32;
+    fn proc_listpids(kind: u32, group: u32, pids: *mut [i32; 256], size: i32) -> i32;
+    fn kill(pid: i32, sig: i32) -> i32;
     fn _exit(code: i32) -> !;
 }
 
@@ -844,6 +858,13 @@ fn heft(pid: u32) -> u64 {
         0 => info[9],
         _ => 0,
     }
+}
+
+fn family(group: u32) -> u64 {
+    let (own, mut pids) = (heft(group), [0; 256]);
+    let n = unsafe { proc_listpids(2, group, &mut pids, size_of_val(&pids) as i32) } / 4;
+    let others = pids[..n.clamp(0, 256) as usize].iter().filter(|p| **p as u32 != group);
+    own + others.map(|p| heft(*p as u32).saturating_sub(own.min(kin::SLIM))).sum::<u64>()
 }
 
 fn reading<T>(path: &Path, read: impl FnOnce() -> T) -> T {
@@ -928,7 +949,7 @@ fn answer(cx: &mut Context, job: &[u8], measure: Measure) -> Vec<u8> {
 }
 
 fn hire(cmd: &mut Command) -> io::Result<Helper> {
-    let mut child = start(cmd.stdin(Stdio::piped()).stdout(Stdio::piped()))?;
+    let mut child = start(cmd.process_group(0).stdin(Stdio::piped()).stdout(Stdio::piped()))?;
     let (stdin, mut stdout) = child.stdin.take().zip(child.stdout.take()).ok_or(io::ErrorKind::BrokenPipe)?;
     let (tell, heard) = mpsc::channel();
     thread::spawn(move || {
@@ -957,6 +978,12 @@ fn fresh() -> Result<Helper> {
     made.map_err(|e| anyhow!("could not start evaluating the script: {e}"))
 }
 
+fn fire(h: &mut Helper) -> bool {
+    unsafe { kill(-(h.0.id() as i32), 9) };
+    let _ = h.0.kill();
+    h.0.wait().is_ok_and(|s| s.signal() == Some(6))
+}
+
 fn crashed() -> anyhow::Error {
     anyhow!("script evaluation crashed: edit the script and try again")
 }
@@ -976,7 +1003,7 @@ fn wait(h: &Helper) -> Result<Vec<u8>> {
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return Err(crashed()),
         }
-        if heft(h.0.id()) > HEAVY {
+        if family(h.0.id()) > HEAVY {
             bail!("script used too much memory: stopped at {} MB", HEAVY >> 20)
         }
         let over = since.elapsed() > LIMIT * 3;
@@ -1079,8 +1106,7 @@ fn remote(script: &Path, relock: bool, src: Option<&str>, measure: Measure) -> R
     *slot = match got {
         Ok(_) => Some(h),
         Err(_) => {
-            let _ = h.0.kill();
-            sunk = h.0.wait().is_ok_and(|s| s.signal() == Some(6));
+            sunk = fire(&mut h);
             fresh().ok()
         }
     };
@@ -1291,7 +1317,8 @@ fn finish(out: &str, kept: Vec<Vec<f32>>, files: Vec<(u32, PathBuf)>, measure: M
         }
     }
     let opened: BTreeSet<&Path> = files.iter().map(|(_, f)| f.as_path()).collect();
-    if let Some(e) = tl.clips.iter().find_map(|c| stray(c, |f| opened.contains(Path::new(f)))) {
+    let seen = |f: &str| opened.contains(Path::new(f));
+    if let Some(e) = tl.clips.iter().find_map(|c| stray(c, seen).or_else(|| long(c))) {
         bail!("{e}");
     }
     let frame = (tl.size.0 as f64, tl.size.1 as f64);
@@ -1332,6 +1359,7 @@ fn finish(out: &str, kept: Vec<Vec<f32>>, files: Vec<(u32, PathBuf)>, measure: M
             }
         }
     }
+    tl.note = tl.note.chars().take(1000).collect();
     tl.files = files;
     Ok(tl)
 }
@@ -1359,6 +1387,16 @@ mod tests {
     fn fails(dir: &Path, src: &str) -> String {
         run(dir, src).unwrap_err().to_string()
     }
+
+    static PLUGIN: std::sync::LazyLock<()> = std::sync::LazyLock::new(|| {
+        let plugins = std::env::temp_dir().join("origami-lang-home-test/Library/Application Support/Origami/plugins");
+        fs::create_dir_all(&plugins).unwrap();
+        let told = r#"{"bounds":[[-1,-1,-1],[1,1,1]],"animations":[],"cameras":[{"name":"Cam","yfov":0.5,"poses":[[1,0,0,0,0,-1,0,0,0,0,-1,4]]}],"lights":[{"name":"Sun","kind":"spot","color":[1,0.5,0],"power":3,"cone":60,"inner":40,"poses":[[1,0,0,0,0,-1,0,2,0,0,-1,0],[0,0,1,1,0,-1,0,2,1,0,0,0]]}]}"#;
+        let big = "case \"$2\" in *big*) exec perl -e 'vec($x, 320 << 20, 8) = 1; sleep 30';; esac";
+        fs::write(plugins.join("new"), format!("#!/bin/sh\n{big}\necho '{told}'\n")).unwrap();
+        fs::set_permissions(plugins.join("new"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        fs::rename(plugins.join("new"), plugins.join("origami-3d")).unwrap();
+    });
 
     fn tl(src: &str) -> Timeline {
         static RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -2554,20 +2592,35 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
         assert_eq!(eval(&file, false, size).unwrap().duration, 3.);
     }
 
-    // a script runner that uses too much memory, dies or never answers is stopped with a message, one stuck
-    // opening a file is reported as that file not being read instead of a slow script, and an updated app
-    // asks to be restarted
+    // a script runner that uses too much memory, itself or in programs it starts (even after it exits), dies or never
+    // answers is stopped with a message and those programs with it, memory they only share with it counts once, one stuck
+    // opening a file is reported as that file not being read instead of a slow script, and an updated app asks to restart
     #[test]
     fn stuck_helpers_are_stopped() {
         let run = |sh: &str| {
             let mut h = hire(Command::new("/bin/sh").args(["-c", sh])).unwrap();
             let got = wait(&h).and_then(|f| open(&f, size));
-            let _ = h.0.kill();
-            let _ = h.0.wait();
+            fire(&mut h);
             got.unwrap_err().to_string()
         };
         let fat = "exec /usr/bin/perl -e '$x = \"a\" x 4e8; sleep 60'";
         assert_eq!(run(fat), "script used too much memory: stopped at 256 MB");
+        let kid = scratch("kid").join("pid");
+        let fork = format!(
+            "/usr/bin/perl -e '$x = \"a\" x 4e8; sleep 60' & echo $! > {}; exec sleep 60",
+            kid.display()
+        );
+        assert_eq!(run(&fork), "script used too much memory: stopped at 256 MB");
+        let pid: i32 = fs::read_to_string(&kid).unwrap().trim().parse().unwrap();
+        let gone = (0..200).any(|_| {
+            thread::sleep(Duration::from_millis(10));
+            unsafe { kill(pid, 0) != 0 }
+        });
+        assert!(gone);
+        let gone = "/usr/bin/perl -e '$x = \"a\" x 4e8; sleep 60' & exit 0";
+        assert_eq!(run(gone), "script used too much memory: stopped at 256 MB");
+        let share = r#"exec /usr/bin/perl -e '$x = "a" x 1e8; for (1..4) { fork or do { $n = ($x =~ tr/a//); sleep 60; exit } } sleep 1; syswrite STDOUT, "\x0b" . "\0" x 7 . "\x01\xff" . "\0" x 7 . "{}"; sleep 60'"#;
+        assert_eq!(run(share), crashed().to_string());
         assert_eq!(run("exit 3"), crashed().to_string());
         let lie = "printf '\\013\\0\\0\\0\\0\\0\\0\\0\\001\\377\\0\\0\\0\\0\\0\\0\\0{}'; exec sleep 60";
         assert_eq!(run(lie), crashed().to_string());
@@ -3282,6 +3335,30 @@ stack(caption('a'), caption('b', { width: null }), text('c'), text('d', { width:
         );
     }
 
+    // a text or name of 10000 characters works, and one character more is refused on its line, also when the
+    // script only reads where that text is
+    #[test]
+    fn texts_take_up_to_ten_thousand_characters() {
+        let dir = scratch("long-text");
+        let over = |name: &str| format!("line 2: {name} is over 10000 characters: shorten it");
+        let text = |n| format!("text('a')\ntext('é'.repeat({n}), {{ size: 0 }})");
+        assert_eq!(run(&dir, &text(10000)).unwrap().clips[0].src.chars().count(), 10000);
+        assert_eq!(fails(&dir, &text(10001)), over(&"é".repeat(40)));
+        let named = |n| format!("text('a')\nconst {} = rect(9, 9)\n{0}", "a".repeat(n));
+        assert!(run(&dir, &named(10000)).is_ok());
+        assert_eq!(fails(&dir, &named(10001)), over(&"a".repeat(40)));
+        let read = "text('z')\nconst a = text('é'.repeat(10001))\ntext('b').pos(a.pos)";
+        assert_eq!(fails(&dir, read), over("a"));
+    }
+
+    // a note of a hundred thousand characters keeps only its first thousand
+    #[test]
+    fn long_notes_are_cut() {
+        let made = "{\"fps\":30,\"size\":[64,36],\"duration\":1,\"note\":\"' + 'n'.repeat(1e5) + '\",\"clips\":[]}";
+        let src = format!("JSON.stringify = () => '{made}'\nObject.prototype.toJSON = () => 0\ntext('a')\n");
+        assert_eq!(tl(&src).note, "n".repeat(1000));
+    }
+
     // an error about a very long text names it by its first words only, so the message stays short
     #[test]
     fn long_labels_are_cut_in_errors() {
@@ -3607,17 +3684,25 @@ cat(a, model('room.gltf', { animation: 'Run' }).trim(1, 4).speed(2), model('case
         }
     }
 
+    // a 3d model that makes the plugin use too much memory while it is read is stopped with a message on its line
+    #[test]
+    fn greedy_models_stop() {
+        let (_plugin, dir) = (*PLUGIN, scratch("greedy"));
+        fs::write(dir.join("big.glb"), "x").unwrap();
+        let from = Instant::now();
+        let said = fails(&dir, "model('big.glb').camera()");
+        assert!(
+            said.starts_with("line 1: model(") && said.ends_with("): the 3D model used too much memory: stopped at 256 MB"),
+            "{said}"
+        );
+        assert!(from.elapsed() < Duration::from_secs(10));
+    }
+
     // light() keeps its settings, clips can cast and take shadows, and a model file's own cameras and
     // lights can be used by name
     #[test]
     fn lights_and_cameras_come_from_scripts_and_models() {
-        let dir = scratch("light");
-        let plugins = std::env::temp_dir().join("origami-lang-home-test/Library/Application Support/Origami/plugins");
-        fs::create_dir_all(&plugins).unwrap();
-        let told = r#"{"bounds":[[-1,-1,-1],[1,1,1]],"animations":[],"cameras":[{"name":"Cam","yfov":0.5,"poses":[[1,0,0,0,0,-1,0,0,0,0,-1,4]]}],"lights":[{"name":"Sun","kind":"spot","color":[1,0.5,0],"power":3,"cone":60,"inner":40,"poses":[[1,0,0,0,0,-1,0,2,0,0,-1,0],[0,0,1,1,0,-1,0,2,1,0,0,0]]}]}"#;
-        fs::write(plugins.join("new"), format!("#!/bin/sh\necho '{told}'\n")).unwrap();
-        fs::set_permissions(plugins.join("new"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-        fs::rename(plugins.join("new"), plugins.join("origami-3d")).unwrap();
+        let (_plugin, dir) = (*PLUGIN, scratch("light"));
         fs::write(dir.join("room.glb"), "x").unwrap();
         let head = "settings({ fps: 30, size: [64, 36] })\nconst m = model('room.glb').pos(0.25, 0.5)\n";
         let t = run(

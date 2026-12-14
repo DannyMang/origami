@@ -313,8 +313,9 @@ fn starts(name: &str, typed: &str) -> bool {
 
 fn names(dir: &Path) -> Vec<(String, bool)> {
     let entries = fs::read_dir(dir).into_iter().flatten().flatten();
+    let folder = |e: &fs::DirEntry| e.file_type().is_ok_and(|t| t.is_dir() || t.is_symlink() && e.path().is_dir());
     let mut out: Vec<_> = entries
-        .map(|e| (e.file_name().to_string_lossy().to_string(), e.path().is_dir()))
+        .map(|e| (e.file_name().to_string_lossy().to_string(), folder(&e)))
         .filter(|(n, _)| !n.starts_with('.'))
         .collect();
     out.sort();
@@ -695,6 +696,21 @@ mod tests {
         assert!(at("sound('../").contains(&"Cargo.toml".to_string()));
         assert_eq!(at("text(\"a\", { font: \"Menl"), ["Menlo"]);
         assert!(at("text(\"a\", { font: \"").len() > 20 && at("text(\"a\", { font: \"../").contains(&"src/".to_string()));
+    }
+
+    // inside a file path a folder reached through a link is offered as a folder, a link to a file or to nothing as a file
+    #[test]
+    fn linked_folders() {
+        let dir = std::env::temp_dir().join("origami-complete-test");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("shots")).unwrap();
+        fs::write(dir.join("a.mp4"), "").unwrap();
+        fs::write(dir.join(".hidden"), "").unwrap();
+        for (to, link) in [("shots", "takes"), ("a.mp4", "b.mp4"), ("gone", "c.mp4")] {
+            std::os::unix::fs::symlink(dir.join(to), dir.join(link)).unwrap();
+        }
+        let found = offers(&["video(\"".into()], (0, 7), &dir).1.into_iter().map(|o| o.0);
+        assert_eq!(found.collect::<Vec<_>>(), ["a.mp4", "b.mp4", "c.mp4", "shots/", "takes/"]);
     }
 
     // the suggestion list opens below the line when it fits and above otherwise, never running off the window
