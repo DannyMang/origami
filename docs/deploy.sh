@@ -44,3 +44,13 @@ else
 fi
 bun run site
 bun x wrangler deploy
+
+site=https://origami.video
+get() { curl --fail --silent --show-error --location --max-time 30 --retry 3 --retry-delay 5 "$@"; }
+get "$site/" | grep -q "<title>" || fail "deployed, but $site/ does not answer with a page"
+get "$site/docs" | grep -q "<title>" || fail "deployed, but $site/docs does not answer with a page"
+served=$(get "$site/latest.json" | jq -er .version) || fail "deployed, but $site/latest.json cannot be read"
+[ "$served" = "$ours" ] || fail "deployed, but $site/latest.json names $served, not $ours"
+get --head --output /dev/null "$(get "$site/latest.json" | jq -er .url)" || fail "deployed, but the disk image latest.json points to does not answer"
+get "$site/plugins/3d.json" | jq -e . > /dev/null || fail "deployed, but $site/plugins/3d.json cannot be read"
+echo "live: $site answers, latest.json names $served, the disk image and the plugin feed answer"

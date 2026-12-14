@@ -62,3 +62,10 @@ case $found in
   *) fail "could not ask origami.video for $kept: HTTP $found" ;;
 esac
 put Origami.dmg
+if [ "$flag" != --dry-run ]; then
+  for name in "$kept" Origami.dmg; do
+    curl -fsS --retry 3 --retry-delay 5 -o "$work/served" "https://origami.video/$name" || fail "uploaded, but https://origami.video/$name does not answer"
+    cmp -s "$work/served" "$dmg" || fail "uploaded, but https://origami.video/$name is not the image that was uploaded"
+  done
+  echo "live: https://origami.video/$kept and Origami.dmg serve this image"
+fi
