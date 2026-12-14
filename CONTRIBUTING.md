@@ -143,6 +143,8 @@ To tell older versions they should update, add `"minimum": "<oldest supported ve
 
 `./rollback.sh <last good version>` withdraws the version `latest.json` names. It downloads the stored image of the good version and checks it like a new one, sets `latest.json` back to that version with the bad one under `"withdrawn"`, commits that, puts the good image at `Origami.dmg`, marks the good GitHub release as Latest and the bad one as a withdrawn pre-release without its dmg, deploys the site and pushes `main`. It can be run again after a failure. `--dry-run` checks the stored image and prints the rest. It only has steps to print while `latest.json` here names the new version, so run it after `./release.sh <version>` has built and before `./release.sh publish <version>`; at any other time it says there is nothing to withdraw. A dry run skips the checks that you are on an up-to-date, clean `main`.
 
+`./live.sh` asks the live site for the front page, the docs, `latest.json`, the disk image it points to, that version's stored image and the plugin feed, and says which one is wrong. Run it after a deploy or a release, or whenever you want to know the site is up.
+
 - New downloads get the good version as soon as the image is put back, before the site deploy finishes.
 - Someone running a withdrawn version is told at each start that it was withdrawn, with a download of the good one, if their version reads the `withdrawn` list: every version after 0.3.0 does. 0.3.0 and older ignore the list and are never offered a lower version, so they can only be reached by a higher version, with `minimum` to make it insistent.
 - The list stays in `latest.json` when the fix ships, so a withdrawn version keeps being told to move.
