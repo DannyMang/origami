@@ -1,8 +1,16 @@
 use crate::{Origami, comment::Comment, complete::DEFS, menu::ARRIVED};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use gpui::Context;
-use hyper::http::request::Parts;
-use hyper_util::{rt::TokioIo, service::TowerToHyperService};
+use hyper::{
+    Request,
+    body::{Body, Bytes, Frame, Incoming},
+    http::request::Parts,
+    service::{Service, service_fn},
+};
+use hyper_util::{
+    rt::{TokioIo, TokioTimer},
+    service::TowerToHyperService,
+};
 use image::{ExtendedColorType, codecs::jpeg::JpegEncoder};
 use origami_engine::{Film, Preview, film};
 use origami_lang::{Kind, Timeline};
@@ -20,12 +28,14 @@ use std::{
     fs, io,
     os::unix::{ffi::OsStrExt, fs::MetadataExt},
     path::{Path, PathBuf},
+    pin::Pin,
     ptr,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU16, Ordering::Relaxed},
         mpsc,
     },
+    task::{self, Poll},
     thread,
     time::{Duration, Instant},
 };
@@ -51,6 +61,7 @@ static PORT: AtomicU16 = AtomicU16::new(47600);
 static LIVE: AtomicBool = AtomicBool::new(false);
 static CALLS: Mutex<Vec<(String, &'static str, Instant)>> = Mutex::new(vec![]);
 const WIDE: f64 = 960.;
+const IDLE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 30 });
 const GUIDES: [(&str, &str); 8] = [
     ("basics", include_str!("../../docs/pages/01-basics.md")),
     ("video", include_str!("../../docs/pages/02-video.md")),
@@ -453,6 +464,21 @@ pub fn link() -> String {
     format!("claude mcp add --transport http origami http://{}/mcp", host())
 }
 
+struct Due(Incoming, Pin<Box<tokio::time::Sleep>>);
+
+impl Body for Due {
+    type Data = Bytes;
+    type Error = io::Error;
+
+    fn poll_frame(self: Pin<&mut Self>, cx: &mut task::Context) -> Poll<Option<io::Result<Frame<Bytes>>>> {
+        let Due(body, due) = self.get_mut();
+        match due.as_mut().poll(cx) {
+            Poll::Ready(()) => Poll::Ready(Some(Err(io::ErrorKind::TimedOut.into()))),
+            Poll::Pending => Pin::new(body).poll_frame(cx).map_err(io::Error::other),
+        }
+    }
+}
+
 pub fn serve(port: u16) {
     PORT.store(port, Relaxed);
     thread::spawn(|| {
@@ -481,9 +507,15 @@ pub fn serve(port: u16) {
                 if Arc::strong_count(&open) > 16 {
                     continue;
                 }
-                let (service, held) = (TowerToHyperService::new(service.clone()), open.clone());
+                let (rmcp, held) = (TowerToHyperService::new(service.clone()), open.clone());
+                let service = service_fn(move |ask: Request<Incoming>| {
+                    let (head, body) = ask.into_parts();
+                    rmcp.call(Request::from_parts(head, Due(body, Box::pin(tokio::time::sleep(IDLE)))))
+                });
                 tokio::spawn(async move {
                     let served = hyper::server::conn::http1::Builder::new()
+                        .timer(TokioTimer::new())
+                        .header_read_timeout(IDLE)
                         .serve_connection(TokioIo::new(stream), service)
                         .await;
                     drop(held);
@@ -496,12 +528,13 @@ pub fn serve(port: u16) {
 
 #[cfg(test)]
 mod tests {
-    use super::{callers, host, mark, ours, serve, shrunk};
+    use super::{IDLE, callers, host, mark, ours, serve, shrunk};
     use crate::{Origami, comment::Comment, tests::window};
     use gpui::{Entity, TestAppContext, VisualTestContext};
     use serde_json::{Value, json};
     use std::{
         fs,
+        io::{self, Read, Write},
         net::TcpStream,
         os::unix::fs::PermissionsExt,
         process::Command,
@@ -555,8 +588,8 @@ mod tests {
         );
     }
 
-    // an ai assistant connected to the app reads the open project, its timeline, frames and comments, while web
-    // pages (by origin or by a site name pointed here), files another account could change and floods are refused
+    // an ai assistant connected to the app reads the open project, its timeline, frames and comments, while web pages (by origin or a site
+    // name pointed here), files another account could change, floods, oversized or garbled requests and stalled connections are refused
     #[gpui::test]
     fn agent_reads_the_open_project(cx: &mut TestAppContext) {
         cx.update(crate::menu::install);
@@ -706,6 +739,52 @@ mod tests {
         while shut() < 24 && start.elapsed() < Duration::from_secs(5) {
             thread::yield_now();
         }
-        assert!(crowd.len() == 40 && shut() >= 24, "{}", shut());
+        assert!(crowd.len() == 40 && shut() >= 24 && start.elapsed() < IDLE, "{}", shut());
+        while shut() < 40 && start.elapsed() < Duration::from_secs(5) {
+            thread::yield_now();
+        }
+        assert_eq!(shut(), 40);
+        let list = post(&view, cx, json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }), "X-None: 1").0;
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 8);
+        let ask = |more: &str| {
+            let heads = "Content-Type: application/json\r\nAccept: application/json, text/event-stream";
+            format!("POST /mcp HTTP/1.1\r\nHost: {}\r\n{heads}\r\n{more}\r\n\r\n", host()).into_bytes()
+        };
+        let answer = |s: &mut TcpStream| {
+            let mut said = vec![];
+            let _ = s.set_read_timeout(Some(Duration::from_secs(3)));
+            let _ = s.read_to_end(&mut said);
+            String::from_utf8_lossy(&said).into_owned()
+        };
+        let mut slow = TcpStream::connect(host()).unwrap();
+        slow.write_all(&ask("Content-Length: 64")).unwrap();
+        slow.set_read_timeout(Some(Duration::from_millis(250))).unwrap();
+        let waiting = |r: &io::Result<usize>| {
+            r.as_ref()
+                .is_err_and(|e| matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut))
+        };
+        let (start, mut got) = (Instant::now(), slow.read(&mut [0]));
+        while waiting(&got) && start.elapsed() < Duration::from_secs(4) {
+            let _ = slow.write_all(b" ");
+            got = slow.read(&mut [0]);
+        }
+        assert!(!waiting(&got) && start.elapsed() < IDLE * 3, "{got:?} {:?}", start.elapsed());
+        let odd = [
+            &br#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"x":""#[..],
+            &[0xff, 0xfe],
+            br#""}}"#,
+        ]
+        .concat();
+        let mut bad = TcpStream::connect(host()).unwrap();
+        bad.write_all(&[ask(&format!("Content-Length: {}\r\nConnection: close", odd.len())), odd].concat())
+            .unwrap();
+        let said = answer(&mut bad);
+        assert!(said.starts_with("HTTP/1.1 400") && said.contains("Parse error"), "{said}");
+        let mut big = TcpStream::connect(host()).unwrap();
+        big.write_all(&ask("Content-Length: 67108864")).unwrap();
+        big.set_write_timeout(Some(Duration::from_secs(1))).unwrap();
+        let sent = (0..1024).take_while(|_| big.write_all(&[b' '; 1 << 16]).is_ok()).count();
+        let said = answer(&mut big);
+        assert!(sent < 256 && said.starts_with("HTTP/1.1 413"), "{sent} {said}");
     }
 }

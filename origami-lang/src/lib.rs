@@ -47,7 +47,7 @@ use std::{
     thread,
     time::{Duration, Instant, UNIX_EPOCH},
 };
-pub use tool::{NEEDS, ffmpeg, ffprobe, info, literal, lost, missing, output, plugin, prefer, start, status, stop, watch};
+pub use tool::{NEEDS, ffmpeg, ffprobe, heavy, info, literal, lost, missing, output, plugin, prefer, start, status, stop, watch};
 pub use trust::{UNTRUSTED, trusted};
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -1379,6 +1379,16 @@ mod tests {
     fn fails(dir: &Path, src: &str) -> String {
         run(dir, src).unwrap_err().to_string()
     }
+
+    static PLUGIN: std::sync::LazyLock<()> = std::sync::LazyLock::new(|| {
+        let plugins = std::env::temp_dir().join("origami-lang-home-test/Library/Application Support/Origami/plugins");
+        fs::create_dir_all(&plugins).unwrap();
+        let told = r#"{"bounds":[[-1,-1,-1],[1,1,1]],"animations":[],"cameras":[{"name":"Cam","yfov":0.5,"poses":[[1,0,0,0,0,-1,0,0,0,0,-1,4]]}],"lights":[{"name":"Sun","kind":"spot","color":[1,0.5,0],"power":3,"cone":60,"inner":40,"poses":[[1,0,0,0,0,-1,0,2,0,0,-1,0],[0,0,1,1,0,-1,0,2,1,0,0,0]]}]}"#;
+        let big = "case \"$2\" in *big*) exec perl -e 'vec($x, 320 << 20, 8) = 1; sleep 30';; esac";
+        fs::write(plugins.join("new"), format!("#!/bin/sh\n{big}\necho '{told}'\n")).unwrap();
+        fs::set_permissions(plugins.join("new"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        fs::rename(plugins.join("new"), plugins.join("origami-3d")).unwrap();
+    });
 
     fn tl(src: &str) -> Timeline {
         static RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -3642,17 +3652,25 @@ cat(a, model('room.gltf', { animation: 'Run' }).trim(1, 4).speed(2), model('case
         }
     }
 
+    // a 3d model that makes the plugin use too much memory while it is read is stopped with a message on its line
+    #[test]
+    fn greedy_models_stop() {
+        let (_plugin, dir) = (*PLUGIN, scratch("greedy"));
+        fs::write(dir.join("big.glb"), "x").unwrap();
+        let from = Instant::now();
+        let said = fails(&dir, "model('big.glb').camera()");
+        assert!(
+            said.starts_with("line 1: model(") && said.ends_with("): the 3D model used too much memory: stopped at 256 MB"),
+            "{said}"
+        );
+        assert!(from.elapsed() < Duration::from_secs(10));
+    }
+
     // light() keeps its settings, clips can cast and take shadows, and a model file's own cameras and
     // lights can be used by name
     #[test]
     fn lights_and_cameras_come_from_scripts_and_models() {
-        let dir = scratch("light");
-        let plugins = std::env::temp_dir().join("origami-lang-home-test/Library/Application Support/Origami/plugins");
-        fs::create_dir_all(&plugins).unwrap();
-        let told = r#"{"bounds":[[-1,-1,-1],[1,1,1]],"animations":[],"cameras":[{"name":"Cam","yfov":0.5,"poses":[[1,0,0,0,0,-1,0,0,0,0,-1,4]]}],"lights":[{"name":"Sun","kind":"spot","color":[1,0.5,0],"power":3,"cone":60,"inner":40,"poses":[[1,0,0,0,0,-1,0,2,0,0,-1,0],[0,0,1,1,0,-1,0,2,1,0,0,0]]}]}"#;
-        fs::write(plugins.join("new"), format!("#!/bin/sh\necho '{told}'\n")).unwrap();
-        fs::set_permissions(plugins.join("new"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-        fs::rename(plugins.join("new"), plugins.join("origami-3d")).unwrap();
+        let (_plugin, dir) = (*PLUGIN, scratch("light"));
         fs::write(dir.join("room.glb"), "x").unwrap();
         let head = "settings({ fps: 30, size: [64, 36] })\nconst m = model('room.glb').pos(0.25, 0.5)\n";
         let t = run(

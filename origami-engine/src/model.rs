@@ -7,7 +7,7 @@ use crate::{
 };
 use anyhow::{Result, bail};
 use lru::LruCache;
-use origami_lang::{Clip, Kind, NEEDS, Timeline, UNTRUSTED, Val, ffmpeg, info, start, trusted};
+use origami_lang::{Clip, Kind, NEEDS, Timeline, UNTRUSTED, Val, ffmpeg, heavy, info, start, trusted};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -33,6 +33,7 @@ use std::{
 const ROOM: u64 = 2 << 30;
 const MOST: usize = 8;
 const LONG: usize = 250_000;
+const HEAVY: u64 = if cfg!(test) { 128 << 20 } else { 4 << 30 };
 pub const SIDE: usize = 1024;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -379,6 +380,7 @@ fn render(tool: Option<PathBuf>, key: u64, run: u64, mut job: Value, all: &[Path
             let _ = io::copy(&mut err, &mut io::sink());
             String::from_utf8_lossy(&said).into_owned()
         });
+        let over = heavy(pid, HEAVY);
         for line in BufReader::new(child.stdout.take().unwrap()).lines().map_while(Result::ok) {
             let words: Vec<_> = line.split(' ').collect();
             if let ["frame", k, n] = words[..]
@@ -387,12 +389,14 @@ fn render(tool: Option<PathBuf>, key: u64, run: u64, mut job: Value, all: &[Path
                 set(&|j| j.state = Film::Rendering(k, n));
             }
         }
+        let over = over();
         let done = child.wait()?.success();
         set(&|j| j.pid = 0);
         if let Some(mut t) = tie {
             let _ = (t.kill(), t.wait());
         }
-        Ok((done, err.join().unwrap_or_default()))
+        let said = err.join().unwrap_or_default();
+        Ok(over.map_or((done, said), |why| (false, why)))
     });
     sweep(Some(key));
     let why = said(ran, all);
@@ -825,6 +829,20 @@ stack(color('#0000ff'), rect(64, 36, {{ color: '#ffffff' }}).depth(0.5), model('
         drop(TURN.lock());
         let whole = |p: PathBuf| p.extension().is_some_and(|e| e == "mov" || e == "mkv");
         assert!(fs::read_dir(films()).unwrap().flatten().all(|e| whole(e.path())));
+    }
+
+    // a 3d render that uses too much memory is stopped at once and says so
+    #[test]
+    fn greedy_renders_stop() {
+        let (_one, _tidy, _plugin) = (ONE.lock(), TIDY.read(), *PLUGIN);
+        let dir = scratch("model-greedy");
+        fs::write(dir.join("big.glb"), "x").unwrap();
+        let (tl, from) = (shot(&dir, "model('big.glb')"), Instant::now());
+        assert_eq!(
+            settled(&tl),
+            Film::Failed("the 3D model used too much memory: stopped at 128 MB".into())
+        );
+        assert!(from.elapsed() < Duration::from_secs(10));
     }
 
     // half-finished 3d render files from a render that is no longer running are cleaned up,
