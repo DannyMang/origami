@@ -25,6 +25,9 @@ run() {
     "$@"
   fi
 }
+fingerprint() {
+  git diff --no-ext-diff --no-textconv --no-color --binary "$@" | shasum -a 256 | cut -d' ' -f1
+}
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "usage: ./release.sh <version, such as 0.2.0> [--dry-run] [--adhoc], then ./release.sh publish <version> [--dry-run]"
 tag=v$version
 source=dist/ffmpeg-$(sed -n 's/^VERSION=//p' ffmpeg.sh).tar.xz
@@ -36,28 +39,45 @@ heading=$(grep -m1 '^## .* (not yet released)$' "$log" || true)
 
 [ "$(git branch --show-current)" = main ] || fail "check out main first"
 git fetch -q origin main
+(cd docs && bun install --frozen-lockfile)
 
 if [ -n "$publish" ]; then
   [ -z "$adhoc" ] || fail "an ad-hoc build is never published"
   git merge-base --is-ancestor origin/main HEAD || fail "main on GitHub has moved since the build: pull it and build $version again"
   feed=$(jq -r .version latest.json)
   [ "$feed" = "$version" ] || fail "latest.json names $feed: build first with ./release.sh $version"
-  for file in dist/Origami.dmg dist/notes.md "$source" "$dav1d"; do
+  for file in dist/Origami.dmg dist/notes.md dist/head "$source" "$dav1d"; do
     [ -f "$file" ] || fail "$file is missing: build first with ./release.sh $version"
   done
-  [ "$(./image.sh check dist/Origami.dmg)" = "$version" ] || fail "dist/Origami.dmg does not hold $version"
+  grep -qxF "SHA-256 of Origami.dmg: $(shasum -a 256 dist/Origami.dmg | cut -d' ' -f1)" dist/notes.md || fail "dist/Origami.dmg is not the image ./release.sh $version built: build it again"
+  [ "$(./image.sh check dist/Origami.dmg)" = "$version" ] || fail "dist/Origami.dmg fails ./image.sh check or does not hold $version"
   gh auth status > /dev/null || fail "sign in to GitHub first with gh auth login"
+  live=$(curl -fsS https://origami.video/latest.json | jq -er .version) || fail "could not read https://origami.video/latest.json"
+  [ "$(printf '%s\n' "$live" "$version" | sort -V | head -1)" = "$live" ] || fail "origami.video already offers $live, which is newer than $version"
+  read -r built print < dist/head
   if git rev-parse -q --verify "refs/tags/$tag" > /dev/null; then
     [ -z "$(git status --porcelain)" ] || fail "$tag exists but the tree has changes: commit or discard them"
     git merge-base --is-ancestor "$tag^{commit}" HEAD || fail "$tag is not part of main"
+    [ "$(fingerprint "$built" "$tag^{commit}")" = "$print" ] || fail "$tag does not hold exactly the changes ./release.sh $version built dist/Origami.dmg with"
   else
+    made=(latest.json "$log" "${crates[@]/%//Cargo.toml}" "${crates[@]/%//Cargo.lock}")
+    extra=$(git status --porcelain | cut -c4- | grep -vxFf <(printf '%s\n' "${made[@]}") || true)
+    [ -z "$extra" ] || fail "the tree has changes the build did not make: $extra"
+    [ "$(fingerprint "$built")" = "$print" ] || fail "main or the tree has changed since ./release.sh $version built dist/Origami.dmg: undo those changes, or build it again"
     [ -z "$(git status --porcelain)" ] || run git commit -am "Release $version"
     run git tag -a "$tag" -m "Origami $version"
   fi
   run git push origin main
   run git push origin "$tag"
   if gh release view "$tag" > /dev/null 2>&1; then
-    run gh release upload "$tag" dist/Origami.dmg "$source" "$dav1d" --clobber
+    for file in dist/Origami.dmg "$source" "$dav1d"; do
+      kept=$(gh release view "$tag" --json assets --jq ".assets[] | select(.name == \"${file##*/}\") | .digest")
+      if [ -z "$kept" ]; then
+        run gh release upload "$tag" "$file"
+      else
+        [ "$kept" = "sha256:$(shasum -a 256 "$file" | cut -d' ' -f1)" ] || fail "${file##*/} on the GitHub release $tag differs from $file: a published file is never replaced"
+      fi
+    done
   else
     run gh release create "$tag" dist/Origami.dmg "$source" "$dav1d" --verify-tag --title "Origami $version" --notes-file dist/notes.md
   fi
@@ -89,6 +109,8 @@ done
 
 echo "version: $(sed -n 's/^version = "\(.*\)"$/\1/p' origami-app/Cargo.toml | head -1) -> $version"
 echo "changelog: $heading -> ## $version ($date)"
+echo "commits GitHub does not have yet, which this release will push: $(git rev-list --count origin/main..HEAD)"
+git log --format='  %h %an: %s' origin/main..HEAD
 if [ -f .env ]; then
   echo "reports: .env is present, so this build asks people about usage and crash reports"
 else
@@ -102,17 +124,23 @@ if [ -n "$dry" ]; then
 fi
 for crate in "${crates[@]}"; do
   sed -i '' "1,/^version = /s/^version = \".*\"$/version = \"$version\"/" "$crate/Cargo.toml"
+  sed -i '' -E "/^name = \"origami-(lang|engine|app)\"$/{n;s/^version = \".*\"$/version = \"$version\"/;}" "$crate/Cargo.lock"
 done
 sed -i '' "s/\"version\": \".*\"/\"version\": \"$version\"/" latest.json
 sed -i '' "s/^## .* (not yet released)$/## $version ($date)/" "$log"
+built=$(git rev-parse HEAD)
+print=$(fingerprint HEAD)
+rm -f dist/head
 for crate in "${crates[@]}"; do
-  cargo test --release --manifest-path "$crate/Cargo.toml"
+  cargo test --release --locked --manifest-path "$crate/Cargo.toml"
 done
 ./bundle.sh
-[ "$(./image.sh check dist/Origami.dmg $adhoc)" = "$version" ] || fail "dist/Origami.dmg does not hold $version"
+[ "$(./image.sh check dist/Origami.dmg $adhoc)" = "$version" ] || fail "dist/Origami.dmg fails ./image.sh check or does not hold $version"
 awk -v h="## $version ($date)" '$0 == h { on = 1; next } /^## / { on = 0 } on' "$log" > dist/notes.md
 [ -z "$adhoc" ] || printf '\nOrigami is not signed with an Apple Developer ID yet: the README says how to open it the first time.\n' >> dist/notes.md
 printf '\nSHA-256 of Origami.dmg: %s\n' "$(shasum -a 256 dist/Origami.dmg | cut -d' ' -f1)" >> dist/notes.md
+[ "$(git rev-parse HEAD) $(fingerprint HEAD)" = "$built $print" ] || fail "main or the tree changed while ./release.sh $version was building: discard the changes and build again"
+echo "$built $print" > dist/head
 
 cat <<EOF
 

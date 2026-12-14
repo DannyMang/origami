@@ -1,3 +1,4 @@
+use crate::trust::{UNTRUSTED, trusted};
 use anyhow::{Result, anyhow, bail};
 use std::{
     collections::HashMap,
@@ -15,6 +16,7 @@ use std::{
     sync::{
         LazyLock, Mutex, Once, OnceLock, PoisonError,
         atomic::{AtomicUsize, Ordering::Relaxed},
+        mpsc::{self, RecvTimeoutError},
     },
     thread,
     time::{Duration, Instant},
@@ -48,6 +50,25 @@ pub fn stop(pid: u32) {
 
 pub fn lost() -> usize {
     LOST.load(Relaxed)
+}
+
+pub fn heavy(pid: u32, most: u64) -> impl FnOnce() -> Option<String> {
+    let (done, ended) = mpsc::channel::<()>();
+    let weigh = thread::spawn(move || {
+        while let Err(RecvTimeoutError::Timeout) = ended.recv_timeout(Duration::from_millis(100)) {
+            if crate::heft(pid) > most {
+                unsafe { kill(-(pid as i32), 9) };
+                stop(pid);
+                return true;
+            }
+        }
+        false
+    });
+    move || {
+        drop(done);
+        let over = weigh.join().unwrap_or(false);
+        over.then(|| format!("the 3D model used too much memory: stopped at {} MB", most >> 20))
+    }
 }
 
 pub struct Watch(u32);
@@ -89,18 +110,21 @@ pub fn prefer(ffmpeg: PathBuf) {
     let _ = CHOSEN.set(ffmpeg);
 }
 
+static HERE: LazyLock<PathBuf> = LazyLock::new(|| env::current_exe().map(|me| here(&me)).unwrap_or_default());
+
+fn here(me: &Path) -> PathBuf {
+    let me = fs::canonicalize(me).unwrap_or_else(|_| me.to_path_buf());
+    me.parent().map(Path::to_path_buf).unwrap_or_default()
+}
+
 static TOOLS: LazyLock<[PathBuf; 2]> = LazyLock::new(|| {
-    let exe = env::current_exe()
-        .ok()
-        .and_then(|e| e.parent().map(Path::to_path_buf))
-        .unwrap_or_default();
     let chosen = |name: &str| match name {
         "ffmpeg" => CHOSEN.get().cloned(),
         _ => CHOSEN.get().map(|p| p.with_file_name(name)),
     };
     ["ffmpeg", "ffprobe"].map(|name| {
         let own = chosen(name).filter(|p| p.is_absolute() && p.is_file());
-        own.unwrap_or_else(|| find(name, &exe, &env::var_os("PATH").unwrap_or_default()))
+        own.unwrap_or_else(|| find(name, &HERE, &env::var_os("PATH").unwrap_or_default()))
     })
 });
 
@@ -122,8 +146,7 @@ fn found(exe: &Path, home: &Path) -> Option<PathBuf> {
 }
 
 pub fn plugin(home: &Path) -> Option<PathBuf> {
-    let exe = env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf));
-    found(&exe.unwrap_or_default(), home)
+    found(&HERE, home)
 }
 
 pub fn info(file: &Path, fps: &str, animation: &str) -> Result<String> {
@@ -138,12 +161,15 @@ pub fn info(file: &Path, fps: &str, animation: &str) -> Result<String> {
     if let Some(told) = TOLD.lock().unwrap().get(&key) {
         return Ok(told.clone());
     }
+    if !trusted(&tool) {
+        bail!(UNTRUSTED);
+    }
     let mut cmd = Command::new(&tool);
     cmd.arg("info").arg(file).args(["--fps", fps]);
     if !animation.is_empty() {
         cmd.args(["--animation", animation]);
     }
-    let out = output(cmd.stdin(Stdio::null()))?;
+    let out = weighed(cmd.stdin(Stdio::null()), Some(crate::HEAVY))?;
     let line = |text: &[u8]| String::from_utf8_lossy(text).lines().next().unwrap_or_default().trim().to_string();
     if !out.status.success() {
         bail!("{}", line(&out.stderr));
@@ -256,17 +282,24 @@ fn drain(pipe: Option<impl Read>, seen: &Watch) -> Vec<u8> {
 }
 
 pub fn output(cmd: &mut Command) -> io::Result<Output> {
+    weighed(cmd, None)
+}
+
+fn weighed(cmd: &mut Command, most: Option<u64>) -> io::Result<Output> {
     let mut child = start(cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()))?;
     let (seen, out, err) = (watch(child.id()), child.stdout.take(), child.stderr.take());
+    let over = most.map(|most| heavy(child.id(), most));
     let (stdout, stderr) = thread::scope(|s| {
         let err = s.spawn(|| drain(err, &seen));
         (drain(out, &seen), err.join().unwrap_or_default())
     });
     drop(seen);
+    let over = over.and_then(|over| over());
     let status = child.wait()?;
     let name = Path::new(cmd.get_program()).file_name().unwrap_or_default().to_string_lossy();
-    match status.signal() {
-        Some(9) => Err(io::Error::other(format!(
+    match (over, status.signal()) {
+        (Some(why), _) => Err(io::Error::other(why)),
+        (None, Some(9)) => Err(io::Error::other(format!(
             "{name} was stopped after {} seconds without output",
             STILL.as_secs()
         ))),
@@ -307,6 +340,20 @@ mod tests {
         fs::remove_dir(exe.join("origami-3d")).unwrap();
         fs::write(exe.join("origami-3d"), "").unwrap();
         assert_eq!(found(&exe, &home), Some(exe.join("origami-3d")));
+    }
+
+    // a program started through a link looks for ffmpeg and the 3d plugin beside itself, not beside the link
+    #[test]
+    fn links_lead_to_the_program() {
+        let dir = fs::canonicalize(crate::tests::scratch("program-link")).unwrap();
+        let (app, bin) = (dir.join("app"), dir.join("bin"));
+        for d in [&app, &bin] {
+            fs::create_dir_all(d).unwrap();
+        }
+        fs::write(app.join("origami-app"), "").unwrap();
+        std::os::unix::fs::symlink(app.join("origami-app"), bin.join("origami")).unwrap();
+        assert_eq!(here(&bin.join("origami")), app);
+        assert_eq!(here(&bin.join("gone")), bin);
     }
 
     // a program that prints nothing for too long is stopped with a message, while one that keeps printing

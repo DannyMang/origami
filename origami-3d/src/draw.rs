@@ -697,7 +697,7 @@ impl Draw {
         pass.draw(0..3, 0..1);
     }
 
-    fn shot(&self, scene: &Scene, cam: &Mat, t: f32, turn: usize, last: bool, lamps: &[Lamp]) {
+    fn shot(&self, scene: &Scene, cam: &Mat, t: f32, turn: usize, last: bool, lamps: &[Lamp]) -> SubmissionIndex {
         let (first, share) = (turn == 0, 1. / (turn + 1) as f64);
         let (mut list, mut worlds): (Vec<Item>, Vec<Mat>) = (Vec::new(), Vec::new());
         let mut glows = vec![lamps.len() as f32, 0., 0., 0.];
@@ -822,13 +822,19 @@ impl Draw {
             pass.set_bind_group(0, &self.drawn, &[]);
             pass.draw(0..3, 0..1);
         }
-        self.queue.submit([encoder.finish()]);
+        self.queue.submit([encoder.finish()])
     }
 
     pub fn frame(&self, scene: &Scene, shots: &[(Mat, f32)], lamps: &[Lamp]) -> Result<Vec<Vec<u8>>> {
+        let mut sent = None;
         for (i, (cam, t)) in shots.iter().enumerate() {
-            self.shot(scene, cam, *t, i, i + 1 == shots.len(), lamps);
-            self.device.poll(PollType::wait_indefinitely())?;
+            let now = self.shot(scene, cam, *t, i, i + 1 == shots.len(), lamps);
+            if let Some(before) = sent.replace(now) {
+                self.device.poll(PollType::Wait {
+                    submission_index: Some(before),
+                    timeout: None,
+                })?;
+            }
         }
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let shown: Vec<_> = self.films.iter().map(|f| f.sheet.create_view(&Default::default())).collect();
@@ -875,9 +881,9 @@ impl Draw {
                     .get_mapped_range(..)?
                     .chunks_exact(row(film))
                     .take(film.size.1 as usize)
-                    .flat_map(|r| &r[..film.size.0 as usize * film.wide])
-                    .copied()
-                    .collect();
+                    .map(|r| &r[..film.size.0 as usize * film.wide])
+                    .collect::<Vec<_>>()
+                    .concat();
                 film.read.unmap();
                 Ok(px)
             })

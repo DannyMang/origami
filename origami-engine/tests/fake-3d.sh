@@ -14,6 +14,9 @@ case "$src" in
     echo "this model has no meshes" >&2
     exit 3
     ;;
+*big*)
+    exec perl -e '$x = "x" x (192 << 20); sleep 30'
+    ;;
 *slow*)
     echo $$ >> "$src.pids"
     mkdir "$out.frames"

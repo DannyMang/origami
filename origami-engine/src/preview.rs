@@ -65,6 +65,7 @@ static KNOWN: LazyLock<Mutex<HashMap<String, (Info, u32)>>> = LazyLock::new(Mute
 static LANDS: LazyLock<Mutex<HashMap<(String, u64), (f64, u32)>>> = LazyLock::new(Mutex::default);
 static TURNS: LazyLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = LazyLock::new(Mutex::default);
 static KEYS: LazyLock<Mutex<HashMap<String, Option<(Arc<[i64]>, i64)>>>> = LazyLock::new(Mutex::default);
+static SCANS: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
 unsafe extern "C" {
     fn sysctlbyname(name: *const c_char, old: *mut c_void, size: *mut usize, new: *const c_void, len: usize) -> i32;
     fn setsockopt(socket: i32, level: i32, name: i32, value: *const c_void, len: u32) -> i32;
@@ -454,30 +455,48 @@ fn keys(src: &str) -> Option<(Arc<[i64]>, i64)> {
     if let Some(keys) = known.get(src) {
         return keys.clone();
     }
+    if !SCANS.lock().unwrap().insert(src.into()) {
+        return None;
+    }
     known.insert(src.into(), None);
-    let src = src.to_string();
+    let (src, mut cmd) = (src.to_string(), asking(src, "packet=pts,flags"));
+    let stamp = |cmd: &Command, src: &str| key(cmd, src).map(|k| k + "\nkeys");
+    let asked = stamp(&cmd, &src);
     thread::spawn(move || {
-        let (_, _, n, d, _, tb, ..) = probe(&src);
+        let (_, _, n, d, _, tb, late, ..) = probe(&src);
         let sized = ask(&src, "stream=width,height,pix_fmt");
         let mut sides = sized.split(',').map(|s| s.parse::<i64>().unwrap_or(0));
         let area = sides.next().unwrap_or(0) * sides.next().unwrap_or(0);
-        let told = output(&mut asking(&src, "packet=pts,flags")).map_or_else(|_| vec![], |o| o.stdout);
-        let packets: Vec<(f64, bool)> = String::from_utf8_lossy(&told)
-            .lines()
-            .filter_map(|l| {
-                let (pts, flags) = l.split_once(',')?;
-                Some((pts.parse::<f64>().ok().filter(|p| p.is_finite())?, flags.starts_with('K')))
-            })
-            .collect();
-        let first = packets.iter().map(|p| p.0).reduce(f64::min).unwrap_or(0.);
-        let keys: Arc<[i64]> = packets
-            .iter()
-            .filter(|p| p.1)
-            .map(|p| ((p.0 - first) / tb * n / d).round() as i64)
-            .collect();
-        if tb > 0. && n > 0. && d > 0. && area > 0 && !keys.is_empty() {
-            KEYS.lock().unwrap().insert(src, Some((keys, area)));
+        let mut fresh = true;
+        let told = memo(asked.clone(), || {
+            let (told, whole) =
+                output(&mut cmd).map_or_else(|_| (vec![], false), |o| (o.stdout, o.status.success() && o.stderr.is_empty()));
+            let packets: Vec<(f64, bool)> = String::from_utf8_lossy(&told)
+                .lines()
+                .filter_map(|l| {
+                    let (pts, flags) = l.split_once(',')?;
+                    Some((pts.parse::<f64>().ok().filter(|p| p.is_finite())?, flags.starts_with('K')))
+                })
+                .collect();
+            let first = packets.iter().map(|p| p.0).reduce(f64::min).unwrap_or(0.);
+            let keys: Vec<i64> = packets
+                .iter()
+                .filter(|p| p.1)
+                .map(|p| ((p.0 - first) / tb * n / d).round() as i64)
+                .collect();
+            let every = late == 0 && keys.iter().copied().eq(0..packets.len() as i64);
+            let kept: Vec<String> = if every { vec![] } else { keys.iter().map(i64::to_string).collect() };
+            fresh = stamp(&cmd, &src) == asked;
+            (kept.join(" "), whole && fresh && tb > 0. && n > 0. && d > 0. && !keys.is_empty())
+        });
+        let keys: Arc<[i64]> = told.split(' ').filter_map(|k| k.parse().ok()).collect();
+        let mut known = KEYS.lock().unwrap();
+        if !fresh {
+            known.remove(&src);
+        } else if tb > 0. && n > 0. && d > 0. && area > 0 && !keys.is_empty() {
+            known.insert(src.clone(), Some((keys, area)));
         }
+        SCANS.lock().unwrap().remove(&src);
     });
     None
 }
@@ -1686,7 +1705,7 @@ impl Preview {
         }
         let t = held(c, t);
         let i = ((t - c.start) * tl.fps as f64).round() as usize;
-        let solid = c.kind == Kind::Video && !probe(&c.src).1.starts_with("premultiply");
+        let solid = c.kind == Kind::Video && !probe(&c.src).1.starts_with("premultiply") || c.kind == Kind::Color && rgba(&c.src)[3] == 255;
         let a = (alpha(c, t) * c.opacity.at(i)).clamp(0., 1.);
         if !plain(c) {
             self.moved(out, c, t, tl, (pw, ph), k, i, a);
@@ -2341,6 +2360,91 @@ mod tests {
         assert!(read.unwrap() == Preview::default().frame(&tl, 35. / 30., (64, 36)));
     }
 
+    // a video's keyframes are kept with its other probe answers, so the next session knows them without reading the whole file again
+    #[test]
+    fn keyframes_are_remembered() {
+        let file = scratch("kept").join("a.mp4");
+        film(&file, "testsrc=s=64x36:r=30:d=2", &["-bf", "2", "-g", "30", "-sc_threshold", "0"]);
+        let src: String = file.to_string_lossy().into();
+        for _ in 0..500 {
+            if keys(&src).is_some() {
+                break;
+            }
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let kept = key(&asking(&src, "packet=pts,flags"), &src).map(|k| k + "\nkeys");
+        assert_eq!(memo(kept, || (String::new(), false)), "0 30");
+    }
+
+    // keyframes read while their video changes on disk are not kept, and a video already being read is not read twice at once
+    #[test]
+    fn keyframes_of_a_changing_video_are_read_once_and_dropped() {
+        let file = scratch("changing").join("a.mp4");
+        film(&file, "testsrc=s=64x36:r=30:d=2", &["-bf", "2", "-g", "30", "-sc_threshold", "0"]);
+        let src: String = file.to_string_lossy().into();
+        let asked = || key(&asking(&src, "packet=pts,flags"), &src).map(|k| k + "\nkeys");
+        let kept = |asked: Option<String>| memo(asked, || (String::new(), false));
+        let wait = || {
+            let busy = || SCANS.lock().unwrap().contains(&src);
+            (0..500)
+                .take_while(|_| busy())
+                .for_each(|_| thread::sleep(std::time::Duration::from_millis(10)));
+        };
+        let (gate, was) = (turn(src.clone()), asked());
+        let held = gate.lock();
+        assert!(keys(&src).is_none());
+        let at = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1 << 30);
+        fs::File::options().append(true).open(&file).unwrap().set_modified(at).unwrap();
+        drop(held);
+        wait();
+        assert!(kept(was).is_empty() && kept(asked()).is_empty() && !KEYS.lock().unwrap().contains_key(&src));
+        let held = gate.lock();
+        KNOWN.lock().unwrap().remove(&src);
+        assert!(keys(&src).is_none());
+        KEYS.lock().unwrap().remove(&src);
+        assert!(keys(&src).is_none() && !KEYS.lock().unwrap().contains_key(&src));
+        drop(held);
+        wait();
+        assert!(keys(&src).is_some() && kept(asked()) == "0 30");
+    }
+
+    // keyframes read from a video that ends early are used but not stored, so a read cut short by a failing drive is tried again next time
+    #[test]
+    fn keyframes_of_a_cut_short_video_are_not_stored() {
+        let dir = scratch("cut");
+        let (whole, file) = (dir.join("whole.mp4"), dir.join("a.mp4"));
+        film(
+            &whole,
+            "testsrc=s=64x36:r=30:d=6",
+            &["-bf", "2", "-g", "30", "-sc_threshold", "0", "-movflags", "+faststart"],
+        );
+        let bytes = fs::read(&whole).unwrap();
+        fs::write(&file, &bytes[..bytes.len() / 2]).unwrap();
+        let src: String = file.to_string_lossy().into();
+        assert!(keys(&src).is_none());
+        let busy = || SCANS.lock().unwrap().contains(&src);
+        (0..500)
+            .take_while(|_| busy())
+            .for_each(|_| thread::sleep(std::time::Duration::from_millis(10)));
+        let kept = key(&asking(&src, "packet=pts,flags"), &src).map(|k| k + "\nkeys");
+        assert!(memo(kept, || ("unread".into(), false)) == "unread" && keys(&src).is_some());
+    }
+
+    // a video where every picture is a keyframe stores an empty keyframe list, since opening at a picture is already the cheapest way to it
+    #[test]
+    fn intra_videos_store_no_keyframe_list() {
+        let file = scratch("intra").join("a.mov");
+        film(&file, "testsrc=s=64x36:r=30:d=2", &["-c:v", "prores_ks"]);
+        let src: String = file.to_string_lossy().into();
+        assert!(keys(&src).is_none());
+        let busy = || SCANS.lock().unwrap().contains(&src);
+        (0..500)
+            .take_while(|_| busy())
+            .for_each(|_| thread::sleep(std::time::Duration::from_millis(10)));
+        let kept = key(&asking(&src, "packet=pts,flags"), &src).map(|k| k + "\nkeys");
+        assert!(memo(kept, || ("unread".into(), false)).is_empty() && keys(&src).is_none());
+    }
+
     // during playback, videos whose clips have ended are closed, keeping only the current one and the next
     #[test]
     fn playing_closes_decoders_left_behind() {
@@ -2707,6 +2811,24 @@ mod tests {
         let tl = timeline(30, (64, 36), 1., vec![c]);
         let mid = (18 * 64 + 32) * 4;
         assert_eq!(Preview::default().frame(&tl, 0.5, (64, 36))[mid..mid + 4], [0, 0, 255, 255]);
+    }
+
+    // a colour covers what is under it, and blends with it when faded or see-through
+    #[test]
+    fn colours_cover_or_blend() {
+        let layer = |src: &str, opacity: f64| Clip {
+            src: src.into(),
+            opacity: Val::Fixed(opacity),
+            ..clip("color", "")
+        };
+        let mid = |top: Clip| {
+            let tl = timeline(30, (64, 36), 1., vec![layer("#ff0000", 1.), top]);
+            Preview::default().frame(&tl, 0.5, (64, 36))[(18 * 64 + 32) * 4..][..4].to_vec()
+        };
+        assert_eq!(
+            [mid(layer("#0000ff", 1.)), mid(layer("#0000ff", 0.5)), mid(layer("#00ff0080", 1.))],
+            [[255, 0, 0, 255], [127, 0, 127, 255], [0, 128, 127, 255]]
+        );
     }
 
     // the preview is drawn at the size of the window (up to 1920 wide while playing), a quality set in

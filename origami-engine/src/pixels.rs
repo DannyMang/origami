@@ -1,4 +1,7 @@
-use crate::{fx, lut::spread};
+use crate::{
+    fx,
+    lut::{bands, spread},
+};
 use std::{sync::Arc, thread};
 
 pub fn spin((x, y): (f64, f64), k: f64, deg: f64) -> (f64, f64) {
@@ -50,12 +53,25 @@ pub fn blit(
         let at = |u: usize| x0 + cols.partition_point(|c| *c < (part[0] + u) as f64 - 1.);
         Some((at(first), at(last + 2)))
     };
+    let edge = |c: f64, b: f64, from: usize, n: usize| match b.abs() > 1e-9 {
+        true => {
+            let (p, q) = ((from as f64 - 1. - c) / b, ((from + n) as f64 - c) / b);
+            (p.min(q), p.max(q))
+        }
+        false => (f64::NEG_INFINITY, f64::INFINITY),
+    };
+    let inside = |dy: f64| {
+        let (u0, u1) = edge(dy * sin / k + hw - 0.5, cos / k, part[0], part[2]);
+        let (v0, v1) = edge(dy * cos / k + hh - 0.5, -sin / k, part[1], part[3]);
+        let at = |d: f64| (d + cx - 0.5).floor().max(x0 as f64).min(x1 as f64) as usize;
+        (at(u0.max(v0) - 1.), at(u1.min(v1) + 2.))
+    };
     let paint = |from: usize, rows: &mut [u8]| {
         for (y, row) in (y0 + from / (pw * 4)..).zip(rows.chunks_exact_mut(pw * 4)) {
             let dy = y as f64 + 0.5 - cy;
             let flat = uv(0., dy).1;
             let (lo, hi) = if cols.is_empty() {
-                (x0, x1)
+                inside(dy)
             } else {
                 inked(flat).unwrap_or((x0, x0))
             };
@@ -81,10 +97,9 @@ pub fn blit(
         }
     };
     let rows = &mut out[y0 * pw * 4..y1 * pw * 4];
-    if (x1 - x0) * (y1 - y0) < 1 << 16 {
-        paint(0, rows)
-    } else {
-        spread(rows, pw * 4, paint)
+    match ((x1 - x0) * (y1 - y0)) >> 13 {
+        0 | 1 => paint(0, rows),
+        n => bands(rows, pw * 4, n, paint),
     }
 }
 
@@ -173,31 +188,60 @@ mod tests {
         assert_eq!([at(&tiny, 0, 0), at(&tiny, 3, 2)], [30, 220]);
     }
 
-    // a layer with see-through edges looks exactly the same whether or not its empty edges are skipped
+    // a layer with see-through edges, turned or not, near or far, small or big, looks the same whether or not its empty edges are skipped
     #[test]
     fn clear_margins_change_nothing() {
+        let slow = |src: &[u8], (sw, sh): (usize, usize), (pw, ph): (usize, usize), k: f64, deg: f64, (cx, cy): (f64, f64)| {
+            let (sin, cos) = f64::to_radians(deg).sin_cos();
+            let mut out = [50, 60, 70, 200].repeat(pw * ph);
+            for (i, d) in out.chunks_exact_mut(4).enumerate() {
+                let (dx, dy) = ((i % pw) as f64 + 0.5 - cx, (i / pw) as f64 + 0.5 - cy);
+                let (u, v) = (
+                    (dx * cos + dy * sin) / k + sw as f64 / 2. - 0.5,
+                    (dy * cos - dx * sin) / k + sh as f64 / 2. - 0.5,
+                );
+                let sum = fx::taps(src, [0, 0, sw, sh], u, v);
+                for n in 0..3 {
+                    d[n] = (sum[n] * 0.8 + d[n] as f64 * (1. - sum[3] * 0.8)) as u8;
+                }
+                d[3] = (d[3] as f64 + (255. - d[3] as f64) * sum[3] * 0.8) as u8;
+            }
+            out
+        };
         let mut src = vec![0; 9 * 7 * 4];
         for (x, y) in [(3, 2), (4, 2), (6, 4), (2, 5)] {
             src[(y * 9 + x) * 4..][..4].copy_from_slice(&[10, 200, 90, 250 - 40 * x as u8]);
         }
         let rows = src.chunks_exact(36).skip(2).take(4);
         let cut = rows.flat_map(|row| &row[8..28]).copied().collect::<Vec<_>>();
-        for (cx, cy, k) in [(8., 8., 1.), (8.3, 7.6, 1.), (8.5, 8.25, 1.7), (7.9, 8.1, 0.6), (1., 15., 1.)] {
-            let mut slow = [50, 60, 70, 200].repeat(256);
-            for (i, d) in slow.chunks_exact_mut(4).enumerate() {
-                let (dx, dy) = ((i % 16) as f64 + 0.5 - cx, (i / 16) as f64 + 0.5 - cy);
-                let sum = fx::taps(&src, [0, 0, 9, 7], dx / k + 4.5 - 0.5, dy / k + 3.5 - 0.5);
-                for n in 0..3 {
-                    d[n] = (sum[n] * 0.8 + d[n] as f64 * (1. - sum[3] * 0.8)) as u8;
+        let solid: Vec<u8> = (0..9 * 7).flat_map(|i| [i as u8 * 3, 255 - i as u8, 90, 255]).collect();
+        let back = |n: usize| [50, 60, 70, 200].repeat(n);
+        for deg in [0., 7., 30., 45., 90., 135., 180., 251., 333.] {
+            for (cx, cy, k) in [(8., 8., 1.), (8.3, 7.6, 1.), (8.5, 8.25, 1.7), (7.9, 8.1, 0.6), (1., 15., 1.)] {
+                for (whole, px, part) in [
+                    (&src, &src, [0, 0, 9, 7]),
+                    (&src, &cut, [2, 2, 5, 4]),
+                    (&solid, &solid, [0, 0, 9, 7]),
+                ] {
+                    let mut out = back(256);
+                    blit(&mut out, (16, 16), px, (9, 7), k, deg, (cx, cy), 0.8, false, part);
+                    assert!(out == slow(whole, (9, 7), (16, 16), k, deg, (cx, cy)) && (cx == 1. || out != back(256)));
                 }
-                d[3] = (d[3] as f64 + (255. - d[3] as f64) * sum[3] * 0.8) as u8;
-            }
-            for (px, part) in [(&src, [0, 0, 9, 7]), (&cut, [2, 2, 5, 4])] {
-                let mut out = [50, 60, 70, 200].repeat(256);
-                blit(&mut out, (16, 16), px, (9, 7), k, 0., (cx, cy), 0.8, false, part);
-                assert!(out == slow && (cx == 1. || out != [50, 60, 70, 200].repeat(256)));
             }
         }
+        let big: Vec<u8> = (0..600 * 450).flat_map(|i| [i as u8, (i / 600) as u8, 90, 255]).collect();
+        for (k, deg) in [(0.3, 0.), (0.3, 30.), (0.3, 90.), (1.6, 7.)] {
+            let (mut out, at) = (back(1024 * 768), (512.3, 383.6));
+            blit(&mut out, (1024, 768), &big, (600, 450), k, deg, at, 0.8, false, [0, 0, 600, 450]);
+            assert!(out == slow(&big, (600, 450), (1024, 768), k, deg, at));
+        }
+        let band: Vec<u8> = (0..49)
+            .flat_map(|i| [200, 100, 50, if (1..4).contains(&(i % 7)) { 255 } else { 0 }])
+            .collect();
+        let cut = band.chunks_exact(28).flat_map(|row| &row[4..16]).copied().collect::<Vec<_>>();
+        let (far, mut out) = ((-f64::MAX, -2.201539143458306e292), back(12));
+        blit(&mut out, (4, 3), &cut, (7, 7), f64::MAX, -180., far, 0.8, false, [1, 0, 3, 7]);
+        assert!(out == slow(&band, (7, 7), (4, 3), f64::MAX, -180., far) && out != back(12));
     }
 
     // a layer placed on whole pixels keeps its exact colours, blends where it is half see-through,
