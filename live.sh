@@ -7,8 +7,8 @@ fail() {
   echo "$1" >&2
   exit 1
 }
-get "$site/" | grep -q "<title>" || fail "$site/ does not answer with a page"
-get "$site/docs" | grep -q "<title>" || fail "$site/docs does not answer with a page"
+[[ $(get "$site/") == *"<title>"* ]] || fail "$site/ does not answer with a page"
+[[ $(get "$site/docs") == *"<title>"* ]] || fail "$site/docs does not answer with a page"
 version=$(get "$site/latest.json" | jq -er .version) || fail "$site/latest.json cannot be read"
 get --head --output /dev/null "$(get "$site/latest.json" | jq -er .url)" || fail "the disk image latest.json points to does not answer"
 get --head --output /dev/null "$site/Origami-$version.dmg" || fail "$site/Origami-$version.dmg does not answer, so $version could not be gone back to"
