@@ -65,7 +65,7 @@ Loops are counted as well: more than 100 million passes stop the script with "a 
 
 A script that makes more than 100,000 clips, a value animated over more than 10 million frames, a timeline over 16 MB as text, or more than 1,048,576 animated values is an error too. A function that calls itself without end is stopped with "a function called itself too many times, so the script was stopped: check that it can end". Brackets nested more than 100 deep are an error as well; brackets inside quoted text, backtick text and comments do not count.
 
-A clip that would be drawn over 16384 pixels on a side, or over 64 million pixels in all when that is more than the whole frame, such as `rect(16000, 16000)`, is an error on its line: lower its size or scale. So is a path with more than 10,000 points, and cat and stack nested inside each other more than about 125 deep, as `reel = cat(reel, clip)` in a long loop makes them: the error names the line where the nesting passed 100 deep, and putting the clips in a list passed to one `cat` avoids it.
+A clip that would be drawn over 16384 pixels on a side, or over 64 million pixels in all when that is more than the whole frame, such as `rect(16000, 16000)`, is an error on its line: lower its size or scale. So is a path with more than 10,000 points, a text over 10,000 characters or a clip name that long (split a long text into several clips), and cat and stack nested inside each other more than about 125 deep, as `reel = cat(reel, clip)` in a long loop makes them: the error names the line where the nesting passed 100 deep, and putting the clips in a list passed to one `cat` avoids it.
 
 ## Command line
 

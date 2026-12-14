@@ -27,7 +27,7 @@ Hover a call that takes numbers. It underlines. Click it to open its controls. D
 | Number | slider | `speed`, `volume`, `scale`, `opacity`, `rotate`, `shown`, `pos`, `trim`, `fade`, text and caption `size`, `look` intensity, every colour slider, `displace` amount (0 to 100 pixels) and size |
 | Hue and amount | colour wheel, plus sliders | `shadowTint`, `highlightTint`, `wheel` |
 | Points | curve pad, plus sliders | `curve`, `hueVsSat`, `hueVsHue`, `hueVsLuma`, `lumaVsSat`, `satVsSat` |
-| Colour | a square with saturation across and brightness down, a hue slider, a row of swatches (white, black and the eight colours picked last) and a strength slider for how solid it is | any hex colour: `color`, the `color` and `background` options, `duotone`, `hslSecondary` key |
+| Colour | colour wheel, a light slider and a strength slider for how solid it is | any hex colour: `color`, the `color` and `background` options, `duotone`, `hslSecondary` key |
 
 ```js
 clip.temperature(-10)
@@ -332,10 +332,10 @@ Every command is also in the menu bar, with its shortcut.
 | Edit | Undo (cmd+z), Redo (cmd+shift+z), Cut (cmd+x), Copy (cmd+c), Paste (cmd+v), Duplicate (cmd+d), Select All (cmd+a), Find (cmd+f) |
 | View | Full-screen Preview (f), Bigger Text (cmd+=), Smaller Text (cmd+-), Actual Size (cmd+0), Fold (cmd+opt+[), Unfold (cmd+opt+]) |
 | Window | Minimize (cmd+m), Zoom |
-| Help | Origami Docs, What's New, Copy Agent Setup Command, Report a Bug…, Show Crash Log |
+| Help | Origami Docs, What's New, Copy Agent Setup Command |
 
 - Cut, Copy and Paste work on text while the caret is in the code, and on the selected clip otherwise. Duplicate works on the selected clip.
-- About Origami shows the version, the copyright, the licence and a button for the third-party notices. Report a Bug… opens a message to support@origami.video in your mail app with the Origami and macOS versions filled in, and Show Crash Log shows `~/Library/Logs/Origami` in Finder: see [Troubleshooting](troubleshooting.html). Help › Origami Docs opens these pages, and What's New opens the changelog. Copy Agent Setup Command copies the line that connects a coding agent to Origami: see [Agents](using-an-agent.html).
+- About Origami shows the version. Help › Origami Docs opens these pages, and What's New opens the changelog. Copy Agent Setup Command copies the line that connects a coding agent to Origami: see [Agents](using-an-agent.html).
 - Check for Updates… says whether a newer version is out, with a Download button, or "Could not check for updates" when it cannot reach origami.video. Origami also checks when it opens, unless Check for updates on launch is switched off in Settings. When the version you run is no longer supported, an alert says so each time it opens, with Download and Later; Origami keeps working either way. Starting it with `ORIGAMI_NO_UPDATE_CHECK=1` set skips the check.
 - Share Usage and Crash Reports turns anonymous usage and crash reports on or off; a tick shows they are on. The launch screen asks once, Yes or No thanks, and nothing is sent before a yes. Starting Origami with `ORIGAMI_NO_TELEMETRY=1` set turns them off and hides the question and the menu item. [Privacy](privacy.html) lists exactly what is sent.
 

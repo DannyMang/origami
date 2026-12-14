@@ -414,7 +414,7 @@ fn extent(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> 
         })
     })?;
     let read = |f: &str| READ.with_borrow(|r| r.iter().any(|(_, p)| p.as_os_str() == f));
-    if let Some(e) = stray(&clip, read) {
+    if let Some(e) = stray(&clip, read).or_else(|| long(&clip)) {
         return Err(JsNativeError::error().with_message(e).into());
     }
     let (w, h) = ST.with_borrow(|st| st.4).map_or((0., 0.), |f| f(&[clip], (num(1), num(2)))[0]);
@@ -434,6 +434,12 @@ fn stray(c: &Clip, opened: impl Fn(&str) -> bool) -> Option<String> {
         c.line,
         c.name()
     ))
+}
+
+fn long(c: &Clip) -> Option<String> {
+    let over = |s: &str| s.chars().nth(10000).is_some();
+    (over(&c.label) || c.kind == Kind::Text && over(&c.src))
+        .then(|| format!("line {}: {} is over 10000 characters: shorten it", c.line, c.name()))
 }
 
 fn assigns(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
@@ -1311,7 +1317,8 @@ fn finish(out: &str, kept: Vec<Vec<f32>>, files: Vec<(u32, PathBuf)>, measure: M
         }
     }
     let opened: BTreeSet<&Path> = files.iter().map(|(_, f)| f.as_path()).collect();
-    if let Some(e) = tl.clips.iter().find_map(|c| stray(c, |f| opened.contains(Path::new(f)))) {
+    let seen = |f: &str| opened.contains(Path::new(f));
+    if let Some(e) = tl.clips.iter().find_map(|c| stray(c, seen).or_else(|| long(c))) {
         bail!("{e}");
     }
     let frame = (tl.size.0 as f64, tl.size.1 as f64);
@@ -1352,6 +1359,7 @@ fn finish(out: &str, kept: Vec<Vec<f32>>, files: Vec<(u32, PathBuf)>, measure: M
             }
         }
     }
+    tl.note = tl.note.chars().take(1000).collect();
     tl.files = files;
     Ok(tl)
 }
@@ -3325,6 +3333,30 @@ stack(caption('a'), caption('b', { width: null }), text('c'), text('d', { width:
             fails(&dir, &many(10001)),
             "line 2: path has 10001 points, over 10000: use fewer points"
         );
+    }
+
+    // a text or name of 10000 characters works, and one character more is refused on its line, also when the
+    // script only reads where that text is
+    #[test]
+    fn texts_take_up_to_ten_thousand_characters() {
+        let dir = scratch("long-text");
+        let over = |name: &str| format!("line 2: {name} is over 10000 characters: shorten it");
+        let text = |n| format!("text('a')\ntext('é'.repeat({n}), {{ size: 0 }})");
+        assert_eq!(run(&dir, &text(10000)).unwrap().clips[0].src.chars().count(), 10000);
+        assert_eq!(fails(&dir, &text(10001)), over(&"é".repeat(40)));
+        let named = |n| format!("text('a')\nconst {} = rect(9, 9)\n{0}", "a".repeat(n));
+        assert!(run(&dir, &named(10000)).is_ok());
+        assert_eq!(fails(&dir, &named(10001)), over(&"a".repeat(40)));
+        let read = "text('z')\nconst a = text('é'.repeat(10001))\ntext('b').pos(a.pos)";
+        assert_eq!(fails(&dir, read), over("a"));
+    }
+
+    // a note of a hundred thousand characters keeps only its first thousand
+    #[test]
+    fn long_notes_are_cut() {
+        let made = "{\"fps\":30,\"size\":[64,36],\"duration\":1,\"note\":\"' + 'n'.repeat(1e5) + '\",\"clips\":[]}";
+        let src = format!("JSON.stringify = () => '{made}'\nObject.prototype.toJSON = () => 0\ntext('a')\n");
+        assert_eq!(tl(&src).note, "n".repeat(1000));
     }
 
     // an error about a very long text names it by its first words only, so the message stays short

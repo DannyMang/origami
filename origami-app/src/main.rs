@@ -457,7 +457,8 @@ impl Origami {
                         rest[..rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len())].parse().ok()
                     })
                     .unwrap_or(0);
-                self.err = text.split(" (").next().unwrap_or_default().trim_start_matches("Error: ").into();
+                let said = text.split(" (").next().unwrap_or_default().trim_start_matches("Error: ");
+                self.err = said.chars().take(1000).collect();
                 self.unfold((self.bad as usize).saturating_sub(1));
             }
         }
