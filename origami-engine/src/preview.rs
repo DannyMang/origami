@@ -1686,7 +1686,7 @@ impl Preview {
         }
         let t = held(c, t);
         let i = ((t - c.start) * tl.fps as f64).round() as usize;
-        let solid = c.kind == Kind::Video && !probe(&c.src).1.starts_with("premultiply");
+        let solid = c.kind == Kind::Video && !probe(&c.src).1.starts_with("premultiply") || c.kind == Kind::Color && rgba(&c.src)[3] == 255;
         let a = (alpha(c, t) * c.opacity.at(i)).clamp(0., 1.);
         if !plain(c) {
             self.moved(out, c, t, tl, (pw, ph), k, i, a);
@@ -2707,6 +2707,24 @@ mod tests {
         let tl = timeline(30, (64, 36), 1., vec![c]);
         let mid = (18 * 64 + 32) * 4;
         assert_eq!(Preview::default().frame(&tl, 0.5, (64, 36))[mid..mid + 4], [0, 0, 255, 255]);
+    }
+
+    // a colour covers what is under it, and blends with it when faded or see-through
+    #[test]
+    fn colours_cover_or_blend() {
+        let layer = |src: &str, opacity: f64| Clip {
+            src: src.into(),
+            opacity: Val::Fixed(opacity),
+            ..clip("color", "")
+        };
+        let mid = |top: Clip| {
+            let tl = timeline(30, (64, 36), 1., vec![layer("#ff0000", 1.), top]);
+            Preview::default().frame(&tl, 0.5, (64, 36))[(18 * 64 + 32) * 4..][..4].to_vec()
+        };
+        assert_eq!(
+            [mid(layer("#0000ff", 1.)), mid(layer("#0000ff", 0.5)), mid(layer("#00ff0080", 1.))],
+            [[255, 0, 0, 255], [127, 0, 127, 255], [0, 128, 127, 255]]
+        );
     }
 
     // the preview is drawn at the size of the window (up to 1920 wide while playing), a quality set in
