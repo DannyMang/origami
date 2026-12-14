@@ -27,7 +27,11 @@ fn mix<const N: usize>(a: [f32; N], b: [f32; N], f: f32) -> [f32; N] {
 }
 
 pub fn spread<T: Send>(out: &mut [T], unit: usize, f: impl Fn(usize, &mut [T]) + Sync) {
-    let band = out.len().div_ceil(unit).div_ceil(64).max(1) * unit;
+    bands(out, unit, 64, f)
+}
+
+pub fn bands<T: Send>(out: &mut [T], unit: usize, n: usize, f: impl Fn(usize, &mut [T]) + Sync) {
+    let band = out.len().div_ceil(unit).div_ceil(n).max(1) * unit;
     let (count, parts) = (out.len().div_ceil(band), Mutex::new(out.chunks_mut(band).enumerate()));
     let next = || parts.lock().unwrap().next();
     thread::scope(|s| {

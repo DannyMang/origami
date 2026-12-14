@@ -1,4 +1,7 @@
-use crate::{fx, lut::spread};
+use crate::{
+    fx,
+    lut::{bands, spread},
+};
 use std::{sync::Arc, thread};
 
 pub fn spin((x, y): (f64, f64), k: f64, deg: f64) -> (f64, f64) {
@@ -94,10 +97,9 @@ pub fn blit(
         }
     };
     let rows = &mut out[y0 * pw * 4..y1 * pw * 4];
-    if (x1 - x0) * (y1 - y0) < 1 << 16 {
-        paint(0, rows)
-    } else {
-        spread(rows, pw * 4, paint)
+    match (x1 - x0) * (y1 - y0) >> 13 {
+        0 | 1 => paint(0, rows),
+        n => bands(rows, pw * 4, n.min(64), paint),
     }
 }
 
@@ -186,7 +188,7 @@ mod tests {
         assert_eq!([at(&tiny, 0, 0), at(&tiny, 3, 2)], [30, 220]);
     }
 
-    // a layer with see-through edges, turned or not, near or far, looks the same whether or not its empty edges are skipped
+    // a layer with see-through edges, turned or not, near or far, small or big, looks the same whether or not its empty edges are skipped
     #[test]
     fn clear_margins_change_nothing() {
         let slow = |src: &[u8], (sw, sh): (usize, usize), (pw, ph): (usize, usize), k: f64, deg: f64, (cx, cy): (f64, f64)| {
@@ -226,6 +228,12 @@ mod tests {
                     assert!(out == slow(whole, (9, 7), (16, 16), k, deg, (cx, cy)) && (cx == 1. || out != back(256)));
                 }
             }
+        }
+        let big: Vec<u8> = (0..600 * 450).flat_map(|i| [i as u8, (i / 600) as u8, 90, 255]).collect();
+        for (k, deg) in [(0.3, 0.), (0.3, 30.), (0.3, 90.), (1.6, 7.)] {
+            let (mut out, at) = (back(1024 * 768), (512.3, 383.6));
+            blit(&mut out, (1024, 768), &big, (600, 450), k, deg, at, 0.8, false, [0, 0, 600, 450]);
+            assert!(out == slow(&big, (600, 450), (1024, 768), k, deg, at));
         }
         let band: Vec<u8> = (0..49)
             .flat_map(|i| [200, 100, 50, if (1..4).contains(&(i % 7)) { 255 } else { 0 }])
