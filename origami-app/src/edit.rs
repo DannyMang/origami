@@ -635,9 +635,9 @@ mod tests {
         assert_eq!(fs::read_to_string(&path).unwrap(), "text(\"c\").for(1)\n");
     }
 
-    // an error or a note of a hundred thousand characters shows only its first thousand
+    // an error of a hundred thousand characters shows only its first thousand
     #[gpui::test]
-    fn long_errors_and_notes_are_cut(cx: &mut TestAppContext) {
+    fn long_errors_are_cut(cx: &mut TestAppContext) {
         let path = crate::tests::scratch("long-error").join("edit.js");
         fs::write(&path, "throw new Error('x'.repeat(1e5))\n").unwrap();
         let (view, cx) = cx.add_window_view(|_, cx| {
@@ -647,12 +647,6 @@ mod tests {
         });
         settle(&view, cx);
         assert_eq!(view.update(cx, |o, _| o.err.clone()), format!("line 1: {}", "x".repeat(992)));
-        let tl = "{\"fps\":30,\"size\":[64,36],\"duration\":1,\"note\":\"' + 'n'.repeat(1e5) + '\",\"clips\":[]}";
-        let src = format!("JSON.stringify = () => '{tl}'\nObject.prototype.toJSON = () => 0\ntext('a')\n");
-        fs::write(&path, src).unwrap();
-        settle(&view, cx);
-        let shown = view.update(cx, |o, _| (o.err.clone(), o.tl.note.clone()));
-        assert_eq!(shown, (String::new(), "n".repeat(1000)));
     }
 
     // the text cursor moves to the last line when a reload or undo leaves the code shorter than where it stood

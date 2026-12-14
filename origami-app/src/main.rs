@@ -431,7 +431,6 @@ impl Origami {
                     tl.preview.clone_from(&self.prefs.quality);
                 }
                 tl.proxy &= self.prefs.proxy;
-                tl.note = tl.note.chars().take(1000).collect();
                 (self.tl, self.rev) = (Arc::new(tl), self.rev + 1);
                 self.boot = self.boot.filter(|_| self.tl.duration > 0.);
                 self.menu = if self.menu == "clip" { "" } else { self.menu };
