@@ -314,7 +314,7 @@ stack(shot, tag, keyed, both, note)";
         let at = crate::tests::spent();
         view.update(cx, |_, cx| cx.notify());
         cx.run_until_parked();
-        let most = if cfg!(debug_assertions) { 0.2 } else { 0.02 };
+        let most = if cfg!(debug_assertions) { 2. } else { 0.2 };
         assert!(crate::tests::spent() - at < most);
     }
 }

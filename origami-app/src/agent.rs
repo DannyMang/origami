@@ -502,10 +502,13 @@ mod tests {
             o.script.canonicalize().unwrap()
         });
         assert_eq!(connect(&view, cx), "no agent can connect");
-        serve(std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port());
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        serve(free);
         let mut call = |name: &str, args: Value| {
             let ask = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": args } });
-            post(&view, cx, ask, "X-None: 1").0["result"].take()
+            let (mut said, code) = post(&view, cx, ask, "X-None: 1");
+            assert!(!said["result"].is_null(), "{name} got {code} {said}");
+            said["result"].take()
         };
         let text = |v: &Value| v["content"][0]["text"].as_str().unwrap_or_default().to_string();
         let guide = text(&call("get_guide", json!({})));

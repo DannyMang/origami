@@ -220,8 +220,8 @@ fn the_picture_changes_while_playing(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("space");
     let drawn = |frame: i64| move |o: &Origami| o.player.is_some() && o.shown.is_some_and(|s| s.0 >= frame);
     assert!(until(&view, cx, drawn(6)), "no new picture while playing");
-    let second = seen(cx);
-    assert!(until(&view, cx, drawn(15)), "the picture stopped changing");
+    let (second, at) = (seen(cx), view.update(cx, |o, _| o.shown.unwrap().0));
+    assert!(until(&view, cx, drawn(at + 1)), "the picture stopped changing");
     let third = seen(cx);
     cx.simulate_keystrokes("space");
     assert!(first != second && second != third);

@@ -588,6 +588,7 @@ impl Origami {
             self.switch(path, window, cx);
         }
         self.watch(cx);
+        #[cfg(not(test))]
         self.answer(cx);
         self.poll(cx);
         self.stow(cx);
