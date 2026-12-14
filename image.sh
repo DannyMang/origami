@@ -5,7 +5,7 @@ fail() {
   echo "$1" >&2
   exit 1
 }
-[ $# -ge 2 ] || fail "usage: ./image.sh check <dmg> [--adhoc] | ./image.sh publish <dmg> [--dry-run]"
+[ $# -ge 2 ] || fail "usage: ./image.sh check <dmg> [--adhoc | --released] | ./image.sh publish <dmg> [--dry-run | --released]"
 step=$1
 flag=${3:-}
 [ -f "$2" ] || fail "$2 is missing"
@@ -22,11 +22,21 @@ hdiutil attach -quiet -readonly -nobrowse -noautoopen -mountpoint "$work/at" "$d
 app=$work/at/Origami.app
 bin=$app/Contents/MacOS
 codesign --verify --deep --strict "$app" || fail "the app in $dmg fails its signature check"
-[ "$flag" = --adhoc ] || spctl -a -t exec "$app" || fail "Gatekeeper refuses the app in $dmg"
+version=$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")
+if [ "$flag" != --adhoc ]; then
+  spctl -a -t exec "$app" || fail "Gatekeeper refuses the app in $dmg"
+fi
+if [ "$flag" = --released ]; then
+  released=$(gh release view "v$version" --json assets --jq '.assets[] | select(.name == "Origami.dmg") | .digest')
+  [ "$released" = "sha256:$(shasum -a 256 "$dmg" | cut -d' ' -f1)" ] || fail "$dmg is not the Origami.dmg of the GitHub release v$version"
+elif [ "$flag" != --adhoc ]; then
+  team=$(codesign -dv "$app" 2>&1 | sed -n 's/^TeamIdentifier=//p')
+  ids=$(security find-identity -v -p codesigning)
+  grep -q "\"Developer ID Application: .*($team)\"$" <<< "$ids" || fail "the app in $dmg is signed by team $team, and this Mac holds no Developer ID of that team"
+fi
 [ "$(readlink "$bin/origami")" = origami-app ] || fail "origami is not a link to origami-app in $dmg"
 [ "$(readlink "$bin/ffprobe")" = ffmpeg ] || fail "ffprobe is not a link to ffmpeg in $dmg"
 [ "$(readlink "$work/at/Applications")" = /Applications ] || fail "$dmg has no link to Applications"
-version=$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")
 echo 'color("#203040").for(1)' > "$work/edit.js"
 "$bin/origami" render "$work/edit.js" "$work/out.mp4" >&2 || fail "the origami in $dmg could not render"
 seconds=$("$bin/ffprobe" -v error -show_entries format=duration -of csv=p=0 "$work/out.mp4")
@@ -51,7 +61,7 @@ put() {
   if [ "$flag" = --dry-run ]; then
     echo "dry run: would upload $dmg as $1"
   else
-    (cd docs && bun x wrangler r2 object put "$bucket/$1" --file "$dmg" --content-type application/x-apple-diskimage --remote)
+    (cd docs && bun install --frozen-lockfile && bun x wrangler r2 object put "$bucket/$1" --file "$dmg" --content-type application/x-apple-diskimage --remote)
   fi
 }
 kept=Origami-$version.dmg

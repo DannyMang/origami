@@ -36,18 +36,18 @@ jobs:
       - name: origami-lang
         run: |
           cargo fmt --check --manifest-path origami-lang/Cargo.toml
-          cargo build --release --manifest-path origami-lang/Cargo.toml
-          cargo test --release --manifest-path origami-lang/Cargo.toml
+          cargo build --release --locked --manifest-path origami-lang/Cargo.toml
+          cargo test --release --locked --manifest-path origami-lang/Cargo.toml
       - name: origami-engine
         run: |
           cargo fmt --check --manifest-path origami-engine/Cargo.toml
-          cargo build --release --manifest-path origami-engine/Cargo.toml
-          cargo test --release --manifest-path origami-engine/Cargo.toml
+          cargo build --release --locked --manifest-path origami-engine/Cargo.toml
+          cargo test --release --locked --manifest-path origami-engine/Cargo.toml
       - name: origami-app
         run: |
           cargo fmt --check --manifest-path origami-app/Cargo.toml
-          cargo build --release --manifest-path origami-app/Cargo.toml
-          cargo test --release --manifest-path origami-app/Cargo.toml
+          cargo build --release --locked --manifest-path origami-app/Cargo.toml
+          cargo test --release --locked --manifest-path origami-app/Cargo.toml
       - name: app bundle
         run: |
           ./bundle.sh
