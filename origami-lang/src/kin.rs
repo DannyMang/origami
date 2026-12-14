@@ -1,4 +1,4 @@
-use crate::{_exit, HEAVY, LIMIT, SERVING, heft, list};
+use crate::{_exit, HEAVY, LIMIT, SERVING, heft, kill, list};
 use boa_engine::{Context, JsArgs, JsResult, JsValue, object::builtins::JsArray};
 use std::{
     cell::RefCell,
@@ -17,13 +17,12 @@ unsafe extern "C" {
     fn munmap(at: *mut u64, len: usize) -> i32;
     fn fork() -> i32;
     fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
-    fn kill(pid: i32, sig: i32) -> i32;
 }
 
 const UNITS: usize = 1 << 16;
 const ROOM: usize = 1 << 25;
 const LEN: usize = (1 + UNITS + ROOM) * 8;
-const SLIM: u64 = 256 << 20;
+pub const SLIM: u64 = 256 << 20;
 const SOON: Duration = Duration::from_millis(if cfg!(test) { 0 } else { 5 });
 const OURS: u64 = 253;
 const DONE: u64 = 254;

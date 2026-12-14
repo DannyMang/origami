@@ -16,9 +16,11 @@ use rmcp::{
 use serde::Deserialize;
 use serde_json::json;
 use std::{
-    fs,
-    os::unix::fs::MetadataExt,
+    ffi::{CStr, CString, c_char, c_void},
+    fs, io,
+    os::unix::{ffi::OsStrExt, fs::MetadataExt},
     path::{Path, PathBuf},
+    ptr,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU16, Ordering::Relaxed},
@@ -30,7 +32,20 @@ use std::{
 
 unsafe extern "C" {
     fn getuid() -> u32;
+    fn statfs(path: *const c_char, out: *mut [u32; 542]) -> i32;
+    fn acl_get_link_np(path: *const c_char, kind: u32) -> *mut c_void;
+    fn acl_get_entry(acl: *mut c_void, id: i32, entry: *mut *mut c_void) -> i32;
+    fn acl_get_tag_type(entry: *mut c_void, tag: *mut u32) -> i32;
+    fn acl_get_permset(entry: *mut c_void, perms: *mut *mut c_void) -> i32;
+    fn acl_get_perm_np(perms: *mut c_void, perm: u32) -> i32;
+    fn acl_get_qualifier(entry: *mut c_void) -> *mut c_void;
+    fn acl_free(acl: *mut c_void) -> i32;
+    fn mbr_uid_to_uuid(uid: u32, uuid: *mut [u8; 16]) -> i32;
 }
+
+const LOCAL: u32 = 0x1000;
+const OWNERLESS: u32 = 0x200000;
+const CHANGE: u32 = 1 << 2 | 1 << 4 | 1 << 5 | 1 << 6 | 1 << 8 | 1 << 10 | 1 << 12 | 1 << 13;
 
 static PORT: AtomicU16 = AtomicU16::new(47600);
 static LIVE: AtomicBool = AtomicBool::new(false);
@@ -128,6 +143,61 @@ fn real(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or(path.into())
 }
 
+fn granted(path: &CStr, me: &[u8; 16]) -> bool {
+    let (acl, mut id, mut entry, mut any) = (unsafe { acl_get_link_np(path.as_ptr(), 0x100) }, 0, ptr::null_mut(), false);
+    while !acl.is_null() && unsafe { acl_get_entry(acl, id, &mut entry) } == 0 {
+        let (mut tag, mut perms) = (0, ptr::null_mut());
+        any |= unsafe {
+            acl_get_tag_type(entry, &mut tag) == 0
+                && tag == 1
+                && acl_get_permset(entry, &mut perms) == 0
+                && acl_get_perm_np(perms, CHANGE) == 1
+                && {
+                    let who = acl_get_qualifier(entry);
+                    let other = who.is_null() || *who.cast::<[u8; 16]>() != *me;
+                    if !who.is_null() {
+                        acl_free(who);
+                    }
+                    other
+                }
+        };
+        id = -1;
+    }
+    if !acl.is_null() {
+        unsafe { acl_free(acl) };
+    }
+    any
+}
+
+fn ours(path: &Path) -> Result<(), &'static str> {
+    let (uid, mut me, mut disk) = (unsafe { getuid() }, [0; 16], [0; 542]);
+    unsafe { mbr_uid_to_uuid(uid, &mut me) };
+    for (i, p) in path.ancestors().enumerate() {
+        let gone = |e: io::Error| {
+            if i == 0 && e.kind() == io::ErrorKind::NotFound {
+                "does not exist"
+            } else {
+                "cannot be read"
+            }
+        };
+        let (m, at) = (
+            fs::symlink_metadata(p).map_err(gone)?,
+            CString::new(p.as_os_str().as_bytes()).unwrap_or_default(),
+        );
+        if unsafe { statfs(at.as_ptr(), &mut disk) } != 0 || disk[16] & (LOCAL | OWNERLESS) != LOCAL {
+            return Err("is on a network share or a drive that ignores who owns files, so other accounts could change it");
+        }
+        let (held, shut) = (
+            m.uid() == uid || i > 0 && m.uid() == 0,
+            m.mode() & 0o022 == 0 || i > 0 && m.mode() & 0o1000 != 0,
+        );
+        if !(held && shut && !granted(&at, &me) && if i == 0 { m.is_file() } else { m.is_dir() }) {
+            return Err("is not a file only your account can change");
+        }
+    }
+    Ok(())
+}
+
 fn shrunk(size: (u32, u32)) -> (usize, usize) {
     let (w, h) = (size.0 as f64, size.1 as f64);
     let n = (8. * WIDE / w).ceil().clamp(1., 8.) / 8.;
@@ -216,8 +286,8 @@ impl Agent {
     ) -> Result<String, String> {
         mark(&by, "asked to open a project");
         let path = real(Path::new(&path));
-        if !fs::metadata(&path).is_ok_and(|m| m.is_file() && m.uid() == unsafe { getuid() }) {
-            return Err(format!("{} is not a file your account owns", path.display()));
+        if let Err(why) = ours(&path) {
+            return Err(format!("{} {why}", path.display()));
         }
         let told = format!("asked Origami to open {}: call list_projects to see that it did", path.display());
         *ARRIVED.lock().unwrap() = Some(path);
@@ -426,12 +496,14 @@ pub fn serve(port: u16) {
 
 #[cfg(test)]
 mod tests {
-    use super::{callers, host, mark, serve, shrunk};
+    use super::{callers, host, mark, ours, serve, shrunk};
     use crate::{Origami, comment::Comment, tests::window};
     use gpui::{Entity, TestAppContext, VisualTestContext};
     use serde_json::{Value, json};
     use std::{
+        fs,
         net::TcpStream,
+        os::unix::fs::PermissionsExt,
         process::Command,
         thread,
         time::{Duration, Instant},
@@ -483,8 +555,8 @@ mod tests {
         );
     }
 
-    // an ai assistant connected to the app can read the open project, its timeline, frames and comments,
-    // while web pages, other people's files and floods of connections are refused
+    // an ai assistant connected to the app reads the open project, its timeline, frames and comments, while web
+    // pages (by origin or by a site name pointed here), files another account could change and floods are refused
     #[gpui::test]
     fn agent_reads_the_open_project(cx: &mut TestAppContext) {
         cx.update(crate::menu::install);
@@ -565,8 +637,47 @@ mod tests {
         let state: Value = serde_json::from_str(&text(&call("get_project", json!({})))).unwrap();
         assert_eq!(state["comments"], 0);
         assert_eq!(call("get_project", json!({ "project": "/no/such.js" }))["isError"], true);
-        assert_eq!(call("open_project", json!({ "path": "/no/such.js" }))["isError"], true);
+        assert_eq!(
+            text(&call("open_project", json!({ "path": "/no/such.js" }))),
+            "/no/such.js does not exist"
+        );
         assert_eq!(call("open_project", json!({ "path": "/etc/hosts" }))["isError"], true);
+        let me = String::from_utf8(Command::new("/usr/bin/id").arg("-un").output().unwrap().stdout).unwrap();
+        let [shared, listed, staff, own, locked] =
+            ["shared", "listed", "staff", "own", "locked"].map(|n| script.with_file_name(format!("origami-{n}-test")));
+        let loose = script.with_file_name("origami-loose-test.js");
+        for dir in [&shared, &listed, &staff, &own, &locked] {
+            let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o755));
+            let _ = fs::remove_dir_all(dir);
+            fs::create_dir(dir).unwrap();
+            fs::write(dir.join("edit.js"), "").unwrap();
+        }
+        fs::set_permissions(&shared, fs::Permissions::from_mode(0o777)).unwrap();
+        for (dir, who) in [
+            (&listed, "everyone"),
+            (&staff, "group:staff"),
+            (&own, &*format!("user:{}", me.trim())),
+        ] {
+            let rule = format!("{who} allow add_file,delete_child");
+            assert!(Command::new("/bin/chmod").args(["+a", &rule]).arg(dir).status().unwrap().success());
+        }
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0)).unwrap();
+        fs::write(&loose, "").unwrap();
+        fs::set_permissions(&loose, fs::Permissions::from_mode(0o666)).unwrap();
+        for path in [shared.join("edit.js"), listed.join("edit.js"), staff.join("edit.js"), loose.clone()] {
+            assert_eq!(call("open_project", json!({ "path": path }))["isError"], true, "{}", path.display());
+        }
+        let shut = locked.join("edit.js");
+        assert_eq!(
+            text(&call("open_project", json!({ "path": shut }))),
+            format!("{} cannot be read", shut.display())
+        );
+        assert_eq!((ours(&script), ours(&own.join("edit.js"))), (Ok(()), Ok(())));
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        for dir in [&shared, &listed, &staff, &own, &locked] {
+            fs::remove_dir_all(dir).unwrap();
+        }
+        fs::remove_file(loose).unwrap();
         assert_eq!(
             callers().first().map(|c| (c.0.as_str(), c.1)),
             Some(("curl", "asked to open a project"))
@@ -582,16 +693,12 @@ mod tests {
         assert_eq!(connect(&view, cx), "copied");
         let list = post(&view, cx, json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }), "X-None: 1").0;
         assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 8);
-        assert_eq!(
-            post(
-                &view,
-                cx,
-                json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
-                "Origin: https://example.com"
-            )
-            .1,
-            "403"
-        );
+        for page in ["Origin: https://example.com", "Origin: null", "Host: rebind.example"] {
+            assert_eq!(
+                post(&view, cx, json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }), page).1,
+                "403"
+            );
+        }
         let crowd: Vec<_> = (0..40).flat_map(|_| TcpStream::connect(host())).collect();
         crowd.iter().for_each(|s| s.set_nonblocking(true).unwrap());
         let shut = || crowd.iter().filter(|s| matches!(s.peek(&mut [0]), Ok(0))).count();

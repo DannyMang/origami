@@ -29,7 +29,11 @@ use std::{
     env, fs,
     io::{self, Read, Seek, SeekFrom, Write},
     mem,
-    os::unix::{ffi::OsStrExt, fs::MetadataExt, process::ExitStatusExt},
+    os::unix::{
+        ffi::OsStrExt,
+        fs::MetadataExt,
+        process::{CommandExt, ExitStatusExt},
+    },
     panic,
     path::{Path, PathBuf},
     pin::pin,
@@ -837,6 +841,8 @@ static HELPER: Mutex<Option<Helper>> = Mutex::new(None);
 
 unsafe extern "C" {
     fn proc_pid_rusage(pid: i32, flavor: i32, info: *mut [u64; 12]) -> i32;
+    fn proc_listpids(kind: u32, group: u32, pids: *mut [i32; 256], size: i32) -> i32;
+    fn kill(pid: i32, sig: i32) -> i32;
     fn _exit(code: i32) -> !;
 }
 
@@ -846,6 +852,13 @@ fn heft(pid: u32) -> u64 {
         0 => info[9],
         _ => 0,
     }
+}
+
+fn family(group: u32) -> u64 {
+    let (own, mut pids) = (heft(group), [0; 256]);
+    let n = unsafe { proc_listpids(2, group, &mut pids, size_of_val(&pids) as i32) } / 4;
+    let others = pids[..n.clamp(0, 256) as usize].iter().filter(|p| **p as u32 != group);
+    own + others.map(|p| heft(*p as u32).saturating_sub(own.min(kin::SLIM))).sum::<u64>()
 }
 
 fn reading<T>(path: &Path, read: impl FnOnce() -> T) -> T {
@@ -930,7 +943,7 @@ fn answer(cx: &mut Context, job: &[u8], measure: Measure) -> Vec<u8> {
 }
 
 fn hire(cmd: &mut Command) -> io::Result<Helper> {
-    let mut child = start(cmd.stdin(Stdio::piped()).stdout(Stdio::piped()))?;
+    let mut child = start(cmd.process_group(0).stdin(Stdio::piped()).stdout(Stdio::piped()))?;
     let (stdin, mut stdout) = child.stdin.take().zip(child.stdout.take()).ok_or(io::ErrorKind::BrokenPipe)?;
     let (tell, heard) = mpsc::channel();
     thread::spawn(move || {
@@ -959,6 +972,12 @@ fn fresh() -> Result<Helper> {
     made.map_err(|e| anyhow!("could not start evaluating the script: {e}"))
 }
 
+fn fire(h: &mut Helper) -> bool {
+    unsafe { kill(-(h.0.id() as i32), 9) };
+    let _ = h.0.kill();
+    h.0.wait().is_ok_and(|s| s.signal() == Some(6))
+}
+
 fn crashed() -> anyhow::Error {
     anyhow!("script evaluation crashed: edit the script and try again")
 }
@@ -978,7 +997,7 @@ fn wait(h: &Helper) -> Result<Vec<u8>> {
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return Err(crashed()),
         }
-        if heft(h.0.id()) > HEAVY {
+        if family(h.0.id()) > HEAVY {
             bail!("script used too much memory: stopped at {} MB", HEAVY >> 20)
         }
         let over = since.elapsed() > LIMIT * 3;
@@ -1081,8 +1100,7 @@ fn remote(script: &Path, relock: bool, src: Option<&str>, measure: Measure) -> R
     *slot = match got {
         Ok(_) => Some(h),
         Err(_) => {
-            let _ = h.0.kill();
-            sunk = h.0.wait().is_ok_and(|s| s.signal() == Some(6));
+            sunk = fire(&mut h);
             fresh().ok()
         }
     };
@@ -2556,20 +2574,35 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
         assert_eq!(eval(&file, false, size).unwrap().duration, 3.);
     }
 
-    // a script runner that uses too much memory, dies or never answers is stopped with a message, one stuck
-    // opening a file is reported as that file not being read instead of a slow script, and an updated app
-    // asks to be restarted
+    // a script runner that uses too much memory, itself or in programs it starts (even after it exits), dies or never
+    // answers is stopped with a message and those programs with it, memory they only share with it counts once, one stuck
+    // opening a file is reported as that file not being read instead of a slow script, and an updated app asks to restart
     #[test]
     fn stuck_helpers_are_stopped() {
         let run = |sh: &str| {
             let mut h = hire(Command::new("/bin/sh").args(["-c", sh])).unwrap();
             let got = wait(&h).and_then(|f| open(&f, size));
-            let _ = h.0.kill();
-            let _ = h.0.wait();
+            fire(&mut h);
             got.unwrap_err().to_string()
         };
         let fat = "exec /usr/bin/perl -e '$x = \"a\" x 4e8; sleep 60'";
         assert_eq!(run(fat), "script used too much memory: stopped at 256 MB");
+        let kid = scratch("kid").join("pid");
+        let fork = format!(
+            "/usr/bin/perl -e '$x = \"a\" x 4e8; sleep 60' & echo $! > {}; exec sleep 60",
+            kid.display()
+        );
+        assert_eq!(run(&fork), "script used too much memory: stopped at 256 MB");
+        let pid: i32 = fs::read_to_string(&kid).unwrap().trim().parse().unwrap();
+        let gone = (0..200).any(|_| {
+            thread::sleep(Duration::from_millis(10));
+            unsafe { kill(pid, 0) != 0 }
+        });
+        assert!(gone);
+        let gone = "/usr/bin/perl -e '$x = \"a\" x 4e8; sleep 60' & exit 0";
+        assert_eq!(run(gone), "script used too much memory: stopped at 256 MB");
+        let share = r#"exec /usr/bin/perl -e '$x = "a" x 1e8; for (1..4) { fork or do { $n = ($x =~ tr/a//); sleep 60; exit } } sleep 1; syswrite STDOUT, "\x0b" . "\0" x 7 . "\x01\xff" . "\0" x 7 . "{}"; sleep 60'"#;
+        assert_eq!(run(share), crashed().to_string());
         assert_eq!(run("exit 3"), crashed().to_string());
         let lie = "printf '\\013\\0\\0\\0\\0\\0\\0\\0\\001\\377\\0\\0\\0\\0\\0\\0\\0{}'; exec sleep 60";
         assert_eq!(run(lie), crashed().to_string());
