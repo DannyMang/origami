@@ -2,6 +2,127 @@
 
 What changed in each version of Origami. The launch screen shows the version you are running under the name, and clicking it opens that version's release on GitHub; when a newer one is out, that line turns blue and underlined, and clicking it opens the download page.
 
+## Next (not yet released)
+
+### Dec 14
+
+- Origami installs and runs the 3D plugin only when it is signed by Origami's own developer team.
+- The `origami` command, started through a link, always uses the ffmpeg and 3D plugin that ship with Origami.
+- A coding agent can open a script only when no other account on this Mac can change it, and not from a network share or a drive that ignores file owners. You can still open such a project yourself.
+- The agent server closes connections that send nothing for 30 seconds.
+- A 3D render past 4 GB stops with "the 3D model used too much memory".
+- A script's worker processes count toward its memory limit.
+- A text or clip name over 10,000 characters is an error on its line. Very long errors and notes are shortened in the status bar.
+- Typing a file path in a folder with thousands of files suggests names faster.
+- Reopening a project no longer scans its camera files for keyframes again.
+- Rotated, scaled and animated layers draw faster, and opaque colour backgrounds cost almost nothing.
+
+### Dec 12
+
+- Help › Report a Bug… opens your mail program with a message to support@origami.video that already holds the Origami version, the macOS version and the chip, and says where the crash log is. Help › Show Crash Log shows the log in Finder, or the Logs folder when there is no log yet.
+- After a crash, the launch screen shows one line under the version, "Origami quit unexpectedly last time · Report a Bug", which starts that message. Nothing new is sent. It shows only for a crash written to the log, not after a force quit.
+- The crash log never takes more than 2 MB: 1 MB for `origami.log` and 1 MB for `origami.log.old`. Before, it moved aside only once it passed 4 MB. Besides crashes it now records a failed export with the end of ffmpeg's output, a missing ffmpeg, a failed plugin download, a failed save and a failed recovery copy. Script errors are not logged, no script text is written, and the home folder is written as `~`.
+- A crash report, sent only after a yes, names the place of the first crash since the last launch. Before, a crash in a background task was reported with a second, useless place. What a report contains is unchanged.
+- A failed export stays in the status bar, in the error colour, until Escape dismisses it or another export starts. Before, the next key press cleared it. While it shows, the first Escape only dismisses it. `origami render` prints the end of ffmpeg's output under "Caused by" when an export fails.
+- Origami › About shows the copyright and the licence, and has a Third-Party Notices button that opens the notices that ship with the app.
+- With Check for updates on launch switched off in Settings, Origami makes no request when it opens. Before, it fetched the newest version number and hid the answer. Check for Updates… in the menu still works. With the switch off, the notice that a version is no longer supported does not appear at launch either, since nothing is fetched.
+- The one-time question about usage and crash reports has a "What is sent" link that opens the new [Privacy](privacy.html) page.
+- When a version of Origami is withdrawn after a problem, someone running that version is offered the earlier version it was replaced with, each time Origami opens. Any other version is never offered a lower one. Version 0.3.0 and earlier do not understand this.
+- A Mac whose fallback system font is missing or unreadable no longer closes Origami: the text is left out, the status bar says which font could not be read, and an export stops with the same message. A window that cannot be opened at launch gives a message in the terminal and exit code 1, where it used to crash.
+- The 3D plugin can say which Origami it needs. When the plugin on origami.video needs a newer Origami than the one running, nothing is downloaded and Settings says "This plugin needs Origami X or later". Versions before this one do not check.
+- Three libraries Origami is built with, `serde_json`, `libz-sys` and `url`, are updated past published security advisories.
+- Large scripts are quicker to work in: the timeline and the Motion and Graph tabs draw several times faster. Measured without a window on an 8-core Mac, a window frame of a script with 800 shapes took 21.9 to 28.4 ms on the timeline and now takes 3.8 to 4.9 ms, the Graph tab of a 3,000-line script 78 to 91 ms and now 9.8 to 11.5 ms, and the Motion tab on a clip with 400 keys about 90 ms and now under 6 ms. One key typed into the 3,000-line script took 17.4 to 18.8 ms and now takes 9.5 to 12.7 ms.
+- Scenes in 3D draw faster, with the same pixels. On the same Mac, 20 turning texts that cast shadows under a spot and a sun at 1080p went from about 31 ms to about 18 ms a frame, 120 cards that cast shadows from about 48 ms to about 21 ms, and 400 cards in depth from about 80 ms to about 44 ms.
+- A group stepped to a lower frame rate with `fps` is drawn once for each frame it holds instead of on every frame of the preview. A stepped look at 12 fps went from 58 to 67 ms a frame to about 3 ms, and its export from 4.0 to 4.6 s to 1.8 to 2.0 s. Such an export peaks 40 to 55 MB higher, because the held frame is kept.
+- Lines drawn with a `width`, `blur`, `levels`, `noise` and `roughen` draw 10 to 25 percent faster, with the same pixels: a frame of 40 such lines took 17.4 to 23.3 ms and now takes 14.5 to 16.9 ms.
+- Exports with a still picture, a solid colour or many sounds finish sooner, with the same picture and sound: one still photo, 2.9 s to 1.6 s; a colour that starts late, 2.3 s to 1.3 s; 160 sounds, 5.5 to 5.7 s, now 4.0 to 4.3 s. A 4K export over a solid colour went from 3.1 s to 2.4 s but peaks about 125 MB higher (98 to 113 MB, now 226 to 238 MB).
+- An export with several films that overlap takes far less memory: a three-camera cut with music peaked at about 2.5 GB and now peaks at about 0.95 GB.
+- Scripts with letters animated by `each`, or with long chains of clips that follow one another, evaluate faster: 1,000 letters, 0.27 to 0.34 s, now 0.13 to 0.14 s; 100 clips each following the one before, 0.42 to 0.47 s, now 0.26 to 0.28 s. A project whose PNG pictures are not in `origami.lock` yet opens sooner, because their size is read from the start of each file: an edit with 121 of them took 1.9 s and now takes 1.2 to 1.5 s.
+- Jumping around in a video with few keyframes is faster and takes about half the memory: nine jumps in a 10-second film took 5.1 to 6.0 s and now take 4.2 to 4.3 s, peaking at 311 to 356 MB instead of 608 to 626 MB. The first long jump in each video file can take 2 to 11 ms longer, while Origami looks up where its keyframes are.
+- Playing a 10-minute project with sound starts its first sound after 37 ms instead of 1320 ms.
+- A script that replaces `JSON.stringify` with its own function no longer changes the timeline Origami reads: Origami now writes the timeline out itself. Every other script gives the same timeline as before.
+- origami.video/download starts the download only on a Mac. On Windows, Linux, a phone or an iPad, and on an Intel Mac in Chrome or Edge, the page says what Origami needs and has a link to download anyway. Safari cannot tell an Intel Mac from one with Apple silicon, so the download still starts there.
+- If the storage behind origami.video fails, the download carries on from the newest release on GitHub instead of showing an error page. An address the site does not have shows the site's own "not found" page instead of a line of plain text.
+- The videos on the front page load and play only when they are near the screen, and stay on their still picture when the device is set to reduce motion.
+- The docs have a search field. `/` or cmd+K puts the caret in it, the arrow keys and Enter move through the results and open one, and each result leads to the section that holds the match. Only the docs are searched, from an index on origami.video itself that is not fetched until the field is first used.
+- On a phone the docs header has a Menu button that opens the list of pages, with the search field above it and the current page's sections.
+- The docs have a [Privacy](privacy.html) page, also at origami.video/privacy, that lists every request the app and the site make, what each one carries, what stays on your Mac and how to turn each one off.
+- The docs have a [Troubleshooting](troubleshooting.html) page: opening Origami the first time, what to do after a crash and where the log is, exports that fail, files that are not found, the 3D plugin, reporting a bug and uninstalling. The site's footer links to it and to support@origami.video.
+- The [text](video.html#text) section of the docs says which writing systems are drawn: Latin, Cyrillic, Greek, Chinese, Japanese and Korean. Right-to-left writing such as Arabic and Hebrew is not joined or reordered yet, and emoji show as empty boxes.
+
+### Dec 11
+
+- A line that will run but is probably a mistake gets an orange underline as you type, and hovering it shows the reason: a loop with nothing inside it that breaks out, such as `while (true)`; a loop whose test nothing inside it changes, such as `while (i < 10)` with no line that changes `i`; and a function that calls itself every time it runs. On a saved script, a line whose value was changed to fit is underlined too, with the note the status bar already shows. A line that has an error shows only the error. See [Problems](editor.html#problems).
+- A script may make 100 million loop passes instead of 10 million before it is stopped. A loop of 20 million passes, or 30 loops of a million, used to be stopped as never ending and now finishes. The error now says which it was: "a loop ran more than 100 million times, so the script was stopped: check that it can end" or "a function called itself too many times, so the script was stopped: check that it can end". A loop that truly never ends takes about five seconds to be stopped, where it took under one.
+- Lists, strings and a script's own objects keep their methods. `[1, 2].at(0)`, `" x ".trim()`, `list.shift()` and any object of your own with a method named like a clip method, such as `scale`, `speed` or `fade`, used to fail with "not a callable function". A clip method called on something that is not a clip now says so on its line: "line 2: fade is a clip method, and this is not a clip".
+- Retyping a text wrapped by a `width` on the picture shows the caret on the row it is in. Before, it was always drawn on the first row.
+- The colour picker writes a colour back in the quotes it had. Before, picking a colour for `'#3366ff'` wrote it with double quotes.
+
+### Dec 10
+
+- The colour picker that opens on a hex colour in the script is now a square, with saturation across and brightness down, over a hue slider. White is the top-left corner and black the bottom edge; before, on a hue disc with a light slider, both were hard to reach. A row of swatches holds white, black and the eight colours picked last, and is kept between launches. Grading wheels and curve pads are unchanged.
+
+### Dec 9
+
+- `text` takes a `width`, the widest a row may be as a share of the frame's width: `text("…", { width: 0.8 })` wraps at spaces. A typed line break still starts a row, a word wider than the width is cut between letters, Chinese, Japanese and Korean text wraps between characters, and `align` lines the rows up. Text that fits is drawn exactly as before, and a smaller preview breaks at the same words as the export. See [text](video.html#text).
+- Captions wrap at nine tenths of the frame's width, so a long `caption` or a long line of an `.srt` file is now drawn on several rows where it used to run off both sides of the frame. `width: null` puts it back on the rows you typed. `captions("subs.srt", { size: 36 })` takes the options of `caption` for every caption of the file.
+- A subtitle with several lines in its `.srt` file shows on several rows, and style marks such as `<i>` are left out instead of drawn as text.
+- An option whose name Origami does not know stops the script with an error that names the closest one: `text has no option "colour": did you mean color?`. Before, a misspelt option was ignored and the script ran without it, so a script with one now stops until it is fixed. One options object handed to calls that take different options, such as the same object for `text` and `rect`, is refused when it holds an option one of them does not take.
+- `.for()` written after `.loop()` is the length of the whole clip. `.for(1).loop(3).for(2.5)` lasts 2.5 seconds and stops in its third repeat; before, `.loop(n).for(s)` gave n repeats of s seconds each, so such a script now plays at a different length. `.for(10).loop(3)` is still 30 seconds. A total longer than the repeats leaves the clip as long as its repeats, with a note on its line, and a clip with no length of its own, such as `text("a").loop(3).for(6)`, splits the total evenly between its repeats. Dragging an end of a clip written this way on the timeline is refused with a message. See [loop](methods.html#loop).
+- `.for()` on a trimmed video or sound cannot run past the trim: `video("v.mp4").trim(0, 2).for(4)` lasts 2 seconds, with the note "for(4) is longer than the trim, which lasts 2 seconds" on its line. Before, it played on past the trim. A shorter `.for()` still shortens the clip. Dragging an end of a video or sound on the timeline removes a leftover `.for()`, which used to make the drag do nothing.
+- A matte longer than the clip it cuts ends with the clip. Before, it made the video longer.
+- `volume` takes 0 to 1000. A volume below 0, which 0.3.0 allowed down to -1000, is an error on its line.
+- `text` and `caption` given nothing, an object, a list or a function are an error on their line. Before, they drew the word "undefined" or `[object Object]`.
+- A colour method given a number outside its range, such as a slider value, a `look` amount, a `wheel` or tint amount, or a `vignette` or `hslSecondary` value, is brought to the nearest value in range, and the status bar says so with the line. Before, the number went to the picture as written, so such a clip now looks different. Hues are angles and are left alone.
+- `video`, `sound`, `image`, `captions`, `look` and `inputLut` given nothing, or something that is not text, say how the call is written. Before, they said the file "undefined" does not exist.
+- More errors name the right line: a method called on nothing, names taken out of nothing as in `const { size } = missing`, and a name that is not defined, wherever they are written. In four test scripts with 464 such mistakes put in, the error named the right line 186 times before and every time now.
+- When macOS has not let Origami read a script after 30 seconds, the error names the file and says macOS may be waiting for you to allow access to its folder, instead of "script took too long". A script that cannot be read at all is named the same way. Origami then tries again every second and loads the project by itself once the file can be read.
+- A video drawn smaller or larger than its file keeps the brightness of the file. Before, it came out two steps of 255 darker, so a resized video is now that much brighter than in 0.3.0.
+- Undo takes back a run of typing instead of one letter. A space, a pause of a second, moving the caret or typing over a selection starts a new step.
+- A clip dragged left, a text or shape whose left end is dragged, or a clip nudged with `<` stops at the start of the timeline. Before, the script could be given a shift that put the clip before 0. A clip that a hand-written script starts before 0 can still be moved right.
+- Dragging the edge of a sound about a tenth of a second long no longer closes Origami, and the trim start control no longer writes a start at the very end of the file, which the script refuses.
+- A saved script with a bracket left open is underlined on the line its error names. Before, the underline was at the bracket, often on line 1, while the message named the last line.
+- The window is named after the project, so the Window menu lists it by that name instead of "origami".
+- The status bar describes a clip without a file, such as a title, with `.for()` instead of `.trim()`.
+- A clip's name stays in view on the timeline when the clip's start is scrolled away.
+- The find bar closes when another project opens.
+
+### Dec 7
+
+- Text fields take whatever macOS hands over as text: the emoji picker, dictation, the accents offered when a letter is held, input methods for Chinese, Japanese and Korean, and text expanders. This holds for the code, text typed on the picture, comments, the project name, the find bar, the Settings and font searches and the `:` command line. Before, only key presses arrived, so such text was lost or came out as repeated letters. Holding a letter that has accents now shows the accent menu instead of repeating the letter.
+- FLV video plays from its first frame. Before, an export of an FLV was black with only its sound, and the preview was black for the first second.
+- A ProRes 4444 video with transparency shows what lies under it in the preview, as it already did in the export. An HEVC video with transparency is solid in the export, as it already was in the preview. [Supported formats](supported-formats.html) says which formats keep transparency.
+- A mono sound keeps its loudness in exports and in playback. Before, it came out 3 dB quieter in each channel: a mono file at -18.1 dB exported at -21.0 dB and now exports at -17.8 dB. Stereo is unchanged.
+- `color()` clips scale and move like other clips: `color("#ff0000").scale(0.25).pos(0.1, 0.1)` gives the same box as a `rect` the size of the frame. Before, a colour always filled the frame, so a script that scaled or moved one now shows it smaller or elsewhere.
+- A `trim` that ends at or before its start, or starts past the end of the file, is an error on its line. Before, it made a clip 0.04 seconds long.
+- `delay(function, seconds)` holds the number the function gives at time 0 until the delay has passed, as `delay(keys, seconds)` holds the first key. Before, the function was called with a time below zero.
+
+### Dec 6
+
+- Jumping to another moment with several videos on screen is faster, because every video's decoder starts at once instead of one after another. Ten jumps took 1.4 s with two videos and now take 1.0 s, 2.7 s with a wall of four and now 1.4 s, and 6.2 s with a wall of nine and now 2.3 s, on a 10-core test Mac.
+- Several videos on screen take much less memory, because the decoders share the Mac's cores instead of each starting a thread for every core: the decoders of three playing videos held about 317 MB and now about 155 MB, and those of a wall of nine about 930 MB and now about 325 MB. The pictures are unchanged.
+- While playing, the decoder of a file whose clips have all ended is closed, and after ten seconds paused the decoders of files left behind the playhead are closed too. Playing through a list of cuts from 25 files held 626 to 636 MB in decoders and now 218 to 225 MB.
+- A clip that would be drawn over 64 million pixels in all, such as `rect(16000, 16000)`, a `video` with `.scale(255)` or a small timeline exported much larger, is an error on its line: "rect would be drawn 16000x16000 pixels, over 16384 on a side or 64 million in all: lower its size or scale". Before, exporting that `rect` took 4.2 to 4.8 GB. A clip no larger than the frame is never refused. A script that 0.3.0 ran with such a clip now stops.
+- A `path` takes up to 10,000 points; more is an error on its line. A filled curve through 100,000 points, which used to draw in 3.2 seconds, is now refused.
+- `cat` and `stack` nested too deep, as `reel = cat(reel, clip)` in a long loop makes them, say so with the line and the depth and how to avoid it, instead of "script took too long". The depth they take is unchanged.
+- Playing after a video or sound file was moved or deleted stops where the playhead is, and the status bar names the clip's line. Before, the playhead jumped to the end with no message.
+- An export whose ffmpeg stops taking frames while it goes on reporting the same moment is stopped after 30 seconds. Before, each report counted as progress and the export never ended. An export that is only slow to draw, such as a heavy 3D scene with one frame that takes over 30 seconds, is no longer stopped.
+- Shapes with a colour grade, such as many paths with a `duotone`, are drawn straight in their graded colour, and filled paths and stars are filled on every core. A script with 170 moving paths at 1080p went from about 46 ms to about 36 ms a frame, and its export from 5.4 s to 4.9 s. The pictures are unchanged.
+- A `path` with straight edges whose points move no longer gets slower the longer its clip is.
+- A merged group whose clips stand still keeps its finished picture with its grade and effects, cut down to the part it draws. Before, the effect was worked out again on every frame, also on frames held by `fps`: a merged group with `fps` and an effect went from 12.5 ms to under 5 ms a frame.
+- While the preview plays, a blurred clip drawn at half its size or smaller is blurred at about the size it is drawn, which is quicker and very slightly different: at most 10 of 255 on a test project. A paused frame and the export are exact.
+- A new project starts as five seconds of white, `color("ffffff").for(5)` inside a `cat` in a `stack`, instead of a dark colour with a "hello origami" title.
+- In the docs on a phone, each row of a table is shown as a stack of lines instead of columns one or two words wide, and long code inside a sentence wraps instead of running off the screen.
+
+### Dec 4
+
+- Hold cmd while dragging a clip on the timeline to move it freely, without snapping to other clips, the start or the playhead. See [Timeline](editor.html#timeline).
+- A script with an open conflict between your unsaved code and a change on disk always counts as unsaved. Before, when your edit had deleted lines the other program changed, closing did not ask, no copy was kept for a crash, and a second change on disk replaced both sides without a word.
+- With the comment tool on, opening Export, New project or the help over the picture brings the pointer back. Before, it stayed hidden behind the dialog.
+- origami.video fits a phone: the page no longer scrolls sideways, the header keeps Download in view and has a menu with Docs and Changelog, and text is sized for the screen. GitHub is a black button beside Download at every width.
+- The docs examples play real footage, a waterfall and surfers seen from the air, instead of test patterns, and each page loads a still for every example and fetches a video only when it is played. The Methods page went from 21.2 MB to 1.4 MB, Color from 12.6 MB to 2.2 MB and Video from 4.2 MB to 0.9 MB.
+- Each code block in the docs has a copy button, shown on hover or keyboard focus and always on a touch screen. Blocks taller than about 20 lines scroll.
+
 ## 0.3.0 (Dec 4, 2026)
 
 ### Dec 4
