@@ -3,8 +3,10 @@ use crate::{
     edit::pasted,
     feel::{ENTER, enter},
     keys::stamp,
+    menu::place,
+    shelf::now,
     stage::share,
-    view::{BAR, BLUE, DIM, GREEN, MUTED, TEXT, card},
+    view::{BAR, BLUE, DIM, GREEN, MUTED, ORANGE, TEXT, card},
 };
 use gpui::{
     App, Bounds, Context, Div, Keystroke, MouseButton, MouseExitEvent, PathBuilder, Pixels, Point, Window, canvas, deferred, div, point,
@@ -172,6 +174,7 @@ impl Origami {
             return;
         }
         notes::anchor(&mut c, &self.tl, false);
+        c.round = notes::rounds(&crash::kept(&self.script, "rounds")).last().map(|r| r.n);
         self.comments.push(c);
         self.comments.sort_by(|a, b| a.t.total_cmp(&b.t));
         self.remember();
@@ -185,6 +188,60 @@ impl Origami {
             };
             self.remember();
         }
+    }
+
+    fn reopen(&mut self, id: u32) {
+        self.resolve(id, Some(false));
+    }
+
+    pub fn reply(&mut self, id: u32, words: String) {
+        if let Some(c) = self.comments.iter_mut().find(|c| c.id == id) {
+            c.answer = Some(words);
+            self.remember();
+        }
+    }
+
+    pub fn round(&mut self, out: &str) -> (u32, String) {
+        let (file, text, name) = (crash::kept(&self.script, "rounds"), self.agreed.join("\n"), place(Path::new(out)).0);
+        let mut rounds = notes::rounds(&file);
+        let (had, was) = (rounds.len(), self.comments.clone());
+        let n = notes::cut(&mut rounds, &mut self.comments, &text, &self.tl, &name, out, now());
+        let _ = file.parent().map(fs::create_dir_all);
+        let _ = origami_lang::save(&file, serde_json::to_string(&rounds).unwrap_or_default());
+        if was != self.comments {
+            self.remember();
+        }
+        if let Some(shelf) = self.shelf.as_ref().filter(|_| rounds.len() > had) {
+            shelf.put(text.clone(), Some(format!("round {n} \u{b7} {name}")));
+        }
+        (n, text)
+    }
+
+    pub fn tally(&self) -> Vec<(String, String)> {
+        let rounds = notes::rounds(&crash::kept(&self.script, "rounds"));
+        let told = notes::summary(&rounds, &self.comments, &self.agreed, &self.tl);
+        let one = |(n, rows): &(&Comment, Vec<u32>)| {
+            let rows: Vec<String> = rows.iter().map(|r| r.to_string()).collect();
+            let touched = if rows.is_empty() {
+                String::new()
+            } else {
+                format!(" line {}", rows.join(", "))
+            };
+            format!("#{} {}{touched}", n.id, n.state.name())
+        };
+        let line = |(r, (_, notes)): (&notes::Round, &(u32, Vec<(&Comment, Vec<u32>)>))| {
+            let each: Vec<String> = notes.iter().map(one).collect();
+            let count = match notes.len() {
+                0 => "no notes".to_string(),
+                1 => "1 note".to_string(),
+                n => format!("{n} notes"),
+            };
+            (
+                format!("round {} \u{b7} {}", r.n, r.name),
+                [count].into_iter().chain(each).collect::<Vec<_>>().join(" \u{b7} "),
+            )
+        };
+        rounds.iter().zip(&told).map(line).collect()
     }
 
     fn forget(&mut self, id: u32) {
@@ -245,7 +302,20 @@ impl Origami {
         };
         let row = |c: &Comment| {
             let (id, t, done) = (c.id, c.t, c.state == State::Verified);
-            let (mark, tone) = if done { ("\u{2713}", GREEN) } else { ("\u{25cb}", DIM) };
+            let (mark, tone) = match c.state {
+                State::Verified => ("\u{2713}", GREEN),
+                State::Changed => ("\u{25d0}", ORANGE),
+                State::Open => ("\u{25cb}", DIM),
+            };
+            let said = c.answer.as_ref().map(|a| {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(rgb(DIM))
+                    .child(format!("\u{21b3} {a}"))
+            });
+            let back = (c.state == State::Changed).then(|| side("\u{21ba}", DIM, id, Self::reopen));
             let adrift = self
                 .lost
                 .contains(&id)
@@ -278,6 +348,8 @@ impl Origami {
                         .text_color(rgb(if done { DIM } else { TEXT }))
                         .child(c.text.clone()),
                 )
+                .children(said)
+                .children(back)
                 .child(side("\u{2715}", DIM, id, Self::forget))
         };
         let rows: Vec<Div> = self.comments.iter().map(row).collect();
@@ -313,6 +385,7 @@ impl Origami {
 
 #[cfg(test)]
 mod tests {
+    use super::State;
     use crate::Origami;
     use gpui::{Modifiers, MouseExitEvent, TestAppContext, VisualTestContext, point, px};
     use std::{env, fs, sync::Arc};
@@ -433,6 +506,64 @@ mod tests {
         edit(cx, "// a title card\nconst sky = color(\"#203040\").for(4)\nstack(sky)", 3.);
         assert_eq!(held(cx), (Some(3), None, Some(0.5), 3., vec![1], 0));
         assert_eq!(super::read(&path).len(), 1);
+    }
+
+    // an export cuts a round, a note whose clip changed since turns changed, an agent's answer never verifies it, a click does
+    #[gpui::test]
+    fn rounds_close_notes_only_by_hand(cx: &mut TestAppContext) {
+        let src = "const sky = color(\"#203040\").for(4)\nstack(sky, text(\"hi\").at(1).for(2))";
+        let (view, cx) = crate::tests::window(cx, "comment-round", src);
+        let path = env::temp_dir().join("origami-comment-round-test.js");
+        for what in ["comments", "placed", "rounds"] {
+            let _ = fs::remove_file(crate::crash::kept(&path, what));
+        }
+        let cut = |cx: &mut VisualTestContext, out: &str| view.update(cx, |o, _| o.round(out).0);
+        view.update_in(cx, |o, window, _| {
+            (o.agreed, o.t) = (o.lines.clone(), 1.5);
+            o.trail();
+            window.focus(&o.focus);
+        });
+        cx.run_until_parked();
+        assert_eq!([cut(cx, "/tmp/v1.mp4"), cut(cx, "/tmp/v1 again.mp4")], [1, 1]);
+        let sheet = view.update(cx, |o, _| o.sheet());
+        for at in [sheet.center(), sheet.origin + point(px(9.), px(9.))] {
+            cx.simulate_keystrokes("c");
+            cx.simulate_click(at, Modifiers::default());
+            cx.simulate_keystrokes("b i g enter");
+        }
+        view.update(cx, |o, _| o.reply(1, "made it bigger".into()));
+        let states = |cx: &mut VisualTestContext| view.update(cx, |o, _| o.comments.iter().map(|c| c.state).collect::<Vec<_>>());
+        let kept = super::read(&path);
+        assert_eq!(
+            (kept[0].round, kept[0].answer.as_deref(), states(cx)),
+            (Some(1), Some("made it bigger"), vec![State::Open; 2])
+        );
+        view.update(cx, |o, _| {
+            let src = src.replace("text(\"hi\")", "text(\"HI\")");
+            fs::write(&o.script, &src).unwrap();
+            let tl = origami_lang::eval(&o.script, false, origami_engine::footprint).unwrap();
+            (o.agreed, o.tl) = (src.lines().map(String::from).collect(), Arc::new(tl));
+            o.trail();
+        });
+        assert_eq!((cut(cx, "/tmp/v2.mp4"), states(cx)), (2, vec![State::Changed, State::Open]));
+        let told = view.update(cx, |o, _| o.tally());
+        let want = [
+            ("round 1 \u{b7} v1.mp4", "2 notes \u{b7} #1 changed line 2 \u{b7} #2 open"),
+            ("round 2 \u{b7} v2.mp4", "no notes"),
+        ];
+        assert_eq!(told, want.map(|w| (w.0.to_string(), w.1.to_string())));
+        let list = cx.debug_bounds("comments").unwrap().center();
+        cx.simulate_click(list, Modifiers::default());
+        let row = cx.debug_bounds("add-comment").unwrap();
+        let below = |x: f32| point(row.left() + px(x), row.bottom() + px(13.));
+        cx.simulate_click(below(f32::from(row.size.width) - 38.), Modifiers::default());
+        assert_eq!(states(cx), [State::Open; 2]);
+        cx.simulate_click(below(14.), Modifiers::default());
+        assert_eq!(
+            (states(cx), super::read(&path)[0].state),
+            (vec![State::Verified, State::Open], State::Verified)
+        );
+        assert_eq!(cut(cx, "/tmp/v2.mp4"), 2);
     }
 
     // the c key turns comment mode on and off, the pointer changes only over the picture,

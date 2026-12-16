@@ -1,5 +1,6 @@
-use crate::{corners, diff, place, seat};
-use origami_lang::{Clip, Kind, Timeline, load, save};
+use crate::{corners, diff, footprint, place, seat};
+use anyhow::Result;
+use origami_lang::{Clip, Kind, Timeline, load, save, sha};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::{
@@ -52,6 +53,8 @@ pub struct Note {
     pub via: String,
     #[serde(default)]
     pub from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<String>,
     #[serde(flatten)]
     pub rest: Map<String, Value>,
 }
@@ -75,6 +78,7 @@ impl Note {
             within: None,
             via: app(),
             from: None,
+            answer: None,
             rest: Map::new(),
         }
     }
@@ -245,6 +249,90 @@ pub fn follow(notes: &mut [Note], old: &[String], new: &[String], tl: &Timeline)
     notes.iter_mut().filter(|n| n.label.is_some()).filter_map(lost).collect()
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Round {
+    pub n: u32,
+    pub name: String,
+    pub at: u64,
+    pub script: String,
+    pub text: String,
+    #[serde(default)]
+    pub out: String,
+}
+
+pub fn rounds(file: &Path) -> Vec<Round> {
+    load(file).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+fn touched(old: &[String], new: &[String], (from, to): (u32, u32)) -> Vec<u32> {
+    let (mut out, mut next) = (vec![], 1);
+    for (a, b) in diff(old, new) {
+        let at = b.map_or(next, |b| b as u32 + 1);
+        if a.is_none() && (from..=to).contains(&at) || b.is_none() && from < at && at <= to {
+            out.push(at);
+        }
+        next = b.map_or(next, |b| b as u32 + 2);
+    }
+    out.dedup();
+    out
+}
+
+pub fn changed(n: &Note, old: &str, now: &[String], tl: &Timeline) -> Vec<u32> {
+    find(n, tl).map_or(vec![], |(c, _)| touched(&lines(old), now, (c.home, c.line.max(c.home))))
+}
+
+impl State {
+    pub fn name(self) -> &'static str {
+        match self {
+            State::Open => "open",
+            State::Changed => "changed",
+            State::Verified => "verified",
+        }
+    }
+}
+
+pub fn cut(rounds: &mut Vec<Round>, notes: &mut [Note], text: &str, tl: &Timeline, name: &str, out: &str, at: u64) -> u32 {
+    if let Some(last) = rounds.last_mut().filter(|r| r.text == text) {
+        last.out = out.into();
+        return last.n;
+    }
+    if let Some(last) = rounds.last() {
+        let now = lines(text);
+        let moved = |n: &Note| find(n, tl).is_none() || !changed(n, &last.text, &now, tl).is_empty();
+        for n in notes.iter_mut().filter(|n| n.state == State::Open && n.label.is_some()) {
+            if moved(n) {
+                n.state = State::Changed;
+            }
+        }
+    }
+    let n = rounds.last().map_or(1, |r| r.n + 1);
+    rounds.push(Round {
+        n,
+        name: name.into(),
+        at,
+        script: sha(text.as_bytes()),
+        text: text.into(),
+        out: out.into(),
+    });
+    n
+}
+
+pub fn summary<'a>(rounds: &[Round], notes: &'a [Note], now: &[String], tl: &Timeline) -> Vec<(u32, Vec<(&'a Note, Vec<u32>)>)> {
+    let per = |r: &Round| {
+        let rows = |n: &'a Note| (n, changed(n, &r.text, now, tl));
+        (r.n, notes.iter().filter(|n| n.round == Some(r.n)).map(rows).collect())
+    };
+    rounds.iter().map(per).collect()
+}
+
+pub fn before(n: &Note, round: &Round, now: &[String], script: &Path) -> Result<(Timeline, f64)> {
+    let tl = origami_lang::peek(script, &round.text, footprint)?;
+    let mut probe = [n.clone()];
+    follow(&mut probe, now, &lines(&round.text), &tl);
+    let last = (tl.duration - 1. / tl.fps.max(1) as f64).max(0.);
+    Ok((tl, probe[0].t.clamp(0., last)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -326,6 +414,45 @@ mod tests {
         let swapped = moved.replace("const t = text(\"hello\")", "const t = rect(4, 4)");
         assert_eq!(follow(&mut notes, &lines(moved), &lines(&swapped), &script(&dir, &swapped)), [1]);
         assert_eq!((notes[0].home, notes[0].text.as_str()), (Some(2), "fix"));
+    }
+
+    // cutting a round marks an open note changed only when its clip's lines changed, and the earlier frame is found in the earlier script
+    #[test]
+    fn rounds_mark_what_changed() {
+        let dir = scratch("notes-rounds");
+        let (tl, mut rounds) = (script(&dir, EDIT), vec![]);
+        let mut notes = vec![
+            at(&tl, 2.5, 0.21, 0.21),
+            at(&tl, 1., 0.9, 0.1),
+            Note::new(3, 1., (0.5, 0.5), "sound".into()),
+        ];
+        (notes[1].id, notes[1].state) = (2, State::Open);
+        assert_eq!(cut(&mut rounds, &mut notes, EDIT, &tl, "v1.mp4", "/tmp/v1.mp4", 5), 1);
+        assert_eq!(cut(&mut rounds, &mut notes, EDIT, &tl, "v1.mp4", "/tmp/v1b.mp4", 6), 1);
+        assert_eq!(
+            (rounds.len(), rounds[0].out.as_str(), rounds[0].script.len()),
+            (1, "/tmp/v1b.mp4", 64)
+        );
+        for n in notes.iter_mut() {
+            n.round = Some(1);
+        }
+        let later = EDIT
+            .replace("const sky", "// more\nconst sky")
+            .replace(".at(2).for(2)", "\n  .at(1).for(3)");
+        let now = script(&dir, &later);
+        assert!(follow(&mut notes, &lines(EDIT), &lines(&later), &now).is_empty());
+        let states = |notes: &[Note]| notes.iter().map(|n| n.state).collect::<Vec<_>>();
+        assert_eq!(cut(&mut rounds, &mut notes, &later, &now, "v2.mp4", "/tmp/v2.mp4", 7), 2);
+        assert_eq!(states(&notes), [State::Changed, State::Open, State::Open]);
+        let told = summary(&rounds, &notes, &lines(&later), &now);
+        let rows: Vec<_> = told[0].1.iter().map(|(n, rows)| (n.id, rows.clone())).collect();
+        assert_eq!((rows, told[1].1.len()), (vec![(1, vec![3, 4]), (2, vec![]), (3, vec![])], 0));
+        let (was, t) = before(&notes[0], &rounds[0], &lines(&later), &dir.join("edit.js")).unwrap();
+        assert_eq!((notes[0].t, t, was.clips.len()), (1.5, 2.5, tl.clips.len()));
+        notes[0].state = State::Verified;
+        let gone = later.replace("stack(sky, a, b,", "stack(sky,");
+        cut(&mut rounds, &mut notes, &gone, &script(&dir, &gone), "v3.mp4", "", 8);
+        assert_eq!((states(&notes), rounds.len()), (vec![State::Verified, State::Open, State::Open], 3));
     }
 
     // a 0.3.0 comment file loads as it was, ticked means verified, unknown fields stay, and a file that cannot be read is set aside

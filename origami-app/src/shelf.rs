@@ -369,7 +369,7 @@ impl Shelf {
 
     fn add(&self, log: &mut Log, text: String, t: u64, mark: Option<String>) -> io::Result<u64> {
         let (path, index) = (self.dir.join("log"), self.dir.join("index"));
-        if log.newest.as_ref().is_some_and(|n| n.0 == text) {
+        if mark.is_none() && log.newest.as_ref().is_some_and(|n| n.0 == text) {
             return Ok(len(&path));
         }
         let new: Vec<&str> = text.lines().collect();
@@ -382,7 +382,7 @@ impl Shelf {
                 log.newest = last.before;
             }
         }
-        if log.newest.as_ref().is_some_and(|n| n.0 == text) {
+        if mark.is_none() && log.newest.as_ref().is_some_and(|n| n.0 == text) {
             return Ok(len(&path));
         }
         let old: Vec<&str> = log.newest.as_ref().map_or(vec![], |n| n.0.lines().collect());

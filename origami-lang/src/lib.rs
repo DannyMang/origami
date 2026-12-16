@@ -1343,6 +1343,10 @@ pub fn eval(script: &Path, relock: bool, measure: Measure) -> Result<Timeline> {
     ask(script, relock, None, measure)
 }
 
+pub fn sha(data: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(data))
+}
+
 pub fn peek(script: &Path, src: &str, measure: Measure) -> Result<Timeline> {
     ask(script, true, Some(src), measure)
 }

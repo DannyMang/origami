@@ -305,6 +305,7 @@ impl Origami {
             return self.note = "an export is already running: wait for it to finish".into();
         }
         let (tl, job) = (self.tl.clone(), Arc::new(Mutex::new(("exporting 0%".to_string(), false))));
+        self.round(&out);
         self.failed.clear();
         self.export = Some(job.clone());
         let work = async move {

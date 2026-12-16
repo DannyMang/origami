@@ -39,6 +39,7 @@ pub struct Saves {
     diff: Option<Diff>,
     mark: Option<String>,
     sure: bool,
+    rounds: Vec<(String, String)>,
 }
 fn changed(row: &Row) -> bool {
     matches!(row, Row::Gone(_) | Row::Came(_))
@@ -256,6 +257,7 @@ impl Origami {
             diff: None,
             mark: None,
             sure: false,
+            rounds: self.tally(),
         })
     }
 
@@ -514,7 +516,12 @@ impl Origami {
         let lines = s.shown(now).into_iter().enumerate().flat_map(|(n, (head, i))| {
             let e = &s.list[i];
             let keyed = s.pick == Some(i);
+            let round = s.rounds.iter().find(|r| r.0 == e.what);
             let what = match e.clip.is_empty() {
+                true if round.is_some() => painted(
+                    format!("{} \u{b7} {}", e.what, round.map_or("", |r| r.1.as_str())),
+                    vec![ink(0..e.what.len(), TEXT)],
+                ),
                 true => painted(e.what.clone(), vec![]),
                 false => painted(format!("{} \u{b7} {}", e.clip, e.what), vec![ink(0..e.clip.len(), TEXT)]),
             };
@@ -765,6 +772,7 @@ mod tests {
             diff: None,
             mark: None,
             sure: false,
+            rounds: vec![],
         };
         let rows: Vec<_> = saves
             .shown(NOW)
@@ -854,6 +862,24 @@ mod tests {
         view.update(cx, |o, cx| o.watch(cx));
         cx.run_until_parked();
         (view, cx, path)
+    }
+
+    // an export keeps a version named after its round even when the script did not change, and its row tells the round's notes
+    #[gpui::test]
+    fn rounds_are_named_versions(cx: &mut TestAppContext) {
+        let (view, cx, path) = open(cx, "round", &[&["color(\"#203040\").for(2)"]]);
+        let _ = fs::remove_file(crate::crash::kept(&path, "rounds"));
+        view.update(cx, |o, cx| {
+            o.round("/out/trip.mp4");
+            o.round("/out/trip.mp4");
+            o.stow(cx);
+        });
+        cx.run_until_parked();
+        let named: Vec<String> = Shelf::new(&path).list().into_iter().map(|e| e.what).collect();
+        assert_eq!(named.iter().filter(|w| *w == "round 1 \u{b7} trip.mp4").count(), 1, "{named:?}");
+        view.update(cx, |o, _| o.history(Some(0)));
+        let rounds = view.update(cx, |o, _| o.saves.as_ref().unwrap().rounds.clone());
+        assert_eq!(rounds, [("round 1 \u{b7} trip.mp4".to_string(), "no notes".to_string())]);
     }
 
     // restoring an old version first keeps the unsaved code on screen as a version,
