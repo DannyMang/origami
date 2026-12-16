@@ -100,8 +100,17 @@ pub fn cli() -> Result<()> {
             )?;
             println!("{}", took.told(file));
         }
+        ["notes", "export", script, ref rest @ ..] => {
+            let (tl, script) = (read(script)?, fs::canonicalize(script)?);
+            let format = args.iter().find_map(|a| a.strip_prefix("--format=")).or(rest.first().copied());
+            let rows = notes::lines(&origami_lang::load(&script)?);
+            let based = origami_lang::load(&notes::kept(&script, "placed")).map_or_else(|_| rows.clone(), |t| notes::lines(&t));
+            let mut all = notes::read(&notes::kept(&script, "comments"));
+            notes::follow(&mut all, &based, &rows, &tl);
+            print!("{}", marks::write(&all, &tl, format.unwrap_or("csv"))?);
+        }
         _ => bail!(
-            "usage: origami render <script> <out.mp4> [--dry-run] [--relock] | origami frame <script> <seconds> <out.png> [--view=free|top|front|side] | origami ir <script> | origami notes import <file> [script] [--export=<video>] [--fps=<rate>]"
+            "usage: origami render <script> <out.mp4> [--dry-run] [--relock] | origami frame <script> <seconds> <out.png> [--view=free|top|front|side] | origami ir <script> | origami notes import <file> [script] [--export=<video>] [--fps=<rate>] | origami notes export <script> [--format csv|edl|fcpxml]"
         ),
     }
     store();
