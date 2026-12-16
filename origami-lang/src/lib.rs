@@ -1045,6 +1045,7 @@ fn boot() -> Context {
 }
 
 const HELP: &str = "--origami-evaluate";
+const FACE: &str = "--origami-font";
 const HEAVY: u64 = if cfg!(test) { 1 << 28 } else { 2 << 30 };
 static FAR: AtomicBool = AtomicBool::new(false);
 static SERVING: AtomicBool = AtomicBool::new(false);
@@ -1106,6 +1107,13 @@ fn frame(r: &mut impl Read) -> Option<Vec<u8>> {
 
 pub fn serve(measure: Measure) {
     picture::serve();
+    let args: Vec<_> = env::args_os().skip(1).collect();
+    if let [flag, clip] = &args[..]
+        && flag == FACE
+    {
+        let read = serde_json::from_slice::<Clip>(clip.as_encoded_bytes()).map(|c| measure(&[c], (1., 1.)));
+        unsafe { _exit(read.is_err() as i32) }
+    }
     if env::args_os().nth(1).is_none_or(|a| a != HELP) {
         FAR.store(true, Relaxed);
         BUILT.get_or_init(stamp);
@@ -1162,6 +1170,17 @@ fn answer(cx: &mut Context, job: &[u8], measure: Measure) -> Vec<u8> {
     let mut reply = [&[1][..], &(head.len() as u64).to_le_bytes(), &head, out.as_bytes()].concat();
     reply.extend(kept.iter().flatten().flat_map(|f| f.to_le_bytes()));
     reply
+}
+
+pub fn vet(font: &str, face: u32, text: String, lined: bool) -> bool {
+    if !FAR.load(Relaxed) || font.starts_with("/System/Library/Fonts/") {
+        return true;
+    }
+    let outline = if lined { "#fff" } else { "" };
+    let clip = serde_json::json!({ "kind": "text", "src": text, "font": font, "face": face, "outline": outline,
+        "end": 1, "label": "", "line": 1, "size": 100 });
+    let mut cmd = Command::new(env::current_exe().unwrap_or_default());
+    tool::weighed(cmd.arg(FACE).arg(clip.to_string()), Some(1 << 29)).is_ok_and(|o| o.status.success())
 }
 
 fn hire(cmd: &mut Command) -> io::Result<Helper> {

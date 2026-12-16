@@ -175,7 +175,8 @@ fn found(path: &str, at: u32, text: &str, lined: bool, plain: &str) -> Option<Ty
         .map_or_else(|| ((' '..='~').collect(), false), |f| (f.1, f.0.1.is_some()));
     asked.extend(text.chars());
     let load = |p: &str, at| few(fs::read(p).ok()?, at, &asked, lined || had);
-    let font = id.and_then(|_| load(path, at)).or_else(|| load(plain, 0))?;
+    let vetted = id.filter(|_| origami_lang::vet(path, at, asked.iter().collect(), lined || had));
+    let font = vetted.and_then(|_| load(path, at)).or_else(|| load(plain, 0))?;
     fonts.put(id, (font.clone(), asked, HashMap::new()));
     Some(font)
 }

@@ -6,6 +6,7 @@ What changed in each version of Origami. The launch screen shows the version you
 
 ### Dec 30
 
+- A font file made to use up memory or time when it is drawn is replaced by the plain font. Each font outside the system folder is loaded in a separate process first, which is stopped at 512 MB or after 20 seconds.
 - The clip you click stays selected while you step through frames, play or move the playhead, so Delete, Adjust and the other clip commands keep working on it. Esc or a click on an empty part of the timeline lets it go. Before, moving the playhead away from it dropped the selection, and Delete could remove the next clip. `s` still cuts at the playhead, also when that is in another clip. See [Cut, copy and split clips](editor.html#cut-copy-and-split-clips).
 - cmd+a selects every clip while you are not typing in the code or a field, and cmd+t dissolves every cut between the selected clips in one step. A cut that cannot be dissolved is skipped, and the status bar says how many. See [Dissolve two clips](editor.html#dissolve-two-clips).
 - The player of a video or sound in Assets can mark a part of the file: press i and o, or drag the ends of the bar, and Enter, Add this part or dragging the picture puts only that part on the timeline. While the player is open, space, the arrows and Enter act on it. Before, they acted on the timeline, and a file could only be added whole. See [Assets](editor.html#assets).

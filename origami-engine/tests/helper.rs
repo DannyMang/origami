@@ -3,6 +3,39 @@ use std::{
     process::{self, Command},
 };
 
+fn deep() -> Vec<u8> {
+    let be = |v: &[i64], n: usize| -> Vec<u8> { v.iter().flat_map(|x| x.to_be_bytes()[8 - n..].to_vec()).collect() };
+    let node = |g: i64| be(&[-1, 0, 0, 9, 9, 0x22, g + 1, 0, 2, g + 1, 0], 2);
+    let leaf = [be(&[1, 0, 0, 9, 9, 2, 0], 2), vec![1; 3], be(&[0, 9, 0, 0, 0, 9], 2)].concat();
+    let glyf = [(0..24).flat_map(node).collect(), leaf].concat();
+    let loca: Vec<i64> = (0..25).map(|g| g * 22).chain([glyf.len() as i64]).collect();
+    let tables = [
+        (b"glyf", glyf),
+        (
+            b"head",
+            [
+                be(&[0x10000, 0x10000, 0, 0x5F0F3CF5], 4),
+                be(&[0, 1000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9, 9, 0, 8, 2, 1, 0], 2),
+            ]
+            .concat(),
+        ),
+        (
+            b"hhea",
+            [be(&[0x10000], 4), be(&[800, -200, 0, 600, 0, 0, 9, 1, 0, 0, 0, 0, 0, 0, 0, 25], 2)].concat(),
+        ),
+        (b"loca", be(&loca, 4)),
+        (b"maxp", [be(&[0x5000], 4), be(&[25], 2)].concat()),
+    ];
+    let mut at = 12 + 16 * tables.len() as i64;
+    let mut out = [be(&[0x10000], 4), be(&[5, 64, 2, 16], 2)].concat();
+    for (tag, t) in &tables {
+        out.extend([&tag[..], &be(&[0, at, t.len() as i64], 4)].concat());
+        at += t.len() as i64;
+    }
+    out.extend(tables.iter().flat_map(|t| t.1.clone()));
+    out
+}
+
 // the origami command reads a script and prints its timeline or its error, and a script that
 // uses too much memory or is absurdly nested is stopped with a plain error
 #[test]
@@ -76,6 +109,38 @@ stack(cat(t, rect(300, 80, { radius: 9 }).for(1).loop(2)), tag, line(0, 0, 1, 1)
         said.starts_with("Error: line 3: unknown variant `bogus`") && peak < 128 << 20,
         "{said}"
     );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+// a font that would take endless memory to draw is replaced by the plain font, a normal font is used, and origami stays small
+#[test]
+fn crafted_fonts_stay_out() {
+    let dir = env::temp_dir().join(format!("origami-engine-font-{}", process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("deep.ttf"), deep()).unwrap();
+    fs::copy("/System/Library/Fonts/Supplemental/Arial.ttf", dir.join("good.ttf")).unwrap();
+    let frame = |font: &str, more: &str| {
+        let src = format!("settings({{ size: [64, 36] }})\ntext('Ag\\0', {{ font: '{font}', size: 30{more} }}).for(1)");
+        fs::write(dir.join("edit.js"), src).unwrap();
+        let out = Command::new("/usr/bin/time")
+            .arg("-l")
+            .arg(env!("CARGO_BIN_EXE_origami"))
+            .args(["frame", "edit.js", "0", "still.png"])
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        let peak: u64 = said
+            .lines()
+            .find_map(|l| l.strip_suffix("peak memory footprint")?.trim().parse().ok())
+            .unwrap();
+        assert!(out.status.success() && peak < 256 << 20, "{said}");
+        fs::read(dir.join("still.png")).unwrap()
+    };
+    for more in ["", ", outline: '#f00', outlineWidth: 4"] {
+        assert_ne!(frame("deep.ttf", more), frame("good.ttf", more));
+    }
     let _ = fs::remove_dir_all(&dir);
 }
 
