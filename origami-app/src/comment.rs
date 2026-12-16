@@ -81,7 +81,15 @@ impl Origami {
         let _ = notes::write(&crash::kept(&self.script, "comments"), &self.comments);
     }
 
+    fn pull(&mut self) {
+        let mine: Vec<u32> = self.comments.iter().map(|c| c.id).collect();
+        self.comments
+            .extend(read(&self.script).into_iter().filter(|c| !mine.contains(&c.id)));
+        self.comments.sort_by(|a, b| a.t.total_cmp(&b.t));
+    }
+
     pub fn trail(&mut self) {
+        self.pull();
         let file = crash::kept(&self.script, "placed");
         let old = origami_lang::load(&file).map_or_else(|_| self.agreed.clone(), |t| notes::lines(&t));
         let was = self.comments.clone();
@@ -147,6 +155,7 @@ impl Origami {
         if !(0. ..=1.).contains(&x) || !(0. ..=1.).contains(&y) {
             return self.note = "click inside the picture to place the comment".into();
         }
+        self.pull();
         let id = self.comments.iter().map(|c| c.id).max().unwrap_or(0) + 1;
         (self.commenting, self.player) = (false, None);
         self.writing = Some(Comment::new(id, self.t, (x, y), String::new()));
@@ -179,6 +188,8 @@ impl Origami {
         if c.text.trim().is_empty() {
             return;
         }
+        self.pull();
+        c.id = c.id.max(self.comments.iter().map(|c| c.id).max().unwrap_or(0) + 1);
         notes::anchor(&mut c, &self.tl, false);
         c.round = notes::rounds(&crash::kept(&self.script, "rounds")).last().map(|r| r.n);
         self.comments.push(c);
@@ -187,6 +198,7 @@ impl Origami {
     }
 
     pub fn resolve(&mut self, id: u32, done: Option<bool>) {
+        self.pull();
         if let Some(c) = self.comments.iter_mut().find(|c| c.id == id) {
             c.state = match done.unwrap_or(c.state != State::Verified) {
                 true => State::Verified,
@@ -201,6 +213,7 @@ impl Origami {
     }
 
     pub fn reply(&mut self, id: u32, words: String) {
+        self.pull();
         if let Some(c) = self.comments.iter_mut().find(|c| c.id == id) {
             c.answer = Some(words);
             self.remember();
@@ -210,6 +223,7 @@ impl Origami {
     pub fn round(&mut self, out: &str) -> (u32, String) {
         let (file, text, name) = (crash::kept(&self.script, "rounds"), self.agreed.join("\n"), place(Path::new(out)).0);
         let mut rounds = notes::rounds(&file);
+        self.pull();
         let (had, was) = (rounds.len(), self.comments.clone());
         let n = notes::cut(&mut rounds, &mut self.comments, &text, &self.tl, &name, out, now());
         let _ = file.parent().map(fs::create_dir_all);
@@ -293,6 +307,7 @@ impl Origami {
     }
 
     fn forget(&mut self, id: u32) {
+        self.pull();
         self.comments.retain(|c| c.id != id);
         self.remember();
     }
@@ -655,6 +670,42 @@ mod tests {
             said.starts_with("origami-comment-import-test.csv was not imported: this CSV needs a column named comment") && n == 1,
             "{said}"
         );
+    }
+
+    // notes another program adds while the project is open are kept when the app next writes its own
+    #[gpui::test]
+    fn notes_added_outside_are_kept(cx: &mut TestAppContext) {
+        let (view, cx) = crate::tests::window(cx, "comment-outside", "color(\"#203040\").for(4)");
+        let path = env::temp_dir().join("origami-comment-outside-test.js");
+        let file = crate::crash::kept(&path, "comments");
+        let _ = fs::remove_file(&file);
+        view.update_in(cx, |o, window, _| window.focus(&o.focus));
+        cx.run_until_parked();
+        let sheet = view.update(cx, |o, _| o.sheet());
+        let write = |cx: &mut VisualTestContext, keys: &str| {
+            cx.simulate_keystrokes("c");
+            cx.simulate_click(sheet.center(), Modifiers::default());
+            cx.simulate_keystrokes(keys);
+        };
+        write(cx, "o n e enter");
+        let outside = |id, text: &str| {
+            let mut all = super::read(&path);
+            all.push(super::Comment::new(id, 2., (0.5, 0.5), text.into()));
+            origami_engine::notes::write(&file, &all).unwrap();
+        };
+        outside(2, "from a file");
+        write(cx, "t w o");
+        outside(3, "while typing");
+        cx.simulate_keystrokes("enter");
+        let ids = |all: Vec<super::Comment>| all.iter().map(|c| (c.id, c.text.clone())).collect::<Vec<_>>();
+        let want = [(1, "one"), (4, "two"), (2, "from a file"), (3, "while typing")].map(|(id, text)| (id, text.to_string()));
+        assert_eq!(
+            (ids(super::read(&path)), ids(view.update(cx, |o, _| o.comments.clone()))),
+            (want.to_vec(), want.to_vec())
+        );
+        outside(9, "later");
+        view.update(cx, |o, _| o.forget(2));
+        assert_eq!(super::read(&path).iter().map(|c| c.id).collect::<Vec<_>>(), [1, 4, 3, 9]);
     }
 
     // the c key turns comment mode on and off, the pointer changes only over the picture,
