@@ -10,7 +10,7 @@ use crate::{
 use gpui::{
     AnyElement, App, Context, Div, MouseButton, MouseDownEvent, PromptLevel, SharedString, Stateful, Window, div, prelude::*, px, rgb, rgba,
 };
-use origami_engine::{Codec, Opts, cease, render, sized};
+use origami_engine::{Codec, Opts, cease, marks, render, sized};
 use std::{
     env, fs,
     path::{Path, PathBuf},
@@ -305,7 +305,7 @@ impl Origami {
             return self.note = "an export is already running: wait for it to finish".into();
         }
         let (tl, job) = (self.tl.clone(), Arc::new(Mutex::new(("exporting 0%".to_string(), false))));
-        self.round(&out);
+        let (round, text) = self.round(&out);
         self.failed.clear();
         self.export = Some(job.clone());
         let work = async move {
@@ -322,6 +322,13 @@ impl Origami {
             });
             if done.is_err() && Arc::strong_count(&job) == 1 {
                 return;
+            }
+            if let Some(e) = done
+                .is_ok()
+                .then(|| marks::stamp(&out, &text, Some(round), &tl, &opts).err())
+                .flatten()
+            {
+                journal::log(&format!("the export's .origami.json was not written: {e}"));
             }
             pulse::exported(&tl, &opts, done.is_ok());
             if let Some(e) = done.as_ref().err().filter(|e| !e.to_string().starts_with("line ")) {

@@ -21,8 +21,27 @@ use std::{
 actions!(
     origami,
     [
-        About, Updates, Settings, Hide, HideOthers, Quit, New, Open, Export, History, Close, Minimize, Zoom, FullScreen, Docs, WhatsNew,
-        Share, Connect, Report, Reveal
+        About,
+        Updates,
+        Settings,
+        Hide,
+        HideOthers,
+        Quit,
+        New,
+        Open,
+        Export,
+        History,
+        Close,
+        Minimize,
+        Zoom,
+        FullScreen,
+        Docs,
+        WhatsNew,
+        Share,
+        Connect,
+        Report,
+        Reveal,
+        ImportNotes
     ]
 );
 
@@ -137,6 +156,7 @@ pub fn menus(recent: &[PathBuf]) -> Vec<Menu> {
                 key("Save", "cmd-s"),
                 MenuItem::action("History\u{2026}", History),
                 MenuItem::action("Export\u{2026}", Export),
+                MenuItem::action("Import Notes\u{2026}", ImportNotes),
                 MenuItem::separator(),
                 MenuItem::action("Close Window", Close),
             ],
@@ -327,6 +347,7 @@ impl Origami {
                         this.ask();
                         cx.notify();
                     }))
+                    .on_action(cx.listener(|this, _: &ImportNotes, window, cx| this.gather(window, cx)))
                     .on_action(cx.listener(|this, _: &History, _, cx| {
                         this.history(Some(0));
                         cx.notify();

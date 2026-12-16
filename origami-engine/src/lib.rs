@@ -6,6 +6,7 @@ mod export;
 mod fx;
 mod grade;
 mod lut;
+pub mod marks;
 mod memo;
 mod mic;
 mod model;

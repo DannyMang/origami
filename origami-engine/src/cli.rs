@@ -1,6 +1,6 @@
-use crate::{Look, Preview, footprint, guard, memo::store, render, shell, wait};
+use crate::{Look, Preview, footprint, guard, marks, memo::store, notes, render, shell, wait};
 use anyhow::{Result, anyhow, bail};
-use std::{env, io::Write, process::Stdio};
+use std::{env, fs, io::Write, path::Path, process::Stdio};
 
 pub fn cli() -> Result<()> {
     origami_lang::serve(footprint);
@@ -24,9 +24,12 @@ pub fn cli() -> Result<()> {
             if flag("--dry-run") {
                 println!("{}", shell(&tl, out, &Default::default()));
             } else {
-                let notes = render(&tl, out, &Default::default(), |p| eprint!("\r{:3.0}%", p * 100.))?;
+                let said = render(&tl, out, &Default::default(), |p| eprint!("\r{:3.0}%", p * 100.))?;
                 eprintln!();
-                notes.iter().for_each(|n| eprintln!("{n}"));
+                said.iter().for_each(|n| eprintln!("{n}"));
+                let (text, script) = (origami_lang::load(script.as_ref())?, fs::canonicalize(script)?);
+                let round = notes::rounds(&notes::kept(&script, "rounds")).into_iter().rfind(|r| r.text == text);
+                marks::stamp(out, &text, round.map(|r| r.n), &tl, &Default::default())?;
             }
         }
         ["frame", script, t, out] => {
@@ -81,8 +84,24 @@ pub fn cli() -> Result<()> {
                 bail!("could not write {out}");
             }
         }
+        ["notes", "import", file, ref rest @ ..] => {
+            let script = fs::canonicalize(rest.first().copied().unwrap_or("edit.js"))?;
+            let named = |f: &str| args.iter().find_map(|a| a.strip_prefix(f));
+            let (files, rate) = (
+                ["comments", "placed", "rounds"].map(|w| notes::kept(&script, w)),
+                named("--fps=").map(str::parse).transpose()?,
+            );
+            let took = marks::import(
+                &script,
+                file.as_ref(),
+                named("--export=").map(Path::new),
+                rate,
+                [&files[0], &files[1], &files[2]],
+            )?;
+            println!("{}", took.told(file));
+        }
         _ => bail!(
-            "usage: origami render <script> <out.mp4> [--dry-run] [--relock] | origami frame <script> <seconds> <out.png> [--view=free|top|front|side] | origami ir <script>"
+            "usage: origami render <script> <out.mp4> [--dry-run] [--relock] | origami frame <script> <seconds> <out.png> [--view=free|top|front|side] | origami ir <script> | origami notes import <file> [script] [--export=<video>] [--fps=<rate>]"
         ),
     }
     store();

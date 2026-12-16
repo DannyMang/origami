@@ -9,12 +9,18 @@ use crate::{
     view::{BAR, BLUE, DIM, GREEN, MUTED, ORANGE, TEXT, card},
 };
 use gpui::{
-    App, Bounds, Context, Div, Keystroke, MouseButton, MouseExitEvent, PathBuilder, Pixels, Point, Window, canvas, deferred, div, point,
-    prelude::*, px, rgb, rgba,
+    App, Bounds, Context, Div, Keystroke, MouseButton, MouseExitEvent, PathBuilder, PathPromptOptions, Pixels, Point, Window, canvas,
+    deferred, div, point, prelude::*, px, rgb, rgba,
 };
 pub use origami_engine::notes::Note as Comment;
-use origami_engine::notes::{self, State};
-use std::{fs, path::Path};
+use origami_engine::{
+    marks,
+    notes::{self, State},
+};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 pub fn read(script: &Path) -> Vec<Comment> {
     notes::read(&crash::kept(script, "comments"))
@@ -215,6 +221,48 @@ impl Origami {
             shelf.put(text.clone(), Some(format!("round {n} \u{b7} {name}")));
         }
         (n, text)
+    }
+
+    pub fn gather(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Import".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(mut paths))) = picked.await
+                && let Some(file) = paths.pop()
+            {
+                let _ = this.update(cx, |this, cx| this.take(file, cx));
+            }
+        })
+        .detach();
+    }
+
+    pub fn take(&mut self, file: PathBuf, cx: &mut Context<Self>) {
+        let (script, job, name) = (self.script.clone(), self.script.clone(), place(&file).0);
+        let files = ["comments", "placed", "rounds"].map(|w| crash::kept(&script, w));
+        let read = async move { marks::import(&job, &file, None, None, [&files[0], &files[1], &files[2]]) };
+        let read = cx.background_executor().spawn(read);
+        cx.spawn(async move |this, cx| {
+            let took = read.await;
+            this.update(cx, |this, cx| {
+                if this.script != script {
+                    return;
+                }
+                this.note = match took {
+                    Ok(took) => {
+                        this.comments = self::read(&script);
+                        this.trail();
+                        took.told(&name)
+                    }
+                    Err(e) => format!("{name} was not imported: {e:#}"),
+                };
+                cx.notify();
+            })
+        })
+        .detach();
     }
 
     pub fn tally(&self) -> Vec<(String, String)> {
@@ -564,6 +612,49 @@ mod tests {
             (vec![State::Verified, State::Open], State::Verified)
         );
         assert_eq!(cut(cx, "/tmp/v2.mp4"), 2);
+    }
+
+    // notes imported from a review tool's file land on their clips and show in the list, and a file that is not one says why
+    #[gpui::test]
+    fn imports_notes_from_a_file(cx: &mut TestAppContext) {
+        cx.update(crate::menu::install);
+        let src = "const sky = color(\"#203040\").for(4)\nstack(sky, text(\"hi\").at(1).for(2))";
+        let (view, cx) = crate::tests::window(cx, "comment-import", src);
+        let path = env::temp_dir().join("origami-comment-import-test.js");
+        for what in ["comments", "placed", "rounds"] {
+            let _ = fs::remove_file(crate::crash::kept(&path, what));
+        }
+        view.update_in(cx, |o, window, _| {
+            o.agreed = o.lines.clone();
+            o.trail();
+            window.focus(&o.focus);
+            window.activate_window();
+        });
+        cx.run_until_parked();
+        assert!(cx.cx.update(|cx| cx.is_action_available(&crate::menu::ImportNotes)));
+        let file = env::temp_dir().join("origami-comment-import-test.csv");
+        fs::write(&file, "Comment,Commenter,Timecode\nlouder,Ada,00:00:01:15\n").unwrap();
+        let take = |cx: &mut VisualTestContext| {
+            view.update(cx, |o, cx| o.take(file.clone(), cx));
+            cx.run_until_parked();
+            view.update(cx, |o, _| (o.note.clone(), o.comments.len()))
+        };
+        assert_eq!(take(cx), ("imported 1 note from origami-comment-import-test.csv".into(), 1));
+        let kept = view.update(cx, |o, _| o.comments[0].clone());
+        assert_eq!(
+            (kept.t, kept.home, kept.by.as_str(), kept.via.as_str(), kept.state),
+            (1.5, Some(1), "Ada", "import", State::Open)
+        );
+        assert_eq!(
+            take(cx).0,
+            "imported 0 notes from origami-comment-import-test.csv \u{b7} 1 already here"
+        );
+        fs::write(&file, "nothing,useful\n1,2\n").unwrap();
+        let (said, n) = take(cx);
+        assert!(
+            said.starts_with("origami-comment-import-test.csv was not imported: this CSV needs a column named comment") && n == 1,
+            "{said}"
+        );
     }
 
     // the c key turns comment mode on and off, the pointer changes only over the picture,
