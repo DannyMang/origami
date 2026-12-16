@@ -32,6 +32,7 @@ pub fn cli() -> Result<()> {
                 marks::stamp(out, &text, round.map(|r| r.n), &tl, &Default::default())?;
             }
         }
+        ["mcp", script] => crate::mcp::mcp(script)?,
         ["frame", script, t, out] => {
             let tl = read(script)?;
             guard(&tl, out)?;
@@ -110,7 +111,7 @@ pub fn cli() -> Result<()> {
             print!("{}", marks::write(&all, &tl, format.unwrap_or("csv"))?);
         }
         _ => bail!(
-            "usage: origami render <script> <out.mp4> [--dry-run] [--relock] | origami frame <script> <seconds> <out.png> [--view=free|top|front|side] | origami ir <script> | origami notes import <file> [script] [--export=<video>] [--fps=<rate>] | origami notes export <script> [--format csv|edl|fcpxml]"
+            "usage: origami render <script> <out.mp4> [--dry-run] [--relock] | origami frame <script> <seconds> <out.png> [--view=free|top|front|side] | origami ir <script> | origami mcp <script> | origami notes import <file> [script] [--export=<video>] [--fps=<rate>] | origami notes export <script> [--format csv|edl|fcpxml]"
         ),
     }
     store();

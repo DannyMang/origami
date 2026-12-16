@@ -1,4 +1,4 @@
-use crate::{Origami, comment::Comment, complete::DEFS, menu::ARRIVED};
+use crate::{Origami, comment::Comment, menu::ARRIVED};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use gpui::Context;
 use hyper::{
@@ -13,8 +13,9 @@ use hyper_util::{
 };
 use image::{ExtendedColorType, codecs::jpeg::JpegEncoder};
 use origami_engine::{
-    Film, Preview, look,
+    Film, GUIDES, Preview, look,
     notes::{self, Round, State},
+    still,
 };
 use origami_lang::{Clip, Kind, Timeline};
 use rmcp::{
@@ -63,21 +64,7 @@ const CHANGE: u32 = 1 << 2 | 1 << 4 | 1 << 5 | 1 << 6 | 1 << 8 | 1 << 10 | 1 << 
 static PORT: AtomicU16 = AtomicU16::new(47600);
 static LIVE: AtomicBool = AtomicBool::new(false);
 static CALLS: Mutex<Vec<(String, &'static str, Instant)>> = Mutex::new(vec![]);
-const WIDE: f64 = 960.;
 const IDLE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 30 });
-const GUIDES: [(&str, &str); 10] = [
-    ("basics", include_str!("../../docs/pages/01-basics.md")),
-    ("video", include_str!("../../docs/pages/02-video.md")),
-    ("arranging", include_str!("../../docs/pages/03-arranging.md")),
-    ("methods", include_str!("../../docs/pages/04-methods.md")),
-    ("color", include_str!("../../docs/pages/05-color.md")),
-    ("motion", include_str!("../../docs/pages/07-motion.md")),
-    ("3d", include_str!("../../docs/pages/07-space.md")),
-    ("formats", include_str!("../../docs/pages/07-supported-formats.md")),
-    ("editor", include_str!("../../docs/pages/06-editor.md")),
-    ("shortcuts", include_str!("../../docs/pages/06-shortcuts-and-settings.md")),
-];
-
 static ASKS: Mutex<Vec<(Option<(u32, String)>, mpsc::Sender<Seen>)>> = Mutex::new(vec![]);
 
 struct Seen {
@@ -145,24 +132,13 @@ struct Target {
 struct Agent(Arc<Mutex<Preview>>);
 
 fn picture(preview: &Mutex<Preview>, tl: &Timeline, t: f64, spot: Option<(f64, f64)>) -> Result<(ContentBlock, usize, usize), String> {
-    let (w, h) = shrunk(tl.size);
-    let px = {
+    let (rgb, w, h) = {
         let mut preview = preview.lock().unwrap();
-        let px = preview.frame(tl, t, (w, h));
+        let made = still(&mut preview, tl, t, spot);
         preview.idle();
-        px
+        made
     };
-    let (mut rgb, mut jpeg): (Vec<u8>, _) = (px.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0]]).collect(), vec![]);
-    if let Some((x, y)) = spot {
-        let (x, y, r) = (x * w as f64, y * h as f64, w as f64 / 60.);
-        for (i, p) in rgb.chunks_exact_mut(3).enumerate() {
-            match (((i % w) as f64 - x).hypot((i / w) as f64 - y) - r).abs() {
-                d if d < 1.5 => p.copy_from_slice(&[255, 0, 200]),
-                d if d < 3. => p.fill(0),
-                _ => {}
-            }
-        }
-    }
+    let mut jpeg = vec![];
     let made = JpegEncoder::new_with_quality(&mut jpeg, 80).encode(&rgb, w as u32, h as u32, ExtendedColorType::Rgb8);
     made.map_err(|e| e.to_string())?;
     Ok((ContentBlock::image(STANDARD.encode(jpeg), "image/jpeg"), w, h))
@@ -227,12 +203,6 @@ fn ours(path: &Path) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn shrunk(size: (u32, u32)) -> (usize, usize) {
-    let (w, h) = (size.0 as f64, size.1 as f64);
-    let n = (8. * WIDE / w).ceil().clamp(1., 8.) / 8.;
-    (((w * n) as usize).max(1), ((h * n) as usize).max(1))
-}
-
 fn host() -> String {
     format!("127.0.0.1:{}", PORT.load(Relaxed))
 }
@@ -291,14 +261,8 @@ impl Agent {
     #[tool(description = "How to work in Origami and what the script language can do. Call this before any other Origami tool.")]
     async fn get_guide(&self, Extension(by): Extension<Parts>, Parameters(Topic { topic }): Parameters<Topic>) -> Result<String, String> {
         mark(&by, "read the guide");
-        let Some(topic) = topic else {
-            let defs = DEFS
-                .iter()
-                .map(|d| format!("- `{}{}({})`: {}\n", if d.method { "." } else { "" }, d.name, d.args, d.about));
-            return Ok(include_str!("agent.md").chars().chain(defs.collect::<String>().chars()).collect());
-        };
-        let guide = GUIDES.iter().find(|g| g.0 == topic).map(|g| g.1.into());
-        guide.ok_or(format!("no such topic: {topic}, use one of: {}", GUIDES.map(|g| g.0).join(", ")))
+        let topics = || GUIDES.map(|g| g.0).join(", ");
+        origami_engine::guide(topic.as_deref()).ok_or_else(|| format!("no such topic: {}, use one of: {}", topic.unwrap_or_default(), topics()))
     }
 
     #[tool(description = "The project in Origami's front window and the ones opened recently.")]
@@ -607,7 +571,7 @@ pub fn serve(port: u16) {
 
 #[cfg(test)]
 mod tests {
-    use super::{GUIDES, IDLE, Topic, callers, host, link, mark, ours, serve, shrunk};
+    use super::{GUIDES, IDLE, Topic, callers, host, link, mark, ours, serve};
     use crate::{Origami, comment::Comment, tests::window};
     use gpui::{Entity, TestAppContext, VisualTestContext};
     use origami_engine::notes::State;
@@ -659,22 +623,13 @@ mod tests {
         view.update(cx, |o, _| o.note.split(':').next().unwrap_or_default().to_string())
     }
 
-    // a picture sent to an ai assistant is scaled down but never to nothing, even for a very wide flat video
-    #[test]
-    fn frames_keep_a_pixel() {
-        assert_eq!(
-            [shrunk((1920, 1080)), shrunk((320, 180)), shrunk((16384, 2))],
-            [(960, 540), (320, 180), (2048, 1)]
-        );
-    }
-
     // the setup command connects the assistant in every folder, and every guide page is named wherever an assistant looks for topics
     #[test]
     fn names_every_guide() {
         assert!(link().starts_with("claude mcp add --scope user "));
         let topics = GUIDES.map(|g| g.0).join(", ");
         let schema = serde_json::to_string(&rmcp::schemars::schema_for!(Topic)).unwrap();
-        assert!(schema.contains(&topics) && include_str!("agent.md").contains(&topics));
+        assert!(schema.contains(&topics) && origami_engine::guide(None).unwrap().contains(&topics));
     }
 
     // an ai assistant connected to the app reads the open project, its timeline, frames and comments, while web pages (by origin or a site
