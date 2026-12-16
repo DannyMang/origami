@@ -334,9 +334,12 @@ pub fn parse(text: &str, fps: f64, duration: f64) -> Result<Vec<Mark>> {
         t if t.lines().take(5).any(listed) => edl(t, fps)?,
         t => csv(t, fps)?,
     };
+    if marks.iter().any(|m| !m.t.is_finite()) {
+        bail!("a time in this file is not a number");
+    }
     let hour = marks.iter().all(|m| m.t >= 3600.) && marks.iter().any(|m| m.t > duration);
-    for m in marks.iter_mut().filter(|_| hour) {
-        m.t -= 3600.;
+    for m in marks.iter_mut() {
+        m.t = (m.t - if hour { 3600. } else { 0. }).max(0.);
     }
     Ok(marks)
 }
@@ -470,7 +473,8 @@ mod tests {
         assert_eq!(seen(edl), [own(2.5, "tighten this", ""), own(3., "only a name", "")]);
         let xml = "<?xml version=\"1.0\"?>\n<!DOCTYPE fcpxml>\n<fcpxml version=\"1.9\"><resources><format id=\"r1\" frameDuration=\"1/30s\"/></resources>\n<library><event><project><sequence format=\"r1\" tcStart=\"3600s\"><spine>\n<asset-clip name=\"v1\" offset=\"3600s\" start=\"10s\" duration=\"4s\">\n<marker start=\"12500/1000s\" duration=\"1/30s\" value=\"Marker 2\" note=\"fix &amp; trim &#34;it&#34;\"/>\n<clip offset=\"11s\" start='5s'><chapter-marker start=\"5500/1000s\" value=\"chapter\"/></clip>\n</asset-clip>\n</spine></sequence></project></event></library></fcpxml>";
         assert_eq!(seen(xml), [own(1.5, "chapter", ""), own(2.5, "fix & trim \"it\"", "")]);
-        assert!(parse("<xmeml/>", 30., 4.).is_err());
+        assert!(parse("<xmeml/>", 30., 4.).is_err() && parse("time,text\ninf,x\n", 30., 4.).is_err());
+        assert_eq!(seen("time,text\n-2,early\n"), [own(0., "early", "")]);
     }
 
     // notes written out as csv, edl and fcpxml read back at the same frames with the same words
