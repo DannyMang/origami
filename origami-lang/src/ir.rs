@@ -241,6 +241,8 @@ pub struct Clip {
     #[serde(default)]
     pub home: u32,
     #[serde(default)]
+    pub col: u32,
+    #[serde(default)]
     pub total: f64,
     #[serde(default = "yes")]
     pub video: bool,

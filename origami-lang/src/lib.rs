@@ -579,10 +579,10 @@ fn method(rest: &str) -> bool {
 fn tag(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
     let mut text = |i| arg(args, i, cx);
     let (src, made, bare, called) = (text(0)?, text(1)?, text(2)?, text(3)?);
-    let (mut out, mut line, mut from, mut quote, mut own) = (String::new(), 1, 0, None, BTreeMap::new());
+    let (mut out, mut line, mut row, mut from, mut quote, mut own) = (String::new(), 1, 0, 0, None, BTreeMap::new());
     for (i, c) in src.match_indices(['(', '\n', '"', '\'', '`']) {
         match (quote, c) {
-            (_, "\n") => (line, quote) = (line + 1, quote.filter(|q| *q == "`")),
+            (_, "\n") => (line, row, quote) = (line + 1, i + 1, quote.filter(|q| *q == "`")),
             (Some(q), _) if q == c && !src[..i].ends_with('\\') => quote = None,
             (None, "\"" | "'" | "`") => quote = Some(c),
             _ => {}
@@ -599,12 +599,13 @@ fn tag(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
             out += &format!("__m({line},\"{name}\",{}", &src[end..i]);
             from = i + 1;
         } else if !on && (known(&made) || known(&bare)) && !declared(&src[..at]) && !method(&src[i..]) {
+            let col = src[row..at].chars().count() + 1;
             if *own.entry(name).or_insert_with(|| bound(&src, name)) {
                 out += &src[from..at];
-                out += &format!("__at({name}, {line}){}", &src[end..i]);
+                out += &format!("__at({name}, \"{line}:{col}\"){}", &src[end..i]);
             } else {
                 out += &src[from..i];
-                out += &format!("[{line}]");
+                out += &format!("[\"{line}:{col}\"]");
             }
             from = i;
         }
@@ -2018,6 +2019,14 @@ const k = [[0.1, 123456789.123, 'overshootOut'], [0.6, 0, 'overshootOut'], [0.9,
 const f = keys(...k), all = __ramp(k, 4, 240, 60, [1 / 3])
 if (!all.every((v, i) => Object.is(v, f(i / 60 - 1 / 3, 4)))) throw new Error('eased keys differ')
 text('a')");
+    }
+    // each clip records the column where its call starts, so two clips made on one line can be told apart
+    #[test]
+    fn clips_record_their_column() {
+        let t =
+            tl("const a = text(\"h\u{e9}\"), b = rect(4, 4)\nstack(a, b,\n    color(\"#000\").for(2), stack(text(\"x\").for(1)).merge())");
+        let at: Vec<(u32, u32, u32)> = t.clips.iter().map(|c| (c.home, c.col, c.line)).collect();
+        assert_eq!(at, [(1, 11, 1), (1, 27, 1), (3, 5, 3), (0, 0, 3), (3, 33, 3)]);
     }
 
     // a bezier() ease worked out natively, alone or for all keys at once, gives the very same numbers as the
