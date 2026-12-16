@@ -12,7 +12,7 @@ Origami is a video editor where the whole edit is one JavaScript file. The app s
 
 ## Comments
 
-The user can pin comments to a spot in the picture at a moment of the video. `get_project` counts the ones not done yet. When it is above 0, or the user says "the comments", call `get_comments`: each comment has its words, its time, its spot as x and y in the units of `.pos()`, and the clips on screen then with their script lines, and each one not done comes with its frame, the spot ringed. Make the change, look at the frame with `get_frame`, then call `resolve_comment` with its id so the user sees it ticked.
+The user can pin comments to a spot in the picture at a moment of the video. `get_project` counts the ones neither answered nor verified. When it is above 0, or the user says "the comments", call `get_comments`: each comment has its words, its time, its spot as x and y in the units of `.pos()`, and the clips on screen then with their script lines, and each one not verified comes with its frame, the spot ringed. A comment follows the clip it was written on: that clip is first in its list, marked anchored, with the line and column of the call that made it. Make the change, look at the frame with `get_frame`, then call `resolve_comment` with its id and a few words on what you changed: the user reads them beside the comment. You cannot verify a comment; only the user does, in Origami. `get_comment_frames` shows a comment's frame in the export it was written on beside the frame now, and `get_rounds` lists every export's comments with their state.
 
 ## Rules
 

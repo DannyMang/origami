@@ -42,11 +42,13 @@ When another program already uses the port, Help › Copy Agent Setup Command sa
 | `get_timeline` | Every clip with its times and the script line it comes from |
 | `get_frame` | A picture of the video at the playhead or at a time the agent names. A 1080p or 4K video comes 960 pixels wide |
 | `get_comments` | Your [comments](editor.html#comments) with their times, spots, words and the clips on screen then, and each open one's frame with the spot ringed |
-| `resolve_comment` | Checks a comment off once the agent has made the change |
+| `resolve_comment` | Marks a comment answered, with a few words on what changed. Only you verify it |
+| `get_comment_frames` | A comment's frame in the export it was written on and the frame now, with the lines that changed |
+| `get_rounds` | Each export's comments with their state and the lines that changed since |
 
 - With several windows open, the project in the front window answers.
 - "This clip" and "here" work: the agent sees the selected clip and the playhead.
-- None of these tools changes your script. Through them the agent can only open a project and check off a comment. It edits the file with its own tools, so its changes arrive like a save from any other editor, and undo steps back over them.
+- None of these tools changes your script. Through them the agent can only open a project and answer a comment. It edits the file with its own tools, so its changes arrive like a save from any other editor, and undo steps back over them.
 - If you have unsaved changes in the code when the agent saves, Origami merges the two. Where you both changed the same lines it shows both and asks which to keep: see [Edit in another program](editor.html#edit-in-another-program).
 
 ## Start a project
@@ -63,7 +65,7 @@ No tool exports. Export in the app with cmd+shift+e, or have the agent run the [
 
 ## Comments
 
-Pin [comments](editor.html#comments) on the picture, then ask the agent to "do the comments". For each one it gets the frame with the spot ringed, the spot's x and y in the units of `.pos()`, and the script lines of the clips on screen. After making a change and looking at the frame, it checks the comment off and the tick shows in Origami.
+Pin [comments](editor.html#comments) on the picture, then ask the agent to "do the comments". For each one it gets the frame with the spot ringed, the spot's x and y in the units of `.pos()`, and the script lines of the clips on screen. After making a change and looking at the frame, it answers the comment with a few words, shown beside it in Origami. The comment stays open until you verify it yourself.
 
 ## Privacy
 
