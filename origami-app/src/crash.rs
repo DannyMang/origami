@@ -1,7 +1,8 @@
-use crate::{Origami, journal, pulse};
-use gpui::Context;
+use crate::{Origami, journal, prefs::Prefs, pulse};
+use gpui::{Context, EntityId};
 use std::{
     backtrace::Backtrace,
+    collections::BTreeMap,
     env, fs,
     future::{Ready, ready},
     os::unix::ffi::OsStrExt,
@@ -13,7 +14,7 @@ use std::{
     time::Duration,
 };
 
-pub static UNSAVED: Mutex<Option<(PathBuf, String)>> = Mutex::new(None);
+pub static UNSAVED: Mutex<BTreeMap<EntityId, Option<(PathBuf, String)>>> = Mutex::new(BTreeMap::new());
 pub const MARK: char = '\u{1e}';
 
 pub fn home() -> PathBuf {
@@ -64,11 +65,13 @@ pub fn mind(kept: &mut Option<(PathBuf, String)>, now: Option<(PathBuf, String)>
 }
 
 impl Origami {
-    pub fn keep(&mut self, _: &mut Context<Self>) -> Ready<()> {
+    pub fn keep(&mut self, cx: &mut Context<Self>) -> Ready<()> {
         if self.prefs.layout {
-            (self.prefs.side, self.prefs.dock) = (self.side, self.dock);
-            self.prefs.save();
+            let mut disk = Prefs::load();
+            (disk.window, disk.spot, disk.side, disk.dock) = (self.prefs.window, self.prefs.spot, self.side, self.dock);
+            disk.save();
         }
+        UNSAVED.lock().unwrap().remove(&cx.entity_id());
         match self.dirty {
             true => stash(&self.script, &self.text()),
             false => drop(fs::remove_file(spare(&self.script))),
@@ -88,8 +91,10 @@ pub fn record(what: &str, at: &str, log: &Path) {
 }
 
 fn rescue(what: &str, at: &str, log: &Path) {
-    if let Some((script, text)) = UNSAVED.try_lock().ok().and_then(|u| u.clone()) {
-        stash(&script, &text);
+    if let Ok(all) = UNSAVED.try_lock() {
+        for (script, text) in all.values().flatten() {
+            stash(script, text);
+        }
     }
     record(what, at, log);
 }
@@ -126,9 +131,10 @@ mod tests {
         let _ = fs::remove_file(spare(&script));
         fs::create_dir_all(spare(&script).parent().unwrap()).unwrap();
         std::os::unix::fs::symlink(dir.join("other"), spare(&script)).unwrap();
-        *UNSAVED.lock().unwrap() = Some((script.clone(), "text(\"b\")\n".into()));
+        let id = EntityId::from(u64::MAX);
+        UNSAVED.lock().unwrap().insert(id, Some((script.clone(), "text(\"b\")\n".into())));
         rescue("panicked at here: boom", "here\tboom", &log);
-        *UNSAVED.lock().unwrap() = None;
+        UNSAVED.lock().unwrap().remove(&id);
         assert_eq!(
             fs::read_to_string(spare(&script)).unwrap(),
             format!("{}\0text(\"b\")\n", script.display())

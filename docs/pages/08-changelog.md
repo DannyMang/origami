@@ -4,6 +4,12 @@ What changed in each version of Origami. The launch screen shows the version you
 
 ## Next (not yet released)
 
+### Dec 16
+
+- Click the project's name at the top left of the window for a list of the projects opened recently. Clicking one opens it in a new window, and Open… at the bottom picks any script to open in a new window. Each window holds one project: opening a project that is already open in another window, from the list, Open Recent, Finder or an agent, brings that window forward instead of loading it twice.
+- Projects are shown by name instead of as `edit.js`: the title bar, the window title, the launch screen and Open Recent show a project's name, which for an `edit.js` is its folder's name, beside the folder that holds it.
+- Closing a window closes only that window; closing the last one, or Quit, quits Origami. `:q` closes the window. Settings changed in one window reach the others when they come to the front, and the window that closes last no longer writes back older settings.
+
 ### Dec 14
 
 - Origami installs and runs the 3D plugin only when it is signed by Origami's own developer team.

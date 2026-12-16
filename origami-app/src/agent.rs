@@ -246,6 +246,11 @@ fn mark(parts: &Parts, did: &'static str) {
     calls.drain(..old);
 }
 
+#[cfg(not(test))]
+pub fn asked() -> bool {
+    !ASKS.lock().unwrap().is_empty()
+}
+
 fn ask(done: Option<u32>) -> Result<Seen, String> {
     let (tell, told) = mpsc::channel();
     ASKS.lock().unwrap().push((done, tell));
@@ -278,7 +283,7 @@ impl Agent {
         guide.ok_or(format!("no such topic: {topic}"))
     }
 
-    #[tool(description = "The project open in Origami and the ones opened recently.")]
+    #[tool(description = "The project in Origami's front window and the ones opened recently.")]
     async fn list_projects(&self, Extension(by): Extension<Parts>) -> Result<String, String> {
         mark(&by, "listed the projects");
         let seen = ask(None)?;
@@ -288,7 +293,7 @@ impl Agent {
     }
 
     #[tool(
-        description = "Opens a script in Origami in place of the open project. Origami asks the user first if they have unsaved changes."
+        description = "Opens a script in Origami's front window in place of its project, or brings forward the window that already has it. Origami asks the user first if they have unsaved changes."
     )]
     async fn open_project(
         &self,

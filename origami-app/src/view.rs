@@ -6,11 +6,11 @@ use crate::{
     journal,
     keys::stamp,
     lint::Issue,
-    menu::place,
     quill::trail,
     release::{VERSION, back},
     settings::gear,
     stage::{draw, letterbox},
+    windows::label,
     words::mark,
 };
 use gpui::{
@@ -1242,7 +1242,7 @@ impl Origami {
                 .child(label)
         };
         let recent = self.recent.iter().filter(|p| p.exists()).map(|p| {
-            let (path, (name, dir)) = (p.clone(), place(p));
+            let (path, (name, dir)) = (p.clone(), label(p));
             div()
                 .w(px(420.))
                 .h(px(30.))
@@ -1323,12 +1323,10 @@ impl Origami {
                             cx.notify();
                         }),
                     ))
-                    .child(
-                        button("Open\u{2026}")
-                            .border_1()
-                            .border_color(rgb(BORDER))
-                            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.browse(window, cx))),
-                    )
+                    .child(button("Open\u{2026}").border_1().border_color(rgb(BORDER)).on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| this.browse(window, cx, Self::switch)),
+                    ))
                     .child(
                         button("Docs")
                             .border_1()
@@ -1377,8 +1375,8 @@ impl Render for Origami {
         }
         if self.titled != self.script {
             self.titled.clone_from(&self.script);
-            let dir = place(&self.script).1;
-            window.set_window_title(if dir.is_empty() { "origami" } else { &dir });
+            let name = label(&self.script).0;
+            window.set_window_title(if name.is_empty() { "origami" } else { &name });
         }
         self.veil(window);
         self.heard = self.focus.is_focused(window) && self.field();
@@ -1394,7 +1392,6 @@ impl Render for Origami {
         self.settle(window);
         let tl = self.ahead();
         let focus = self.focused().cloned();
-        let dir = place(&self.script).1;
         let help = div().absolute().inset_0().p_4().flex().items_center().justify_center().child(
             card()
                 .id("help")
@@ -1559,13 +1556,18 @@ impl Render for Origami {
                 .flex_none()
                 .flex()
                 .items_center()
-                .pl(px(80.))
+                .pl(px(72.))
                 .gap_2()
                 .bg(rgb(BAR))
                 .border_b_1()
                 .border_color(rgb(BORDER))
-                .child(dir)
-                .child(div().text_color(rgb(DIM)).child("origami"))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .child(self.projects(cx))
+                        .child(div().text_color(rgb(DIM)).child("origami")),
+                )
                 .child(div().flex_1())
                 .child(self.inbox(cx))
                 .child(self.tool(gear(), cx, |t, _, cx| t.tuning(cx)).mr(px(6.))),

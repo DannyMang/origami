@@ -729,7 +729,7 @@ mod tests {
                 point(px(o.lead() + (t / o.per_px(window)) as f32), px(h - 28. - o.dock + RULER + lane))
             })
         };
-        let (first, word, moved, far) = (spot(cx, 1., 84.), spot(cx, 3., 28.), spot(cx, 4., 28.), point(px(200.), px(10.)));
+        let (first, word, moved, far) = (spot(cx, 1., 84.), spot(cx, 3., 28.), spot(cx, 4., 28.), point(px(600.), px(10.)));
         let click = |cx: &mut VisualTestContext, at: Point<Pixels>, count: usize| {
             let button = if count == 2 { MouseButton::Right } else { MouseButton::Left };
             cx.simulate_mouse_move(at, None, Modifiers::default());
