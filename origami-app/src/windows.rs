@@ -284,4 +284,55 @@ mod tests {
         assert_eq!(scripts(cx), [b]);
         assert_eq!(rooms(cx), [room]);
     }
+
+    // quitting with several windows closes the saved ones and asks about each unsaved one, whose text is kept against a crash
+    #[gpui::test]
+    fn quitting_asks_about_each_unsaved_window(cx: &mut TestAppContext) {
+        let dir = fs::canonicalize(crate::tests::scratch("windows-quit")).unwrap();
+        let all = [dir.join("a/a.js"), dir.join("b/b.js"), dir.join("c/c.js")];
+        for p in &all {
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, "text(\"a\").for(1)\n").unwrap();
+            let _ = fs::remove_file(crate::crash::spare(p));
+        }
+        cx.update(menu::install);
+        let frame = Bounds::new(point(px(0.), px(0.)), size(px(800.), px(500.)));
+        cx.update(|cx| raise(cx, Prefs::default(), frame, all[0].clone(), false)).unwrap();
+        cx.run_until_parked();
+        let open = |cx: &mut TestAppContext| -> Vec<WindowHandle<Origami>> {
+            cx.update(|cx| cx.windows().into_iter().filter_map(|w| w.downcast::<Origami>()).collect())
+        };
+        let first = open(cx)[0];
+        for p in &all[1..] {
+            first.update(cx, |o, window, cx| o.travel(p.clone(), window, cx)).unwrap();
+            cx.run_until_parked();
+        }
+        let tick = |cx: &mut TestAppContext| {
+            for _ in 0..5 {
+                cx.executor().advance_clock(Duration::from_millis(100));
+                cx.run_until_parked();
+            }
+        };
+        tick(cx);
+        let wins = open(cx);
+        assert_eq!(wins.len(), 3);
+        for (w, s) in wins[1..].iter().zip(["b", "c"]) {
+            w.update(cx, |o, _, _| (o.lines, o.dirty) = (vec![format!("text(\"{s}\").for(2)")], true))
+                .unwrap();
+        }
+        tick(cx);
+        let kept = |p: &PathBuf| fs::read_to_string(crate::crash::spare(p)).ok().map(|t| t.contains(").for(2)"));
+        assert_eq!(all.iter().map(kept).collect::<Vec<_>>(), [None, Some(true), Some(true)]);
+        cx.dispatch_action(first.into(), menu::Quit);
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Cancel");
+        cx.simulate_prompt_answer("Discard");
+        cx.run_until_parked();
+        let left: Vec<_> = open(cx)
+            .iter()
+            .map(|w| w.update(cx, |o, _, _| (o.script.clone(), o.dirty)).unwrap())
+            .collect();
+        assert_eq!(left, [(all[1].clone(), true)]);
+        assert_eq!(all.iter().map(kept).collect::<Vec<_>>(), [None, Some(true), None]);
+    }
 }
