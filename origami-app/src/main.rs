@@ -929,12 +929,7 @@ fn main() {
             .primary_display()
             .map_or(room, |d| room.min(&d.bounds().size.map(|side| side - px(1.))));
         let frame = spot.map_or_else(|| Bounds::centered(None, fit, cx), |at| Bounds::new(at, room));
-        cx.on_window_closed(|cx| {
-            if cx.windows().is_empty() {
-                cx.quit();
-            }
-        })
-        .detach();
+        windows::closing(cx);
         cx.on_app_quit(|_| {
             halt();
             async {}

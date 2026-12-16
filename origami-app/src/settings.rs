@@ -242,13 +242,14 @@ impl Origami {
         cx.notify();
     }
 
-    pub fn room(&self) {
+    pub fn room(&self, cx: &App) {
         let room = match self.prefs.cache {
             0 => Preview::default().room,
             mb => mb << 20,
         };
+        let windows = cx.windows().iter().filter(|w| w.downcast::<Origami>().is_some()).count();
         for preview in [&self.preview, &self.scout] {
-            preview.lock().unwrap().room = room;
+            preview.lock().unwrap().limit(room / windows.max(1));
         }
     }
 
@@ -261,7 +262,7 @@ impl Origami {
             self.mtime = None;
         }
         if was.cache != self.prefs.cache {
-            self.room();
+            self.room(cx);
         }
         self.deaf |= was.keys != self.prefs.keys;
         cx.notify();

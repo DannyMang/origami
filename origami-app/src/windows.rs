@@ -110,7 +110,6 @@ pub fn raise(cx: &mut App, prefs: Prefs, frame: Bounds<Pixels>, script: PathBuf,
                 (app.side, app.dock) = (prefs.side, prefs.dock);
             }
             (app.prefs, app.prior) = (prefs.clone(), prefs);
-            app.room();
             match script.as_os_str().is_empty() {
                 true => app.hoist(cx),
                 false => app.open(script, cx),
@@ -118,7 +117,22 @@ pub fn raise(cx: &mut App, prefs: Prefs, frame: Bounds<Pixels>, script: PathBuf,
             app
         })
     })?;
+    share(cx);
     Ok(())
+}
+
+pub fn closing(cx: &mut App) {
+    cx.on_window_closed(|cx| match cx.windows().is_empty() {
+        true => cx.quit(),
+        false => share(cx),
+    })
+    .detach();
+}
+
+fn share(cx: &mut App) {
+    for window in cx.windows().into_iter().filter_map(|w| w.downcast::<Origami>()) {
+        let _ = window.update(cx, |o, _, cx| o.room(cx));
+    }
 }
 
 impl Origami {
@@ -210,6 +224,7 @@ impl Origami {
 mod tests {
     use super::*;
     use gpui::{TestAppContext, WindowHandle};
+    use origami_engine::Preview;
     use std::fs;
 
     // a project is named after its script, or its folder for an edit.js, beside the folder that holds it
@@ -220,7 +235,7 @@ mod tests {
         assert_eq!(named("/m/Desktop/test.js"), ("test".into(), "Desktop".into()));
     }
 
-    // a project opens in its own window, an open one comes to the front instead, and closing one window keeps the other
+    // a project opens in its own window, an open one comes to the front instead, windows share the frame memory, closing one keeps the other
     #[gpui::test]
     fn projects_open_in_their_own_windows(cx: &mut TestAppContext) {
         let dir = fs::canonicalize(crate::tests::scratch("windows")).unwrap();
@@ -230,6 +245,7 @@ mod tests {
             fs::write(p, "text(\"a\").for(1)\n").unwrap();
         }
         cx.update(menu::install);
+        cx.update(closing);
         let frame = Bounds::new(point(px(0.), px(0.)), size(px(800.), px(500.)));
         cx.update(|cx| raise(cx, Prefs::default(), frame, a.clone(), false)).unwrap();
         cx.run_until_parked();
@@ -244,8 +260,17 @@ mod tests {
             first.update(cx, |o, window, cx| o.travel(b.clone(), window, cx)).unwrap();
             cx.run_until_parked();
         };
+        let rooms = |cx: &mut TestAppContext| -> Vec<usize> {
+            all(cx)
+                .iter()
+                .map(|w| w.update(cx, |o, _, _| o.preview.lock().unwrap().room).unwrap())
+                .collect()
+        };
+        let room = Preview::default().room;
+        assert_eq!(rooms(cx), [room]);
         go(cx);
         assert_eq!(scripts(cx), [a.clone(), b.clone()]);
+        assert_eq!(rooms(cx), [room / 2, room / 2]);
         let second = all(cx)[1];
         for f in [Origami::travel, Origami::switch] {
             first.update(cx, |_, window, _| window.activate_window()).unwrap();
@@ -257,5 +282,6 @@ mod tests {
         first.update(cx, |o, window, cx| o.leave(window, cx)).unwrap();
         cx.run_until_parked();
         assert_eq!(scripts(cx), [b]);
+        assert_eq!(rooms(cx), [room]);
     }
 }
