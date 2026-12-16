@@ -12,8 +12,11 @@ use hyper_util::{
     service::TowerToHyperService,
 };
 use image::{ExtendedColorType, codecs::jpeg::JpegEncoder};
-use origami_engine::{Film, Preview, look};
-use origami_lang::{Kind, Timeline};
+use origami_engine::{
+    Film, Preview, look,
+    notes::{self, State},
+};
+use origami_lang::{Clip, Kind, Timeline};
 use rmcp::{
     ServerHandler,
     handler::server::{common::Extension, wrapper::Parameters},
@@ -88,6 +91,7 @@ struct Seen {
     unsaved: bool,
     rifts: usize,
     comments: Vec<Comment>,
+    lost: Vec<u32>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -334,7 +338,7 @@ impl Agent {
             "issues": seen.issues.iter().map(|(row, text)| json!({ "line": row + 1, "text": text })).collect::<Vec<_>>(),
             "unsaved": seen.unsaved,
             "conflicts": seen.rifts,
-            "comments": seen.comments.iter().filter(|c| !c.done).count(),
+            "comments": seen.comments.iter().filter(|c| c.state != State::Verified).count(),
         });
         Ok(state.to_string())
     }
@@ -392,7 +396,7 @@ impl Agent {
     }
 
     #[tool(
-        description = "The comments the user left on the video, each with an id, a time in seconds, a spot in the picture (x and y from the top left, in the units of .pos()), their words, whether it is done, and the clips on screen at that time with their script lines, topmost first. Each comment not done comes with its frame, the spot ringed. Make each change, look at the frame, then call resolve_comment."
+        description = "The comments the user left on the video, each with an id, a time in seconds, a spot in the picture (x and y from the top left, in the units of .pos()), their words, whether it is done, and the clips on screen at that time with their script lines, topmost first. A comment follows the clip it was written on: that clip comes first, marked anchored, with the line and column of the call that made it, and the time is where that moment of the clip plays now. A comment marked unplaced lost its clip: its time is the last one known. Each comment not done comes with its frame, the spot ringed. Make each change, look at the frame, then call resolve_comment."
     )]
     async fn get_comments(
         &self,
@@ -402,18 +406,26 @@ impl Agent {
         mark(&by, "read the comments");
         let seen = seen(project)?;
         let tl = &seen.tl;
-        let on = |t: f64| {
-            let shown = tl.clips.iter().rev().filter(|c| c.start <= t && t < c.end);
-            shown
-                .map(|c| json!({ "line": c.line, "kind": c.kind, "label": c.label }))
-                .collect::<Vec<_>>()
+        let on = |n: &Comment| {
+            let held = notes::find(n, tl).map(|f| f.0);
+            let shown = tl
+                .clips
+                .iter()
+                .rev()
+                .filter(|c| c.start <= n.t && n.t < c.end && held.is_none_or(|h| h.z != c.z));
+            let one = |c: &Clip| json!({ "line": c.line, "kind": c.kind, "label": c.label, "made_on_line": c.home, "column": c.col });
+            let first = held.map(
+                |c| json!({ "anchored": true, "line": c.line, "kind": c.kind, "label": c.label, "made_on_line": c.home, "column": c.col }),
+            );
+            first.into_iter().chain(shown.map(one)).collect::<Vec<_>>()
         };
-        let all = seen
-            .comments
-            .iter()
-            .map(|c| json!({ "id": c.id, "time": c.t, "x": c.x, "y": c.y, "text": c.text, "done": c.done, "clips": on(c.t) }));
+        let all = seen.comments.iter().map(|c| {
+            let done = c.state == State::Verified;
+            let unplaced = seen.lost.contains(&c.id);
+            json!({ "id": c.id, "time": c.t, "x": c.x, "y": c.y, "text": c.text, "done": done, "unplaced": unplaced, "clips": on(c) })
+        });
         let mut out = vec![ContentBlock::text(json!(all.collect::<Vec<_>>()).to_string())];
-        for c in seen.comments.iter().filter(|c| !c.done) {
+        for c in seen.comments.iter().filter(|c| c.state != State::Verified) {
             let t = c.t.clamp(0., (tl.duration - 1. / tl.fps.max(1) as f64).max(0.));
             out.push(ContentBlock::text(format!("comment {} at {t} s, the spot ringed:", c.id)));
             out.push(picture(&self.0, tl, t, Some((c.x, c.y)))?.0);
@@ -462,6 +474,7 @@ impl Origami {
                 unsaved: self.dirty,
                 rifts: self.rifts.len(),
                 comments: self.comments.clone(),
+                lost: self.lost.clone(),
             });
         }
     }
@@ -539,6 +552,7 @@ mod tests {
     use super::{GUIDES, IDLE, Topic, callers, host, link, mark, ours, serve, shrunk};
     use crate::{Origami, comment::Comment, tests::window};
     use gpui::{Entity, TestAppContext, VisualTestContext};
+    use origami_engine::notes::State;
     use serde_json::{Value, json};
     use std::{
         fs,
@@ -612,13 +626,10 @@ mod tests {
         cx.update(crate::menu::install);
         let (view, cx) = window(cx, "agent", "color(\"#ff0000\").for(2)\n");
         let script = view.update(cx, |o, _| {
-            let said = |id, t, done| Comment {
-                id,
-                t,
-                x: 0.25,
-                y: 0.5,
-                text: "brighter".into(),
-                done,
+            let said = |id, t, done| {
+                let mut c = Comment::new(id, t, (0.25, 0.5), "brighter".into());
+                c.state = if done { State::Verified } else { State::Open };
+                c
             };
             o.comments = vec![said(1, 1., false), said(2, 1.5, true)];
             o.script.canonicalize().unwrap()

@@ -221,6 +221,7 @@ struct Origami {
     commenting: bool,
     writing: Option<comment::Comment>,
     recalled: Option<u32>,
+    lost: Vec<u32>,
     landing: Option<(f64, bool)>,
     arrivals: (Vec<PathBuf>, Vec<Clip>),
     veiled: bool,
@@ -458,6 +459,7 @@ impl Origami {
                 let sel = self.sel;
                 self.seek(self.t);
                 self.sel = sel;
+                self.trail();
                 self.redraft(cx);
                 self.refresh(cx);
             }
@@ -1000,6 +1002,7 @@ fn fresh(focus: FocusHandle, recent: Vec<PathBuf>) -> Origami {
         commenting: false,
         writing: None,
         recalled: None,
+        lost: vec![],
         landing: None,
         arrivals: (vec![], vec![]),
         veiled: false,

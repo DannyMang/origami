@@ -1,6 +1,7 @@
 mod audio;
 mod cast;
 mod cli;
+mod diff;
 mod export;
 mod fx;
 mod grade;
@@ -8,6 +9,7 @@ mod lut;
 mod memo;
 mod mic;
 mod model;
+pub mod notes;
 mod pixels;
 mod place;
 mod preview;
@@ -19,6 +21,7 @@ mod timing;
 
 pub use audio::{Player, output, outputs};
 pub use cli::cli;
+pub use diff::diff;
 pub use export::{Codec, Opts, cease, guard, halt, render, shell, sized};
 pub use memo::{forget, remembered};
 pub use mic::{Mic, inputs};

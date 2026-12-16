@@ -10,22 +10,12 @@ use gpui::{
     App, Bounds, Context, Div, Keystroke, MouseButton, MouseExitEvent, PathBuilder, Pixels, Point, Window, canvas, deferred, div, point,
     prelude::*, px, rgb, rgba,
 };
-use serde::{Deserialize, Serialize};
+pub use origami_engine::notes::Note as Comment;
+use origami_engine::notes::{self, State};
 use std::{fs, path::Path};
 
-#[derive(Clone, Serialize, Deserialize)]
-pub struct Comment {
-    pub id: u32,
-    pub t: f64,
-    pub x: f64,
-    pub y: f64,
-    pub text: String,
-    pub done: bool,
-}
-
 pub fn read(script: &Path) -> Vec<Comment> {
-    let text = origami_lang::load(&crash::kept(script, "comments"));
-    text.ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    notes::read(&crash::kept(script, "comments"))
 }
 
 fn bubble(color: u32) -> Div {
@@ -80,9 +70,22 @@ unsafe extern "C" {
 
 impl Origami {
     fn remember(&self) {
-        let file = crash::kept(&self.script, "comments");
-        let _ = file.parent().map(fs::create_dir_all);
-        let _ = origami_lang::save(&file, serde_json::to_string(&self.comments).unwrap_or_default());
+        let _ = notes::write(&crash::kept(&self.script, "comments"), &self.comments);
+    }
+
+    pub fn trail(&mut self) {
+        let file = crash::kept(&self.script, "placed");
+        let old = origami_lang::load(&file).map_or_else(|_| self.agreed.clone(), |t| notes::lines(&t));
+        let was = self.comments.clone();
+        self.lost = notes::follow(&mut self.comments, &old, &self.agreed, &self.tl);
+        if old != self.agreed || !file.exists() {
+            let _ = file.parent().map(fs::create_dir_all);
+            let _ = origami_lang::save(&file, self.agreed.join("\n"));
+        }
+        if was != self.comments {
+            self.comments.sort_by(|a, b| a.t.total_cmp(&b.t));
+            self.remember();
+        }
     }
 
     pub fn comment(&mut self) {
@@ -136,17 +139,9 @@ impl Origami {
         if !(0. ..=1.).contains(&x) || !(0. ..=1.).contains(&y) {
             return self.note = "click inside the picture to place the comment".into();
         }
-        let round = |v: f64| (v * 1e3).round() / 1e3;
         let id = self.comments.iter().map(|c| c.id).max().unwrap_or(0) + 1;
         (self.commenting, self.player) = (false, None);
-        self.writing = Some(Comment {
-            id,
-            t: round(self.t),
-            x: round(x),
-            y: round(y),
-            text: String::new(),
-            done: false,
-        });
+        self.writing = Some(Comment::new(id, self.t, (x, y), String::new()));
         self.note = "type the comment \u{b7} enter keeps it \u{b7} esc drops it".into();
     }
 
@@ -171,11 +166,12 @@ impl Origami {
     }
 
     pub fn file(&mut self) {
-        let Some(c) = self.writing.take() else { return };
+        let Some(mut c) = self.writing.take() else { return };
         self.note.clear();
         if c.text.trim().is_empty() {
             return;
         }
+        notes::anchor(&mut c, &self.tl, false);
         self.comments.push(c);
         self.comments.sort_by(|a, b| a.t.total_cmp(&b.t));
         self.remember();
@@ -183,7 +179,10 @@ impl Origami {
 
     pub fn resolve(&mut self, id: u32, done: Option<bool>) {
         if let Some(c) = self.comments.iter_mut().find(|c| c.id == id) {
-            c.done = done.unwrap_or(!c.done);
+            c.state = match done.unwrap_or(c.state != State::Verified) {
+                true => State::Verified,
+                false => State::Open,
+            };
             self.remember();
         }
     }
@@ -198,13 +197,15 @@ impl Origami {
             return vec![];
         }
         let (sheet, room, frame) = (self.sheet(), self.stage, |t: f64| (t * self.fps()).round() as i64);
-        let due = |c: &&Comment| frame(c.t) == frame(self.t) && (!c.done || self.recalled == Some(c.id));
+        let away = |c: &Comment| c.state == State::Verified || self.lost.contains(&c.id);
+        let due = |c: &&Comment| frame(c.t) == frame(self.t) && (!away(c) || self.recalled == Some(c.id));
         let here = self.comments.iter().filter(due).map(|c| (c, false));
         let shown = here.chain(self.writing.iter().map(|c| (c, true)));
         shown
             .flat_map(|(c, writing)| {
                 let spot = sheet.origin - room.origin + point(sheet.size.width * c.x as f32, sheet.size.height * c.y as f32);
-                let tip = tear(if c.done { GREEN } else { BLUE })
+                let done = c.state == State::Verified;
+                let tip = tear(if done { GREEN } else { BLUE })
                     .absolute()
                     .left(spot.x - px(3.))
                     .top(spot.y - px(21.));
@@ -214,7 +215,7 @@ impl Origami {
                     .px(px(8.))
                     .py(px(3.))
                     .text_size(px(12.))
-                    .text_color(rgb(if c.done { DIM } else { TEXT }))
+                    .text_color(rgb(if done { DIM } else { TEXT }))
                     .when(writing, |d| d.debug_selector(|| "comment-words".into()))
                     .child(if writing { format!("{}\u{258f}", c.text) } else { c.text.clone() });
                 let words = match c.x < 0.6 {
@@ -243,8 +244,12 @@ impl Origami {
                 .child(label)
         };
         let row = |c: &Comment| {
-            let (id, t) = (c.id, c.t);
-            let (mark, tone) = if c.done { ("\u{2713}", GREEN) } else { ("\u{25cb}", DIM) };
+            let (id, t, done) = (c.id, c.t, c.state == State::Verified);
+            let (mark, tone) = if done { ("\u{2713}", GREEN) } else { ("\u{25cb}", DIM) };
+            let adrift = self
+                .lost
+                .contains(&id)
+                .then(|| div().flex_none().text_color(rgb(DIM)).child("unplaced"));
             div()
                 .h(px(26.))
                 .px(px(6.))
@@ -264,12 +269,13 @@ impl Origami {
                 )
                 .child(side(mark, tone, id, |this, id| this.resolve(id, None)))
                 .child(div().flex_none().text_color(rgb(DIM)).child(stamp(c.t)))
+                .children(adrift)
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .text_color(rgb(if c.done { DIM } else { TEXT }))
+                        .text_color(rgb(if done { DIM } else { TEXT }))
                         .child(c.text.clone()),
                 )
                 .child(side("\u{2715}", DIM, id, Self::forget))
@@ -291,7 +297,7 @@ impl Origami {
 
     pub fn inbox(&self, cx: &mut Context<Self>) -> Div {
         let list = (self.menu == "comments").then(|| deferred(enter(self.thread(cx), "comments", ENTER, true)));
-        let open = self.comments.iter().filter(|c| !c.done).count();
+        let open = self.comments.iter().filter(|c| c.state != State::Verified).count();
         let label = div()
             .flex()
             .items_center()
@@ -346,8 +352,16 @@ mod tests {
         cx.simulate_keystrokes("enter");
         let kept = super::read(&path);
         assert_eq!(
-            (kept.len(), kept[0].t, kept[0].x, kept[0].y, kept[0].text.as_str(), kept[0].done),
-            (1, 1.5, 0.25, 0.75, "more blue", false)
+            (
+                kept.len(),
+                kept[0].t,
+                kept[0].x,
+                kept[0].y,
+                kept[0].text.as_str(),
+                kept[0].state,
+                kept[0].home
+            ),
+            (1, 1.5, 0.25, 0.75, "more blue", super::State::Open, Some(1))
         );
 
         view.update(cx, |o, _| o.seek(3.));
@@ -359,7 +373,7 @@ mod tests {
         assert_eq!(view.update(cx, |o, _| (o.t, o.menu, o.pins().len())), (1.5, "", 2));
         press(cx, "comments");
         cx.simulate_click(below(14.), Modifiers::default());
-        assert!(super::read(&path)[0].done && view.update(cx, |o, _| o.menu) == "comments");
+        assert!(super::read(&path)[0].state == super::State::Verified && view.update(cx, |o, _| o.menu) == "comments");
         let right = f32::from(row.size.width) - 14.;
         cx.simulate_click(below(right), Modifiers::default());
         assert!(super::read(&path).is_empty() && view.update(cx, |o, _| o.comments.is_empty() && o.menu == "comments"));
@@ -373,6 +387,52 @@ mod tests {
         assert!(view.update(cx, |o, _| o.writing.is_none() && o.comments.is_empty()));
         spot(cx, 1.2, 0.5);
         assert!(view.update(cx, |o, _| o.writing.is_none()));
+    }
+
+    // a comment written on a clip moves with it when the saved script changes, and is listed as unplaced once the clip is gone
+    #[gpui::test]
+    fn comments_follow_their_clip(cx: &mut TestAppContext) {
+        let src = "const sky = color(\"#203040\").for(4)\nstack(sky, text(\"hi\").at(1).for(2))";
+        let (view, cx) = crate::tests::window(cx, "comment-follow", src);
+        let path = env::temp_dir().join("origami-comment-follow-test.js");
+        for what in ["comments", "placed"] {
+            let _ = fs::remove_file(crate::crash::kept(&path, what));
+        }
+        view.update_in(cx, |o, window, _| {
+            (o.agreed, o.t) = (o.lines.clone(), 1.5);
+            o.trail();
+            window.focus(&o.focus);
+        });
+        cx.run_until_parked();
+        let sheet = view.update(cx, |o, _| o.sheet());
+        cx.simulate_keystrokes("c");
+        cx.simulate_click(sheet.center(), Modifiers::default());
+        cx.simulate_keystrokes("b i g enter");
+        let held = |cx: &mut VisualTestContext| {
+            view.update(cx, |o, _| {
+                let c = &o.comments[0];
+                (c.home, c.col, c.within, c.t, o.lost.clone(), o.pins().len())
+            })
+        };
+        assert_eq!(held(cx), (Some(2), Some(12), Some(0.5), 1.5, vec![], 2));
+        let edit = |cx: &mut VisualTestContext, src: &str, t: f64| {
+            view.update(cx, |o, _| {
+                fs::write(&o.script, src).unwrap();
+                let tl = origami_lang::eval(&o.script, false, origami_engine::footprint).unwrap();
+                (o.agreed, o.tl, o.t) = (src.lines().map(String::from).collect(), Arc::new(tl), t);
+                o.trail();
+            });
+        };
+        edit(
+            cx,
+            &format!("// a title card\n{}", src.replace(".at(1).for(2)", ".at(2.5).for(1)")),
+            3.,
+        );
+        assert_eq!(held(cx), (Some(3), Some(12), Some(0.5), 3., vec![], 2));
+        assert_eq!(super::read(&path)[0].t, 3.);
+        edit(cx, "// a title card\nconst sky = color(\"#203040\").for(4)\nstack(sky)", 3.);
+        assert_eq!(held(cx), (Some(3), None, Some(0.5), 3., vec![1], 0));
+        assert_eq!(super::read(&path).len(), 1);
     }
 
     // the c key turns comment mode on and off, the pointer changes only over the picture,
