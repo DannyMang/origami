@@ -1121,10 +1121,10 @@ impl Preview {
             let ([x0, y0, x1, y1], (pw, ph)) = (raw.1, (size.0 as f64, size.1 as f64));
             let area = match edge {
                 Some(m) if x0 < x1 => [
-                    (x0 as f64 - m).max(0.),
-                    (y0 as f64 - m).max(0.),
-                    (x1 as f64 + m).min(pw),
-                    (y1 as f64 + m).min(ph),
+                    (x0 as f64 - m - 1.).max(0.),
+                    (y0 as f64 - m - 1.).max(0.),
+                    (x1 as f64 + m + 1.).min(pw),
+                    (y1 as f64 + m + 1.).min(ph),
                 ]
                 .map(|v| v as usize),
                 Some(_) => [0; 4],
@@ -1138,8 +1138,9 @@ impl Preview {
             };
             let px = c.grade.as_ref().map_or(px.clone(), |g| grade::paint(g, px, (w, h), vec![]));
             let px = fx::paint(&now, px, (w, h), k);
+            let window = Some((px.clone(), size, at, [area[0], area[1], w, h]));
             if !still {
-                return Some((px, size, at, [area[0], area[1], w, h]));
+                return window;
             }
             let (px, cut) = match c.depth {
                 None => {
@@ -1150,9 +1151,10 @@ impl Preview {
             };
             let raw = (now != c.fx).then_some(raw);
             let room = |g: &Held| g.2.1.len() + g.1.as_ref().map_or(0, |r| r.0.len());
-            if self.groups[0].values().map(room).sum::<usize>() + px.len() + raw.as_ref().map_or(0, |r| r.0.len()) <= 1 << 27 {
-                self.groups[0].insert(key, (cast.into_iter().cloned().collect(), raw, (mark, px.clone(), cut), trail));
+            if self.groups[0].values().map(room).sum::<usize>() + px.len() + raw.as_ref().map_or(0, |r| r.0.len()) > 1 << 27 {
+                return window;
             }
+            self.groups[0].insert(key, (cast.into_iter().cloned().collect(), raw, (mark, px.clone(), cut), trail));
             return Some((px, size, at, cut));
         }
         let now = fx::now(&c.fx, i);
