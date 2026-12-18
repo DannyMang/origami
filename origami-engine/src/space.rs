@@ -1,4 +1,7 @@
-use crate::place::{grown, live, place, seat};
+use crate::{
+    model::metre,
+    place::{grown, live, place, seat},
+};
 use origami_lang::{Clip, Joint, Kind, Timeline, Val};
 
 pub type Mat = [[f64; 4]; 3];
@@ -97,9 +100,9 @@ pub fn pose(c: &Clip, f: f64, (w, h): (f64, f64), (tw, th): (f64, f64), baked: b
         .fold(mul(&shift(mid.0, mid.1, z), &aimed), |m, j| mul(&link(j, f, (w, h)), &m))
 }
 
-fn fit(tl: &Timeline, (w, h): (f64, f64), spin: &Mat) -> ([f64; 3], f64) {
+fn fit(tl: &Timeline, (w, h): (f64, f64), spin: &Mat) -> ([f64; 3], f64, f64) {
     let (lens, deep) = (w * 50. / 36., |c: &&Clip| {
-        c.depth.is_some() || matches!(c.kind, Kind::Camera | Kind::Model | Kind::Light)
+        c.kind != Kind::Light && (c.depth.is_some() || matches!(c.kind, Kind::Camera | Kind::Model))
     });
     let shot = |zoom: f64| {
         [
@@ -110,13 +113,18 @@ fn fit(tl: &Timeline, (w, h): (f64, f64), spin: &Mat) -> ([f64; 3], f64) {
             (-w / 2., h / 2., zoom),
         ]
     };
+    let mut shots: Vec<_> = tl.clips.iter().filter(|c| c.kind == Kind::Camera).collect();
+    shots.sort_by(|a, b| a.start.total_cmp(&b.start));
+    let held = shots
+        .iter()
+        .fold(0., |at: f64, c| if c.start <= at + 1e-6 { at.max(c.end) } else { at });
     let mut dots = vec![];
-    if !tl.clips.iter().any(|c| c.kind == Kind::Camera) {
+    if held + 1e-6 < tl.duration {
         dots.extend(shot(lens).map(|(x, y, z)| [x + w / 2., y + h / 2., z - lens]));
     }
     for c in tl.clips.iter().filter(deep) {
         let (tw, th) = match c.kind {
-            Kind::Text | Kind::Camera | Kind::Model | Kind::Light => (0., 0.),
+            Kind::Text | Kind::Camera | Kind::Model => (0., 0.),
             _ => {
                 let (tw, th, ..) = place(c, (w, h), w / tl.size.0 as f64);
                 (tw, th)
@@ -126,6 +134,10 @@ fn fit(tl: &Timeline, (w, h): (f64, f64), spin: &Mat) -> ([f64; 3], f64) {
             ((c.end - c.start) * tl.fps as f64).round().max(1.) - 1.,
             match c.kind {
                 Kind::Camera => shot(w * c.size / 36.).to_vec(),
+                Kind::Model => {
+                    let m = metre(c, w) / 2.;
+                    vec![(-m, -m, 0.), (m, -m, 0.), (m, m, 0.), (-m, m, 0.)]
+                }
                 _ => vec![(0., 0., 0.), (tw, 0., 0.), (tw, th, 0.), (0., th, 0.)],
             },
         );
@@ -143,6 +155,7 @@ fn fit(tl: &Timeline, (w, h): (f64, f64), spin: &Mat) -> ([f64; 3], f64) {
     (
         [0, 1, 2].map(|r| (0..3).map(|i| spin[r][i] * mid[i]).sum()),
         0.9 * (w / (x.1 - x.0).max(1.)).min(h / (y.1 - y.0).max(1.)),
+        z.1 - z.0,
     )
 }
 
@@ -157,8 +170,9 @@ pub fn eye(tl: &Timeline, t: f64, ahead: f64, (w, h): (f64, f64), look: Option<L
         let (mid, far, zoom) = match look {
             Look::Free(..) => ([w / 2., h / 2., -w * 0.2], w * 4., w * 50. / 36.),
             _ => {
-                let (mid, k) = fit(tl, (w, h), &spin);
-                (mid, w * 200., w * 200. * k)
+                let (mid, k, deep) = fit(tl, (w, h), &spin);
+                let far = (w * 200.).max(deep * 10.);
+                (mid, far, far * k)
             }
         };
         let at = mul(&mul(&shift(mid[0], mid[1], mid[2]), &spin), &shift(0., 0., -far));
@@ -209,10 +223,10 @@ pub fn framed(e: &Eye, tl: &Timeline, c: &Clip, t: f64, size: (f64, f64), k: f64
     Some([a?, b?, d?, f?])
 }
 
-pub fn frustum(tl: &Timeline, t: f64, (w, h): (f64, f64), look: Look) -> Vec<[(f64, f64); 2]> {
-    let (cam, e) = (eye(tl, t, 0., (w, h), None), eye(tl, t, 0., (w, h), Some(look)));
+pub fn frustum(tl: &Timeline, t: f64, (w, h): (f64, f64), e: &Eye) -> Vec<[(f64, f64); 2]> {
+    let cam = eye(tl, t, 0., (w, h), None);
     let world = inverse(&cam.view);
-    let seen = |(x, y, z): (f64, f64, f64)| spot(&e, &mul(&world, &shift(x, y, z)), (0., 0.), (w, h));
+    let seen = |(x, y, z): (f64, f64, f64)| spot(e, &mul(&world, &shift(x, y, z)), (0., 0.), (w, h));
     let frame = [(-1., -1.), (1., -1.), (1., 1.), (-1., 1.)].map(|(x, y)| (x * w / 2., y * h / 2., cam.zoom));
     let sides = (0..4).flat_map(|i| [((0., 0., 0.), frame[i]), (frame[i], frame[(i + 1) % 4])]);
     sides.filter_map(|(a, b)| Some([seen(a)?, seen(b)?])).collect()
@@ -460,7 +474,7 @@ mod tests {
         for look in [Look::Top, Look::Front, Look::Side] {
             let (q, cone) = (
                 corners(&tl, &tl.clips[0], 0., FRAME, 1., Some(look)).unwrap(),
-                frustum(&tl, 0., FRAME, look),
+                frustum(&tl, 0., FRAME, &eye(&tl, 0., 0., FRAME, Some(look))),
             );
             assert!(
                 q.iter().all(inside) && cone.len() == 8 && cone.iter().flatten().all(inside),

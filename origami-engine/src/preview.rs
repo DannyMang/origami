@@ -649,6 +649,7 @@ pub struct Preview {
     pub rough: bool,
     pub wait: bool,
     pub look: Option<Look>,
+    seen: Option<((usize, usize), Eye)>,
     pub halt: Arc<AtomicBool>,
 }
 
@@ -680,6 +681,7 @@ impl Default for Preview {
             rough: false,
             wait: false,
             look: None,
+            seen: None,
             halt: Arc::default(),
         }
     }
@@ -1382,10 +1384,21 @@ impl Preview {
         }
     }
 
+    fn chart(&mut self, tl: &Timeline, (pw, ph): (usize, usize)) -> Option<Eye> {
+        let look = self.look?;
+        let e = match self.seen {
+            Some((size, e)) if size == (pw, ph) => e,
+            _ => eye(tl, 0., 0., (pw as f64, ph as f64), Some(look)),
+        };
+        self.seen = Some(((pw, ph), e));
+        Some(e)
+    }
+
     fn scene(&mut self, out: &mut [u8], run: &[&Clip], tl: &Timeline, t: f64, (pw, ph): (usize, usize), k: f64) {
         let (size, fps, mut flats, mut ghosts, mut shades) = ((pw as f64, ph as f64), tl.fps as f64, vec![], vec![], vec![]);
-        let (front, open) = (eye(tl, t, 0., size, self.look), tl.shutter / 360.);
-        let ends = [-open / 2., open / 2.].map(|a| eye(tl, t, a, size, self.look));
+        let (seen, open) = (self.chart(tl, (pw, ph)), tl.shutter / 360.);
+        let front = seen.unwrap_or_else(|| eye(tl, t, 0., size, None));
+        let ends = [-open / 2., open / 2.].map(|a| seen.unwrap_or_else(|| eye(tl, t, a, size, None)));
         for c in run {
             let at = held(c, t);
             let i = ((at - c.start) * fps).round() as usize;
@@ -1481,11 +1494,7 @@ impl Preview {
         };
         let shining = |l: &&Clip| l.kind == Kind::Light && l.shadow && l.lamp != "point" && live(l, t) && self.look.is_none();
         let shot = |ahead: f64| {
-            let e = if self.look.is_some() {
-                front
-            } else {
-                eye(tl, t, ahead, size, None)
-            };
+            let e = seen.unwrap_or_else(|| eye(tl, t, ahead, size, None));
             let sheet = |(c, i, a, baked, mips, tile, fine, depth): &'_ Flat3| {
                 let world = pose(c, i + ahead, size, *tile, *baked).map(|r| [r[0] / fine.0, r[1] / fine.1, r[2], r[3]]);
                 let (back, span) = match depth {
@@ -1615,7 +1624,7 @@ impl Preview {
             }
         });
         for (c, i, a) in ghosts {
-            let (m, zoom) = view(tl, c, (i, 0.), size, self.look);
+            let (m, zoom) = view(tl, c, (i, 0.), size, seen);
             let seen = |(x, y): (f64, f64)| {
                 let p = m.map(|r| r[0] * x + r[1] * y + r[3]);
                 (p[2] > zoom / 64.).then(|| (zoom * p[0] / p[2] + size.0 / 2., zoom * p[1] / p[2] + size.1 / 2.))
@@ -1820,16 +1829,16 @@ impl Preview {
         self.depths[1] = std::mem::take(&mut self.depths[0]);
         self.spare
             .extend(was.0.into_values().flatten().filter_map(|px| Arc::try_unwrap(px).ok()));
+        self.seen = None;
         self.draw(&mut out, tl, t, (pw, ph), k, 0);
-        if let Some(look) = self.look {
+        if let Some(e) = self.chart(tl, (pw, ph)) {
             let size = (pw as f64, ph as f64);
             let deep = |c: &&Clip| c.video && c.depth.is_some() && c.kind != Kind::Model && live(c, t);
             let deep = tl.clips.iter().filter(deep);
-            let e = eye(tl, t, 0., size, Some(look));
             let boxes = deep
                 .filter_map(|c| framed(&e, tl, c, t, size, k))
                 .map(|q| (q.to_vec(), [200, 200, 200]));
-            let cam = frustum(tl, t, size, look).into_iter().map(|s| (s.to_vec(), [40, 150, 255]));
+            let cam = frustum(tl, t, size, &e).into_iter().map(|s| (s.to_vec(), [40, 150, 255]));
             for (line, ink) in boxes.chain(cam).collect::<Vec<_>>() {
                 trace(&mut out, (pw, ph), line, ink);
             }
