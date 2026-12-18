@@ -1387,15 +1387,48 @@ html:has(.menu:popover-open) {
   }
 
   .demo {
-    aspect-ratio: auto;
-    height: 397px;
-    margin: 40px -16px 0 0;
-    border-radius: 12px 0 0 12px;
+    aspect-ratio: 688 / 532;
+    margin-top: 40px;
   }
 
   .demo-stage {
-    padding: 32px 0 0 24px;
-    scale: 0.55;
+    width: 688px;
+    height: 532px;
+    padding: 32px 16px 0;
+    scale: tan(atan2(100cqw, 688px));
+  }
+
+  .editor {
+    grid-template-columns: 320px 336px;
+    grid-template-rows: 30px minmax(0, 1fr) 26px;
+    width: 656px;
+    height: 500px;
+  }
+
+  .editor-right {
+    overflow: clip;
+  }
+
+  .editor-preview {
+    height: 184px;
+  }
+
+  .editor-frame {
+    width: 292px;
+    height: 164px;
+  }
+
+  .editor-play {
+    left: 104px;
+  }
+
+  .clip-video,
+  .clip-audio {
+    width: 268px;
+  }
+
+  .term {
+    width: 292px;
   }
 
   .section h2 {
