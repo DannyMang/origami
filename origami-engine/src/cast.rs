@@ -402,11 +402,20 @@ pub fn cast<'a>(
     lean: bool,
 ) {
     let all = taps * shots;
-    let spot = |j: usize| {
-        let i = (j * shots + shot) as f64 + 0.5;
-        (2. * (i * 0.7548776662).fract() - 1., 2. * (i * 0.569840291).fract() - 1.)
-    };
-    let (iris, grain): (Vec<(f64, f64)>, _) = ((0..taps).map(spot).collect(), 1. / (all as f64).sqrt());
+    let mut points: Vec<[f64; 3]> = (0..all)
+        .map(|i| match (i as f64 + 0.5, shots) {
+            (i, 1) => [(i * 0.7548776662).fract(), (i * 0.569840291).fract(), 0.],
+            (i, _) => [0.8191725134, 0.6710436067, 0.5497004779].map(|a| (i * a).fract()),
+        })
+        .collect();
+    points.sort_by(|a, b| a[2].total_cmp(&b[2]));
+    let (iris, grain): (Vec<(f64, f64)>, _) = (
+        points[shot * taps..][..taps]
+            .iter()
+            .map(|p| (2. * p[0] - 1., 2. * p[1] - 1.))
+            .collect(),
+        1. / (all as f64).sqrt(),
+    );
     let cap = |d: &Depth| ((d.blur(e) * (0.5 + grain) + 2.).log2().ceil() as usize + 1).min(d.up.len());
     let tops: Vec<usize> = sheets.iter().map(|s| s.depth.map_or(0, cap)).collect();
     let mut hits: Vec<(f64, [f64; 4], &Sheet)> = vec![];
