@@ -27,15 +27,15 @@ pub fn blit(
     a: f64,
     mul: bool,
     part: [usize; 4],
-) {
+) -> [usize; 4] {
     if !(k > 0. && a > 0.) || out.is_empty() {
-        return;
+        return [0; 4];
     }
     let ((sin, cos), (hw, hh)) = (deg.to_radians().sin_cos(), (sw as f64 / 2., sh as f64 / 2.));
     let (mw, mh) = (part[2] as f64 / 2., part[3] as f64 / 2.);
     let (rx, ry) = (
-        k * (mw * cos.abs() + mh * sin.abs()) + 1.,
-        k * (mw * sin.abs() + mh * cos.abs()) + 1.,
+        k * ((mw + 0.5) * cos.abs() + (mh + 0.5) * sin.abs()) + 1.,
+        k * ((mw + 0.5) * sin.abs() + (mh + 0.5) * cos.abs()) + 1.,
     );
     let (mx, my) = spin((part[0] as f64 + mw - hw, part[1] as f64 + mh - hh), k, deg);
     let span = |c: f64, r: f64, n: usize| ((c - r).clamp(0., n as f64) as usize, (c + r).ceil().clamp(0., n as f64) as usize);
@@ -101,6 +101,37 @@ pub fn blit(
         0 | 1 => paint(0, rows),
         n => bands(rows, pw * 4, n, paint),
     }
+    [x0, y0, x1, y1]
+}
+
+pub fn join(a: [usize; 4], b: [usize; 4]) -> [usize; 4] {
+    match (a[0] < a[2] && a[1] < a[3], b[0] < b[2] && b[1] < b[3]) {
+        (false, _) => b,
+        (_, false) => a,
+        _ => [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])],
+    }
+}
+
+pub fn meet(a: [usize; 4], b: [usize; 4]) -> [usize; 4] {
+    let r = [a[0].max(b[0]), a[1].max(b[1]), a[2].min(b[2]), a[3].min(b[3])];
+    if r[0] < r[2] && r[1] < r[3] { r } else { [0; 4] }
+}
+
+pub fn wipe(px: &mut [u8], w: usize, [x0, y0, x1, y1]: [usize; 4]) {
+    for row in px[y0 * w * 4..y1 * w * 4].chunks_exact_mut(w.max(1) * 4) {
+        row[x0 * 4..x1 * 4].fill(0);
+    }
+}
+
+pub fn lift(px: &[u8], from: [usize; 4], to: [usize; 4]) -> Vec<u8> {
+    let (fw, tw) = (from[2] - from[0], to[2] - to[0]);
+    let mut out = vec![0; tw * (to[3] - to[1]) * 4];
+    let [x0, y0, x1, y1] = meet(from, to);
+    for y in y0..y1 {
+        let row = &px[((y - from[1]) * fw + x0 - from[0]) * 4..][..(x1 - x0) * 4];
+        out[((y - to[1]) * tw + x0 - to[0]) * 4..][..row.len()].copy_from_slice(row);
+    }
+    out
 }
 
 pub fn crop(px: Arc<Vec<u8>>, (w, h): (usize, usize)) -> (Arc<Vec<u8>>, [usize; 4]) {
