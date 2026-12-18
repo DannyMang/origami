@@ -3767,6 +3767,20 @@ stack(a, b, trail, star(5, 80, 35), camera({ lens: 35, aperture: 300, focus: 2 }
         );
         assert!(fails(&d, "path([[0, 0], [1, 1]], { dash: [12, 8] })").starts_with("line 1: path is written"));
         assert!(fails(&d, "path([[0, 0], [1, 1]], { width: 2, dash: [12] })").starts_with("line 1: dash is written"));
+        assert_eq!(
+            fails(
+                &d,
+                "path([[0.2, 0.8], [0.5, 0.2], [0.8, 0.8]], { color: '#ffcc00', dash: [20, 10] })"
+            ),
+            "line 1: dash needs a width: a path without one is filled, with no line to break into dashes, so write { width: 4, dash: [12, 8] }"
+        );
+        assert_eq!(
+            fails(
+                &d,
+                "path([[0.1, 0.5], [0.9, 0.5]], { width: 10,\n  dashOffset: keys([0, 0], [1, -100]) })"
+            ),
+            "line 1: dashOffset needs a dash: it slides the dashes along the line, so write { width: 4, dash: [12, 8], dashOffset: 3 }"
+        );
     }
 
     // model() keeps its file, size, light and animation, and a missing or unsupported file is refused on
