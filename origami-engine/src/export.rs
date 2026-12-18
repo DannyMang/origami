@@ -218,7 +218,7 @@ fn graph(
         let (tw, th, x, y) = place(c, size, k);
         let solid =
             c.kind == Kind::Color && text::rgba(&c.src)[3] == 255 && c.fade == (0., 0.) && (tw, th, x, y) == (size.0, size.1, 0., 0.);
-        let (video, mut cut) = (video && tw >= 1. && th >= 1., String::new());
+        let (video, mut cut, mut ahead) = (video && tw >= 1. && th >= 1., String::new(), String::new());
         let layer = match c.kind {
             Kind::Image if video && c.native => picture(&c.src, tw as usize, th as usize).map(|px| ("image", px)),
             Kind::Text | Kind::Rect | Kind::Line | Kind::Path | Kind::Star | Kind::Color if video && !solid => {
@@ -237,10 +237,14 @@ fn graph(
                 if video && c.video {
                     films.push((ins.len(), c.start, c.end, if c.w * c.h > 1920 * 1080 { "4" } else { "2" }));
                 }
-                let at = match (c.src_in + skip * c.speed, last(&c.src)) {
-                    (at, Some((top, step))) if video && c.video && at > top + 1e-6 => top - step / 2.,
-                    (at, _) => at,
+                let from = c.src_in + skip * c.speed;
+                let at = match last(&c.src) {
+                    Some((top, step)) if video && c.video && from > top + 1e-6 => top - step / 2.,
+                    _ => from,
                 };
+                if at < from {
+                    ahead = format!("atrim=start={},asetpts=PTS-STARTPTS,", from - at);
+                }
                 let slack = lead(&c.src);
                 let whole = at < head(&c.src);
                 let lead = if whole { at } else { slack.min(at) };
@@ -252,7 +256,7 @@ fn graph(
                 }
                 ins.extend(own(&[
                     "-t",
-                    &(len * c.speed + lead + slack).to_string(),
+                    &(len * c.speed + lead + slack + from - at).to_string(),
                     "-protocol_whitelist",
                     "file",
                     "-i",
@@ -334,7 +338,7 @@ fn graph(
         }
         if part.is_none() && c.audio && c.gain > 0. {
             let mut s = format!(
-                "[{n}:a]{}asetpts=PTS-STARTPTS,{},volume='{}*if(eq(nb_channels,1),sqrt(2),1)',aresample=48000,aformat=channel_layouts=stereo",
+                "[{n}:a]{ahead}{}asetpts=PTS-STARTPTS,{},volume='{}*if(eq(nb_channels,1),sqrt(2),1)',aresample=48000,aformat=channel_layouts=stereo",
                 cut.replace("trim", "atrim"),
                 tempo(c.speed),
                 c.gain
@@ -1374,7 +1378,8 @@ mod tests {
         assert!(pcm.len() > 8000 * 2 * 29 && pcm.chunks_exact(2).filter(|s| s[1] as i8 > 8).count() > 8000);
     }
 
-    // a sound is heard at exactly its place on the timeline, to the millisecond, in the export and in playback
+    // a sound is heard at exactly its place on the timeline, to the millisecond, in the export and in playback,
+    // and a video's sound that outlasts its picture is not moved when the trim starts after the last frame
     #[test]
     fn sounds_land_on_time() {
         let _tidy = TIDY.read();
@@ -1394,6 +1399,25 @@ mod tests {
         let made = clicks(own(&["-i", &out, "-f", "f32le", "-ar", "48000", "-ac", "2", "-"]));
         let played = clicks(audio_args(&tl, 0., 48000, 1.));
         assert_eq!((made, played), (vec![750, 1750], vec![750, 1750]));
+        let sound = [
+            "-f",
+            "lavfi",
+            "-i",
+            "aevalsrc='if(between(t,2.2,2.203),0.9,0)':s=48000:d=2.6",
+            "-c:a",
+            "pcm_s16le",
+        ];
+        film(&dir.join("av.mov"), "color=gray:s=64x36:r=30:d=2", &sound);
+        let tl = script(
+            &dir,
+            "settings({ size: [64, 36] })\nstack(color('#000').for(0.5), video('av.mov').trim(2.1, 2.5))",
+        );
+        let out = dir.join("tail.mp4").to_string_lossy().to_string();
+        render(&tl, &out, &Opts::default(), |_| {}).unwrap();
+        assert_eq!(
+            clicks(own(&["-i", &out, "-f", "f32le", "-ar", "48000", "-ac", "2", "-"])),
+            vec![100]
+        );
     }
 
     // a looped sound cut short by a later .for(), and a trimmed sound given a longer .for(), stop at the same
