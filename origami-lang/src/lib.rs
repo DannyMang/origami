@@ -3038,7 +3038,7 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
         assert_eq!((t.clips.len(), t.duration, t.clips[483].start), (484, 124., 123.));
     }
 
-    fn counted(name: &str, src: &str) -> (f64, Timeline) {
+    fn counted(name: &str, src: &str) -> (f64, usize, Timeline) {
         let dir = scratch(name);
         fs::write(dir.join("edit.js"), src).unwrap();
         let work = move || {
@@ -3046,6 +3046,7 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
             let (out, kept, files) = half(&mut cx, &dir.join("edit.js"), false, None, size).unwrap();
             (
                 cx.eval(Source::from_bytes("calls")).unwrap().as_number().unwrap(),
+                out.len(),
                 finish(&out, kept, files, size).unwrap(),
             )
         };
@@ -3057,7 +3058,7 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
     #[test]
     fn moving_clips_are_shared_out() {
         let src = "var calls = 0\nconst slow = t => {\n  calls++\n  let x = 0\n  for (let i = 0; i < 300; i++) x += i % 7\n  return x * 0 + t / 10\n}\nstack(Array.from({ length: 24 }, () => text('a').for(10).opacity(t => slow(t))))";
-        let (calls, t) = counted("shared", src);
+        let (calls, _, t) = counted("shared", src);
         let at = |i: usize| t.clips[23].opacity.at(i);
         assert!(calls < 24. * 300., "{calls}");
         assert_eq!(
@@ -3071,10 +3072,21 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
     #[test]
     fn shared_motion_is_worked_out_once() {
         let src = "var calls = 0\nconst f = t => {\n  calls++\n  let x = 0\n  for (let i = 0; i < 100; i++) x += i % 7\n  return x * 0 + t / 100\n}\nstack(Array.from({ length: 1000 }, () => rect(8, 8).for(60).opacity(f)))";
-        let (calls, t) = counted("same", src);
+        let (calls, _, t) = counted("same", src);
         assert!(calls < 10000., "{calls}");
         assert!(t.clips.iter().all(|c| c.opacity == t.clips[0].opacity));
         assert_eq!(t.clips[999].opacity.at(1799), (1799f64 / 30. / 100.) as f32 as f64);
+    }
+
+    // a plain clip is written without the values it leaves as they are, so the 100,000 clips a script may make fit
+    // in the timeline text, and a timeline written out in full reads back the same
+    #[test]
+    fn plain_clips_are_written_short() {
+        let src = "var calls = 0\nstack(Array.from({ length: 1000 }, (_, i) => rect(4, 4, { color: '#ffffff' }).pos(i / 1000, 0.5)))";
+        let (_, len, t) = counted("short", src);
+        assert!(len < 1000 * (1 << 24) / 100_000, "{len}");
+        let full = serde_json::to_string(&t).unwrap();
+        assert_eq!(serde_json::from_str::<Timeline>(&full).unwrap(), t);
     }
 
     // a function of time that counts its own calls still gives each clip its numbers in script order, whether
