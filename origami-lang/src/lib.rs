@@ -2015,6 +2015,26 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
                 1,
                 "each scale takes a number, 0 or more: a part cannot be flipped",
             ),
+            (
+                "const a = rect(100, 100)\na.matte(rect(50, 50))\n  .matte(rect(20, 20))",
+                3,
+                "a already has a matte, and a clip takes one: stack two mattes to show through either, like .matte(stack(a, b)), or give the matte its own to show through both, like .matte(a.matte(b))",
+            ),
+            (
+                "const a = rect(100, 100)\nstack(a.matte(rect(5, 5)), text('b')).matte(rect(9, 9))",
+                2,
+                "a already has a matte",
+            ),
+            (
+                "text('a').matte(rect(9, 9), 'alphainverted')",
+                1,
+                "matte is \"alpha\", \"alphaInverted\", \"luma\" or \"lumaInverted\": did you mean \"alphaInverted\"?",
+            ),
+            (
+                "text('a')\n  .matte(rect(9, 9), 'alpha', 2)",
+                2,
+                "matte takes a clip and a mode, like title.matte(shape, \"alphaInverted\")",
+            ),
             ("text('a')\n  .loop(Infinity)", 2, "loop takes a number"),
             ("text('a')\n  .loop(1e9)", 2, "loop takes a whole number from 1 to 1000"),
             ("text('a')\n  .fade('a')", 2, "fade takes seconds, 0 or more"),

@@ -24,12 +24,16 @@
     for (let i = 1; i <= a.length; i++) row = row.reduce((r, v, j) => [...r, j ? Math.min(v + 1, r[j - 1] + 1, row[j - 1] + (a[i - 1] !== b[j - 1])) : i], [])
     return row[b.length]
   }
+  const guess = (n, names) => {
+    const [far, near] = names.map(m => [gap(n.toLowerCase(), m.toLowerCase()), m]).sort((x, y) => x[0] - y[0])[0]
+    return far <= Math.min(2, near.length / 2) && near
+  }
   const picks = (k, o, names) => {
     must(o && typeof o === 'object' && !Array.isArray(o), `${k} takes options written in braces: ${names.join(', ')}`)
     for (const n of Object.keys(o)) {
       if (names.includes(n)) continue
-      const [far, near] = names.map(m => [gap(n.toLowerCase(), m.toLowerCase()), m]).sort((x, y) => x[0] - y[0])[0]
-      must(false, `${k} has no option "${n}": ${far <= Math.min(2, near.length / 2) ? `did you mean ${near}?` : `it takes ${names.join(', ')}`}`)
+      const near = guess(n, names)
+      must(false, `${k} has no option "${n}": ${near ? `did you mean ${near}?` : `it takes ${names.join(', ')}`}`)
     }
     return o
   }
@@ -244,9 +248,12 @@
       must(n > 0 && n <= 240, 'fps takes a number above 0, up to 240')
       return { ...d, step: n }
     },
-    matte: (d, m, how = 'alpha') => {
+    matte: (d, m, how = 'alpha', more) => {
+      const modes = ['alpha', 'alphaInverted', 'luma', 'lumaInverted'], near = typeof how === 'string' && guess(how, modes)
       must(m?.$, 'matte takes a clip, like title.matte(shape)')
-      must(['alpha', 'alphaInverted', 'luma', 'lumaInverted'].includes(how), 'matte is "alpha", "alphaInverted", "luma" or "lumaInverted"')
+      must(modes.includes(how), `matte is "alpha", "alphaInverted", "luma" or "lumaInverted"${near ? `: did you mean "${near}"?` : ''}`)
+      must(more === undefined, 'matte takes a clip and a mode, like title.matte(shape, "alphaInverted")')
+      must(!d.matte, `${d.label} already has a matte, and a clip takes one: stack two mattes to show through either, like .matte(stack(a, b)), or give the matte its own to show through both, like .matte(a.matte(b))`)
       return { ...d, matte: [m.$, how] }
     },
     lens: (d, fov) => fx(d, { lens: held('lens', anim('lens', fov), -170, 170) }),
