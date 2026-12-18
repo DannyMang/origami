@@ -34,8 +34,8 @@ pub fn blit(
     let ((sin, cos), (hw, hh)) = (deg.to_radians().sin_cos(), (sw as f64 / 2., sh as f64 / 2.));
     let (mw, mh) = (part[2] as f64 / 2., part[3] as f64 / 2.);
     let (rx, ry) = (
-        k * (mw * cos.abs() + mh * sin.abs()) + 1.,
-        k * (mw * sin.abs() + mh * cos.abs()) + 1.,
+        k * ((mw + 0.5) * cos.abs() + (mh + 0.5) * sin.abs()) + 1.,
+        k * ((mw + 0.5) * sin.abs() + (mh + 0.5) * cos.abs()) + 1.,
     );
     let (mx, my) = spin((part[0] as f64 + mw - hw, part[1] as f64 + mh - hh), k, deg);
     let span = |c: f64, r: f64, n: usize| ((c - r).clamp(0., n as f64) as usize, (c + r).ceil().clamp(0., n as f64) as usize);
