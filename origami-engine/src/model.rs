@@ -2,7 +2,7 @@ use crate::{
     memo::{self, films, home},
     place::live,
     preview::{known, probe},
-    space::{Look, Mat, eye, inverse, mul, pose},
+    space::{Eye, Mat, eye, inverse, mul, pose},
     text::rgba,
 };
 use anyhow::{Result, bail};
@@ -189,7 +189,7 @@ fn frames(tl: &Timeline, c: &Clip) -> usize {
     ((c.end - c.start) * tl.fps as f64).round() as usize + 1
 }
 
-fn metre(c: &Clip, w: f64) -> f64 {
+pub fn metre(c: &Clip, w: f64) -> f64 {
     c.scale.max() * w * if c.size > 0. { c.size } else { 0.5 }
 }
 
@@ -201,8 +201,8 @@ fn world(c: &Clip, f: f64, (w, h): (f64, f64)) -> Mat {
     )
 }
 
-pub fn view(tl: &Timeline, c: &Clip, (f, ahead): (f64, f64), size: (f64, f64), look: Option<Look>) -> (Mat, f64) {
-    let e = eye(tl, c.start + f / tl.fps as f64, ahead, size, look);
+pub fn view(tl: &Timeline, c: &Clip, (f, ahead): (f64, f64), size: (f64, f64), seen: Option<Eye>) -> (Mat, f64) {
+    let e = seen.unwrap_or_else(|| eye(tl, c.start + f / tl.fps as f64, ahead, size, None));
     (mul(&e.view, &world(c, f + ahead, size)), e.zoom)
 }
 

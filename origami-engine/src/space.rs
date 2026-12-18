@@ -1,4 +1,7 @@
-use crate::place::{grown, live, place, seat};
+use crate::{
+    model::metre,
+    place::{grown, live, place, seat},
+};
 use origami_lang::{Clip, Joint, Kind, Timeline, Val};
 
 pub type Mat = [[f64; 4]; 3];
@@ -12,6 +15,7 @@ pub enum Look {
     Side,
 }
 
+#[derive(Clone, Copy)]
 pub struct Eye {
     pub view: Mat,
     pub zoom: f64,
@@ -96,18 +100,82 @@ pub fn pose(c: &Clip, f: f64, (w, h): (f64, f64), (tw, th): (f64, f64), baked: b
         .fold(mul(&shift(mid.0, mid.1, z), &aimed), |m, j| mul(&link(j, f, (w, h)), &m))
 }
 
+fn fit(tl: &Timeline, (w, h): (f64, f64), spin: &Mat) -> ([f64; 3], f64, f64) {
+    let (lens, deep) = (w * 50. / 36., |c: &&Clip| {
+        c.kind != Kind::Light && (c.depth.is_some() || matches!(c.kind, Kind::Camera | Kind::Model))
+    });
+    let shot = |zoom: f64| {
+        [
+            (0., 0., 0.),
+            (-w / 2., -h / 2., zoom),
+            (w / 2., -h / 2., zoom),
+            (w / 2., h / 2., zoom),
+            (-w / 2., h / 2., zoom),
+        ]
+    };
+    let mut shots: Vec<_> = tl.clips.iter().filter(|c| c.kind == Kind::Camera).collect();
+    shots.sort_by(|a, b| a.start.total_cmp(&b.start));
+    let held = shots
+        .iter()
+        .fold(0., |at: f64, c| if c.start <= at + 1e-6 { at.max(c.end) } else { at });
+    let mut dots = vec![];
+    if held + 1e-6 < tl.duration {
+        dots.extend(shot(lens).map(|(x, y, z)| [x + w / 2., y + h / 2., z - lens]));
+    }
+    for c in tl.clips.iter().filter(deep) {
+        let (tw, th) = match c.kind {
+            Kind::Text | Kind::Camera | Kind::Model => (0., 0.),
+            _ => {
+                let (tw, th, ..) = place(c, (w, h), w / tl.size.0 as f64);
+                (tw, th)
+            }
+        };
+        let (last, own) = (
+            ((c.end - c.start) * tl.fps as f64).round().max(1.) - 1.,
+            match c.kind {
+                Kind::Camera => shot(w * c.size / 36.).to_vec(),
+                Kind::Model => {
+                    let m = metre(c, w) / 2.;
+                    vec![(-m, -m, 0.), (m, -m, 0.), (m, m, 0.), (-m, m, 0.)]
+                }
+                _ => vec![(0., 0., 0.), (tw, 0., 0.), (tw, th, 0.), (0., th, 0.)],
+            },
+        );
+        for f in [0., (last / 2.).round(), last] {
+            let m = pose(c, f, (w, h), (tw, th), false);
+            dots.extend(
+                own.iter()
+                    .map(|(x, y, z)| [0, 1, 2].map(|r| m[r][0] * x + m[r][1] * y + m[r][2] * z + m[r][3])),
+            );
+        }
+    }
+    let along = |i: usize| dots.iter().map(move |p| (0..3).map(|r| spin[r][i] * p[r]).sum::<f64>());
+    let [x, y, z] = [0, 1, 2].map(|i| (along(i).fold(f64::MAX, f64::min), along(i).fold(f64::MIN, f64::max)));
+    let mid = [x, y, z].map(|(lo, hi)| (lo + hi) / 2.);
+    (
+        [0, 1, 2].map(|r| (0..3).map(|i| spin[r][i] * mid[i]).sum()),
+        0.9 * (w / (x.1 - x.0).max(1.)).min(h / (y.1 - y.0).max(1.)),
+        z.1 - z.0,
+    )
+}
+
 pub fn eye(tl: &Timeline, t: f64, ahead: f64, (w, h): (f64, f64), look: Option<Look>) -> Eye {
     if let Some(look) = look {
-        let (pitch, yaw, far, zoom) = match look {
-            Look::Free(yaw, pitch) => (pitch, yaw, w * 4., w * 50. / 36.),
-            Look::Top => (-90., 0., w * 200., w * 60.),
-            Look::Front => (0., 0., w * 200., w * 60.),
-            Look::Side => (0., -90., w * 200., w * 60.),
+        let spin = match look {
+            Look::Free(yaw, pitch) => turn(pitch, yaw, 0., 1.),
+            Look::Top => turn(-90., 0., 0., 1.),
+            Look::Front => turn(0., 0., 0., 1.),
+            Look::Side => turn(0., -90., 0., 1.),
         };
-        let at = mul(
-            &mul(&shift(w / 2., h / 2., -w * 0.2), &turn(pitch, yaw, 0., 1.)),
-            &shift(0., 0., -far),
-        );
+        let (mid, far, zoom) = match look {
+            Look::Free(..) => ([w / 2., h / 2., -w * 0.2], w * 4., w * 50. / 36.),
+            _ => {
+                let (mid, k, deep) = fit(tl, (w, h), &spin);
+                let far = (w * 200.).max(deep * 10.);
+                (mid, far, far * k)
+            }
+        };
+        let at = mul(&mul(&shift(mid[0], mid[1], mid[2]), &spin), &shift(0., 0., -far));
         return Eye {
             view: inverse(&at),
             zoom,
@@ -145,16 +213,20 @@ fn spot(e: &Eye, world: &Mat, (u, v): (f64, f64), (w, h): (f64, f64)) -> Option<
 }
 
 pub fn corners(tl: &Timeline, c: &Clip, t: f64, size: (f64, f64), k: f64, look: Option<Look>) -> Option<[(f64, f64); 4]> {
-    let ((tw, th, ..), e) = (place(c, size, k), eye(tl, t, 0., size, look));
+    framed(&eye(tl, t, 0., size, look), tl, c, t, size, k)
+}
+
+pub fn framed(e: &Eye, tl: &Timeline, c: &Clip, t: f64, size: (f64, f64), k: f64) -> Option<[(f64, f64); 4]> {
+    let (tw, th, ..) = place(c, size, k);
     let world = pose(c, ((t - c.start) * tl.fps as f64).round(), size, (tw, th), false);
-    let [a, b, d, f] = [(0., 0.), (tw, 0.), (tw, th), (0., th)].map(|p| spot(&e, &world, p, size));
+    let [a, b, d, f] = [(0., 0.), (tw, 0.), (tw, th), (0., th)].map(|p| spot(e, &world, p, size));
     Some([a?, b?, d?, f?])
 }
 
-pub fn frustum(tl: &Timeline, t: f64, (w, h): (f64, f64), look: Look) -> Vec<[(f64, f64); 2]> {
-    let (cam, e) = (eye(tl, t, 0., (w, h), None), eye(tl, t, 0., (w, h), Some(look)));
+pub fn frustum(tl: &Timeline, t: f64, (w, h): (f64, f64), e: &Eye) -> Vec<[(f64, f64); 2]> {
+    let cam = eye(tl, t, 0., (w, h), None);
     let world = inverse(&cam.view);
-    let seen = |(x, y, z): (f64, f64, f64)| spot(&e, &mul(&world, &shift(x, y, z)), (0., 0.), (w, h));
+    let seen = |(x, y, z): (f64, f64, f64)| spot(e, &mul(&world, &shift(x, y, z)), (0., 0.), (w, h));
     let frame = [(-1., -1.), (1., -1.), (1., 1.), (-1., 1.)].map(|(x, y)| (x * w / 2., y * h / 2., cam.zoom));
     let sides = (0..4).flat_map(|i| [((0., 0., 0.), frame[i]), (frame[i], frame[(i + 1) % 4])]);
     sides.filter_map(|(a, b)| Some([seen(a)?, seen(b)?])).collect()
@@ -388,6 +460,27 @@ mod tests {
         assert_eq!(fine((1600., 300.), 3., keep(3.)), 0.5);
         assert_eq!([fine((1600., 300.), 0., 1.), fine((10., 10.), 5., 1.)], [1., 1.]);
         assert_eq!(fine((1600., 300.), 0., 20.), 16384. / 32000.);
+    }
+
+    // the top, front and side views hold every clip with a depth and the camera's cone, however deep the scene is
+    #[test]
+    fn side_views_hold_the_whole_scene() {
+        let deep = Clip {
+            pos: fixed(0.5, 0.5),
+            ..clip("rect", r#","depth":8"#)
+        };
+        let tl = timeline(30, (1920, 1080), 1., vec![deep]);
+        let inside = |p: &(f64, f64)| (0. ..=1920.).contains(&p.0) && (0. ..=1080.).contains(&p.1);
+        for look in [Look::Top, Look::Front, Look::Side] {
+            let (q, cone) = (
+                corners(&tl, &tl.clips[0], 0., FRAME, 1., Some(look)).unwrap(),
+                frustum(&tl, 0., FRAME, &eye(&tl, 0., 0., FRAME, Some(look))),
+            );
+            assert!(
+                q.iter().all(inside) && cone.len() == 8 && cone.iter().flatten().all(inside),
+                "{look:?}"
+            );
+        }
     }
 
     // a camera shows the scene from where it is placed: moving it right slides the picture left,
