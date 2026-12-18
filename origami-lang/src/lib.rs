@@ -1725,21 +1725,39 @@ stack(a, b, text('c').for(1).at(1).scale(delay(b.scale, 0.5)))");
     }
 
     // reading a followed value inside a function of time, by calling it or as a number, names the value,
-    // the ways to follow it and the line of the function
+    // the ways to follow it and the line of the function, and a followed value returned from a function or
+    // given where a time belongs keeps the error it had before
     #[test]
     fn follows_read_in_a_function_name_the_line() {
         let dir = scratch("follow-read");
+        let says = |read: &str| {
+            fails(
+                &dir,
+                &format!("const ctrl = text('a').pos(0.2, 0.5).scale(2)\ntext('b').for(1)\n  .{read}"),
+            )
+        };
         for (read, name) in [
             ("pos(t => ctrl.pos.x(t) + 0.1, 0.5)", "ctrl.pos.x"),
             ("pos(0.5, t => ctrl.pos.y * 2)", "ctrl.pos.y"),
             ("scale(t => ctrl.scale(t) * 2)", "ctrl.scale"),
             ("opacity(t => ctrl.opacity / 2)", "ctrl.opacity"),
         ] {
-            let src = format!("const ctrl = text('a').pos(0.2, 0.5).scale(2)\ntext('b').for(1)\n  .{read}");
-            let says = format!(
+            let want = format!(
                 "line 3: {name} cannot be read inside a function: give it to a property as it is, or write add({name}, 0.1) or mul({name}, 2) for an offset or a multiple, or delay({name}, 0.5) to follow it later"
             );
-            assert_eq!(fails(&dir, &src), says);
+            assert_eq!(says(read), want);
+        }
+        for (read, want) in [
+            ("opacity(t => ctrl.opacity)", "a function of time must return a number"),
+            ("scale(t => ctrl.scale)", "a function of time must return a number"),
+            ("opacity(mul(t => ctrl.opacity, 2))", "a function of time must return a number"),
+            (
+                "for(ctrl.scale)",
+                "for takes a time above 0, in seconds or \"m:ss\", up to 24 hours",
+            ),
+            ("at(ctrl.pos.x)", "at takes a time, in seconds or \"m:ss\", up to 24 hours"),
+        ] {
+            assert_eq!(says(read), format!("line 3: {want}"));
         }
     }
 

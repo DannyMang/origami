@@ -77,10 +77,8 @@
     const name = spell(of, p)
     throw new Error(`${name} cannot be read inside a function: give it to a property as it is, or write add(${name}, 0.1) or mul(${name}, 2) for an offset or a multiple, or delay(${name}, 0.5) to follow it later`)
   }
-  const followed = (of, p) => {
-    const no = () => unread(of, p)
-    return Object.assign(no, { of, k: p, [Symbol.toPrimitive]: no })
-  }
+  const asked = (of, p) => within && here() ? unread(of, p) : NaN
+  const followed = (of, p) => Object.assign(() => unread(of, p), { of, k: p, [Symbol.toPrimitive]: () => asked(of, p) })
   const anim = (k, v) => {
     if (v?.of) {
       const { of, k: p } = v, name = spell(of, p)
@@ -339,7 +337,7 @@
     }
     f.of = d
     f.k = k
-    if (reads.includes(k)) f[Symbol.toPrimitive] = () => unread(d, k)
+    if (reads.includes(k)) f[Symbol.toPrimitive] = () => asked(d, k)
     return k === 'pos' ? Object.assign(f, { x: followed(d, 'x'), y: followed(d, 'y') }) : f
   }
   const opaque = () => { throw new Error('a clip cannot be used as text or a number') }
