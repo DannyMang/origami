@@ -5,7 +5,7 @@ use crate::{
     memo::{films, key, memo},
     model::{Film, SIDE, deep, film, lights, lit, shade, view},
     pixels::{blit, crop, nudge, spin, straight},
-    place::{alpha, frozen, grown, live, part, place, plain, seat},
+    place::{alpha, frozen, grown, live, part, place, plain, seat, steady},
     shade::{Lamp, Lens, Map, Sheds, inked},
     shape,
     space::{Eye, Flat, Look, corners, drift, eye, frustum, inverse, mul, plane, pose, sharp},
@@ -1714,13 +1714,7 @@ impl Preview {
         let solid = c.kind == Kind::Video && !probe(&c.src).1.starts_with("premultiply") || c.kind == Kind::Color && rgba(&c.src)[3] == 255;
         let a = (alpha(c, t) * c.opacity.at(i)).clamp(0., 1.);
         if !plain(c) {
-            let snap = c.kind == Kind::Text
-                && plain(&Clip {
-                    parts: vec![],
-                    shown: Val::Fixed(1.),
-                    ..c.clone()
-                });
-            self.moved(out, c, t, tl, (pw, ph), k, i, a, snap);
+            self.moved(out, c, t, tl, (pw, ph), k, i, a, c.kind == Kind::Text && steady(c));
             return;
         }
         let Some((px, _, (x, y), [left, top, sw, sh])) = self.layer(c, t, tl, (pw, ph), k, 1.) else {
