@@ -91,11 +91,11 @@ stack(video("clips/waterfall.mp4").trim(0, 4), title, tag)
 
 - `title.pos`, `title.pos.x`, `title.pos.y`, `title.scale`, `title.rotate` and `title.opacity` can be followed, and in [3D](space.html) `title.depth`, `title.rotateX` and `title.rotateY`. `.pos(title.pos)` follows both axes.
 - `add(value, number)` adds an offset. `mul(value, number)` multiplies.
-- `delay(title.scale, 0.5)` follows half a second behind, like After Effects' `valueAtTime(time - 0.5)`.
+- `delay(title.scale, 0.5)` follows half a second behind, like After Effects' `valueAtTime(time - 0.5)`. Before title starts it gives title's first value, and after title ends its last, as every follow does. Put `delay` innermost, as in `add(delay(title.scale, 0.5), 0.1)`: around `add` or `mul` it holds the value from the follower's start, as it does for a function.
 - A followed value cannot be read inside a function: use `add`, `mul` and `delay` on it.
-- The followed clip must be defined above, with `const`, `let` or `var`. It cannot be a group, and `each` cannot follow.
+- The followed clip must be defined above, with `const`, `let` or `var`. It cannot be a group. Inside `each`, follow through `add`, `mul` or `delay`, like `opacity: delay(title.opacity, i * 0.1)`. On its own, a followed value is refused there.
 - The value is read at the same moment on the timeline, not on each clip's own clock.
-- `title.pos` is the point title's `pos` places: its middle when it is centered, else its top-left corner. The follower puts its own middle or corner there, so two centered clips sit on each other. A clip with no `pos` gives that point where it sits.
+- `title.pos` is the point title's `pos` places: its middle when it is `.centered()`, else its top-left corner. The follower puts its own middle or corner there, so two centred clips sit on each other. A clip with no `pos` gives that point where it sits.
 - A followed function of time is worked out once and shared by every clip that follows it, so one that uses `Math.random()` gives all its followers the same numbers. The same goes for a [parent](space.html#parent)'s.
 
 ## Motion tab
