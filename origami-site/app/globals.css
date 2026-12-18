@@ -1380,14 +1380,7 @@ html:has(.menu:popover-open) {
   }
 
   .demo {
-    margin: 40px -16px 0 0;
-    border-radius: 12px 0 0 12px;
-  }
-
-  .demo-stage {
-    height: auto;
-    padding: 32px 0 0 40px;
-    zoom: max(0.4, tan(atan2(100cqw, 1240px)));
+    margin-top: 40px;
   }
 
   .section h2 {
