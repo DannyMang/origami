@@ -162,7 +162,8 @@
     shift: (d, s) => ({ ...d, shift: d.shift + span('shift', s) }),
     speed: (d, x) => {
       must(!d.kids, 'speed goes before merge, like stack(a, b).speed(2).merge(), and speeds up each clip inside')
-      must(x > 0, 'speed takes a number above 0')
+      must(x >= 1e-3 && x <= 1e3, 'speed takes a number from 0.001 to 1000')
+      must(d.speed * x >= 1e-3 && d.speed * x <= 1e3, `speed(${x}) on a clip already at speed ${d.speed} makes ${d.speed * x}: speeds multiply, and take 0.001 to 1000 in all`)
       return { ...d, speed: d.speed * x }
     },
     volume: (d, x) => {
@@ -181,7 +182,10 @@
     },
     pos: (d, x, y) => ({ ...d, pos: (x?.k === 'pos' && y === undefined ? [x.x, x.y] : [x, y]).map(v => v == null ? null : anim('pos', v)) }),
     centered: d => ({ ...d, mid: true }),
-    opacity: (d, x) => ({ ...d, opacity: times('opacity', d.opacity, x) }),
+    opacity: (d, x) => {
+      must(!(typeof x === 'number' && (x < 0 || x > 1)), 'opacity takes a number from 0 to 1: 1 is solid, 0 invisible')
+      return { ...d, opacity: times('opacity', d.opacity, x) }
+    },
     rotate: (d, x) => ({ ...d, rotate: anim('rotate', x) }),
     shown: (d, x) => ({ ...d, shown: anim('shown', x) }),
     depth: (d, z) => ({ ...d, depth: anim('depth', z) }),
@@ -235,6 +239,7 @@
         parts: m.map((w, i) => {
           const o = picks('each', f(i, m.length), ['opacity', 'x', 'y', 'scale', 'rotate']), from = to + n(d.src.slice(past, w.index)), v = (k, z) => anim(`each ${k}`, o[k] ?? z)
           must(!(typeof o.scale === 'number' && o.scale < 0), 'each scale takes a number, 0 or more: a part cannot be flipped')
+          must(!(typeof o.opacity === 'number' && (o.opacity < 0 || o.opacity > 1)), 'each opacity takes a number from 0 to 1: 1 is solid, 0 invisible')
           ;[to, past] = [from + n(w[0]), w.index + w[0].length]
           return { from, to, opacity: v('opacity', 1), x: v('x', 0), y: v('y', 0), scale: v('scale', 1), rotate: v('rotate', 0) }
         }),
@@ -325,13 +330,14 @@
   for (const k of tints) tone[k] = (d, o) => grade(d, { [k]: [o.hue ?? 0, fit(`${k} amount`, o.amount ?? 0, 0, 1)] })
   Object.assign(ops, tone)
   const deep = ['speed', 'volume', 'mute', 'fade', 'scale', 'pos', 'centered', 'opacity', 'rotate', 'depth', 'rotateX', 'rotateY', 'parent', 'casts', 'accepts', 'shown', 'each', 'blend', 'fps', 'matte', 'lens', 'blur', 'levels', 'noise', 'fractal', 'roughen', 'displace', ...Object.keys(tone)]
-  const loud = ['volume', 'mute']
+  const loud = ['volume', 'mute'], heard = ['trim', 'for', 'at', 'shift', 'speed', 'volume', 'mute', 'fade', 'loop']
   const nums = new Set(['speed', 'volume', 'loop', 'fps', 'sharpen', ...dials])
   const called = Object.keys(ops).join(' ')
   const work = (d, k, n, a) => {
     if (nums.has(k) && !Number.isFinite(a[0])) throw new Error(lined(`${k} takes a number`))
     if (n && vets[k]) vets[k](a[0], a[1])
     if (!d.kids && d.kind !== 'text' && (k === 'each' || k === 'shown' && !(d.kind === 'path' && d.size))) throw new Error(lined(k === 'shown' ? 'shown is for text, caption and a path with a width' : 'each is for text and caption'))
+    if (n && (d.kind === 'sound' || d.kind === 'video' && !d.video) && !heard.includes(k)) throw new Error(lined(`${d.label} is a sound, with no picture for ${k}: a sound takes ${heard.join(', ')}`))
     const o = d.kids && (d.kind ? loud : deep).includes(k) ? { ...d, kids: d.kids.map(c => work(c.$, k, 0, a)) } : ops[k](d, ...a)
     o.line = n || d.line
     return clip(o)
