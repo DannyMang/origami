@@ -4,22 +4,39 @@ use crate::{
 };
 use origami_lang::{Clip, Kind, Val};
 
-pub fn outline(c: &Clip, i: usize) -> Vec<(f64, f64)> {
+const FLAT: f64 = 0.05;
+
+fn mix([a, b, d, e]: [f64; 4], t: f64) -> f64 {
+    0.5 * (2. * b + (d - a) * t + (2. * a - 5. * b + 4. * d - e) * t * t + (3. * b - a - 3. * d + e) * t * t * t)
+}
+
+fn spans(c: &Clip, i: usize) -> impl Iterator<Item = [[f64; 4]; 2]> {
     let p: Vec<(f64, f64)> = c.points.iter().map(|(x, y)| (x.at(i), y.at(i))).collect();
-    if !c.curve {
-        return p;
-    }
     let (n, open) = (p.len() as i64, c.size > 0. && !c.closed);
-    let pick = |j: i64| p[if open { j.clamp(0, n - 1) } else { j.rem_euclid(n) } as usize];
-    let smooth = |i: usize| {
-        let (k, t) = (i / 12, (i % 12) as f64 / 12.);
-        let [a, b, d, e] = [-1, 0, 1, 2].map(|o| pick(k as i64 + o));
-        let mix = |a: f64, b: f64, d: f64, e: f64| {
-            0.5 * (2. * b + (d - a) * t + (2. * a - 5. * b + 4. * d - e) * t * t + (3. * b - a - 3. * d + e) * t * t * t)
-        };
-        (mix(a.0, b.0, d.0, e.0), mix(a.1, b.1, d.1, e.1))
+    let pick = move |j: i64| p[if open { j.clamp(0, n - 1) } else { j.rem_euclid(n) } as usize];
+    (0..if open { n - 1 } else { n }).map(move |k| {
+        let q = [-1, 0, 1, 2].map(|o| pick(k + o));
+        [q.map(|q| q.0), q.map(|q| q.1)]
+    })
+}
+
+fn outline(c: &Clip, i: usize, (sx, sy): (f64, f64)) -> Vec<(f64, f64)> {
+    let at = |(x, y): &(Val, Val)| (x.at(i), y.at(i));
+    if !c.curve {
+        return c.points.iter().map(at).collect();
+    }
+    let bend = |[a, b, d, e]: [f64; 4], s: f64| {
+        let (one, two) = (b + (d - a) / 6., d - (e - b) / 6.);
+        ((b - 2. * one + two) * s, (one - 2. * two + d) * s)
     };
-    (0..if open { n as usize * 12 - 11 } else { n as usize * 12 }).map(smooth).collect()
+    let mut out = vec![];
+    for [x, y] in spans(c, i) {
+        let ((x0, x1), (y0, y1)) = (bend(x, sx), bend(y, sy));
+        let n = (0.75 * x0.hypot(y0).max(x1.hypot(y1)) / FLAT).sqrt().ceil().clamp(1., 1024.) as usize;
+        out.extend((0..n).map(|j| j as f64 / n as f64).map(|t| (mix(x, t), mix(y, t))));
+    }
+    out.extend(c.points.last().filter(|_| c.size > 0. && !c.closed).map(at));
+    out
 }
 
 fn fill(pts: &[(f64, f64)], (ox, oy): (usize, usize), line: &mut [f32], xs: &mut Vec<f64>) -> (usize, usize) {
@@ -136,11 +153,23 @@ fn sweep(c: &Clip) -> [f64; 4] {
     };
     let frames = c.points.iter().map(|(x, y)| long(x).max(long(y))).max().unwrap_or(1);
     let same = |v: &Val, i: usize| v.at(i).to_bits() == v.at(i - 1).to_bits();
+    let reach = |v: [f64; 4]| {
+        let [a, b, d, e] = v;
+        let (qa, qb, qc) = (3. * (3. * b - a - 3. * d + e), 2. * (2. * a - 5. * b + 4. * d - e), d - a);
+        let q = -0.5 * (qb + qb.signum() * (qb * qb - 4. * qa * qc).max(0.).sqrt());
+        let turns = [q / qa, qc / q].into_iter().filter(|t| *t > 0. && *t < 1.);
+        turns
+            .map(|t| mix(v, t))
+            .fold((b.min(d), b.max(d)), |(lo, hi), x| (lo.min(x), hi.max(x)))
+    };
     let mut each = vec![none; frames];
     spread(&mut each, 1, |from, part| {
         for (i, b) in (from..).zip(part) {
             if i == 0 || !c.points.iter().all(|(x, y)| same(x, i) && same(y, i)) {
-                *b = outline(c, i).into_iter().fold(none, |b, p| join(b, [p.0, p.1, p.0, p.1]));
+                *b = spans(c, i).fold(none, |b, [x, y]| {
+                    let ((x0, x1), (y0, y1)) = (reach(x), reach(y));
+                    join(b, [x0, y0, x1, y1])
+                });
             }
         }
     });
@@ -192,7 +221,7 @@ pub fn cut(c: &Clip, size: (f64, f64), k: f64, i: usize, part: [usize; 4], [r, g
                     (p.1 - (y0 + y1) / 2.) * size.1 * grow + hh,
                 )
             };
-            let mut pts = outline(c, i).iter().map(to).collect::<Vec<_>>();
+            let mut pts = outline(c, i, (size.0 * grow, size.1 * grow)).iter().map(to).collect::<Vec<_>>();
             pts.extend((c.size > 0. && c.closed).then(|| pts[0]));
             pts
         }
@@ -372,19 +401,49 @@ mod tests {
         assert_eq!((at(0, 20), at(0, 100), at(1, 20), at(1, 100)), (128, 0, 0, 128));
     }
 
-    // a moving curved path() keeps one box holding its whole outline at every frame, the bulges between its points included
+    // a moving curved path() keeps one box holding its whole curve at every frame, the bulges between its points included
     #[test]
     fn curved_paths_box_every_frame() {
         let c = clip(
             "path",
             r#","curve":true,"points":[[0.1,[1,[0.2,0.6,0.6,0.6,0.1]]],[[1,[0.5,0.5,0.9]],0.8],[0.9,0.3],[0.6,[1,[0.1,0.4]]]]"#,
         );
-        let all = (0..5).flat_map(|i| outline(&c, i));
+        let all = (0..5).flat_map(|i| outline(&c, i, (1e7, 1e7)));
         let whole = all.fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, p| {
             [b[0].min(p.0), b[1].min(p.1), b[2].max(p.0), b[3].max(p.1)]
         });
-        assert!(whole[2] > 0.9 && whole[3] > 0.8);
-        assert_eq!((bounds(&c), bounds(&c)), (whole, whole));
+        let b = bounds(&c);
+        let off = [whole[0] - b[0], whole[1] - b[1], b[2] - whole[2], b[3] - whole[3]];
+        assert!(whole[2] > 0.9 && whole[3] > 0.8 && off.iter().all(|d| (-1e-12..1e-6).contains(d)));
+    }
+
+    // a curved path() is cut into pieces small enough to stay smooth at the size it is drawn, and points close together are not cut further
+    #[test]
+    fn curves_split_by_their_size_on_screen() {
+        let arc = clip("path", r#","curve":true,"points":[[0.05,0.85],[0.5,0.15],[0.95,0.85]]"#);
+        let px = |s: f64| {
+            let pts = outline(&arc, 0, (1920. * s, 1080. * s)).into_iter();
+            pts.map(|p| (p.0 * 1920., p.1 * 1080.)).collect::<Vec<_>>()
+        };
+        let (drawn, fine) = (px(1.), px(100.));
+        let gap = |q: &(f64, f64)| {
+            let near = |w: &[(f64, f64)]| {
+                let ((ax, ay), (ex, ey)) = (w[0], (w[1].0 - w[0].0, w[1].1 - w[0].1));
+                let t = (((q.0 - ax) * ex + (q.1 - ay) * ey) / (ex * ex + ey * ey)).clamp(0., 1.);
+                (q.0 - ax - t * ex).hypot(q.1 - ay - t * ey)
+            };
+            drawn.windows(2).map(near).fold(f64::MAX, f64::min)
+        };
+        assert!(drawn.len() < 300 && fine.iter().map(gap).fold(0., f64::max) < FLAT);
+        let ring = (0..1000).map(|j| {
+            let a = j as f64 * std::f64::consts::TAU / 1000.;
+            format!("[{},{}]", 0.5 + 0.2 * a.cos(), 0.5 + 0.3 * a.sin())
+        });
+        let dense = clip(
+            "path",
+            &format!(r#","curve":true,"points":[{}]"#, ring.collect::<Vec<_>>().join(",")),
+        );
+        assert!(outline(&dense, 0, (1920., 1080.)).len() < 2000);
     }
 
     // a line() is drawn from one end to the other at the right thickness and nowhere else
