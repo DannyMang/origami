@@ -3089,6 +3089,26 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
         assert_eq!(serde_json::from_str::<Timeline>(&full).unwrap(), t);
     }
 
+    // a function of time shared by clips at the same time that is random or counts its calls, but starts at the same
+    // number, still gives each clip its own numbers
+    #[test]
+    fn shared_changing_functions_are_not_copied() {
+        let t = tl(
+            "const heavy = t => { let s = 0; for (let i = 0; i < 3000; i++) s += i; return 0.5 + s * 0 + t * 0.001 }
+const jit = t => Math.random() * t
+let n = 0
+const late = t => t < 0.1 ? 0 : n++ % 360
+stack(
+  ...Array.from({ length: 40 }, (_, i) => rect(4, 4).for(4).opacity(t => heavy(t + i))),
+  ...Array.from({ length: 4 }, () => rect(4, 4).for(4).rotate(jit)),
+  ...Array.from({ length: 4 }, () => rect(4, 4).for(4).pos(late, 0.5)),
+)",
+        );
+        assert!(t.clips[40..44].windows(2).all(|w| w[0].rotate != w[1].rotate));
+        let third: Vec<_> = t.clips[44..].iter().map(|c| c.pos.0.as_ref().unwrap().at(3)).collect();
+        assert_eq!(third, [0., 117., 234., 351.]);
+    }
+
     // a function of time that counts its own calls still gives each clip its numbers in script order, whether
     // each clip has its own or all share one
     #[test]

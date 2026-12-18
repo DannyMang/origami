@@ -682,7 +682,7 @@
     const was = box?.get(when)
     if (was) {
       if (kid) return 0
-      far.push([c, v, d, 0, was[1]])
+      far.push([c, v, d, 0, was[1]], [c, v, d, n >> 1, was[2]], [c, v, d, n - 1, was[3]])
       took = true
       return was[0] === false ? v.held?.(was[1]) ?? was[1] : [v.line, __keep(was[0])]
     }
@@ -696,7 +696,7 @@
       within--
     }
     const kept = s && __keep(s)
-    box?.set(when, [kept, s?.[0]])
+    box?.set(when, [kept, s?.[0], s?.[n >> 1], s?.[n - 1]])
     if (!s) return 0
     if (kept === undefined) throw new Error(lined('a function of time must return a number', v.line))
     return kept === false ? v.held?.(s[0]) ?? s[0] : [v.line, kept]
