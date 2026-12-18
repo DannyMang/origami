@@ -74,6 +74,7 @@ thread_local! {
     static COLD: RefCell<(bool, Vec<(String, PathBuf)>, Lock)> = RefCell::default();
     static KEPT: RefCell<Vec<Vec<f32>>> = RefCell::default();
     static LINE: RefCell<u32> = RefCell::default();
+    static TOLD: RefCell<(u32, Option<Instant>)> = RefCell::default();
 }
 
 fn find(dir: &Path, rel: &str) -> Option<PathBuf> {
@@ -691,9 +692,9 @@ fn js(e: JsError) -> anyhow::Error {
     anyhow!("{e}")
 }
 
-fn timed(cx: &mut Context, code: &str, path: Option<&Path>) -> Result<JsResult<JsValue>> {
+fn timed(cx: &mut Context, code: &str) -> Result<JsResult<JsValue>> {
     let from = Instant::now();
-    let script = match Script::parse(Source::from_reader(code.as_bytes(), path), None, cx) {
+    let script = match Script::parse(Source::from_reader(code.as_bytes(), Some("script".as_ref())), None, cx) {
         Ok(script) => script,
         Err(e) => return Ok(Err(e)),
     };
@@ -710,6 +711,23 @@ fn timed(cx: &mut Context, code: &str, path: Option<&Path>) -> Result<JsResult<J
             Poll::Pending => {}
         }
     }
+}
+
+fn tell(line: u32) {
+    if SERVING.load(Relaxed) && !kin::kid() {
+        let _ = send(&mut io::stdout().lock(), &[&[2][..], &line.to_le_bytes()].concat());
+    }
+}
+
+fn sampled(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    let line = args.get_or_undefined(0).as_number().unwrap_or(0.) as u32;
+    let (told, at) = TOLD.with_borrow(|t| *t);
+    let soon = at.is_some_and(|at| at.elapsed() < Duration::from_millis(250));
+    if line != told && !(soon && told == 0) {
+        TOLD.set(if soon { (0, at) } else { (line, Some(Instant::now())) });
+        tell(if soon { 0 } else { line });
+    }
+    Ok(JsValue::undefined())
 }
 
 fn json(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
@@ -827,6 +845,7 @@ fn boot() -> Context {
         (js_string!("__ramp"), ramp),
         (js_string!("__keep"), keep),
         (js_string!("__json"), json),
+        (js_string!("__sampling"), sampled),
         (js_string!("__claim"), kin::claim),
         (js_string!("__give"), kin::give),
         (js_string!("__take"), kin::take),
@@ -989,7 +1008,7 @@ fn crashed() -> anyhow::Error {
 }
 
 fn wait(h: &Helper) -> Result<Vec<u8>> {
-    let (from, mut since, mut busy, mut held) = (Instant::now(), Instant::now(), false, vec![]);
+    let (from, mut since, mut busy, mut held, mut late) = (Instant::now(), Instant::now(), false, vec![], None);
     loop {
         match h.2.recv_timeout(Duration::from_millis(100)) {
             Ok(f) => match f.split_first() {
@@ -998,6 +1017,7 @@ fn wait(h: &Helper) -> Result<Vec<u8>> {
                     Some(i) => drop(held.remove(i)),
                     None => held.push(path.to_vec()),
                 },
+                Some((2, line)) => late = line.try_into().ok().map(u32::from_le_bytes),
                 Some((_, reply)) => return Ok(reply.to_vec()),
             },
             Err(RecvTimeoutError::Timeout) => {}
@@ -1010,7 +1030,13 @@ fn wait(h: &Helper) -> Result<Vec<u8>> {
         if over && !mem::take(&mut busy) || from.elapsed() > LIMIT * 30 {
             let secs = from.elapsed().as_secs();
             let Some(path) = held.first() else {
-                bail!("script took too long: stopped after {secs} seconds")
+                match late {
+                    None => bail!("script took too long: stopped after {secs} seconds"),
+                    Some(0) => bail!("script took too long: its animated values were still being worked out after {secs} seconds"),
+                    Some(n) => {
+                        bail!("line {n}: script took too long: its animated values were still being worked out after {secs} seconds")
+                    }
+                }
             };
             let why = format!("has not been read after {secs} seconds: macOS may be waiting for you to allow access to its folder");
             return Err(Error::Unread {
@@ -1210,7 +1236,7 @@ fn pass(cx: &mut Context, script: &Path, relock: bool, text: &str, keep: bool, m
         set(cx, js_string!("__src"), JsString::from(text).into())?;
         let code = run(cx, "__prep(__src)")?;
         let code = say(cx, code)?;
-        timed(cx, &code, Some("script".as_ref()))?.or_else(|e| fault(cx, e))
+        timed(cx, &code)?.or_else(|e| fault(cx, e))
     };
     COLD.set((true, vec![], Lock::new()));
     let mut root = load(cx);
@@ -1240,17 +1266,19 @@ fn pass(cx: &mut Context, script: &Path, relock: bool, text: &str, keep: bool, m
         set(cx, js_string!("__root"), root?)?;
         KEPT.take();
         kin::open(lone || twice);
-        let out = timed(cx, "__out(__root)", None);
-        if kin::shut() && matches!(out, Ok(Err(_))) {
+        TOLD.take();
+        tell(0);
+        let out = cx.eval(Source::from_bytes("__out(__root)"));
+        if kin::shut() && out.is_err() {
             twice = true;
             *cx = boot();
             root = load(cx);
             continue;
         }
-        if twice && matches!(out, Ok(Ok(_))) {
+        if twice && out.is_ok() {
             *solo() = Some(script.to_path_buf());
         }
-        break out?.or_else(|e| fault(cx, e))?;
+        break out.or_else(|e| fault(cx, e))?;
     };
     let out = say(cx, out)?;
     let new = ST.take().2;
@@ -2384,7 +2412,7 @@ const out = ['fetch', 'XMLHttpRequest', 'WebSocket', 'require', 'process', 'Deno
 text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
         assert_eq!(
             tl(src).clips[0].label,
-            "__assigns __claim __d __dots __file __font __give __json __keep __late __lut __measure __model __n __out __plain __prep __probe __ramp __read __src __tag __take __used"
+            "__assigns __claim __d __dots __file __font __give __json __keep __late __lut __measure __model __n __out __plain __prep __probe __ramp __read __sampling __src __tag __take __used"
         );
     }
 
@@ -2633,6 +2661,12 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
         assert_eq!(run(&later), format!("v.mp4 {waits}"));
         let read = format!("{0}; {0}; exec sleep 60", note("edit.js"));
         assert_eq!(run(&read), "script took too long: stopped after 6 seconds");
+        let line = |n: u8| format!("printf '\\005\\0\\0\\0\\0\\0\\0\\0\\002\\{n:03o}\\0\\0\\0'");
+        let late = "script took too long: its animated values were still being worked out after 6 seconds";
+        assert_eq!(
+            run(&format!("{}; {}; exec sleep 60", line(0), line(12))),
+            format!("line 12: {late}")
+        );
         BUILT.set(None).unwrap();
         assert_eq!(fresh().err().unwrap().to_string(), "Origami was updated: restart it to run scripts");
     }

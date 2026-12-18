@@ -676,6 +676,7 @@
     if (n > 1e7) throw new Error(lined('a value that moves for over 10 million frames is too long: shorten the clip or lower the fps', v.line))
     if (kid && !within && v[run]) return 0
     let s
+    if (!within && !v[run]) __sampling(v.line)
     within++
     try {
       s = !v[run] && within === 1 ? apart(c, v, n, d) : v[run] ? v[run](n, d, c.start) : []
@@ -765,9 +766,10 @@
     D = Math.max(0, ...P.map(c => c.end))
     const clips = P.map(ir)
     if (kid) return ''
+    __sampling(0)
     while (took && checked < far.length) check()
     const tl = { fps: S.fps, size: W, duration: D, preview: S.preview, proxy: S.proxy, shutter: S.shutter, note, clips }
     return __json(tl) ?? JSON.stringify(tl)
   }
-  for (const k of ['__prep', '__late', '__out', '__n', '__d', '__used', '__probe', '__read', '__file', '__model', '__lut', '__font', '__measure', '__assigns', '__tag', '__plain', '__dots', '__ramp', '__keep', '__json', '__claim', '__give', '__take']) Object.defineProperty(globalThis, k, { writable: false, configurable: false })
+  for (const k of ['__prep', '__late', '__out', '__n', '__d', '__used', '__probe', '__read', '__file', '__model', '__lut', '__font', '__measure', '__assigns', '__tag', '__plain', '__dots', '__ramp', '__keep', '__json', '__claim', '__give', '__take', '__sampling']) Object.defineProperty(globalThis, k, { writable: false, configurable: false })
 })()
