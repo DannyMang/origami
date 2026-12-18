@@ -635,7 +635,10 @@
   globalThis.__d = nil(v => `TypeError: Cannot destructure '${v}' value`)
   const frames = d => Math.max(1, Math.ceil(d * S.fps - 1e-6))
   const far = [], seen = new Map()
-  let within = 0, units = 0, kid = false, took = false, checked = 0
+  let within = 0, units = 0, kid = false, took = false, checked = 0, rolled = false
+  const dice = Math.random, clock = Date.now
+  Math.random = () => (rolled = true, dice())
+  Date.now = () => (rolled = true, clock())
   const fill = (c, v, d, from, to, s = []) => {
     for (let i = from; i < to; i++) s.push(v(i / S.fps, d, c.start + i / S.fps))
     return s
@@ -650,7 +653,9 @@
     if (turn === 3) return []
     if (kid) {
       try {
-        __give(u, fill(c, v, d, from, to))
+        rolled = false
+        const s = fill(c, v, d, from, to)
+        __give(u, rolled ? null : s)
       } catch {
         __give(u)
       }
@@ -681,6 +686,7 @@
     const box = when && (seen.get(own) ?? seen.set(own, new Map()).get(own))
     const was = box?.get(when)
     if (was) {
+      units += Math.ceil(n / 128)
       if (kid) return 0
       far.push([c, v, d, 0, was[1]], [c, v, d, n >> 1, was[2]], [c, v, d, n - 1, was[3]])
       took = true
@@ -688,6 +694,7 @@
     }
     let s
     if (!within) __sampling(v.line)
+    rolled = false
     within++
     try {
       s = !v[run] && within === 1 ? apart(c, v, n, d) : v[run] ? v[run](n, d, c.start) : []
@@ -696,7 +703,7 @@
       within--
     }
     const kept = s && __keep(s)
-    box?.set(when, [kept, s?.[0], s?.[n >> 1], s?.[n - 1]])
+    if (!rolled) box?.set(when, [kept, s?.[0], s?.[n >> 1], s?.[n - 1]])
     if (!s) return 0
     if (kept === undefined) throw new Error(lined('a function of time must return a number', v.line))
     return kept === false ? v.held?.(s[0]) ?? s[0] : [v.line, kept]

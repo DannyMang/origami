@@ -3116,6 +3116,21 @@ stack(
         assert_eq!(third, [0., 117., 234., 351.]);
     }
 
+    // a function of time shared by clips at the same time that is random only for a moment still gives each clip
+    // its own numbers
+    #[test]
+    fn shared_random_moments_are_not_copied() {
+        let t = tl(
+            "const heavy = t => { let s = 0; for (let i = 0; i < 3000; i++) s += i; return 0.5 + s * 0 + t * 0.001 }
+const shake = t => t > 1 && t < 1.5 ? (Math.random() - 0.5) * 20 : 0
+stack(
+  ...Array.from({ length: 40 }, (_, i) => rect(4, 4).for(4).opacity(t => heavy(t + i))),
+  ...Array.from({ length: 4 }, () => rect(4, 4).for(4).rotate(shake)),
+)",
+        );
+        assert!(t.clips[40..].windows(2).all(|w| w[0].rotate != w[1].rotate));
+    }
+
     // a function of time that counts its own calls still gives each clip its numbers in script order, whether
     // each clip has its own or all share one
     #[test]
