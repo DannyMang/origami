@@ -359,8 +359,8 @@ pub fn flat(src: &str) -> String {
 }
 
 pub fn last(src: &str) -> Option<(f64, f64)> {
-    match probe(src) {
-        (_, _, n, d, dur, ..) if n > 0. && d > 0. && dur > 0. => Some((((dur * n / d + 1e-3).round().max(1.) - 1.) * d / n, d / n)),
+    match Path::new(src).is_file().then(|| probe(src)) {
+        Some((_, _, n, d, dur, ..)) if n > 0. && d > 0. && dur > 0. => Some((((dur * n / d + 1e-3).round().max(1.) - 1.) * d / n, d / n)),
         _ => None,
     }
 }
@@ -1317,7 +1317,18 @@ impl Preview {
         }
     }
 
-    fn moved(&mut self, out: &mut [u8], c: &Clip, t: f64, tl: &Timeline, (pw, ph): (usize, usize), k: f64, i: usize, a: f64, snap: bool) -> [usize; 4] {
+    fn moved(
+        &mut self,
+        out: &mut [u8],
+        c: &Clip,
+        t: f64,
+        tl: &Timeline,
+        (pw, ph): (usize, usize),
+        k: f64,
+        i: usize,
+        a: f64,
+        snap: bool,
+    ) -> [usize; 4] {
         let ((w, h), q, turn) = ((pw as f64, ph as f64), grown(c, i as f64), c.rotate.at(i));
         let mul = c.blend == "multiply";
         let mid = |tw, th| match snap {
@@ -1630,7 +1641,11 @@ impl Preview {
         });
         let mut flat = flat.into_iter().flatten();
         let sheds: Vec<Vec<Sheds>> = all.iter().map(|s| flat.by_ref().take(s.3.len()).collect()).collect();
-        let spans = all.iter().flat_map(|s| s.0).filter_map(|f| Some(f.as_ref()?.1)).map(|s| [s[0], s[2], s[1], s[3]]);
+        let spans = all
+            .iter()
+            .flat_map(|s| s.0)
+            .filter_map(|f| Some(f.as_ref()?.1))
+            .map(|s| [s[0], s[2], s[1], s[3]]);
         let mut used = spans.fold([0; 4], join);
         spread(&mut out[used[1] * pw * 4..used[3] * pw * 4], pw * 4, |from, rows| {
             let (top, n) = (used[1] + from / (pw * 4), all.len());
