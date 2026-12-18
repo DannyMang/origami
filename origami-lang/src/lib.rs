@@ -952,11 +952,18 @@ pub fn serve(measure: Measure) {
         let _ = vm.send(Box::new(move |cx: &mut Context| {
             let reply = answer(cx, &job, measure);
             if send(&mut io::stdout().lock(), &reply).is_err() {
-                unsafe { _exit(0) }
+                gone()
             }
         }));
     }
-    unsafe { _exit(0) }
+    gone()
+}
+
+fn gone() -> ! {
+    unsafe {
+        kill(-(std::process::id() as i32), 9);
+        _exit(0)
+    }
 }
 
 type Head = (Result<(usize, Vec<usize>, Vec<(u32, PathBuf)>), Vec<String>>, Option<Error>);
