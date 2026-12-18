@@ -4,7 +4,7 @@ use crate::{
 };
 use origami_lang::{Clip, Kind, Val};
 
-const FLAT: f64 = 0.05;
+const FLAT: f64 = 0.25;
 
 fn mix([a, b, d, e]: [f64; 4], t: f64) -> f64 {
     0.5 * (2. * b + (d - a) * t + (2. * a - 5. * b + 4. * d - e) * t * t + (3. * b - a - 3. * d + e) * t * t * t)
@@ -39,11 +39,11 @@ fn outline(c: &Clip, i: usize, (sx, sy): (f64, f64)) -> Vec<(f64, f64)> {
     out
 }
 
-fn fill(pts: &[(f64, f64)], (ox, oy): (usize, usize), line: &mut [f32], xs: &mut Vec<f64>) -> (usize, usize) {
+fn fill(near: &[(&(f64, f64), &(f64, f64))], (ox, oy): (usize, usize), line: &mut [f32], xs: &mut Vec<f64>) -> (usize, usize) {
     let (cw, mut seen) = (line.len(), (line.len(), 0));
     for row in oy * 4..oy * 4 + 4 {
         let y = (row as f64 + 0.5) / 4.;
-        let sides = pts.iter().zip(pts.iter().cycle().skip(1)).filter(|(a, b)| (a.1 <= y) != (b.1 <= y));
+        let sides = near.iter().filter(|(a, b)| (a.1 <= y) != (b.1 <= y));
         xs.clear();
         xs.extend(sides.map(|(a, b)| a.0 + (y - a.1) / (b.1 - a.1) * (b.0 - a.0)));
         xs.sort_by(f64::total_cmp);
@@ -256,7 +256,15 @@ pub fn cut(c: &Clip, size: (f64, f64), k: f64, i: usize, part: [usize; 4], [r, g
     let ink = |v: f64| [b, g, r, (a as f64 * v).round() as u8];
     let mut px = vec![0; cw * ch * 4];
     let paint = |from: usize, rows: &mut [u8]| {
-        let top = oy + from / (cw * 4);
+        let (top, low) = (oy + from / (cw * 4), oy + (from + rows.len()) / (cw * 4));
+        let near: Vec<_> = match &line {
+            Some(_) => vec![],
+            None => pts
+                .iter()
+                .zip(pts.iter().cycle().skip(1))
+                .filter(|(a, b)| a.1.min(b.1) < low as f64 && a.1.max(b.1) > top as f64)
+                .collect(),
+        };
         let (mut cover, mut xs) = (vec![0f32; if line.is_some() { rows.len() / 4 } else { cw }], vec![]);
         if let Some(line) = &line {
             line(&mut cover, [ox, top, cw]);
@@ -269,7 +277,7 @@ pub fn cut(c: &Clip, size: (f64, f64), k: f64, i: usize, part: [usize; 4], [r, g
                     }
                 }
                 (_, true) => {
-                    let (lo, hi) = fill(&pts, (ox, y), &mut cover, &mut xs);
+                    let (lo, hi) = fill(&near, (ox, y), &mut cover, &mut xs);
                     row.chunks_exact_mut(4).for_each(|p| p.copy_from_slice(&[b, g, r, 0]));
                     for (p, v) in row[lo * 4..hi * 4].chunks_exact_mut(4).zip(&mut cover[lo..hi]) {
                         p.copy_from_slice(&ink(*v as f64));
