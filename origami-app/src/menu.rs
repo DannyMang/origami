@@ -1,9 +1,10 @@
 use crate::{
-    Origami, agent, journal,
+    Origami, agent, journal, mouse,
     prefs::{COMMANDS, Prefs},
     pulse,
     release::{Update, VERSION, back, latest},
     view::DOCS,
+    windows::{front, label, lift},
 };
 use gpui::{
     Action, App, Bounds, ClipboardItem, Context, Div, ElementInputHandler, KeyBinding, KeyDownEvent, Keystroke, Menu, MenuItem, OsAction,
@@ -54,6 +55,24 @@ pub const STARTER: &str = "stack(\n  cat(\n    color(\"ffffff\").for(5),\n  ),\n
 
 pub static ARRIVED: Mutex<Option<PathBuf>> = Mutex::new(None);
 
+type Then = fn(&mut Origami, PathBuf, &mut Window, &mut Context<Origami>);
+
+pub fn readable(path: &Path, window: &mut Window, cx: &mut App) -> Option<PathBuf> {
+    let read = fs::canonicalize(path)
+        .ok()
+        .filter(|p| p.extension().is_some_and(|e| e == "js"))
+        .ok_or("it is missing or not a .js script".to_string())
+        .and_then(|p| origami_lang::load(&p).map(|_| p).map_err(|e| e.to_string()));
+    let why = match read {
+        Ok(path) => return Some(path),
+        Err(why) => why,
+    };
+    let detail = format!("{} was not opened: {why}.", place(path).0);
+    let ok = [PromptButton::ok("OK")];
+    drop(window.prompt(PromptLevel::Warning, "Origami opens .js scripts", Some(&detail), &ok, cx));
+    None
+}
+
 pub fn local(url: &str) -> Option<PathBuf> {
     let mut bytes = url.strip_prefix("file://")?.bytes();
     let hex = |b: Option<u8>| (b? as char).to_digit(16);
@@ -77,7 +96,7 @@ pub fn menus(recent: &[PathBuf]) -> Vec<Menu> {
     let key = |name: &'static str, keys| MenuItem::action(name, Chord(keys));
     let os = |name: &'static str, keys, kind| MenuItem::os_action(name, Chord(keys), kind);
     let opened = recent.iter().filter(|p| p.exists()).map(|p| {
-        let (name, dir) = place(p);
+        let (name, dir) = label(p);
         MenuItem::action(format!("{name} \u{2014} {dir}"), Reopen(p.clone()))
     });
     let share = pulse::shared().map(|on| {
@@ -225,12 +244,18 @@ pub fn install(cx: &mut App) {
     route(cx, |this, _: &Updates, window, cx| this.check(window, cx));
     route(cx, |this, _: &Settings, _, cx| this.tuning(cx));
     route(cx, |this, _: &Share, _, cx| this.share(pulse::shared() != Some(true), cx));
-    route(cx, |this, _: &Quit, window, cx| this.leave(window, cx));
+    cx.on_action(|_: &Quit, cx| {
+        cx.defer(|cx| {
+            for handle in cx.windows().into_iter().filter_map(|w| w.downcast::<Origami>()) {
+                let _ = handle.update(cx, |this, window, cx| this.leave(window, cx));
+            }
+        })
+    });
     route(cx, |this, _: &New, _, cx| {
         this.create();
         cx.notify();
     });
-    route(cx, |this, _: &Open, window, cx| this.browse(window, cx));
+    route(cx, |this, _: &Open, window, cx| this.browse(window, cx, Origami::switch));
     route(cx, |this, Reopen(path): &Reopen, window, cx| this.switch(path.clone(), window, cx));
 }
 
@@ -246,7 +271,7 @@ fn route<A: Action + Clone>(cx: &mut App, f: fn(&mut Origami, &A, &mut Window, &
     cx.on_action(move |a: &A, cx| {
         let a = a.clone();
         cx.defer(move |cx| {
-            for handle in cx.windows().into_iter().filter_map(|w| w.downcast::<Origami>()) {
+            if let Some(handle) = front(cx).and_then(|w| w.downcast::<Origami>()) {
                 let _ = handle.update(cx, |this, window, cx| {
                     window.activate_window();
                     f(this, &a, window, cx);
@@ -346,7 +371,7 @@ impl Origami {
         .detach();
     }
 
-    pub fn browse(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn browse(&mut self, window: &mut Window, cx: &mut Context<Self>, then: Then) {
         let options = PathPromptOptions {
             files: true,
             directories: false,
@@ -358,27 +383,18 @@ impl Origami {
             if let Ok(Ok(Some(mut paths))) = picked.await
                 && let Some(path) = paths.pop()
             {
-                let _ = this.update_in(cx, |this, window, cx| this.switch(path, window, cx));
+                let _ = this.update_in(cx, |this, window, cx| then(this, path, window, cx));
             }
         })
         .detach();
     }
 
     pub fn switch(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = readable(&path, window, cx) else { return };
+        if lift(&path, window, cx) {
+            return;
+        }
         let name = place(&path).0;
-        let read = fs::canonicalize(&path)
-            .ok()
-            .filter(|p| p.extension().is_some_and(|e| e == "js"))
-            .ok_or("it is missing or not a .js script".to_string())
-            .and_then(|p| origami_lang::load(&p).map(|_| p).map_err(|e| e.to_string()));
-        let path = match read {
-            Ok(path) => path,
-            Err(why) => {
-                let detail = format!("{name} was not opened: {why}.");
-                let ok = [PromptButton::ok("OK")];
-                return drop(window.prompt(PromptLevel::Warning, "Origami opens .js scripts", Some(&detail), &ok, cx));
-            }
-        };
         if self.take.is_some() {
             return self.note = "finish the voiceover before opening another script".into();
         }
@@ -430,8 +446,7 @@ impl Origami {
 
     pub fn quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.export.is_none() {
-            self.dirty = false;
-            return cx.quit();
+            return self.depart(window, cx);
         }
         if self.parting {
             return;
@@ -444,17 +459,32 @@ impl Origami {
             &["Quit", "Cancel"],
             cx,
         );
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let pick = answer.await;
-            let _ = this.update(cx, |this, cx| {
+            let _ = this.update_in(cx, |this, window, cx| {
                 this.parting = false;
                 if pick == Ok(0) {
-                    this.dirty = false;
-                    cx.quit();
+                    this.depart(window, cx);
                 }
             });
         })
         .detach();
+    }
+
+    fn depart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dirty = false;
+        drop(self.keep(cx));
+        window.remove_window();
+    }
+
+    pub fn woke(&mut self, cx: &mut Context<Self>) {
+        let mut disk = Prefs::load();
+        (disk.window, disk.spot, disk.side, disk.dock) = (self.prefs.window, self.prefs.spot, self.prefs.side, self.prefs.dock);
+        if disk != self.prefs {
+            self.prefs = disk;
+            self.tuned(cx);
+        }
+        self.recent = mouse::opened();
     }
 }
 
@@ -523,7 +553,7 @@ mod tests {
         let all: Vec<_> = menus(&[dir.join("edit.js"), dir.join("gone.js")]).iter().flat_map(items).collect();
         let reopen = |(name, a): &(String, Box<dyn Action>)| a.as_any().downcast_ref::<Reopen>().map(|r| (name.clone(), r.0.clone()));
         let recent: Vec<_> = all.iter().filter_map(reopen).collect();
-        assert_eq!(recent, [("edit.js \u{2014} trip".to_string(), dir.join("edit.js"))]);
+        assert_eq!(recent, [("trip \u{2014} origami-menus-test".to_string(), dir.join("edit.js"))]);
         let mut chords: Vec<_> = all
             .iter()
             .filter_map(|i| i.1.as_any().downcast_ref::<Chord>().map(|c| c.0))

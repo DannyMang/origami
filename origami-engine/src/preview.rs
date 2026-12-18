@@ -857,6 +857,11 @@ impl Preview {
         self.decoders.clear();
     }
 
+    pub fn limit(&mut self, room: usize) {
+        self.room = room;
+        self.evict(0);
+    }
+
     pub fn close(&mut self, tl: &Timeline, t: f64) {
         let used = |src: &str, after: f64| tl.clips.iter().any(|c| c.kind == Kind::Video && c.src == src && c.end > after);
         self.decoders

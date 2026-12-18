@@ -91,7 +91,7 @@ impl Origami {
             cx.drop_image(image, None);
         }
         self.scout = Arc::default();
-        self.room();
+        self.room(cx);
     }
 
     pub fn gaze(&mut self, cx: &mut Context<Self>) {

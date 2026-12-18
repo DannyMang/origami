@@ -41,12 +41,10 @@ mod view;
 mod voice;
 mod warn;
 mod web;
+mod windows;
 mod words;
 
-use gpui::{
-    App, AppContext, Application, Bounds, Context, FocusHandle, Keystroke, Pixels, Point, RenderImage, TitlebarOptions, Window,
-    WindowBounds, WindowOptions, point, px, size,
-};
+use gpui::{App, Application, Bounds, Context, FocusHandle, Keystroke, Pixels, Point, RenderImage, Window, point, px, size};
 use image::{Frame, RgbaImage};
 use mouse::Grab;
 use origami_engine::{Look, Player, Preview, fontless, footprint, halt, near, peaks, thumb, warm};
@@ -584,17 +582,19 @@ impl Origami {
     }
 
     fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let arrived = menu::ARRIVED.lock().unwrap().take();
-        if let Some(path) = arrived {
+        let arrived = menu::ARRIVED.lock().unwrap().is_some() && windows::ahead(window, cx);
+        if let Some(path) = arrived.then(|| menu::ARRIVED.lock().unwrap().take()).flatten() {
             self.switch(path, window, cx);
         }
         self.watch(cx);
         #[cfg(not(test))]
-        self.answer(cx);
+        if agent::asked() && windows::ahead(window, cx) {
+            self.answer(cx);
+        }
         self.poll(cx);
         self.stow(cx);
         crash::mind(
-            &mut crash::UNSAVED.lock().unwrap(),
+            crash::UNSAVED.lock().unwrap().entry(cx.entity_id()).or_default(),
             self.dirty.then(|| (self.script.clone(), self.text())),
         );
         if self.dwell() || self.lit().is_some() {
@@ -919,11 +919,6 @@ fn main() {
     });
     app.run(move |cx: &mut App| {
         let _ = cx.text_system().add_fonts(view::faces());
-        let recent: Vec<PathBuf> = origami_lang::load(&mouse::recent())
-            .unwrap_or_default()
-            .lines()
-            .map(PathBuf::from)
-            .collect();
         menu::install(cx);
         menu::bind(cx, &prefs);
         let (wide, tall) = if prefs.layout { prefs.window } else { (1512., 900.) };
@@ -934,71 +929,13 @@ fn main() {
             .primary_display()
             .map_or(room, |d| room.min(&d.bounds().size.map(|side| side - px(1.))));
         let frame = spot.map_or_else(|| Bounds::centered(None, fit, cx), |at| Bounds::new(at, room));
-        let options = WindowOptions {
-            titlebar: Some(TitlebarOptions {
-                title: Some("origami".into()),
-                appears_transparent: true,
-                traffic_light_position: None,
-            }),
-            window_bounds: Some(WindowBounds::Windowed(frame)),
-            window_min_size: Some(size(px(680.), px(330.))),
-            ..Default::default()
-        };
-        cx.on_window_closed(|cx| cx.quit()).detach();
+        windows::closing(cx);
         cx.on_app_quit(|_| {
             halt();
             async {}
         })
         .detach();
-        let opened = cx.open_window(options, |window, cx| {
-            cx.new(|cx: &mut Context<Origami>| {
-                let focus = cx.focus_handle();
-                window.focus(&focus);
-                cx.on_app_quit(Origami::keep).detach();
-                let weak = cx.weak_entity();
-                window.on_window_should_close(cx, move |window, cx| {
-                    let ask = |this: &mut Origami, cx: &mut Context<Origami>| {
-                        let busy = this.dirty || this.export.is_some();
-                        if busy {
-                            this.leave(window, cx);
-                        }
-                        !busy
-                    };
-                    weak.update(cx, ask).unwrap_or(true)
-                });
-                cx.spawn_in(window, async move |this, cx| {
-                    while this.update_in(cx, |this, window, cx| this.tick(window, cx)).is_ok() {
-                        cx.background_executor().timer(Duration::from_millis(16)).await;
-                    }
-                })
-                .detach();
-                let check = prefs.updates;
-                cx.spawn_in(window, async move |this, cx| {
-                    let seen = cx
-                        .background_executor()
-                        .spawn(async move { (pulse::launch(), release::latest(check)) });
-                    let (crashed, latest) = seen.await;
-                    this.update_in(cx, |this, window, cx| {
-                        this.crashed = crashed;
-                        cx.notify();
-                        this.offer(latest, false, window, cx)
-                    })
-                })
-                .detach();
-                let mut app = fresh(focus, recent);
-                if prefs.layout {
-                    (app.side, app.dock) = (prefs.side, prefs.dock);
-                }
-                (app.prefs, app.prior) = (prefs.clone(), prefs);
-                app.room();
-                match script.as_os_str().is_empty() {
-                    true => app.hoist(cx),
-                    false => app.open(script, cx),
-                }
-                app
-            })
-        });
-        if let Err(e) = opened {
+        if let Err(e) = windows::raise(cx, prefs, frame, script, true) {
             journal::log(&format!("the window could not be opened: {e}"));
             eprintln!("Origami could not open its window: {e}");
             halt();

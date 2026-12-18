@@ -29,6 +29,14 @@ fn carried(home: &Path) -> PathBuf {
     list
 }
 
+pub fn opened() -> Vec<PathBuf> {
+    origami_lang::load(&recent())
+        .unwrap_or_default()
+        .lines()
+        .map(PathBuf::from)
+        .collect()
+}
+
 fn listed(recent: &[PathBuf]) -> String {
     let all: Vec<_> = recent
         .iter()
@@ -87,6 +95,7 @@ impl Origami {
 
     pub fn open(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.desk = None;
+        self.recent = opened();
         self.recent.retain(|p| *p != path);
         self.recent.insert(0, path.clone());
         self.recent.truncate(6);

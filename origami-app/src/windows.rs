@@ -1,0 +1,338 @@
+use crate::{
+    Origami,
+    feel::{ENTER, enter},
+    journal, menu, mouse,
+    prefs::Prefs,
+    pulse, release,
+    view::{BORDER, DIM, TEXT, card},
+};
+use gpui::{
+    AnyWindowHandle, App, AppContext, Bounds, Context, Div, MouseButton, MouseDownEvent, Pixels, TitlebarOptions, Window, WindowBounds,
+    WindowOptions, deferred, div, point, prelude::*, px, rgb, size,
+};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+pub fn label(p: &Path) -> (String, String) {
+    let name = |p: Option<&Path>| p.and_then(Path::file_name).unwrap_or_default().to_string_lossy().to_string();
+    let (stem, dir) = (p.file_stem().unwrap_or_default().to_string_lossy().to_string(), name(p.parent()));
+    let title = if stem == "edit" { dir.clone() } else { stem };
+    let held = if title == dir {
+        name(p.parent().and_then(Path::parent))
+    } else {
+        dir
+    };
+    (title, held)
+}
+
+pub fn front(cx: &App) -> Option<AnyWindowHandle> {
+    let mine = |all: Vec<AnyWindowHandle>| all.into_iter().find(|w| w.downcast::<Origami>().is_some());
+    cx.window_stack().and_then(mine).or_else(|| mine(cx.windows()))
+}
+
+pub fn ahead(window: &Window, cx: &App) -> bool {
+    front(cx) == Some(window.window_handle())
+}
+
+pub fn lift(path: &Path, window: &Window, cx: &mut App) -> bool {
+    let me = window.window_handle();
+    let mut all = cx
+        .windows()
+        .into_iter()
+        .filter(|w| *w != me)
+        .filter_map(|w| w.downcast::<Origami>());
+    let Some(held) = all.find(|w| w.read(cx).is_ok_and(|o| o.script == path)) else {
+        return false;
+    };
+    cx.defer(move |cx| drop(held.update(cx, |_, window, _| window.activate_window())));
+    true
+}
+
+pub fn raise(cx: &mut App, prefs: Prefs, frame: Bounds<Pixels>, script: PathBuf, first: bool) -> anyhow::Result<()> {
+    let options = WindowOptions {
+        titlebar: Some(TitlebarOptions {
+            title: Some("origami".into()),
+            appears_transparent: true,
+            traffic_light_position: None,
+        }),
+        window_bounds: Some(WindowBounds::Windowed(frame)),
+        window_min_size: Some(size(px(680.), px(330.))),
+        ..Default::default()
+    };
+    cx.open_window(options, |window, cx| {
+        cx.new(|cx: &mut Context<Origami>| {
+            let focus = cx.focus_handle();
+            window.focus(&focus);
+            cx.on_app_quit(Origami::keep).detach();
+            let weak = cx.weak_entity();
+            window.on_window_should_close(cx, move |window, cx| {
+                let ask = |this: &mut Origami, cx: &mut Context<Origami>| {
+                    let busy = this.dirty || this.export.is_some();
+                    match busy {
+                        true => this.leave(window, cx),
+                        false => drop(this.keep(cx)),
+                    }
+                    !busy
+                };
+                weak.update(cx, ask).unwrap_or(true)
+            });
+            cx.observe_window_activation(window, |this, window, cx| {
+                if window.is_window_active() {
+                    this.woke(cx);
+                }
+            })
+            .detach();
+            cx.spawn_in(window, async move |this, cx| {
+                while this.update_in(cx, |this, window, cx| this.tick(window, cx)).is_ok() {
+                    cx.background_executor().timer(Duration::from_millis(16)).await;
+                }
+            })
+            .detach();
+            if first {
+                let check = prefs.updates;
+                cx.spawn_in(window, async move |this, cx| {
+                    let seen = cx
+                        .background_executor()
+                        .spawn(async move { (pulse::launch(), release::latest(check)) });
+                    let (crashed, latest) = seen.await;
+                    this.update_in(cx, |this, window, cx| {
+                        this.crashed = crashed;
+                        cx.notify();
+                        this.offer(latest, false, window, cx)
+                    })
+                })
+                .detach();
+            }
+            let mut app = crate::fresh(focus, mouse::opened());
+            if prefs.layout {
+                (app.side, app.dock) = (prefs.side, prefs.dock);
+            }
+            (app.prefs, app.prior) = (prefs.clone(), prefs);
+            match script.as_os_str().is_empty() {
+                true => app.hoist(cx),
+                false => app.open(script, cx),
+            }
+            app
+        })
+    })?;
+    share(cx);
+    Ok(())
+}
+
+pub fn closing(cx: &mut App) {
+    cx.on_window_closed(|cx| match cx.windows().is_empty() {
+        true => cx.quit(),
+        false => share(cx),
+    })
+    .detach();
+}
+
+fn share(cx: &mut App) {
+    for window in cx.windows().into_iter().filter_map(|w| w.downcast::<Origami>()) {
+        let _ = window.update(cx, |o, _, cx| o.room(cx));
+    }
+}
+
+impl Origami {
+    pub fn travel(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = menu::readable(&path, window, cx) else { return };
+        if path == self.script || lift(&path, window, cx) {
+            return;
+        }
+        let (prefs, at) = (self.prefs.clone(), window.bounds());
+        let frame = Bounds::new(at.origin + point(px(24.), px(24.)), at.size);
+        cx.defer(move |cx| {
+            if let Err(e) = raise(cx, prefs, frame, path, false) {
+                journal::log(&format!("the window could not be opened: {e}"));
+            }
+        });
+    }
+
+    pub fn projects(&self, cx: &mut Context<Self>) -> Div {
+        let heading = |s: &'static str| {
+            div()
+                .px(px(8.))
+                .pt(px(6.))
+                .pb(px(2.))
+                .text_size(px(11.))
+                .text_color(rgb(DIM))
+                .child(s)
+        };
+        let line = |p: &Path| {
+            let (name, held) = label(p);
+            let held = div().text_size(px(11.)).text_color(rgb(DIM)).child(held);
+            div()
+                .flex_1()
+                .flex()
+                .justify_between()
+                .gap_4()
+                .child(div().text_color(rgb(TEXT)).child(name))
+                .child(held)
+        };
+        let here = div().h(px(26.)).px(px(8.)).flex().items_center().child(line(&self.script));
+        let others: Vec<Div> = self
+            .recent
+            .iter()
+            .filter(|p| **p != self.script && p.exists())
+            .map(|p| {
+                let path = p.clone();
+                self.tool(line(p), cx, move |t, window, cx| t.travel(path.clone(), window, cx))
+            })
+            .collect();
+        let list = card()
+            .absolute()
+            .top(px(30.))
+            .left_0()
+            .w(px(320.))
+            .p_1()
+            .flex()
+            .flex_col()
+            .text_size(px(13.))
+            .occlude()
+            .child(heading("This Window"))
+            .child(here)
+            .children((!others.is_empty()).then(|| heading("Recent Projects")))
+            .children(others)
+            .child(div().h(px(1.)).my_1().bg(rgb(BORDER)))
+            .child(self.tool("Open\u{2026}", cx, |t, window, cx| t.browse(window, cx, Self::travel)));
+        let shown = (self.menu == "projects").then(|| deferred(enter(list, "projects", ENTER, true)));
+        let flip = |t: &mut Self, _: &MouseDownEvent, _: &mut Window, _: &mut Context<Self>| {
+            t.menu = if t.shut == "projects" { "" } else { "projects" }
+        };
+        div()
+            .h(px(26.))
+            .px(px(8.))
+            .flex()
+            .items_center()
+            .rounded(px(4.))
+            .text_color(rgb(TEXT))
+            .whitespace_nowrap()
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(BORDER)))
+            .when(self.menu == "projects", |d| d.bg(rgb(BORDER)))
+            .on_mouse_down(MouseButton::Left, Self::touch(cx, flip))
+            .child(label(&self.script).0)
+            .relative()
+            .debug_selector(|| "projects".into())
+            .children(shown)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{TestAppContext, WindowHandle};
+    use origami_engine::Preview;
+    use std::fs;
+
+    // a project is named after its script, or its folder for an edit.js, beside the folder that holds it
+    #[test]
+    fn names_projects() {
+        let named = |p: &str| label(Path::new(p));
+        assert_eq!(named("/m/Origami/agi/edit.js"), ("agi".into(), "Origami".into()));
+        assert_eq!(named("/m/Desktop/test.js"), ("test".into(), "Desktop".into()));
+    }
+
+    // a project opens in its own window, an open one comes to the front instead, windows share the frame memory, closing one keeps the other
+    #[gpui::test]
+    fn projects_open_in_their_own_windows(cx: &mut TestAppContext) {
+        let dir = fs::canonicalize(crate::tests::scratch("windows")).unwrap();
+        let (a, b) = (dir.join("a/a.js"), dir.join("b/b.js"));
+        for p in [&a, &b] {
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, "text(\"a\").for(1)\n").unwrap();
+        }
+        cx.update(menu::install);
+        cx.update(closing);
+        let frame = Bounds::new(point(px(0.), px(0.)), size(px(800.), px(500.)));
+        cx.update(|cx| raise(cx, Prefs::default(), frame, a.clone(), false)).unwrap();
+        cx.run_until_parked();
+        let all = |cx: &mut TestAppContext| -> Vec<WindowHandle<Origami>> {
+            cx.update(|cx| cx.windows().into_iter().filter_map(|w| w.downcast::<Origami>()).collect())
+        };
+        let scripts = |cx: &mut TestAppContext| -> Vec<PathBuf> {
+            all(cx).iter().map(|w| w.update(cx, |o, _, _| o.script.clone()).unwrap()).collect()
+        };
+        let first = all(cx)[0];
+        let go = |cx: &mut TestAppContext| {
+            first.update(cx, |o, window, cx| o.travel(b.clone(), window, cx)).unwrap();
+            cx.run_until_parked();
+        };
+        let rooms = |cx: &mut TestAppContext| -> Vec<usize> {
+            all(cx)
+                .iter()
+                .map(|w| w.update(cx, |o, _, _| o.preview.lock().unwrap().room).unwrap())
+                .collect()
+        };
+        let room = Preview::default().room;
+        assert_eq!(rooms(cx), [room]);
+        go(cx);
+        assert_eq!(scripts(cx), [a.clone(), b.clone()]);
+        assert_eq!(rooms(cx), [room / 2, room / 2]);
+        let second = all(cx)[1];
+        for f in [Origami::travel, Origami::switch] {
+            first.update(cx, |_, window, _| window.activate_window()).unwrap();
+            first.update(cx, |o, window, cx| f(o, b.clone(), window, cx)).unwrap();
+            cx.run_until_parked();
+            assert_eq!(scripts(cx), [a.clone(), b.clone()]);
+            assert!(cx.update(|cx| cx.active_window()) == Some(second.into()));
+        }
+        first.update(cx, |o, window, cx| o.leave(window, cx)).unwrap();
+        cx.run_until_parked();
+        assert_eq!(scripts(cx), [b]);
+        assert_eq!(rooms(cx), [room]);
+    }
+
+    // quitting with several windows closes the saved ones and asks about each unsaved one, whose text is kept against a crash
+    #[gpui::test]
+    fn quitting_asks_about_each_unsaved_window(cx: &mut TestAppContext) {
+        let dir = fs::canonicalize(crate::tests::scratch("windows-quit")).unwrap();
+        let all = [dir.join("a/a.js"), dir.join("b/b.js"), dir.join("c/c.js")];
+        for p in &all {
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, "text(\"a\").for(1)\n").unwrap();
+            let _ = fs::remove_file(crate::crash::spare(p));
+        }
+        cx.update(menu::install);
+        let frame = Bounds::new(point(px(0.), px(0.)), size(px(800.), px(500.)));
+        cx.update(|cx| raise(cx, Prefs::default(), frame, all[0].clone(), false)).unwrap();
+        cx.run_until_parked();
+        let open = |cx: &mut TestAppContext| -> Vec<WindowHandle<Origami>> {
+            cx.update(|cx| cx.windows().into_iter().filter_map(|w| w.downcast::<Origami>()).collect())
+        };
+        let first = open(cx)[0];
+        for p in &all[1..] {
+            first.update(cx, |o, window, cx| o.travel(p.clone(), window, cx)).unwrap();
+            cx.run_until_parked();
+        }
+        let tick = |cx: &mut TestAppContext| {
+            for _ in 0..5 {
+                cx.executor().advance_clock(Duration::from_millis(100));
+                cx.run_until_parked();
+            }
+        };
+        tick(cx);
+        let wins = open(cx);
+        assert_eq!(wins.len(), 3);
+        for (w, s) in wins[1..].iter().zip(["b", "c"]) {
+            w.update(cx, |o, _, _| (o.lines, o.dirty) = (vec![format!("text(\"{s}\").for(2)")], true))
+                .unwrap();
+        }
+        tick(cx);
+        let kept = |p: &PathBuf| fs::read_to_string(crate::crash::spare(p)).ok().map(|t| t.contains(").for(2)"));
+        assert_eq!(all.iter().map(kept).collect::<Vec<_>>(), [None, Some(true), Some(true)]);
+        cx.dispatch_action(first.into(), menu::Quit);
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Cancel");
+        cx.simulate_prompt_answer("Discard");
+        cx.run_until_parked();
+        let left: Vec<_> = open(cx)
+            .iter()
+            .map(|w| w.update(cx, |o, _, _| (o.script.clone(), o.dirty)).unwrap())
+            .collect();
+        assert_eq!(left, [(all[1].clone(), true)]);
+        assert_eq!(all.iter().map(kept).collect::<Vec<_>>(), [None, Some(true), None]);
+    }
+}
