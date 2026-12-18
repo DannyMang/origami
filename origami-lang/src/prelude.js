@@ -78,10 +78,10 @@
       if (of.kids || !reads.includes(p) || k.startsWith('each')) throw new Error(lined(`${k} cannot follow ${name} (pos.x, pos.y, depth, scale, rotate, rotateX, rotateY and opacity of one clip can be followed, outside each)`))
       let f
       const led = () => f ??= read(of, p, of.mid)
-      v = Object.assign((t, d, T) => led()(T), { [run]: (n, d, from) => led().all(n, from), [calm]: 'drawn' })
+      v = Object.assign((t, d, T) => led()(T), { [run]: (n, d, from, lag) => led().all(n, from, lag), [calm]: 'drawn', [late]: true })
     }
     if (typeof v !== 'function' && !(typeof v === 'number' && v - v === 0)) throw new Error(lined(`${k} takes a number or a function of time`))
-    return typeof v === 'number' ? v : Object.assign((t, d, T) => v(t, d, T), { line: at || here(), [run]: v[run], [calm]: v[calm] })
+    return typeof v === 'number' ? v : Object.assign((t, d, T) => v(t, d, T), { line: at || here(), [run]: v[run], [calm]: v[calm], [late]: v[late] })
   }
   const num = (v, t, d, T) => typeof v === 'number' ? v : v(t, d, T)
   const times = (k, a, x) => {
@@ -459,6 +459,7 @@
     }),
     delay: line(n => (v, s) => {
       at = n
+      if (v?.of) v = anim('delay', v)
       must(typeof v === 'function', 'delay is written delay(t => t * 90, 0.3), a function of time and the seconds it waits')
       fin('delay', s)
       if (v[late]) return Object.assign((t, d, T) => v(t - s, d, T - s), { [run]: (n, d, from, lag = []) => v[run](n, d, from, [...lag, s]), [late]: true })
@@ -748,7 +749,7 @@
       const j = Math.min(Math.max(Math.round((T - s.start) * S.fps), 0), frames(n) - 1)
       return seen[j] ??= look(j)
     }
-    return Object.assign(seek, { all: (n, from) => runs[[n, from]] ??= Array.from({ length: n }, (_, i) => seek(from + i / S.fps)) })
+    return Object.assign(seek, { all: (n, from, lag = []) => runs[[n, from, lag]] ??= Array.from({ length: n }, (_, i) => seek(lag.reduce((T, s) => T - s, from + i / S.fps))) })
   }
   globalThis.__out = r => {
     if (!r || !r.$) throw new Error(`line ${tail()}: script must end with a clip`)

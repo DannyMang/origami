@@ -1708,6 +1708,22 @@ stack(a, text('d').pos(a.pos).centered(), text('e').pos(a.pos), text('f').pos(b.
         assert_eq!((pos(4), pos(5)), (fixed(0.5, 0.5), fixed(0.6, 0.5)));
     }
 
+    // delay() on a followed value reads the other clip that many seconds earlier on the timeline, and a
+    // clip that follows a delayed follower adds both delays
+    #[test]
+    fn delayed_follows_read_earlier() {
+        let t = tl("settings({ fps: 10 })
+const a = text('a').for(2).scale(keys([0, 1], [1, 2])).pos(keys([0, 0.1], [1, 0.6]), 0.3)
+const b = text('b').for(2).scale(delay(a.scale, 0.5)).pos(delay(a.pos.x, 0.5), add(delay(delay(a.pos.x, 0.2), 0.3), 0.1))
+stack(a, b, text('c').for(1).at(1).scale(delay(b.scale, 0.5)))");
+        let at = |v: &Val, i| (v.at(i) * 1e4).round() / 1e4;
+        let (b, c) = (&t.clips[1], &t.clips[2]);
+        let (x, y) = (b.pos.0.as_ref().unwrap(), b.pos.1.as_ref().unwrap());
+        assert_eq!((at(&b.scale, 5), at(&b.scale, 10), at(&b.scale, 19)), (1., 1.5, 2.));
+        assert_eq!((at(x, 0), at(x, 10), at(y, 10)), (0.1, 0.35, 0.45));
+        assert_eq!((at(&c.scale, 0), at(&c.scale, 5)), (1., 1.5));
+    }
+
     // trying to follow something that cannot be followed gives a clear message that names the line
     #[test]
     fn follow_errors_name_the_line() {
@@ -1738,6 +1754,11 @@ stack(a, text('d').pos(a.pos).centered(), text('e').pos(a.pos), text('f').pos(b.
                 "const a = text('a')\ntext('b').pos(\n  mul(a.pos.x, a.pos.y))",
                 3,
                 "mul is written mul(",
+            ),
+            (
+                "const a = text('a')\ntext('b').pos(\n  delay(a.pos, 0.5))",
+                3,
+                "delay cannot follow a.pos ",
             ),
             ("const a = text('a')\ntext('b').opacity('a.opacity')", 2, "opacity takes a number"),
             (
