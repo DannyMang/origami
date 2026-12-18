@@ -279,6 +279,14 @@ impl Clip {
         self.label.chars().take(40).map(plain).collect()
     }
 
+    pub fn projected(&self) -> bool {
+        self.depth.is_some()
+            && matches!(
+                self.kind,
+                Kind::Rect | Kind::Line | Kind::Path | Kind::Star | Kind::Image | Kind::Color
+            )
+    }
+
     pub fn vals(&self) -> impl Iterator<Item = (&'static str, &Val)> {
         [
             ("scale", Some(&self.scale)),

@@ -160,13 +160,30 @@ pub fn frustum(tl: &Timeline, t: f64, (w, h): (f64, f64), look: Look) -> Vec<[(f
     sides.filter_map(|(a, b)| Some([seen(a)?, seen(b)?])).collect()
 }
 
-pub fn sharp(world: &Mat, e: &Eye, (tw, th): (f64, f64)) -> f64 {
-    let at = |u: f64, v: f64| spot(e, world, (u, v), (0., 0.));
-    let (Some(o), Some(a), Some(b)) = (at(tw / 2., th / 2.), at(tw / 2. + 1., th / 2.), at(tw / 2., th / 2. + 1.)) else {
-        return 1.;
+pub fn sharp(seen: &[(Mat, &Eye)], (tw, th): (f64, f64), (up, down): (bool, bool)) -> f64 {
+    let grow = |(world, e): &(Mat, &Eye), (u, v): (f64, f64)| {
+        let at = |u: f64, v: f64| spot(e, world, (u, v), (0., 0.));
+        let (o, a, b) = (at(u, v)?, at(u + 1., v)?, at(u, v + 1.)?);
+        Some((a.0 - o.0).hypot(a.1 - o.1).max((b.0 - o.0).hypot(b.1 - o.1)))
     };
-    let grow = (a.0 - o.0).hypot(a.1 - o.1).max((b.0 - o.0).hypot(b.1 - o.1));
-    2f64.powf(grow.log2().ceil()).clamp(1., (8192. / tw.max(th)).max(1.).min(4.))
+    let (step, mid) = (|g: f64| 2f64.powf(g.log2().ceil()), (tw / 2., th / 2.));
+    let near = match grow(&seen[0], mid) {
+        Some(g) if up => step(g).clamp(1., (8192. / tw.max(th)).max(1.).min(4.)),
+        _ => 1.,
+    };
+    let ends = [(0., 0.), (tw, 0.), (0., th), (tw, th), mid];
+    let most = seen
+        .iter()
+        .flat_map(|s| ends.map(|p| grow(s, p)))
+        .try_fold(0., |m, g| Some(f64::max(m, g?)));
+    let fine = match most {
+        Some(g) if down && g < 1. => step(g).max((64. / tw.min(th)).min(1.)),
+        _ => near,
+    };
+    match down && fine <= 1. {
+        true => fine.min(16384. / tw.max(th)).min((64e6 / (tw * th)).sqrt()),
+        false => fine,
+    }
 }
 
 pub fn drift(a: &Flat, b: &Flat, (w, h): (f64, f64)) -> f64 {
@@ -326,6 +343,26 @@ mod tests {
         assert_eq!([x(&held, 0.), x(&held, 0.99), x(&held, 1.)], [480., 480., 1440.]);
         assert_eq!([x(&late, 0.59), x(&late, 0.6), x(&late, 1.)], [480., 1440., 1440.]);
         assert_eq!(x(&moving, 0.25), 720.);
+    }
+
+    // a far layer scaled up to keep its framing is drawn at about the size it shows rather than its own size,
+    // a small or near one keeps its own size, and a huge near one stays within the largest picture
+    #[test]
+    fn far_layers_are_drawn_at_the_size_they_show() {
+        let e = rest();
+        let fine = |(w, h): (f64, f64), z: f64, g: f64| {
+            let c = Clip {
+                pos: fixed(0.5, 0.5),
+                mid: true,
+                ..clip("rect", &format!(r#","depth":{z}"#))
+            };
+            sharp(&[(pose(&c, 0., FRAME, (w * g, h * g), false), &e)], (w * g, h * g), (true, true))
+        };
+        let keep = |z: f64| (e.zoom / 1920. + z) / (e.zoom / 1920.);
+        assert_eq!(fine((1600., 300.), 10., keep(10.)), 0.125);
+        assert_eq!(fine((1600., 300.), 3., keep(3.)), 0.5);
+        assert_eq!([fine((1600., 300.), 0., 1.), fine((10., 10.), 5., 1.)], [1., 1.]);
+        assert_eq!(fine((1600., 300.), 0., 20.), 16384. / 32000.);
     }
 
     // a camera shows the scene from where it is placed: moving it right slides the picture left,

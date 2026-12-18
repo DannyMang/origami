@@ -44,7 +44,7 @@ type Laid = Arc<(Vec<Glyph>, usize, usize)>;
 type Held = (Vec<Clip>, Option<Px>, (String, Px, [usize; 4]), Trail);
 type Spot = (u32, (usize, usize), u64, Option<(u64, bool, bool, u32)>);
 type Trail = (Vec<[Option<Stamp>; 4]>, bool, HashSet<String>, HashSet<Spot>);
-type Flat3<'a> = (&'a Clip, f64, f64, bool, Arc<Mips>, (f64, f64), f64, Option<Arc<Depth>>);
+type Flat3<'a> = (&'a Clip, f64, f64, bool, Arc<Mips>, (f64, f64), (f64, f64), Option<Arc<Depth>>);
 
 type Info = (
     &'static [&'static str],
@@ -1070,8 +1070,8 @@ impl Preview {
         self.frames.get(&(key.clone(), k)).cloned()
     }
 
-    fn layer(&mut self, c: &Clip, t: f64, tl: &Timeline, size: (usize, usize), k: f64, q: f64) -> Option<Layer> {
-        let (tw, th, x, y) = place(c, (size.0 as f64, size.1 as f64), k);
+    fn layer(&mut self, c: &Clip, t: f64, tl: &Timeline, frame: (f64, f64), k: f64, q: f64) -> Option<Layer> {
+        let ((tw, th, x, y), size) = (place(c, frame, k), (frame.0 as usize, frame.1 as usize));
         let (cut, tw, th, fps) = (part(c, (tw, th, x, y), size), tw as usize, th as usize, tl.fps);
         let len = cut[2] * cut[3] * 4;
         let i = ((t - c.start) * fps as f64).round() as usize;
@@ -1189,8 +1189,8 @@ impl Preview {
                 }
                 let make = || match c.kind {
                     Kind::Image => still(&c.src, tw, th, c.native).map(Arc::new),
-                    Kind::Text | Kind::Color => Some(Arc::new(shape::image(c, (size.0 as f64, size.1 as f64), k, i).0)),
-                    _ => (len > 0).then(|| Arc::new(shape::cut(c, (size.0 as f64, size.1 as f64), k, i, cut, ink()))),
+                    Kind::Text | Kind::Color => Some(Arc::new(shape::image(c, frame, k, i).0)),
+                    _ => (len > 0).then(|| Arc::new(shape::cut(c, frame, k, i, cut, ink()))),
                 };
                 (kept(&mut self.stills, &mut self.was.0, base.clone(), make)?, base)
             }
@@ -1282,7 +1282,7 @@ impl Preview {
         let mid = |tw, th| seat(c, (w, h), (tw as f64, th as f64), i as f64);
         if c.kind != Kind::Text || c.parts.is_empty() && c.shown == Val::Fixed(1.) {
             let small = self.live && c.kind != Kind::Group && c.fx.iter().any(|f| matches!(f, Fx::Blur(_)));
-            if let Some((px, (sw, sh), _, cut)) = self.layer(c, t, tl, (pw, ph), k, if small { q } else { 1. }) {
+            if let Some((px, (sw, sh), _, cut)) = self.layer(c, t, tl, (w, h), k, if small { q } else { 1. }) {
                 let (tw, th) = match small {
                     true => {
                         let (tw, th, ..) = place(c, (w, h), k);
@@ -1384,7 +1384,8 @@ impl Preview {
 
     fn scene(&mut self, out: &mut [u8], run: &[&Clip], tl: &Timeline, t: f64, (pw, ph): (usize, usize), k: f64) {
         let (size, fps, mut flats, mut ghosts, mut shades) = ((pw as f64, ph as f64), tl.fps as f64, vec![], vec![], vec![]);
-        let front = eye(tl, t, 0., size, self.look);
+        let (front, open) = (eye(tl, t, 0., size, self.look), tl.shutter / 360.);
+        let ends = [-open / 2., open / 2.].map(|a| eye(tl, t, a, size, self.look));
         for c in run {
             let at = held(c, t);
             let i = ((at - c.start) * fps).round() as usize;
@@ -1407,7 +1408,7 @@ impl Preview {
                             maps.into_iter()
                                 .filter_map(|(n, px)| Some((*c, i as f64, lights(tl, c).nth(n)?.0, inked(&px, SIDE), px, of))),
                         );
-                        flats.push((*c, i as f64, a, baked, mips, size, 1., Some(depth)));
+                        flats.push((*c, i as f64, a, baked, mips, size, (1., 1.), Some(depth)));
                     }
                     Some(_) => {}
                     None => ghosts.push((*c, i as f64, a)),
@@ -1423,17 +1424,21 @@ impl Preview {
                     ..(*c).clone()
                 };
                 self.moved(&mut own, &bare, at, tl, (pw, ph), k, i, 1.);
-                Some((Arc::new(straight(own)), (pw, ph), (tw, th), 1.))
+                Some((Arc::new(straight(own)), (pw, ph), (tw, th), (1., 1.)))
             } else {
-                let (tw, th, ..) = place(c, size, k);
-                let fine = match c.kind {
-                    Kind::Text | Kind::Rect | Kind::Line | Kind::Path | Kind::Star => {
-                        sharp(&pose(c, i as f64, size, (tw, th), false), &front, (tw, th))
-                    }
-                    _ => 1.,
-                };
-                let got = self.layer(c, at, tl, ((size.0 * fine) as usize, (size.1 * fine) as usize), k * fine, 1.);
-                got.map(|(px, s, ..)| (px, s, (s.0 as f64 / fine, s.1 as f64 / fine), fine))
+                let ((tw, th, ..), up) = (
+                    place(c, size, k),
+                    matches!(c.kind, Kind::Text | Kind::Rect | Kind::Line | Kind::Path | Kind::Star),
+                );
+                let seen = [(0., &front), (-open / 2., &ends[0]), (open / 2., &ends[1])]
+                    .map(|(a, e)| (pose(c, i as f64 + a, size, (tw, th), false), e));
+                let fine = sharp(&seen, (tw, th), (up, c.projected()));
+                let fill = fine < 1. && matches!(c.kind, Kind::Rect | Kind::Line | Kind::Image | Kind::Color);
+                let got = self.layer(c, at, tl, (size.0 * fine, size.1 * fine), k * fine, 1.);
+                got.map(|(px, s, ..)| match fill {
+                    true => (px, s, (tw, th), (s.0 as f64 / tw, s.1 as f64 / th)),
+                    false => (px, s, (s.0 as f64 / fine, s.1 as f64 / fine), (fine, fine)),
+                })
             };
             if let Some((px, s, tile, fine)) = got
                 && a > 0.
@@ -1443,14 +1448,11 @@ impl Preview {
                 flats.push((*c, i as f64, a, baked, mips, tile, fine, None));
             }
         }
-        let (open, (gap, least, most)) = (
-            tl.shutter / 360.,
-            match (self.live, pw < tl.size.0 as usize) {
-                (true, _) => (3., 2., 8.),
-                (false, true) => (1.5, 4., 16.),
-                (false, false) => (1.5, 4., 32.),
-            },
-        );
+        let (gap, least, most) = match (self.live, pw < tl.size.0 as usize) {
+            (true, _) => (3., 2., 8.),
+            (false, true) => (1.5, 4., 16.),
+            (false, false) => (1.5, 4., 32.),
+        };
         let lamp = |l: &Clip, e: &Eye, ahead: f64| {
             let m = mul(&e.view, &pose(l, ((t - l.start) * fps).round() + ahead, size, (0., 0.), false));
             let (long, back) = ((0..3).map(|r| m[r][2].powi(2)).sum::<f64>().sqrt().max(1e-9), inverse(&e.view));
@@ -1481,7 +1483,7 @@ impl Preview {
         let shot = |ahead: f64| {
             let e = eye(tl, t, ahead, size, self.look);
             let sheet = |(c, i, a, baked, mips, tile, fine, depth): &'_ Flat3| {
-                let world = pose(c, i + ahead, size, *tile, *baked).map(|r| [r[0] / fine, r[1] / fine, r[2], r[3]]);
+                let world = pose(c, i + ahead, size, *tile, *baked).map(|r| [r[0] / fine.0, r[1] / fine.1, r[2], r[3]]);
                 let (back, span) = match depth {
                     Some(d) => ([[0.; 3]; 3], d.span(&e)?),
                     None => plane(&world, &e, (pw, ph), mips.size())?,
@@ -1604,7 +1606,7 @@ impl Preview {
         open.then_some(())?;
         flat.src = name(&file);
         let (_, i, rate) = Self::cell(&flat, t, tl.fps, size, false);
-        let px = self.layer(&flat, t, tl, size, k, 1.)?.0;
+        let px = self.layer(&flat, t, tl, (size.0 as f64, size.1 as f64), k, 1.)?.0;
         let mut read = |(src, (w, h)): &(String, (usize, usize))| self.video((src.clone(), *w, *h), i, rate);
         let far = read(&sides[0])?;
         let shades = maps.iter().zip(&sides[1..]).map(|(n, side)| Some((*n, read(side)?)));
@@ -1711,7 +1713,7 @@ impl Preview {
             self.moved(out, c, t, tl, (pw, ph), k, i, a);
             return;
         }
-        let Some((px, _, (x, y), [left, top, sw, sh])) = self.layer(c, t, tl, (pw, ph), k, 1.) else {
+        let Some((px, _, (x, y), [left, top, sw, sh])) = self.layer(c, t, tl, (pw as f64, ph as f64), k, 1.) else {
             return;
         };
         let (x, y) = (x.saturating_add(left as i64), y.saturating_add(top as i64));
@@ -3103,8 +3105,8 @@ mod tests {
                 ..c.clone()
             };
             let (tl, mut pv) = (timeline(30, (200, 100), 1., vec![]), Preview::default());
-            let (plain, ..) = pv.layer(c, 0., &tl, (200, 100), 1., 1.).unwrap();
-            let (got, (w, h), ..) = pv.layer(&graded, 0., &tl, (200, 100), 1., 1.).unwrap();
+            let (plain, ..) = pv.layer(c, 0., &tl, (200., 100.), 1., 1.).unwrap();
+            let (got, (w, h), ..) = pv.layer(&graded, 0., &tl, (200., 100.), 1., 1.).unwrap();
             assert_eq!(*got, *grade::paint(graded.grade.as_ref().unwrap(), plain, (w, h), vec![]));
         }
     }

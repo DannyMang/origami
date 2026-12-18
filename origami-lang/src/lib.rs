@@ -1326,7 +1326,7 @@ fn finish(out: &str, kept: Vec<Vec<f32>>, files: Vec<(u32, PathBuf)>, measure: M
         .clips
         .iter()
         .zip(measure(&tl.clips, frame))
-        .find(|(_, (w, h))| w.max(*h) > 16384. || w * h > 64e6_f64.max(frame.0 * frame.1))
+        .find(|(c, (w, h))| !c.projected() && (w.max(*h) > 16384. || w * h > 64e6_f64.max(frame.0 * frame.1)))
     {
         bail!(
             "line {}: {} would be drawn {w:.0}x{h:.0} pixels, over 16384 on a side or 64 million in all: lower its size or scale",
@@ -3351,6 +3351,7 @@ stack(caption('a'), caption('b', { width: null }), text('c'), text('d', { width:
         let ok = "stack(color('#ffffff').for(1), color('#abc'), color('#abcd'), color('ABCDEF'), color('#aabbcc80'), text('a', { color: '#000000', background: '#0008' }), rect(9, 9, { color: '#fff' }), line(0, 0, 1, 1, { color: '#000' }), text('b').hslSecondary({ key: { color: '#f00' } }), text('c', { size: 11000 }))";
         assert!(run(&dir, ok).is_ok());
         assert!(run(&dir, "settings({ size: [16384, 8192] })\ntext('a', { size: 16384 })").is_ok());
+        assert!(run(&dir, "text('a')\nline(0, 0, 1, 1, { width: 12000 }).depth(9)").is_ok());
         for (src, want) in [
             ("text('a')\nrect(9, 9, { color: 'bleu' })", "line 2: \"bleu\" is not a colour"),
             ("text('a', { color: '#ff000' })", "line 1: \"#ff000\" is not a colour"),
@@ -3372,6 +3373,10 @@ stack(caption('a'), caption('b', { width: null }), text('c'), text('d', { width:
             (
                 "text('a')\ntext('b', { size: 12000 })",
                 "line 2: b would be drawn 12000x6000 pixels, over 16384 on a side or 64 million in all",
+            ),
+            (
+                "text('a')\nline(0, 0, 1, 1, { width: 12000 })",
+                "line 2: line would be drawn 12000x6000 pixels",
             ),
         ] {
             let e = fails(&dir, src);
