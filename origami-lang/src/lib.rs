@@ -3378,6 +3378,10 @@ stack(caption('a'), caption('b', { width: null }), text('c'), text('d', { width:
                 "text('a')\nline(0, 0, 1, 1, { width: 12000 })",
                 "line 2: line would be drawn 12000x6000 pixels",
             ),
+            (
+                "text('a')\nline(0, 0, 1, 1, { width: 12000 }).depth(9).casts()",
+                "line 2: line would be drawn 12000x6000 pixels",
+            ),
         ] {
             let e = fails(&dir, src);
             assert!(e.starts_with(want), "{src}: {e}");
