@@ -75,7 +75,10 @@ impl Kin {
             self.split();
         }
         let free = |base, by| cell(base, 1 + u).compare_exchange(0, by, Relaxed, Relaxed).is_ok();
-        match (self.shared.filter(|_| u < UNITS), self.me) {
+        match (
+            self.shared.filter(|b| u < UNITS && cell(*b, 0).load(Relaxed) < ROOM as u64),
+            self.me,
+        ) {
             (Some(base), Some(k)) => {
                 if heft(process::id()) > HEAVY || parent_id() == 1 {
                     unsafe { _exit(1) }
