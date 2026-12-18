@@ -66,7 +66,10 @@ pub fn stroke(pts: &[(f64, f64)], half: f64, shown: f64, dash: Option<[f64; 3]>)
     for (a, b) in pts.iter().zip(&pts[1..]) {
         far.push(far[far.len() - 1] + (b.0 - a.0).hypot(b.1 - a.1));
     }
-    let end = far[far.len() - 1] * shown.clamp(0., 1.);
+    let (end, ring) = (
+        far[far.len() - 1] * shown.clamp(0., 1.),
+        dash.is_none() && shown >= 1. && pts.first() == pts.last(),
+    );
     let runs: Vec<(f64, f64)> = match dash {
         Some([on, off, slid]) => {
             let (step, first) = (on + off, ((slid - on) / (on + off)).floor() as i64);
@@ -119,7 +122,8 @@ pub fn stroke(pts: &[(f64, f64)], half: f64, shown: f64, dash: Option<[f64; 3]>)
                         let along = (px * ex + py * ey) / long;
                         let t = (along / long).clamp(0., 1.);
                         let cut = |on: bool, v: f64| if on { 0.5 + v } else { 1. };
-                        let ends = cut(first, along).min(cut(last, long - along)).min(to - from).clamp(0., 1.);
+                        let most = if ring { 1. } else { to - from };
+                        let ends = cut(first, along).min(cut(last, long - along)).min(most).clamp(0., 1.);
                         let ink = (0.5 + half - (px - t * ex).hypot(py - t * ey)).clamp(0., 1.) * ends;
                         let d = &mut rows[(y - top) * cw + x - ox];
                         *d = d.max(ink as f32);
@@ -325,7 +329,7 @@ mod tests {
         assert!(cover(1e300).iter().all(|v| *v == 0.) && cover(30.).iter().any(|v| *v == 1.));
     }
 
-    // a stroke shorter than a pixel inks in proportion to its length, so one of almost no length, curved or not, draws nothing
+    // a stroke shorter than a pixel inks in proportion to its length, so one of almost no length, curved or not, draws nothing, while a whole closed loop has no ends to fade
     #[test]
     fn short_strokes_ink_by_length() {
         let row = |shown: f64, dash: Option<[f64; 3]>| {
@@ -341,6 +345,9 @@ mod tests {
             ..clip("path", r#","curve":true,"points":[[0.2,0.2],[0.2,0.2],[0.2,0.2]]"#)
         };
         assert!(image(&dot, (640., 360.), 1., 0).0.chunks_exact(4).all(|p| p[3] == 0));
+        let mut ring = vec![0f32; 400];
+        stroke(&[(50., 2.), (50.2, 2.), (50.1, 2.2), (50., 2.)], 3., 1., None)(&mut ring, [0, 0, 100]);
+        assert_eq!(ring[250], 1.);
     }
 
     // drawing just the visible part of a shape looks the same as that part of the whole shape
