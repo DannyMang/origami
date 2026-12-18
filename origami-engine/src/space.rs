@@ -66,8 +66,8 @@ pub fn inverse(m: &Mat) -> Mat {
     })
 }
 
-fn link(j: &Joint, i: usize, (w, h): (f64, f64)) -> Mat {
-    let at = |v: &Val| v.at(i);
+fn link(j: &Joint, f: f64, (w, h): (f64, f64)) -> Mat {
+    let at = |v: &Val| v.mid(f);
     let held = mul(
         &shift(at(&j.x) * w, at(&j.y) * h, at(&j.z) * w),
         &turn(at(&j.pitch), at(&j.yaw), at(&j.rotate), at(&j.scale)),
@@ -75,30 +75,25 @@ fn link(j: &Joint, i: usize, (w, h): (f64, f64)) -> Mat {
     mul(&held, &shift(-j.at[0] * w, -j.at[1] * h, -j.at[2] * w))
 }
 
-fn still(c: &Clip, i: usize, (w, h): (f64, f64), (tw, th): (f64, f64), baked: bool) -> Mat {
-    let (mid, z) = (seat(c, (w, h), (tw, th), i), c.depth.as_ref().map_or(0., |d| d.at(i)) * w);
+pub fn pose(c: &Clip, f: f64, (w, h): (f64, f64), (tw, th): (f64, f64), baked: bool) -> Mat {
+    let at = |v: &Val| v.mid(f);
+    let (mid, z) = (seat(c, (w, h), (tw, th), f), c.depth.as_ref().map_or(0., at) * w);
     let own = match baked {
-        true => mul(&turn(c.pitch.at(i), c.yaw.at(i), 0., 1.), &shift(-mid.0, -mid.1, 0.)),
+        true => mul(&turn(at(&c.pitch), at(&c.yaw), 0., 1.), &shift(-mid.0, -mid.1, 0.)),
         false => mul(
-            &turn(c.pitch.at(i), c.yaw.at(i), c.rotate.at(i), grown(c, i)),
+            &turn(at(&c.pitch), at(&c.yaw), at(&c.rotate), grown(c, f)),
             &shift(-tw / 2., -th / 2., 0.),
         ),
     };
     let aimed = c.aim.as_ref().map_or(own, |a| {
-        let d = [a[0].at(i) * w - mid.0, a[1].at(i) * h - mid.1, a[2].at(i) * w - z];
+        let d = [at(&a[0]) * w - mid.0, at(&a[1]) * h - mid.1, at(&a[2]) * w - z];
         let (yaw, pitch) = (d[0].atan2(d[2]), -d[1].atan2(d[0].hypot(d[2])));
         let toward = mul(&turn(0., yaw.to_degrees(), 0., 1.), &turn(pitch.to_degrees(), 0., 0., 1.));
         mul(&toward, &own)
     });
     c.rig
         .iter()
-        .fold(mul(&shift(mid.0, mid.1, z), &aimed), |m, j| mul(&link(j, i, (w, h)), &m))
-}
-
-pub fn pose(c: &Clip, f: f64, size: (f64, f64), tile: (f64, f64), baked: bool) -> Mat {
-    let (f, at) = (f.max(0.), |i: f64| still(c, i as usize, size, tile, baked));
-    let (a, b) = (at(f.floor()), at(f.ceil()));
-    [0, 1, 2].map(|r| [0, 1, 2, 3].map(|k| a[r][k] + (b[r][k] - a[r][k]) * f.fract()))
+        .fold(mul(&shift(mid.0, mid.1, z), &aimed), |m, j| mul(&link(j, f, (w, h)), &m))
 }
 
 pub fn eye(tl: &Timeline, t: f64, ahead: f64, (w, h): (f64, f64), look: Option<Look>) -> Eye {
@@ -301,6 +296,36 @@ mod tests {
         assert!(near(child(joint(0.5, 1., 90.)), (960., 1020., e.zoom)));
         let two = format!("{},{}", joint(0.5, 1., 90.), joint(0.6, 1., 0.));
         assert!(near(child(two), (1152., 1020., e.zoom)));
+    }
+
+    // between two frames a turning clip keeps its size and sweeps the arc, and a clip whose keys jump
+    // stays put until the jump, rather than being a blend of the two frames' poses
+    #[test]
+    fn poses_between_frames_follow_the_values() {
+        let spin = Clip {
+            pos: fixed(0.5, 0.5),
+            rotate: Val::Frames(1, vec![0., 90.], vec![]),
+            mid: true,
+            ..clip("rect", r#","depth":0"#)
+        };
+        let edge = |f: f64| {
+            let m = pose(&spin, f, FRAME, (40., 20.), false);
+            (
+                m[0][0] * 40. + m[0][1] * 10. + m[0][3] - 960.,
+                m[1][0] * 40. + m[1][1] * 10. + m[1][3] - 540.,
+            )
+        };
+        let (x, y) = edge(0.5);
+        assert!((x.hypot(y) - 20.).abs() < 1e-9 && (x - y).abs() < 1e-9);
+        let slide = |jumps: Vec<f64>| Clip {
+            pos: (Some(Val::Frames(1, vec![0.25, 0.75], jumps)), Some(Val::Fixed(0.5))),
+            ..clip("rect", r#","depth":0"#)
+        };
+        let x = |c: &Clip, f: f64| pose(c, f, FRAME, (40., 20.), false)[0][3];
+        let (held, late, moving) = (slide(vec![1.]), slide(vec![0.6]), slide(vec![]));
+        assert_eq!([x(&held, 0.), x(&held, 0.99), x(&held, 1.)], [480., 480., 1440.]);
+        assert_eq!([x(&late, 0.59), x(&late, 0.6), x(&late, 1.)], [480., 1440., 1440.]);
+        assert_eq!(x(&moving, 0.25), 720.);
     }
 
     // a camera shows the scene from where it is placed: moving it right slides the picture left,

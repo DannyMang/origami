@@ -1277,9 +1277,9 @@ impl Preview {
     }
 
     fn moved(&mut self, out: &mut [u8], c: &Clip, t: f64, tl: &Timeline, (pw, ph): (usize, usize), k: f64, i: usize, a: f64) {
-        let ((w, h), q, turn) = ((pw as f64, ph as f64), grown(c, i), c.rotate.at(i));
+        let ((w, h), q, turn) = ((pw as f64, ph as f64), grown(c, i as f64), c.rotate.at(i));
         let mul = c.blend == "multiply";
-        let mid = |tw, th| seat(c, (w, h), (tw as f64, th as f64), i);
+        let mid = |tw, th| seat(c, (w, h), (tw as f64, th as f64), i as f64);
         if c.kind != Kind::Text || c.parts.is_empty() && c.shown == Val::Fixed(1.) {
             let small = self.live && c.kind != Kind::Group && c.fx.iter().any(|f| matches!(f, Fx::Blur(_)));
             if let Some((px, (sw, sh), _, cut)) = self.layer(c, t, tl, (pw, ph), k, if small { q } else { 1. }) {
@@ -2899,7 +2899,7 @@ mod tests {
             id: 7,
             w: 64,
             h: 36,
-            opacity: Val::Frames(1, vec![1., 0., 0.5, 1.]),
+            opacity: Val::Frames(1, vec![1., 0., 0.5, 1.], vec![]),
             ..clip("group", "")
         };
         let dot = |more: &str| Clip {
@@ -2907,7 +2907,7 @@ mod tests {
             ..clip("rect", more)
         };
         let moving = Clip {
-            pos: (Some(Val::Frames(1, vec![0.1, 0.2, 0.3, 0.4])), None),
+            pos: (Some(Val::Frames(1, vec![0.1, 0.2, 0.3, 0.4], vec![])), None),
             ..dot("")
         };
         for (last, kept) in [(dot(r#","radius":4"#), true), (moving, false)] {
@@ -2927,7 +2927,7 @@ mod tests {
             id: 7,
             w: 64,
             h: 36,
-            rotate: Val::Frames(1, vec![0., 20., 45.]),
+            rotate: Val::Frames(1, vec![0., 20., 45.], vec![]),
             ..clip("group", fx)
         };
         let dot = Clip {
@@ -2938,7 +2938,7 @@ mod tests {
         };
         let ghost = Clip {
             into: 7,
-            opacity: Val::Frames(1, vec![0.; 3]),
+            opacity: Val::Frames(1, vec![0.; 3], vec![]),
             ..clip("rect", "")
         };
         for fx in ["", r#","fx":[{"blur":3}]"#] {
@@ -2967,7 +2967,7 @@ mod tests {
         };
         let dot = Clip {
             into: 7,
-            pos: (Some(Val::Frames(1, (0..30).map(|i| i as f32 / 40.).collect())), None),
+            pos: (Some(Val::Frames(1, (0..30).map(|i| i as f32 / 40.).collect(), vec![])), None),
             ..clip("rect", "")
         };
         let cut = |x: f64| Clip {
@@ -3021,7 +3021,7 @@ mod tests {
         };
         let dot = Clip {
             into: 7,
-            pos: (Some(Val::Frames(1, vec![0., 0.5])), None),
+            pos: (Some(Val::Frames(1, vec![0., 0.5], vec![])), None),
             ..clip("rect", "")
         };
         let tl = timeline(30, (64, 36), 2., vec![group, c, dot]);
@@ -3039,7 +3039,7 @@ mod tests {
         let c = Clip {
             w: 200,
             h: 100,
-            scale: Val::Frames(1, vec![1., 0.2]),
+            scale: Val::Frames(1, vec![1., 0.2], vec![]),
             fx: vec![Fx::Blur(Val::Fixed(12.))],
             ..clip("rect", "")
         };
@@ -3064,7 +3064,7 @@ mod tests {
             ..clip("path", r#","points":[[-3,-2.5],[-3,-2.4],[[1,[0.6,0.7]],0.5]]"#)
         };
         let turned = Clip {
-            rotate: Val::Frames(1, vec![0.; 2]),
+            rotate: Val::Frames(1, vec![0.; 2], vec![]),
             ..wedge.clone()
         };
         let draw = |c: &Clip| {
@@ -3454,7 +3454,7 @@ stack(color('#0000ff'), rect(60, 32, {{ color: '#ffffff' }}).centered().depth(0.
             pos: (Some(x), Some(Val::Fixed(0.25))),
             ..clip("rect", "")
         };
-        let slide = Val::Frames(1, (0..30).map(|i| (i as f32 - 12.) / 6.).collect());
+        let slide = Val::Frames(1, (0..30).map(|i| (i as f32 - 12.) / 6.).collect(), vec![]);
         let shot = |x: &Val, live: bool| {
             let tl = Timeline {
                 shutter: 180.,

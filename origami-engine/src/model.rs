@@ -270,7 +270,10 @@ fn mark(h: &mut DefaultHasher, c: &Clip) {
     for v in named.into_iter().chain(joints).chain(c.aim.iter().flatten()) {
         match v {
             Val::Fixed(x) => x.to_bits().hash(h),
-            Val::Frames(_, s) => s.iter().map(|x| x.to_bits()).collect::<Vec<_>>().hash(h),
+            Val::Frames(_, s, j) => {
+                s.iter().map(|x| x.to_bits()).collect::<Vec<_>>().hash(h);
+                j.iter().map(|x| x.to_bits()).collect::<Vec<_>>().hash(h);
+            }
         }
     }
     let nums = [c.start, c.end, c.size, c.src_in, c.speed]
