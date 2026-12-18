@@ -19,7 +19,7 @@ unsafe extern "C" {
     fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
 }
 
-const UNITS: usize = 1 << 16;
+const UNITS: usize = ROOM / 2;
 const ROOM: usize = 1 << 25;
 const LEN: usize = (1 + UNITS + ROOM) * 8;
 pub const SLIM: u64 = 256 << 20;
