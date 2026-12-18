@@ -77,16 +77,23 @@
   }
   const whole = n => typeof n === 'string' && (String(n >>> 0) === n || digits.test(n))
   const line = g => new Proxy(g(0), { get: (t, n) => whole(n) ? g(+n) : t[n] })
+  const spell = (of, p) => `${of.label ?? 'a group'}.${p === 'x' || p === 'y' ? 'pos.' : ''}${p}`
+  const unread = (of, p) => {
+    const name = spell(of, p)
+    throw new Error(`${name} cannot be read inside a function: give it to a property as it is, or write add(${name}, 0.1) or mul(${name}, 2) for an offset or a multiple, or delay(${name}, 0.5) to follow it later`)
+  }
+  const asked = (of, p) => within && here() ? unread(of, p) : NaN
+  const followed = (of, p) => Object.assign(() => unread(of, p), { of, k: p, [Symbol.toPrimitive]: () => asked(of, p) })
   const anim = (k, v) => {
     if (v?.of) {
-      const { of, k: p } = v, name = `${of.label ?? 'a group'}.${p === 'x' || p === 'y' ? 'pos.' : ''}${p}`
+      const { of, k: p } = v, name = spell(of, p)
       if (of.kids || !reads.includes(p) || k.startsWith('each')) throw new Error(lined(`${k} cannot follow ${name} (pos.x, pos.y, depth, scale, rotate, rotateX, rotateY and opacity of one clip can be followed, outside each)`))
       let f
-      const led = T => (f ??= read(of, p))(T)
-      v = Object.assign((t, d, T) => led(T), { [run]: (n, d, from) => (f ??= read(of, p)).all(n, from), [calm]: 'drawn' })
+      const led = () => f ??= read(of, p, of.mid)
+      v = Object.assign((t, d, T) => led()(T), { [run]: (n, d, from, lag) => led().all(n, from, lag), [calm]: 'drawn', [late]: true })
     }
     if (typeof v !== 'function' && !(typeof v === 'number' && v - v === 0)) throw new Error(lined(`${k} takes a number or a function of time`))
-    return typeof v === 'number' ? v : Object.assign((t, d, T) => v(t, d, T), { line: at || here(), [run]: v[run], [calm]: v[calm] })
+    return typeof v === 'number' ? v : Object.assign((t, d, T) => v(t, d, T), { line: at || here(), [run]: v[run], [calm]: v[calm], [late]: v[late] })
   }
   const num = (v, t, d, T) => typeof v === 'number' ? v : v(t, d, T)
   const times = (k, a, x) => {
@@ -339,12 +346,14 @@
   }
   const act = (d, k, n) => {
     const f = (...a) => {
+      if (within && reads.includes(k)) unread(d, k)
       at = n
       return work(d, k, n, a)
     }
     f.of = d
     f.k = k
-    return k === 'pos' ? Object.assign(f, { x: { of: d, k: 'x' }, y: { of: d, k: 'y' } }) : f
+    if (reads.includes(k)) f[Symbol.toPrimitive] = () => asked(d, k)
+    return k === 'pos' ? Object.assign(f, { x: followed(d, 'x'), y: followed(d, 'y') }) : f
   }
   const opaque = () => { throw new Error('a clip cannot be used as text or a number') }
   const chained = { get: (d, k) => k === '$' ? d : k === '__m' ? (n, k) => act(d, k, n) : k in ops ? line(n => act(d, k, n)) : k === Symbol.toPrimitive ? opaque : Object.hasOwn(d, k) ? d[k] : undefined }
@@ -435,7 +444,10 @@
       if (odd) throw new Error(lined(`"${odd[0]}" is not an ease (${Object.keys(eases).join(', ')}, bezier)`))
       const calmed = e.every(f => f[calm])
       const lay = d => {
-        if (d !== D) [D, T] = [d, k.map(([s]) => typeof s === 'string' ? parseFloat(s) / 100 * d : s < 0 ? d + s : s)]
+        if (d === D && T) return
+        const laid = k.map(([s]) => typeof s === 'string' ? parseFloat(s) / 100 * d : s < 0 ? d + s : s)
+        if (d == null && laid.some(Number.isNaN)) throw new Error(`keys with a time like -0.5 or "30%" need the clip's length to be read: give it, like (t, d) => k(t, d)`)
+        ;[D, T] = [d, laid]
       }
       const lean = i => i > 0 && e[i] === eases.smooth && e[i + 1] === eases.smooth ? (k[i + 1][1] - k[i - 1][1]) / (T[i + 1] - T[i - 1]) : 0
       const mix = (t, i) => {
@@ -474,6 +486,7 @@
     }),
     delay: line(n => (v, s) => {
       at = n
+      if (v?.of) v = anim('delay', v)
       must(typeof v === 'function', 'delay is written delay(t => t * 90, 0.3), a function of time and the seconds it waits')
       fin('delay', s)
       if (v[late]) return Object.assign((t, d, T) => v(t - s, d, T - s), { [run]: (n, d, from, lag = []) => v[run](n, d, from, [...lag, s]), [late]: true })
@@ -766,7 +779,7 @@
       const j = Math.min(Math.max(Math.round((T - s.start) * S.fps), 0), frames(n) - 1)
       return seen[j] ??= look(j)
     }
-    return Object.assign(seek, { all: (n, from) => runs[[n, from]] ??= Array.from({ length: n }, (_, i) => seek(from + i / S.fps)) })
+    return Object.assign(seek, { all: (n, from, lag = []) => runs[[n, from, lag]] ??= Array.from({ length: n }, (_, i) => seek(lag.reduce((T, s) => T - s, from + i / S.fps))) })
   }
   globalThis.__out = r => {
     if (!r || !r.$) throw new Error(`line ${tail()}: script must end with a clip`)

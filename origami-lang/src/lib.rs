@@ -1693,6 +1693,98 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
         );
     }
 
+    // following a clip's pos gives the point its pos places, its middle when it is centered, so a centered
+    // clip that follows a centered clip sits on it, as a plain one does on a plain one
+    #[test]
+    fn follows_the_point_pos_places() {
+        let t = tl("settings({ fps: 10 })
+const a = text('a', { size: 100 }).for(1).pos(0.5, 0.25).centered().scale(keys([0, 1], [1, 2]))
+const b = text('b', { size: 100 }).pos(0.2, 0.3)
+const c = text('c', { size: 100 }).centered()
+stack(a, text('d').pos(a.pos).centered(), text('e').pos(a.pos), text('f').pos(b.pos), text('g').pos(c.pos).centered(), text('h').pos(add(a.pos.x, 0.1), mul(a.pos.y, 2))).for(1)");
+        let pos = |n: usize| t.clips[n].pos.clone();
+        let fixed = |x, y| (Some(Val::Fixed(x)), Some(Val::Fixed(y)));
+        assert_eq!((pos(1), pos(2), pos(3)), (fixed(0.5, 0.25), fixed(0.5, 0.25), fixed(0.2, 0.3)));
+        assert_eq!((pos(4), pos(5)), (fixed(0.5, 0.5), fixed(0.6, 0.5)));
+    }
+
+    // delay() on a followed value reads the other clip that many seconds earlier on the timeline, and a
+    // clip that follows a delayed follower adds both delays
+    #[test]
+    fn delayed_follows_read_earlier() {
+        let t = tl("settings({ fps: 10 })
+const a = text('a').for(2).scale(keys([0, 1], [1, 2])).pos(keys([0, 0.1], [1, 0.6]), 0.3)
+const b = text('b').for(2).scale(delay(a.scale, 0.5)).pos(delay(a.pos.x, 0.5), add(delay(delay(a.pos.x, 0.2), 0.3), 0.1))
+stack(a, b, text('c').for(1).at(1).scale(delay(b.scale, 0.5)))");
+        let at = |v: &Val, i| (v.at(i) * 1e4).round() / 1e4;
+        let (b, c) = (&t.clips[1], &t.clips[2]);
+        let (x, y) = (b.pos.0.as_ref().unwrap(), b.pos.1.as_ref().unwrap());
+        assert_eq!((at(&b.scale, 5), at(&b.scale, 10), at(&b.scale, 19)), (1., 1.5, 2.));
+        assert_eq!((at(x, 0), at(x, 10), at(y, 10)), (0.1, 0.35, 0.45));
+        assert_eq!((at(&c.scale, 0), at(&c.scale, 5)), (1., 1.5));
+    }
+
+    // reading a followed value inside a function of time, by calling it or as a number, names the value,
+    // the ways to follow it and the line of the function, and a followed value returned from a function or
+    // given where a time belongs keeps the error it had before
+    #[test]
+    fn follows_read_in_a_function_name_the_line() {
+        let dir = scratch("follow-read");
+        let says = |read: &str| {
+            fails(
+                &dir,
+                &format!("const ctrl = text('a').pos(0.2, 0.5).scale(2)\ntext('b').for(1)\n  .{read}"),
+            )
+        };
+        for (read, name) in [
+            ("pos(t => ctrl.pos.x(t) + 0.1, 0.5)", "ctrl.pos.x"),
+            ("pos(0.5, t => ctrl.pos.y * 2)", "ctrl.pos.y"),
+            ("scale(t => ctrl.scale(t) * 2)", "ctrl.scale"),
+            ("opacity(t => ctrl.opacity / 2)", "ctrl.opacity"),
+        ] {
+            let want = format!(
+                "line 3: {name} cannot be read inside a function: give it to a property as it is, or write add({name}, 0.1) or mul({name}, 2) for an offset or a multiple, or delay({name}, 0.5) to follow it later"
+            );
+            assert_eq!(says(read), want);
+        }
+        for (read, want) in [
+            ("opacity(t => ctrl.opacity)", "a function of time must return a number"),
+            ("scale(t => ctrl.scale)", "a function of time must return a number"),
+            ("opacity(mul(t => ctrl.opacity, 2))", "a function of time must return a number"),
+            (
+                "for(ctrl.scale)",
+                "for takes a time above 0, in seconds or \"m:ss\", up to 24 hours",
+            ),
+            ("at(ctrl.pos.x)", "at takes a time, in seconds or \"m:ss\", up to 24 hours"),
+        ] {
+            assert_eq!(says(read), format!("line 3: {want}"));
+        }
+    }
+
+    // keys read from a script with the time alone give their value, and keys timed from the end or by a
+    // share ask for the clip's length when it is left out
+    #[test]
+    fn keys_read_with_the_time_alone() {
+        let t = tl("settings({ fps: 10 })
+const k = keys([0, 0], [1, 1])
+const half = keys([0, 0], ['50%', 1])
+text('a').for(2).pos(t => k(t), (t, d) => half(t, d)).opacity(k(0.5))");
+        let c = &t.clips[0];
+        let (x, y) = (c.pos.0.as_ref().unwrap(), c.pos.1.as_ref().unwrap());
+        let near = |v: f64| (v * 1e4).round() / 1e4;
+        assert_eq!((near(x.at(5)), near(x.at(15)), near(y.at(5)), near(y.at(15))), (0.5, 1., 0.5, 1.));
+        assert_eq!(c.opacity, Val::Fixed(0.5));
+        for time in ["-0.5", "'30%'"] {
+            assert_eq!(
+                fails(
+                    &scratch("keys-alone"),
+                    &format!("const k = keys([0, 0], [{time}, 1])\ntext('a')\n  .pos(t => k(t), 0.5)")
+                ),
+                "line 3: keys with a time like -0.5 or \"30%\" need the clip's length to be read: give it, like (t, d) => k(t, d)"
+            );
+        }
+    }
+
     // trying to follow something that cannot be followed gives a clear message that names the line
     #[test]
     fn follow_errors_name_the_line() {
@@ -1723,6 +1815,11 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
                 "const a = text('a')\ntext('b').pos(\n  mul(a.pos.x, a.pos.y))",
                 3,
                 "mul is written mul(",
+            ),
+            (
+                "const a = text('a')\ntext('b').pos(\n  delay(a.pos, 0.5))",
+                3,
+                "delay cannot follow a.pos ",
             ),
             ("const a = text('a')\ntext('b').opacity('a.opacity')", 2, "opacity takes a number"),
             (
