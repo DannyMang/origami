@@ -17,6 +17,11 @@
   --mono: var(--font-mono), ui-monospace, "SF Mono", Menlo, monospace;
 }
 
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
 body {
   margin: 0;
   background: #fff;
@@ -246,6 +251,7 @@ html:has(.menu:popover-open) {
 
 .demo {
   container-type: inline-size;
+  aspect-ratio: 1392 / 754;
   margin-top: 56px;
   overflow: clip;
   border-radius: 12px;
@@ -257,7 +263,8 @@ html:has(.menu:popover-open) {
   width: 1392px;
   height: 754px;
   padding: 64px 96px 0;
-  zoom: tan(atan2(100cqw, 1392px));
+  transform-origin: 0 0;
+  scale: tan(atan2(100cqw, 1392px));
 }
 
 .editor {
@@ -1380,7 +1387,15 @@ html:has(.menu:popover-open) {
   }
 
   .demo {
-    margin-top: 40px;
+    aspect-ratio: auto;
+    height: 397px;
+    margin: 40px -16px 0 0;
+    border-radius: 12px 0 0 12px;
+  }
+
+  .demo-stage {
+    padding: 32px 0 0 24px;
+    scale: 0.55;
   }
 
   .section h2 {
