@@ -449,7 +449,14 @@
         const s = calmed && __ramp(k, d, n, S.fps, lag) || slow(n, d, lag), by = lag.reduce((a, b) => a + b, 0)
         lay(d)
         const sudden = (t, i) => i && (e[i] === eases.step || t === T[i - 1]) && k[i][1] !== k[i - 1][1]
-        s[jump] = T.every((t, i) => !i || T[i - 1] <= t) ? T.flatMap((t, i) => sudden(t, i) ? [(t + by) * S.fps] : []) : []
+        const when = f => lag.reduce((x, l) => x - l, f / S.fps)
+        const mark = t => {
+          let f = Math.ceil((t + by) * S.fps)
+          while (when(f - 1) >= t) f--
+          while (when(f) < t) f++
+          return Math.min(f, Math.max((t + by) * S.fps, f - 1 + 1e-6))
+        }
+        s[jump] = T.every((t, i) => !i || T[i - 1] <= t) ? T.flatMap((t, i) => sudden(t, i) ? [mark(t)] : []) : []
         return s
       }
       return Object.assign(one, { [run]: all, [calm]: calmed, [late]: true })

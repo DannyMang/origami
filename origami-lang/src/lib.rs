@@ -1542,6 +1542,27 @@ stack(
         assert_eq!(serde_json::from_str::<Timeline>(&json).unwrap(), t);
     }
 
+    // a jump mark lands between the two frames whose samples jump, however the key time rounds, with
+    // one or two delays and at 25, 30 and 50 frames a second, so the value holds right up to the mark
+    #[test]
+    fn jump_marks_sit_where_the_samples_jump() {
+        for fps in [25, 30, 50] {
+            let t = tl(&format!(
+                "settings({{ fps: {fps} }})
+const k = t => keys([0, 0], [t, 1, 'step'])
+stack(Array.from({{ length: 199 }}, (_, i) => (i + 1) / 100).map(t => rect(1, 1).for(2.5).pos(k(t), delay(k(t), 0.25)).rotate(delay(delay(k(t), 0.1), 0.2))))"
+            ));
+            for c in &t.clips {
+                for v in [c.pos.0.as_ref().unwrap(), c.pos.1.as_ref().unwrap(), &c.rotate] {
+                    let Val::Frames(_, s, j) = v else { panic!("{v:?}") };
+                    let k = s.iter().position(|x| *x == 1.).unwrap() as f64;
+                    assert!(j.len() == 1 && k - 1. < j[0] && j[0] <= k, "{fps} {k} {j:?}");
+                    assert_eq!([v.mid(k - 1.), v.mid(j[0] - 1e-3), v.mid(j[0]), v.mid(k)], [0., 0., 1., 1.]);
+                }
+            }
+        }
+    }
+
     // eased keys worked out all at once give the very same numbers as the keys asked frame by frame
     #[test]
     fn eased_keys_at_once_are_exact() {
