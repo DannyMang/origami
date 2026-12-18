@@ -250,7 +250,7 @@ pub fn cut(c: &Clip, size: (f64, f64), k: f64, i: usize, part: [usize; 4], [r, g
         Some(_) => pts
             .iter()
             .zip(&pts[1..])
-            .map(|(p, q)| (q.0 - p.0).hypot(q.1 - p.1) * (half + 1.) * 2.)
+            .map(|(p, q)| ((q.0 - p.0).hypot(q.1 - p.1) + 2. * half + 4.) * (2. * half + 4.))
             .sum::<f64>() as usize,
         None => usize::MAX,
     };
