@@ -613,8 +613,8 @@ mod tests {
                 for y in 0..180 {
                     let pass = |x: &usize| {
                         let q = [0, 1, 2].map(|r| b[r][0] * (*x as f64 + 0.5) + b[r][1] * (y as f64 + 0.5) + b[r][2]);
-                        let (z, r) = (1. / q[2], (e.soft(1. / q[2]) * grain).max(1.) + e.soft(1. / q[2]) / 2.);
-                        let (u, v) = (q[0] * z, q[1] * z);
+                        let (z, (wide, far)) = (1. / q[2], bokeh(e.soft(1. / q[2]), grain));
+                        let (u, v, r) = (q[0] * z, q[1] * z, wide + far);
                         let (ax, ay) = (
                             ((b[0][0] - u * b[2][0]) * z, (b[1][0] - v * b[2][0]) * z),
                             ((b[0][1] - u * b[2][1]) * z, (b[1][1] - v * b[2][1]) * z),
