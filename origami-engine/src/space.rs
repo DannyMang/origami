@@ -186,16 +186,16 @@ pub fn sharp(seen: &[(Mat, &Eye)], (tw, th): (f64, f64), (up, down): (bool, bool
     }
 }
 
-pub fn drift(a: &Flat, b: &Flat, (w, h): (f64, f64)) -> f64 {
+pub fn drift(path: &[Flat], (w, h): (f64, f64)) -> f64 {
+    let at = |m: &Flat, x: f64, y: f64| {
+        let q = m.map(|r| r[0] * x + r[1] * y + r[2]);
+        (q[2] > 0.).then(|| (q[0] / q[2], q[1] / q[2]))
+    };
     let moved = |(x, y): (f64, f64)| {
-        let at = |m: &Flat, x: f64, y: f64| {
-            let q = m.map(|r| r[0] * x + r[1] * y + r[2]);
-            (q[2] > 0.).then(|| (q[0] / q[2], q[1] / q[2]))
-        };
-        let ((u, v), there) = (at(a, x, y)?, at(b, x, y)?);
-        let (right, down) = (at(a, x + 1., y)?, at(a, x, y + 1.)?);
+        let (a, seen) = (&path[0], path.iter().map(|m| at(m, x, y)).collect::<Option<Vec<_>>>()?);
+        let ((u, v), right, down) = (seen[0], at(a, x + 1., y)?, at(a, x, y + 1.)?);
         let grain = (right.0 - u).hypot(right.1 - v).max((down.0 - u).hypot(down.1 - v));
-        Some((there.0 - u).hypot(there.1 - v) / grain.max(1e-9))
+        Some(seen.windows(2).map(|s| (s[1].0 - s[0].0).hypot(s[1].1 - s[0].1)).sum::<f64>() / grain.max(1e-9))
     };
     let spots = [(0.5, 0.5), (0.1, 0.1), (0.9, 0.1), (0.1, 0.9), (0.9, 0.9)];
     spots.iter().filter_map(|p| moved((p.0 * w, p.1 * h))).fold(0., f64::max)
@@ -343,6 +343,31 @@ mod tests {
         assert_eq!([x(&held, 0.), x(&held, 0.99), x(&held, 1.)], [480., 480., 1440.]);
         assert_eq!([x(&late, 0.59), x(&late, 0.6), x(&late, 1.)], [480., 1440., 1440.]);
         assert_eq!(x(&moving, 0.25), 720.);
+    }
+
+    // a clip turning within the shutter counts the whole arc it sweeps, not the gap between its two ends
+    #[test]
+    fn a_turn_in_the_shutter_counts_its_whole_arc() {
+        let e = rest();
+        let turned = |a: f64| {
+            let c = Clip {
+                pos: fixed(0.5, 0.5),
+                rotate: Val::Fixed(a),
+                mid: true,
+                ..clip("rect", r#","depth":0"#)
+            };
+            plane(&pose(&c, 0., FRAME, (400., 40.), false), &e, (1920, 1080), (400., 40.))
+                .unwrap()
+                .0
+        };
+        let (ends, arc) = (
+            drift(&[turned(0.), turned(360.)], FRAME),
+            drift(&[0., 90., 180., 270., 360.].map(turned), FRAME),
+        );
+        assert!(
+            ends < 1e-6 && (arc - 4. * 768f64.hypot(432.) * 2f64.sqrt()).abs() < 1e-3,
+            "{ends} {arc}"
+        );
     }
 
     // a far layer scaled up to keep its framing is drawn at about the size it shows rather than its own size,
