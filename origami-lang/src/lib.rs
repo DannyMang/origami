@@ -1743,6 +1743,30 @@ stack(a, b, text('c').for(1).at(1).scale(delay(b.scale, 0.5)))");
         }
     }
 
+    // keys read from a script with the time alone give their value, and keys timed from the end or by a
+    // share ask for the clip's length when it is left out
+    #[test]
+    fn keys_read_with_the_time_alone() {
+        let t = tl("settings({ fps: 10 })
+const k = keys([0, 0], [1, 1])
+const half = keys([0, 0], ['50%', 1])
+text('a').for(2).pos(t => k(t), (t, d) => half(t, d)).opacity(k(0.5))");
+        let c = &t.clips[0];
+        let (x, y) = (c.pos.0.as_ref().unwrap(), c.pos.1.as_ref().unwrap());
+        let near = |v: f64| (v * 1e4).round() / 1e4;
+        assert_eq!((near(x.at(5)), near(x.at(15)), near(y.at(5)), near(y.at(15))), (0.5, 1., 0.5, 1.));
+        assert_eq!(c.opacity, Val::Fixed(0.5));
+        for time in ["-0.5", "'30%'"] {
+            assert_eq!(
+                fails(
+                    &scratch("keys-alone"),
+                    &format!("const k = keys([0, 0], [{time}, 1])\ntext('a')\n  .pos(t => k(t), 0.5)")
+                ),
+                "line 3: keys with a time like -0.5 or \"30%\" need the clip's length to be read: give it, like (t, d) => k(t, d)"
+            );
+        }
+    }
+
     // trying to follow something that cannot be followed gives a clear message that names the line
     #[test]
     fn follow_errors_name_the_line() {
