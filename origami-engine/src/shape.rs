@@ -278,6 +278,14 @@ pub fn cut(c: &Clip, size: (f64, f64), k: f64, i: usize, part: [usize; 4], [r, g
                 .collect(),
         };
         if let Some(line) = &line {
+            if inked > cw * ch {
+                let mut cover = vec![0f32; rows.len() / 4];
+                line([ox, top, cw, low - top], &mut |n, v| cover[n] = cover[n].max(v));
+                for (p, v) in rows.chunks_exact_mut(4).zip(&cover) {
+                    p.copy_from_slice(&ink(*v as f64));
+                }
+                return;
+            }
             rows.chunks_exact_mut(4).for_each(|p| p.copy_from_slice(&[b, g, r, 0]));
             return line([ox, top, cw, low - top], &mut |n, v| {
                 rows[n * 4 + 3] = rows[n * 4 + 3].max(ink(v as f64)[3])
