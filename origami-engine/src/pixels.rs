@@ -71,13 +71,16 @@ pub fn blit(
         if cols.is_empty() || s < 0 || s >= part[2] as i64 {
             return 0;
         }
-        let rows = [r, r + 1].into_iter().filter(|r| (0..part[3] as i64).contains(r));
-        let bare = |r: i64| {
-            let row = src[(r as usize * part[2] + s as usize) * 4..(r as usize + 1) * part[2] * 4].chunks_exact(4);
-            row.take(256).position(|p| p[3] > 0).unwrap_or(256)
+        let row = |r: i64| {
+            let held = (0..part[3] as i64).contains(&r);
+            held.then(|| &src[(r as usize * part[2] + s as usize) * 4..(r as usize + 1) * part[2] * 4])
         };
-        let n = rows.map(bare).min().unwrap_or(256);
-        cols[x - x0..].partition_point(|c| *c < (part[0] + s as usize + n) as f64 - 1.)
+        let (top, low) = (row(r), row(r + 1).filter(|_| v.fract() != 0.));
+        let ink = |w: Option<&[u8]>, i: usize| w.is_some_and(|w| w[i * 4 + 3] > 0);
+        let mut run = 0..256.min(part[2] - s as usize);
+        let n = run.position(|i| ink(top, i) || ink(low, i)).unwrap_or(256);
+        let end = (x - x0 + (n as f64 * k).ceil() as usize + 2).min(cols.len());
+        cols[x - x0..end].partition_point(|c| *c < (part[0] + s as usize + n) as f64 - 1.)
     };
     let paint = |from: usize, rows: &mut [u8]| {
         for (y, row) in (y0 + from / (pw * 4)..).zip(rows.chunks_exact_mut(pw * 4)) {
@@ -88,7 +91,7 @@ pub fn blit(
             } else {
                 inked(flat).unwrap_or((x0, x0))
             };
-            let mut x = lo;
+            let (mut x, mut gap) = (lo, 0);
             while x < hi {
                 let (u, v) = match cols.get(x - x0) {
                     Some(&u) => (u, flat),
@@ -97,9 +100,13 @@ pub fn blit(
                 let (sum, d) = (fx::taps(src, part, u, v), &mut row[x * 4..x * 4 + 4]);
                 x += 1;
                 if sum[3] == 0. {
-                    x += clear(x, u, v);
+                    gap += 1;
+                    if gap > 3 {
+                        x += clear(x, u, v);
+                    }
                     continue;
                 }
+                gap = 0;
                 for i in 0..3 {
                     let ink = if mul {
                         sum[i] * (d[i] as f64 + 255. - d[3] as f64) / 255.
