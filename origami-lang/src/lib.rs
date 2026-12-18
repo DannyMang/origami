@@ -1724,6 +1724,25 @@ stack(a, b, text('c').for(1).at(1).scale(delay(b.scale, 0.5)))");
         assert_eq!((at(&c.scale, 0), at(&c.scale, 5)), (1., 1.5));
     }
 
+    // reading a followed value inside a function of time, by calling it or as a number, names the value,
+    // the ways to follow it and the line of the function
+    #[test]
+    fn follows_read_in_a_function_name_the_line() {
+        let dir = scratch("follow-read");
+        for (read, name) in [
+            ("pos(t => ctrl.pos.x(t) + 0.1, 0.5)", "ctrl.pos.x"),
+            ("pos(0.5, t => ctrl.pos.y * 2)", "ctrl.pos.y"),
+            ("scale(t => ctrl.scale(t) * 2)", "ctrl.scale"),
+            ("opacity(t => ctrl.opacity / 2)", "ctrl.opacity"),
+        ] {
+            let src = format!("const ctrl = text('a').pos(0.2, 0.5).scale(2)\ntext('b').for(1)\n  .{read}");
+            let says = format!(
+                "line 3: {name} cannot be read inside a function: give it to a property as it is, or write add({name}, 0.1) or mul({name}, 2) for an offset or a multiple, or delay({name}, 0.5) to follow it later"
+            );
+            assert_eq!(fails(&dir, &src), says);
+        }
+    }
+
     // trying to follow something that cannot be followed gives a clear message that names the line
     #[test]
     fn follow_errors_name_the_line() {

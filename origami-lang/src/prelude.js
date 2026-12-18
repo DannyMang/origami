@@ -72,9 +72,18 @@
   }
   const whole = n => typeof n === 'string' && (String(n >>> 0) === n || digits.test(n))
   const line = g => new Proxy(g(0), { get: (t, n) => whole(n) ? g(+n) : t[n] })
+  const spell = (of, p) => `${of.label ?? 'a group'}.${p === 'x' || p === 'y' ? 'pos.' : ''}${p}`
+  const unread = (of, p) => {
+    const name = spell(of, p)
+    throw new Error(`${name} cannot be read inside a function: give it to a property as it is, or write add(${name}, 0.1) or mul(${name}, 2) for an offset or a multiple, or delay(${name}, 0.5) to follow it later`)
+  }
+  const followed = (of, p) => {
+    const no = () => unread(of, p)
+    return Object.assign(no, { of, k: p, [Symbol.toPrimitive]: no })
+  }
   const anim = (k, v) => {
     if (v?.of) {
-      const { of, k: p } = v, name = `${of.label ?? 'a group'}.${p === 'x' || p === 'y' ? 'pos.' : ''}${p}`
+      const { of, k: p } = v, name = spell(of, p)
       if (of.kids || !reads.includes(p) || k.startsWith('each')) throw new Error(lined(`${k} cannot follow ${name} (pos.x, pos.y, depth, scale, rotate, rotateX, rotateY and opacity of one clip can be followed, outside each)`))
       let f
       const led = () => f ??= read(of, p, of.mid)
@@ -324,12 +333,14 @@
   }
   const act = (d, k, n) => {
     const f = (...a) => {
+      if (within && reads.includes(k)) unread(d, k)
       at = n
       return work(d, k, n, a)
     }
     f.of = d
     f.k = k
-    return k === 'pos' ? Object.assign(f, { x: { of: d, k: 'x' }, y: { of: d, k: 'y' } }) : f
+    if (reads.includes(k)) f[Symbol.toPrimitive] = () => unread(d, k)
+    return k === 'pos' ? Object.assign(f, { x: followed(d, 'x'), y: followed(d, 'y') }) : f
   }
   const opaque = () => { throw new Error('a clip cannot be used as text or a number') }
   const chained = { get: (d, k) => k === '$' ? d : k === '__m' ? (n, k) => act(d, k, n) : k in ops ? line(n => act(d, k, n)) : k === Symbol.toPrimitive ? opaque : Object.hasOwn(d, k) ? d[k] : undefined }
