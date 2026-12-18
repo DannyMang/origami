@@ -162,9 +162,10 @@
     shift: (d, s) => ({ ...d, shift: d.shift + span('shift', s) }),
     speed: (d, x) => {
       must(!d.kids, 'speed goes before merge, like stack(a, b).speed(2).merge(), and speeds up each clip inside')
-      must(x >= 1e-3 && x <= 1e3, 'speed takes a number from 0.001 to 1000')
-      must(d.speed * x >= 1e-3 && d.speed * x <= 1e3, `speed(${x}) on a clip already at speed ${d.speed} makes ${d.speed * x}: speeds multiply, and take 0.001 to 1000 in all`)
-      return { ...d, speed: d.speed * x }
+      const s = d.speed * x, wide = 'speed takes a number from 0.001 to 1000'
+      must(x > 0, wide)
+      const pace = s >= 1e-3 && s <= 1e3 ? null : d.pace ?? lined(d.speed === 1 ? wide : `speed(${x}) on a clip already at speed ${d.speed} makes ${s}: speeds multiply, and take 0.001 to 1000 in all`)
+      return { ...d, speed: s, pace }
     },
     volume: (d, x) => {
       must(x >= 0, 'volume takes a number from 0 to 1000: 0 is silent, 1 leaves it as it is')
@@ -181,10 +182,7 @@
     },
     pos: (d, x, y) => ({ ...d, pos: (x?.k === 'pos' && y === undefined ? [x.x, x.y] : [x, y]).map(v => v == null ? null : anim('pos', v)) }),
     centered: d => ({ ...d, mid: true }),
-    opacity: (d, x) => {
-      must(!(typeof x === 'number' && (x < 0 || x > 1)), 'opacity takes a number from 0 to 1: 1 is solid, 0 invisible')
-      return { ...d, opacity: times('opacity', d.opacity, x) }
-    },
+    opacity: (d, x) => ({ ...d, opacity: times('opacity', d.opacity, fit('opacity', x, 0, 1)) }),
     rotate: (d, x) => ({ ...d, rotate: anim('rotate', x) }),
     shown: (d, x) => ({ ...d, shown: anim('shown', x) }),
     depth: (d, z) => ({ ...d, depth: anim('depth', z) }),
@@ -237,9 +235,8 @@
         ...d,
         parts: m.map((w, i) => {
           const o = picks('each', f(i, m.length), ['opacity', 'x', 'y', 'scale', 'rotate']), from = to + n(d.src.slice(past, w.index)), v = (k, z) => anim(`each ${k}`, o[k] ?? z)
-          must(!(typeof o.opacity === 'number' && (o.opacity < 0 || o.opacity > 1)), 'each opacity takes a number from 0 to 1: 1 is solid, 0 invisible')
           ;[to, past] = [from + n(w[0]), w.index + w[0].length]
-          return { from, to, opacity: v('opacity', 1), x: v('x', 0), y: v('y', 0), scale: v('scale', 1), rotate: v('rotate', 0) }
+          return { from, to, opacity: anim('each opacity', fit('each opacity', o.opacity ?? 1, 0, 1)), x: v('x', 0), y: v('y', 0), scale: v('scale', 1), rotate: v('rotate', 0) }
         }),
       }
     },
@@ -586,6 +583,7 @@
   const place = (d, t, fill, out, into = 0, stop = Infinity) => {
     if (out.length > 1e5) throw new Error(lined('the script makes over 100000 clips: loop or repeat less', d.line))
     if (!d.kids) {
+      if (d.pace) throw new Error(d.pace)
       const n = each(d, own(d), fill)
       stop = ends(d, t, stop)
       for (let i = 0; i < d.loop && t + i * n < stop - 1e-9; i++) {

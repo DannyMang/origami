@@ -1928,6 +1928,11 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
                 "roughen sharpness -1 is raised to 0, the least it takes",
             ),
             ("displace({ size: 0 })", "displace size 0 is raised to 1, the least it takes"),
+            ("opacity(2)", "opacity 2 is lowered to 1, the most it takes"),
+            (
+                "opacity(1 - 0.9 - 0.1)",
+                "opacity -2.7755575615628914e-17 is raised to 0, the least it takes",
+            ),
             (
                 "lens(keys([0, 0], [1, -200]))",
                 "lens goes past 170 either way and is held at 170, the most it takes",
@@ -1946,6 +1951,10 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
         ] {
             assert_eq!(tl(&format!("rect(9, 9).for(1)\n  .{src}")).note, format!("line 2: {note}"));
         }
+        assert_eq!(
+            tl("text('ab').for(1)\n  .each('char', i => ({ opacity: 1 - i * 1.5 }))").note,
+            "line 2: each opacity -0.5 is raised to 0, the least it takes"
+        );
         for (src, note) in [
             (
                 "rect(9, 9).for(1).roughen({ border: -3, scale: 0 })\n  .blur(1e9).lens(keys([0, 0], [1, -200]))",
@@ -2003,6 +2012,11 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
             ("text('a')\n  .speed(0.0001)", 2, "speed takes a number from 0.001 to 1000"),
             ("text('a').speed(5000)", 1, "speed takes a number from 0.001 to 1000"),
             (
+                "text('a').speed(5000)\n  .pos(0.5, 0.5)",
+                1,
+                "speed takes a number from 0.001 to 1000",
+            ),
+            (
                 "text('a').speed(0.5)\n  .speed(0.001)",
                 2,
                 "speed(0.001) on a clip already at speed 0.5 makes 0.0005: speeds multiply, and take 0.001 to 1000 in all",
@@ -2016,17 +2030,6 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
                 "rect(100, 100)\n  .scale(2, 0.5)",
                 2,
                 "scale takes one number, a function of time or keys, which sizes the clip across and down alike",
-            ),
-            (
-                "text('a').scale(2)\n  .opacity(2)",
-                2,
-                "opacity takes a number from 0 to 1: 1 is solid, 0 invisible",
-            ),
-            ("text('a').opacity(-0.5)", 1, "opacity takes a number from 0 to 1"),
-            (
-                "text('ab').each('char', i => ({ opacity: 1.5 }))",
-                1,
-                "each opacity takes a number from 0 to 1",
             ),
             (
                 "const a = rect(100, 100)\na.matte(rect(50, 50))\n  .matte(rect(20, 20))",
@@ -2138,7 +2141,7 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
         assert_eq!(tl(&fine).clips.len(), 1);
         let grow = "keys([0, 1], [1, 0, 'overshootOut'])";
         let edges = format!(
-            "const m = text('m').for(1)\nstack(rect(9, 9).scale(0), text('n').scale(-1).parent(empty().scale(-1)), ...[0.5, 1].map(m.scale), text('a').scale({grow}).opacity({grow}), text('b').opacity(0).opacity(1).speed(1000)).for(1)"
+            "const m = text('m').for(1)\nstack(rect(9, 9).scale(0), text('n').scale(-1).parent(empty().scale(-1)), ...[0.5, 1].map(m.scale), text('a').scale({grow}).opacity({grow}), text('b').opacity(0).opacity(1).speed(2000).speed(0.5)).for(1)"
         );
         assert!(run(&scratch("slip"), &edges).is_ok());
     }
@@ -2582,7 +2585,7 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
             (
                 "const a = text('a').speed(1e200).speed(1e200)\ntext('b').pos(a.pos)",
                 2,
-                "speed takes a number from 0.001 to 1000",
+                "a has a value out of range",
             ),
             ("const r = rect(5e9, 10)\ntext('b').pos(r.pos)", 2, "r has a value out of range"),
             (
