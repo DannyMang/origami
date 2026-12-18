@@ -127,6 +127,8 @@ stack(
 
 A clip without a depth is not blurred. Give it `.depth(0)` to blur it without changing how it looks.
 
+Within each frame, a turn sweeps its arc, and a `step` key on the clip's own `pos`, `depth`, `scale` or rotations jumps at its time: a frame whose shutter is open across the jump shows the clip in both places. A jump that comes from a parent, a followed value, a function of time or a `delay` around `add` or `mul`, and a jump on a model, is still blurred across.
+
 ## Views
 
 When a script has a clip with a depth, the Program header shows a `camera` button. Clicking it steps through `free view`, `top`, `front` and `side`, then back to the camera. These views show only the clips that have a depth, each with an outline, and the camera as an orange wire frame. Drag in the free view to turn it. The export always uses the camera.

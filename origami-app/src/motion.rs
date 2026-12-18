@@ -318,7 +318,7 @@ fn bounds(values: impl Iterator<Item = f64>) -> (f64, f64) {
 
 pub fn curve(c: &Clip, name: &str) -> Vec<f32> {
     match c.vals().find(|v| v.0 == name).map(|v| v.1) {
-        Some(Val::Frames(_, s)) => s.clone(),
+        Some(Val::Frames(_, s, _)) => s.clone(),
         Some(Val::Fixed(v)) => vec![*v as f32],
         None => vec![],
     }
@@ -568,6 +568,7 @@ impl Origami {
         let calls = from.and_then(|from| chain(text, from, c.kind));
         let fits = |a: &&(&str, &str, f64, f64, f64, usize)| match (c.kind, a.0) {
             (Kind::Sound, _) | (Kind::Camera | Kind::Light, "scale" | "opacity") => false,
+            (Kind::Video, _) if !c.video => false,
             (_, "rotateX" | "rotateY") => c.depth.is_some(),
             (Kind::Text, "shown" | "size") | (Kind::Rect, "width" | "height" | "radius") | (Kind::Line, "width") => true,
             (_, name) => !STILL.contains(&name) && name != "shown",

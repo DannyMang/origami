@@ -44,7 +44,9 @@ text("spin", { size: 96 }).for(3).rotate(t => t * 120)
 
 `delay(value, seconds)` starts keys or a function later: `delay(keys([0, 0], [0.5, 1]), 1)`. Until then keys hold their first value and a function holds the number it gives at time 0.
 
-A function of time should give the same number whenever it is asked about the same moment. Origami works these functions out on every core at once, not frame after frame in order. One that counts its calls or uses `Math.random()` still works: Origami asks about some moments twice, and when the two numbers differ it works the whole script out on one core, in order, which takes longer.
+A `keys` value can be read in a function: `k(t, d)` is its value `t` seconds into a clip `d` seconds long. `k(t)` will do when no key's time is from the end or a share.
+
+A function of time should give the same number whenever it is asked about the same moment. Origami works these functions out on every core at once, not frame after frame in order, and works a function shared by several clips out once when it gives them the same numbers. One that uses `Math.random()` or `Date.now()` still works and gives each clip its own numbers. One that counts its calls or reads the clock another way, such as `new Date()`, is only checked at a few moments: Origami asks about some moments twice and, when the two numbers differ, works the whole script out on one core, in order, which takes longer. A change between the checked moments can be missed, so clips sharing such a function can get the same numbers.
 
 ## shown
 
@@ -89,8 +91,11 @@ stack(video("clips/waterfall.mp4").trim(0, 4), title, tag)
 
 - `title.pos`, `title.pos.x`, `title.pos.y`, `title.scale`, `title.rotate` and `title.opacity` can be followed, and in [3D](space.html) `title.depth`, `title.rotateX` and `title.rotateY`. `.pos(title.pos)` follows both axes.
 - `add(value, number)` adds an offset. `mul(value, number)` multiplies.
-- The followed clip must be defined above, with `const`, `let` or `var`. It cannot be a group, and `each` cannot follow.
-- The value is read at the same moment on the timeline, not on each clip's own clock. A clip with no `pos` gives where it sits, centred.
+- `delay(title.scale, 0.5)` follows half a second behind, like After Effects' `valueAtTime(time - 0.5)`. Before title starts it gives title's first value, and after title ends its last, as every follow does. Put `delay` innermost, as in `add(delay(title.scale, 0.5), 0.1)`: around `add` or `mul` it holds the value from the follower's start, as it does for a function.
+- A followed value cannot be read inside a function: use `add`, `mul` and `delay` on it.
+- The followed clip must be defined above, with `const`, `let` or `var`. It cannot be a group. Inside `each`, follow through `add`, `mul` or `delay`, like `opacity: delay(title.opacity, i * 0.1)`. On its own, a followed value is refused there.
+- The value is read at the same moment on the timeline, not on each clip's own clock.
+- `title.pos` is the point title's `pos` places: its middle when it is `.centered()`, else its top-left corner. The follower puts its own middle or corner there, so two centered clips sit on each other. A clip with no `pos` gives that point where it sits.
 - A followed function of time is worked out once and shared by every clip that follows it, so one that uses `Math.random()` gives all its followers the same numbers. The same goes for a [parent](space.html#parent)'s.
 
 ## Motion tab

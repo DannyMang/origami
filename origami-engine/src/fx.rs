@@ -253,6 +253,16 @@ pub fn now(fx: &[Fx], i: usize) -> Vec<Fx> {
     fx.iter().map(one).collect()
 }
 
+pub fn reach(fx: &[Fx], k: f64) -> Option<f64> {
+    fx.iter().try_fold(0., |m, f| match f {
+        Fx::Blur(r) if r.at(0) * k >= 0.5 => Some(m + 5. * (r.at(0) * k).round()),
+        Fx::Blur(_) | Fx::Levels(_, _, false) => Some(m),
+        Fx::Levels(black, ..) if *black >= 0. => Some(m),
+        Fx::Lens(fov) if fov.at(0) == 0. => Some(m),
+        _ => None,
+    })
+}
+
 pub fn paint(fx: &[Fx], mut px: Arc<Vec<u8>>, size: (usize, usize), k: f64) -> Arc<Vec<u8>> {
     let whole = |v: &Val| v.at(0) as i64;
     for f in fx.iter().filter(|_| size.0 * size.1 > 0) {
@@ -298,6 +308,7 @@ pub fn paint(fx: &[Fx], mut px: Arc<Vec<u8>>, size: (usize, usize), k: f64) -> A
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pixels::lift;
 
     // .blur() gives the same picture it always has, including when the blur is wider than the picture
     #[test]
@@ -324,6 +335,32 @@ mod tests {
             [1, 2, 6].map(|r| mark(blur(&px, 5, r))),
             [(9466, 388895), (8457, 340500), (7960, 318820)]
         );
+    }
+
+    // a blur worked out on what is drawn plus five radii on each side looks the same as the blur of the whole picture
+    #[test]
+    fn blurs_of_a_window_match_the_whole_picture() {
+        let (w, h) = (120, 90);
+        let mut px = vec![0; w * h * 4];
+        for (x, y) in (40..61).flat_map(|x| (30..44).map(move |y| (x, y))) {
+            px[(y * w + x) * 4..][..4].copy_from_slice(&[(x * 37 % 256) as u8, (y * 91 % 256) as u8, 200, (x * y % 200 + 55) as u8]);
+        }
+        for r in [1., 2., 3., 7., 20.] {
+            let fx = [Fx::Blur(Val::Fixed(r))];
+            let whole = paint(&fx, Arc::new(px.clone()), (w, h), 1.);
+            let m = 5 * r as usize;
+            let area = [40 - m.min(40), 30 - m.min(30), (61 + m).min(w), (44 + m).min(h)];
+            let (aw, ah) = (area[2] - area[0], area[3] - area[1]);
+            let part = paint(&fx, Arc::new(lift(&px, [0, 0, w, h], area)), (aw, ah), 1.);
+            for (i, p) in whole.chunks_exact(4).enumerate() {
+                let (x, y) = (i % w, i / w);
+                let q = match (area[0]..area[2]).contains(&x) && (area[1]..area[3]).contains(&y) {
+                    true => &part[((y - area[1]) * aw + x - area[0]) * 4..][..4],
+                    false => &[0; 4][..],
+                };
+                assert!(p[3] == q[3] && (p[3] == 0 || p == q));
+            }
+        }
     }
 
     // the roughen effect knows how far each pixel is from the edge of its shape

@@ -24,19 +24,20 @@ fn mid(c: &Clip) -> (f64, f64) {
     }
 }
 
-pub fn grown(c: &Clip, i: usize) -> f64 {
-    c.scale.at(i) / if c.kind == Kind::Group { 1. } else { c.scale.max() }
+pub fn grown(c: &Clip, f: f64) -> f64 {
+    c.scale.mid(f) / if c.kind == Kind::Group { 1. } else { c.scale.max() }
 }
 
-pub fn seat(c: &Clip, (w, h): (f64, f64), (tw, th): (f64, f64), i: usize) -> (f64, f64) {
-    let (q, m) = (grown(c, i), mid(c));
+pub fn seat(c: &Clip, (w, h): (f64, f64), (tw, th): (f64, f64), f: f64) -> (f64, f64) {
+    let (q, m) = (grown(c, f), mid(c));
     let half = if c.mid { 0. } else { q / 2. };
-    let at = |p: &Option<Val>, w: f64, tw: f64, m: f64| p.as_ref().map_or(m * w, |x| x.at(i) * w + tw * half);
+    let at = |p: &Option<Val>, w: f64, tw: f64, m: f64| p.as_ref().map_or(m * w, |x| x.mid(f) * w + tw * half);
     (at(&c.pos.0, w, tw, m.0), at(&c.pos.1, h, th, m.1))
 }
 
 pub fn place(c: &Clip, (w, h): (f64, f64), k: f64) -> (f64, f64, f64, f64) {
-    let (bw, bh) = (w * c.scale.max(), h * c.scale.max());
+    let top = c.scale.max().max(0.);
+    let (bw, bh) = (w * top, h * top);
     let r = (bw / c.w as f64).min(bh / c.h as f64);
     match c.kind {
         Kind::Text => {
@@ -78,9 +79,12 @@ pub fn footprint(all: &[Clip], size: (f64, f64)) -> Vec<(f64, f64)> {
 }
 
 pub fn plain(c: &Clip) -> bool {
-    let fixed = |(n, v): (&str, &Val)| n == "opacity" || matches!(v, Val::Fixed(_));
-    c.parts.is_empty()
-        && c.blend.is_empty()
+    c.parts.is_empty() && c.shown == Val::Fixed(1.) && steady(c)
+}
+
+pub fn steady(c: &Clip) -> bool {
+    let fixed = |(n, v): (&str, &Val)| n == "opacity" || n == "shown" || matches!(v, Val::Fixed(_));
+    c.blend.is_empty()
         && c.step == 0.
         && c.into == 0
         && c.kind != Kind::Group
@@ -88,7 +92,6 @@ pub fn plain(c: &Clip) -> bool {
         && c.fx.is_empty()
         && c.points.iter().all(|p| matches!(p, (Val::Fixed(_), Val::Fixed(_))))
         && c.rotate == Val::Fixed(0.)
-        && c.shown == Val::Fixed(1.)
         && c.depth.is_none()
         && c.dash.iter().all(|v| matches!(v, Val::Fixed(_)))
         && c.vals().all(fixed)

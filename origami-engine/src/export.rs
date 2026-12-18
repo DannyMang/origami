@@ -1,5 +1,5 @@
 use crate::place::{place, plain};
-use crate::preview::{Preview, exact, flat, head, lead, learn, recheck, warm};
+use crate::preview::{Preview, exact, flat, head, last, lead, learn, recheck, warm};
 use crate::{
     grade,
     lut::Lut,
@@ -218,7 +218,7 @@ fn graph(
         let (tw, th, x, y) = place(c, size, k);
         let solid =
             c.kind == Kind::Color && text::rgba(&c.src)[3] == 255 && c.fade == (0., 0.) && (tw, th, x, y) == (size.0, size.1, 0., 0.);
-        let (video, mut cut) = (video && tw >= 1. && th >= 1., String::new());
+        let (video, mut cut, mut ahead) = (video && tw >= 1. && th >= 1., String::new(), String::new());
         let layer = match c.kind {
             Kind::Image if video && c.native => picture(&c.src, tw as usize, th as usize).map(|px| ("image", px)),
             Kind::Text | Kind::Rect | Kind::Line | Kind::Path | Kind::Star | Kind::Color if video && !solid => {
@@ -237,7 +237,15 @@ fn graph(
                 if video && c.video {
                     films.push((ins.len(), c.start, c.end, if c.w * c.h > 1920 * 1080 { "4" } else { "2" }));
                 }
-                let (at, slack) = (c.src_in + skip * c.speed, lead(&c.src));
+                let from = c.src_in + skip * c.speed;
+                let at = match last(&c.src) {
+                    Some((top, step)) if video && c.video && from > top + 1e-6 => top - step / 2.,
+                    _ => from,
+                };
+                if at < from {
+                    ahead = format!("atrim=start={},asetpts=PTS-STARTPTS,", from - at);
+                }
+                let slack = lead(&c.src);
                 let whole = at < head(&c.src);
                 let lead = if whole { at } else { slack.min(at) };
                 if slack > 0. || whole {
@@ -248,7 +256,7 @@ fn graph(
                 }
                 ins.extend(own(&[
                     "-t",
-                    &(len * c.speed + lead + slack).to_string(),
+                    &(len * c.speed + lead + slack + from - at).to_string(),
                     "-protocol_whitelist",
                     "file",
                     "-i",
@@ -330,7 +338,7 @@ fn graph(
         }
         if part.is_none() && c.audio && c.gain > 0. {
             let mut s = format!(
-                "[{n}:a]{}asetpts=PTS-STARTPTS,{},volume='{}*if(eq(nb_channels,1),sqrt(2),1)',aresample=48000,aformat=channel_layouts=stereo",
+                "[{n}:a]{ahead}{}asetpts=PTS-STARTPTS,{},volume='{}*if(eq(nb_channels,1),sqrt(2),1)',aresample=48000,aformat=channel_layouts=stereo",
                 cut.replace("trim", "atrim"),
                 tempo(c.speed),
                 c.gain
@@ -514,7 +522,7 @@ pub fn render(tl: &Timeline, out: &str, o: &Opts, mut progress: impl FnMut(f64))
         bail!(lost);
     }
     let (k, size) = sized(tl, o);
-    if let Some(c) = tl.clips.iter().find(|c| {
+    if let Some(c) = tl.clips.iter().filter(|c| !c.projected()).find(|c| {
         let (w, h, ..) = place(c, (size.0 as f64, size.1 as f64), k);
         w.max(h) > 16384. || w * h > 64e6_f64.max((size.0 * size.1) as f64) || (w + 128.) * (h + 128.) >= (1 << 28) as f64
     }) {
@@ -679,6 +687,7 @@ mod tests {
             "video('a.mp4').speed(150)",
             "video('a.mp4').trim(0, 1).fade(5)",
             "stack(color('#333').for(1), text('').for(1), text('a').for(1).scale(0), video('a.mp4').trim(0, 1).scale(0))",
+            "stack(color('#333').for(1), text('a').for(1).scale(t => -1), video('a.mp4').trim(0, 1).scale(t => -1))",
         ]
         .into_iter()
         .enumerate()
@@ -1369,7 +1378,8 @@ mod tests {
         assert!(pcm.len() > 8000 * 2 * 29 && pcm.chunks_exact(2).filter(|s| s[1] as i8 > 8).count() > 8000);
     }
 
-    // a sound is heard at exactly its place on the timeline, to the millisecond, in the export and in playback
+    // a sound is heard at exactly its place on the timeline, to the millisecond, in the export and in playback,
+    // and a video's sound that outlasts its picture is not moved when the trim starts after the last frame
     #[test]
     fn sounds_land_on_time() {
         let _tidy = TIDY.read();
@@ -1389,6 +1399,25 @@ mod tests {
         let made = clicks(own(&["-i", &out, "-f", "f32le", "-ar", "48000", "-ac", "2", "-"]));
         let played = clicks(audio_args(&tl, 0., 48000, 1.));
         assert_eq!((made, played), (vec![750, 1750], vec![750, 1750]));
+        let sound = [
+            "-f",
+            "lavfi",
+            "-i",
+            "aevalsrc='if(between(t,2.2,2.203),0.9,0)':s=48000:d=2.6",
+            "-c:a",
+            "pcm_s16le",
+        ];
+        film(&dir.join("av.mov"), "color=gray:s=64x36:r=30:d=2", &sound);
+        let tl = script(
+            &dir,
+            "settings({ size: [64, 36] })\nstack(color('#000').for(0.5), video('av.mov').trim(2.1, 2.5))",
+        );
+        let out = dir.join("tail.mp4").to_string_lossy().to_string();
+        render(&tl, &out, &Opts::default(), |_| {}).unwrap();
+        assert_eq!(
+            clicks(own(&["-i", &out, "-f", "f32le", "-ar", "48000", "-ac", "2", "-"])),
+            vec![100]
+        );
     }
 
     // a looped sound cut short by a later .for(), and a trimmed sound given a longer .for(), stop at the same

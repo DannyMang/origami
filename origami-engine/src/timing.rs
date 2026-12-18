@@ -3,8 +3,13 @@ use origami_lang::Clip;
 
 pub fn index(c: &Clip, t: f64, fps: f64, (n, d, tb): (f64, f64, f64), dur: f64) -> i64 {
     let (rate, per) = (n / d, tb * d / n);
-    let (step, at, first) = (fps / rate / c.speed, (t - c.start) * fps, (c.src_in * rate - 1e-6).ceil());
-    let tail = if dur > 0. { (dur * rate + 1e-3).round() - first } else { f64::MAX };
+    let frames = if dur > 0. { (dur * rate + 1e-3).round().max(1.) } else { f64::MAX };
+    let (step, at, first) = (
+        fps / rate / c.speed,
+        (t - c.start) * fps,
+        (c.src_in * rate - 1e-6).ceil().min(frames - 1.),
+    );
+    let tail = frames - first;
     let last = ((c.end - c.start) * fps / step - 1e-6).ceil().min(tail) - 1.;
     let i = match tb > 0. && per.fract() == 0. {
         true => {
@@ -166,7 +171,8 @@ mod tests {
             held((0.4, 0.606, 5.8, 1.), 30., (24000., 1001., 24000.), 6.006, &[12, 15, 17]),
             [140, 142, 143]
         );
-        assert_eq!(held((0., 1., 5.98, 1.), 24., day, 6., &[0, 5]), [144, 144]);
+        assert_eq!(held((0., 1., 5.98, 1.), 24., day, 6., &[0, 5]), [143, 143]);
+        assert_eq!(held((0., 0.1, 3.99, 1.), 30., thirty, 4., &[0, 2]), [119, 119]);
         assert_eq!(see((0.05, 3.05, 0., 1.), 60., day, &[3, 5, 60, 65]), [0, 1, 23, 25]);
         assert_eq!(see((0., 2., 0., 2.), 30., thirty, &[0, 1, 2, 30]), [0, 1, 3, 59]);
         assert_eq!(see((0.05, 3.05, 0., 1.), 60., (24., 1., 0.), &[5, 60]), [0, 22]);

@@ -27,7 +27,7 @@ pub enum Kind {
 #[serde(untagged)]
 pub enum Val {
     Fixed(f64),
-    Frames(u32, Vec<f32>),
+    Frames(u32, Vec<f32>, #[serde(skip_serializing_if = "Vec::is_empty")] Vec<f64>),
 }
 
 struct Shape;
@@ -52,8 +52,8 @@ impl<'a> Visitor<'a> for Shape {
     }
 
     fn visit_seq<A: SeqAccess<'a>>(self, mut s: A) -> Result<Val, A::Error> {
-        match (s.next_element()?, s.next_element_seed(Run)?) {
-            (Some(line), Some(run)) if !run.is_empty() => Ok(Val::Frames(line, run)),
+        match (s.next_element()?, s.next_element_seed(Run)?, s.next_element()?) {
+            (Some(line), Some(run), jumps) if !run.is_empty() => Ok(Val::Frames(line, run, jumps.unwrap_or_default())),
             _ => Err(A::Error::custom("no such run")),
         }
     }
@@ -99,19 +99,28 @@ impl Val {
     pub fn at(&self, i: usize) -> f64 {
         match self {
             Self::Fixed(v) => *v,
-            Self::Frames(_, s) => s[i.min(s.len() - 1)] as f64,
+            Self::Frames(_, s, _) => s[i.min(s.len() - 1)] as f64,
         }
     }
 
     pub fn mid(&self, f: f64) -> f64 {
-        let (a, b) = (self.at(f.max(0.) as usize), self.at(f.max(0.).ceil() as usize));
-        a + (b - a) * f.max(0.).fract()
+        let f = f.max(0.);
+        let (a, b) = (self.at(f as usize), self.at(f.ceil() as usize));
+        let jump = match self {
+            Self::Frames(_, _, j) => j.get(j.partition_point(|x| *x <= f.floor())).filter(|x| **x <= f.ceil()),
+            Self::Fixed(_) => None,
+        };
+        match jump {
+            Some(x) if f < *x => a,
+            Some(_) => b,
+            None => a + (b - a) * f.fract(),
+        }
     }
 
     pub fn max(&self) -> f64 {
         match self {
             Self::Fixed(v) => *v,
-            Self::Frames(_, s) => s.iter().fold(f32::MIN, |a, b| a.max(*b)) as f64,
+            Self::Frames(_, s, _) => s.iter().fold(f32::MIN, |a, b| a.max(*b)) as f64,
         }
     }
 }
@@ -155,6 +164,18 @@ fn zero() -> Val {
     Val::Fixed(0.)
 }
 
+fn one() -> Val {
+    Val::Fixed(1.)
+}
+
+fn unit() -> f64 {
+    1.
+}
+
+fn yes() -> bool {
+    true
+}
+
 fn flat(v: &Val) -> bool {
     *v == zero()
 }
@@ -162,17 +183,28 @@ fn flat(v: &Val) -> bool {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Clip {
     pub kind: Kind,
+    #[serde(default)]
     pub src: String,
+    #[serde(default)]
     pub w: u32,
+    #[serde(default)]
     pub h: u32,
+    #[serde(default)]
     pub start: f64,
     pub end: f64,
+    #[serde(default)]
     pub src_in: f64,
+    #[serde(default = "unit")]
     pub speed: f64,
+    #[serde(default)]
     pub z: u32,
+    #[serde(default = "one")]
     pub scale: Val,
+    #[serde(default)]
     pub pos: (Option<Val>, Option<Val>),
+    #[serde(default = "unit")]
     pub gain: f64,
+    #[serde(default)]
     pub fade: (f64, f64),
     pub label: String,
     #[serde(deserialize_with = "line")]
@@ -181,9 +213,13 @@ pub struct Clip {
     pub home: u32,
     #[serde(default)]
     pub total: f64,
+    #[serde(default = "yes")]
     pub video: bool,
+    #[serde(default)]
     pub audio: bool,
+    #[serde(default)]
     pub size: f64,
+    #[serde(default)]
     pub color: String,
     #[serde(default)]
     pub font: String,
@@ -199,8 +235,11 @@ pub struct Clip {
     pub wrap: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grade: Option<Grade>,
+    #[serde(default = "one")]
     pub opacity: Val,
+    #[serde(default = "zero")]
     pub rotate: Val,
+    #[serde(default = "one")]
     pub shown: Val,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parts: Vec<Part>,
@@ -268,6 +307,15 @@ impl Clip {
     pub fn name(&self) -> String {
         let plain = |c: char| if c.is_control() { ' ' } else { c };
         self.label.chars().take(40).map(plain).collect()
+    }
+
+    pub fn projected(&self) -> bool {
+        self.depth.is_some()
+            && self.casts.is_empty()
+            && matches!(
+                self.kind,
+                Kind::Rect | Kind::Line | Kind::Path | Kind::Star | Kind::Image | Kind::Color
+            )
     }
 
     pub fn vals(&self) -> impl Iterator<Item = (&'static str, &Val)> {

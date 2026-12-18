@@ -1,5 +1,5 @@
-use crate::{_exit, HEAVY, LIMIT, SERVING, heft, kill, list};
-use boa_engine::{Context, JsArgs, JsResult, JsValue, object::builtins::JsArray};
+use crate::{_exit, HEAVY, SERVING, heft, kill, list};
+use boa_engine::{Context, JsArgs, JsResult, JsValue, js_string, object::builtins::JsArray};
 use std::{
     cell::RefCell,
     os::unix::process::parent_id,
@@ -19,11 +19,12 @@ unsafe extern "C" {
     fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
 }
 
-const UNITS: usize = 1 << 16;
+const UNITS: usize = ROOM / 2;
 const ROOM: usize = 1 << 25;
 const LEN: usize = (1 + UNITS + ROOM) * 8;
 pub const SLIM: u64 = 256 << 20;
 const SOON: Duration = Duration::from_millis(if cfg!(test) { 0 } else { 5 });
+const ROLLED: u64 = 252;
 const OURS: u64 = 253;
 const DONE: u64 = 254;
 const FAILED: u64 = 255;
@@ -33,7 +34,7 @@ struct Kin {
     free: bool,
     spent: Duration,
     began: Option<Instant>,
-    shared: Option<(*mut u64, Instant)>,
+    shared: Option<*mut u64>,
     kids: Vec<i32>,
     me: Option<u64>,
 }
@@ -59,6 +60,7 @@ impl Kin {
         for k in 0..n.min(250) as u64 {
             match unsafe { fork() } {
                 0 => {
+                    let _ = rand::rng().reseed();
                     (self.me, self.kids) = (Some(k), vec![]);
                     break;
                 }
@@ -66,7 +68,7 @@ impl Kin {
                 _ => break,
             }
         }
-        self.shared = Some((base, Instant::now()));
+        self.shared = Some(base);
     }
 
     fn claim(&mut self, u: usize) -> i32 {
@@ -75,15 +77,18 @@ impl Kin {
             self.split();
         }
         let free = |base, by| cell(base, 1 + u).compare_exchange(0, by, Relaxed, Relaxed).is_ok();
-        match (self.shared.filter(|_| u < UNITS), self.me) {
-            (Some((base, _)), Some(k)) => {
+        match (
+            self.shared.filter(|b| u < UNITS && cell(*b, 0).load(Relaxed) < ROOM as u64),
+            self.me,
+        ) {
+            (Some(base), Some(k)) => {
                 if heft(process::id()) > HEAVY || parent_id() == 1 {
                     unsafe { _exit(1) }
                 }
                 3 - free(base, k + 1) as i32
             }
             (None, Some(_)) => 3,
-            (Some((base, _)), None) if !free(base, OURS) => 0,
+            (Some(base), None) if !free(base, OURS) => 0,
             _ => {
                 self.began = Some(Instant::now());
                 1
@@ -91,9 +96,9 @@ impl Kin {
         }
     }
 
-    fn give(&mut self, u: usize, s: Option<Vec<f64>>) {
+    fn give(&mut self, u: usize, s: Option<Vec<f64>>, rolled: bool) {
         self.spent += self.began.take().map_or(Duration::ZERO, |b| b.elapsed());
-        let (Some((base, _)), Some(_)) = (self.shared.filter(|_| u < UNITS), self.me) else {
+        let (Some(base), Some(_)) = (self.shared.filter(|_| u < UNITS), self.me) else {
             return;
         };
         let word = s.and_then(|s| {
@@ -102,31 +107,29 @@ impl Kin {
                 let room = base.add(1 + UNITS + at);
                 room.write(s.len() as u64);
                 s.iter().enumerate().for_each(|(j, v)| room.add(1 + j).write(v.to_bits()));
-                (at as u64) << 8 | DONE
+                (at as u64) << 8 | if rolled { ROLLED } else { DONE }
             })
         });
         cell(base, 1 + u).store(word.unwrap_or(FAILED), Release);
     }
 
-    fn take(&mut self, u: usize, n: usize, wait: bool) -> Option<Option<Vec<f64>>> {
-        let Some((base, born)) = self.shared.filter(|_| u < UNITS) else {
+    fn take(&mut self, u: usize, n: usize, wait: bool) -> Option<Option<(Vec<f64>, bool)>> {
+        let Some(base) = self.shared.filter(|_| u < UNITS) else {
             return Some(None);
         };
         loop {
             let word = cell(base, 1 + u).load(Acquire);
             match word & 255 {
-                DONE => {
+                DONE | ROLLED => {
                     let room = unsafe { base.add(1 + UNITS + (word >> 8) as usize) };
                     let s = unsafe { slice::from_raw_parts(room.add(1), n.min(room.read() as usize)) };
-                    return Some((s.len() == n).then(|| s.iter().map(|b| f64::from_bits(*b)).collect()));
+                    let all = s.iter().map(|b| f64::from_bits(*b)).collect();
+                    return Some((s.len() == n).then_some((all, word & 255 == ROLLED)));
                 }
                 k @ 1..=250 => {
                     let Some(pid) = self.kids.get_mut(k as usize - 1) else {
                         return Some(None);
                     };
-                    if *pid > 0 && born.elapsed() > LIMIT {
-                        unsafe { kill(*pid, 9) };
-                    }
                     if *pid == 0 || unsafe { waitpid(*pid, ptr::null_mut(), 1) } != 0 {
                         *pid = 0;
                         if cell(base, 1 + u).load(Acquire) == word {
@@ -159,7 +162,7 @@ pub fn give(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue
             .collect::<JsResult<Option<Vec<f64>>>>()?,
         None => None,
     };
-    KIN.with_borrow_mut(|k| k.give(unit(args), s));
+    KIN.with_borrow_mut(|k| k.give(unit(args), s, args.get_or_undefined(2).to_boolean()));
     Ok(JsValue::undefined())
 }
 
@@ -169,10 +172,20 @@ pub fn take(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue
         args.get_or_undefined(2).to_boolean(),
     );
     Ok(match KIN.with_borrow_mut(|k| k.take(unit(args), n, wait)) {
-        Some(Some(s)) => JsArray::from_iter(s.into_iter().map(JsValue::from), cx).into(),
+        Some(Some((s, rolled))) => {
+            let s = JsArray::from_iter(s.into_iter().map(JsValue::from), cx);
+            if rolled {
+                s.set(js_string!("rolled"), true, false, cx)?;
+            }
+            s.into()
+        }
         Some(None) => JsValue::undefined(),
         None => JsValue::null(),
     })
+}
+
+pub fn split(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    Ok(KIN.with_borrow(|k| k.shared.is_some()).into())
 }
 
 pub fn kid() -> bool {
@@ -197,7 +210,7 @@ pub fn shut() -> bool {
             waitpid(pid, ptr::null_mut(), 0);
         }
     }
-    if let Some((base, _)) = k.shared {
+    if let Some(base) = k.shared {
         unsafe { munmap(base, LEN) };
     }
     k.shared.is_some()

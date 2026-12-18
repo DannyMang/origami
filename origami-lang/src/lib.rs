@@ -74,6 +74,7 @@ thread_local! {
     static COLD: RefCell<(bool, Vec<(String, PathBuf)>, Lock)> = RefCell::default();
     static KEPT: RefCell<Vec<Vec<f32>>> = RefCell::default();
     static LINE: RefCell<u32> = RefCell::default();
+    static TOLD: RefCell<(u32, Option<Instant>)> = RefCell::default();
 }
 
 fn find(dir: &Path, rel: &str) -> Option<PathBuf> {
@@ -639,19 +640,29 @@ fn single(v: f64) -> f32 {
 const MANY: usize = if cfg!(test) { 1 << 16 } else { 1 << 20 };
 
 fn keep(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
-    let Some(all) = list(args.get_or_undefined(0)) else {
-        return Ok(JsValue::undefined());
-    };
-    let mut s = vec![];
-    for j in 0..all.length(cx)? {
-        match all.get(j, cx)?.as_number().filter(|v| v.is_finite()) {
-            Some(v) => s.push(v),
+    let arg = args.get_or_undefined(0);
+    let run = match arg.as_number() {
+        Some(i) => match KEPT.with_borrow(|k| k.get(i as usize).cloned()) {
+            Some(run) => run,
             None => return Ok(JsValue::undefined()),
+        },
+        None => {
+            let Some(all) = list(arg) else {
+                return Ok(JsValue::undefined());
+            };
+            let mut s = vec![];
+            for j in 0..all.length(cx)? {
+                match all.get(j, cx)?.as_number().filter(|v| v.is_finite()) {
+                    Some(v) => s.push(v),
+                    None => return Ok(JsValue::undefined()),
+                }
+            }
+            if s.iter().all(|v| *v == s[0]) {
+                return Ok(false.into());
+            }
+            s.into_iter().map(single).collect()
         }
-    }
-    if s.iter().all(|v| *v == s[0]) {
-        return Ok(false.into());
-    }
+    };
     if KEPT.with_borrow(Vec::len) >= MANY {
         return Err(JsNativeError::error()
             .with_message(format!("the script has over {MANY} animated values"))
@@ -659,7 +670,7 @@ fn keep(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
     }
     Ok(KEPT
         .with_borrow_mut(|k| {
-            k.push(s.into_iter().map(single).collect());
+            k.push(run);
             k.len() - 1
         })
         .into())
@@ -691,9 +702,9 @@ fn js(e: JsError) -> anyhow::Error {
     anyhow!("{e}")
 }
 
-fn timed(cx: &mut Context, code: &str, path: Option<&Path>) -> Result<JsResult<JsValue>> {
+fn timed(cx: &mut Context, code: &str) -> Result<JsResult<JsValue>> {
     let from = Instant::now();
-    let script = match Script::parse(Source::from_reader(code.as_bytes(), path), None, cx) {
+    let script = match Script::parse(Source::from_reader(code.as_bytes(), Some("script".as_ref())), None, cx) {
         Ok(script) => script,
         Err(e) => return Ok(Err(e)),
     };
@@ -710,6 +721,23 @@ fn timed(cx: &mut Context, code: &str, path: Option<&Path>) -> Result<JsResult<J
             Poll::Pending => {}
         }
     }
+}
+
+fn tell(line: u32) {
+    if SERVING.load(Relaxed) && !kin::kid() {
+        let _ = send(&mut io::stdout().lock(), &[&[2][..], &line.to_le_bytes()].concat());
+    }
+}
+
+fn sampled(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    let line = args.get_or_undefined(0).as_number().unwrap_or(0.) as u32;
+    let (told, at) = TOLD.with_borrow(|t| *t);
+    let soon = at.is_some_and(|at| at.elapsed() < Duration::from_millis(250));
+    if line != told && !(soon && told == 0) {
+        TOLD.set(if soon { (0, at) } else { (line, Some(Instant::now())) });
+        tell(if soon { 0 } else { line });
+    }
+    Ok(JsValue::undefined())
 }
 
 fn json(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
@@ -827,9 +855,11 @@ fn boot() -> Context {
         (js_string!("__ramp"), ramp),
         (js_string!("__keep"), keep),
         (js_string!("__json"), json),
+        (js_string!("__sampling"), sampled),
         (js_string!("__claim"), kin::claim),
         (js_string!("__give"), kin::give),
         (js_string!("__take"), kin::take),
+        (js_string!("__split"), kin::split),
     ] {
         cx.register_global_builtin_callable(name, 1, NativeFunction::from_fn_ptr(f))
             .unwrap();
@@ -922,11 +952,18 @@ pub fn serve(measure: Measure) {
         let _ = vm.send(Box::new(move |cx: &mut Context| {
             let reply = answer(cx, &job, measure);
             if send(&mut io::stdout().lock(), &reply).is_err() {
-                unsafe { _exit(0) }
+                gone()
             }
         }));
     }
-    unsafe { _exit(0) }
+    gone()
+}
+
+fn gone() -> ! {
+    unsafe {
+        kill(-(std::process::id() as i32), 9);
+        _exit(0)
+    }
 }
 
 type Head = (Result<(usize, Vec<usize>, Vec<(u32, PathBuf)>), Vec<String>>, Option<Error>);
@@ -989,7 +1026,7 @@ fn crashed() -> anyhow::Error {
 }
 
 fn wait(h: &Helper) -> Result<Vec<u8>> {
-    let (from, mut since, mut busy, mut held) = (Instant::now(), Instant::now(), false, vec![]);
+    let (from, mut since, mut busy, mut held, mut late) = (Instant::now(), Instant::now(), false, vec![], None);
     loop {
         match h.2.recv_timeout(Duration::from_millis(100)) {
             Ok(f) => match f.split_first() {
@@ -998,6 +1035,7 @@ fn wait(h: &Helper) -> Result<Vec<u8>> {
                     Some(i) => drop(held.remove(i)),
                     None => held.push(path.to_vec()),
                 },
+                Some((2, line)) => late = line.try_into().ok().map(u32::from_le_bytes),
                 Some((_, reply)) => return Ok(reply.to_vec()),
             },
             Err(RecvTimeoutError::Timeout) => {}
@@ -1010,7 +1048,13 @@ fn wait(h: &Helper) -> Result<Vec<u8>> {
         if over && !mem::take(&mut busy) || from.elapsed() > LIMIT * 30 {
             let secs = from.elapsed().as_secs();
             let Some(path) = held.first() else {
-                bail!("script took too long: stopped after {secs} seconds")
+                match late {
+                    None => bail!("script took too long: stopped after {secs} seconds"),
+                    Some(0) => bail!("script took too long: its animated values were still being worked out after {secs} seconds"),
+                    Some(n) => {
+                        bail!("line {n}: script took too long: its animated values were still being worked out after {secs} seconds")
+                    }
+                }
             };
             let why = format!("has not been read after {secs} seconds: macOS may be waiting for you to allow access to its folder");
             return Err(Error::Unread {
@@ -1210,7 +1254,7 @@ fn pass(cx: &mut Context, script: &Path, relock: bool, text: &str, keep: bool, m
         set(cx, js_string!("__src"), JsString::from(text).into())?;
         let code = run(cx, "__prep(__src)")?;
         let code = say(cx, code)?;
-        timed(cx, &code, Some("script".as_ref()))?.or_else(|e| fault(cx, e))
+        timed(cx, &code)?.or_else(|e| fault(cx, e))
     };
     COLD.set((true, vec![], Lock::new()));
     let mut root = load(cx);
@@ -1240,17 +1284,19 @@ fn pass(cx: &mut Context, script: &Path, relock: bool, text: &str, keep: bool, m
         set(cx, js_string!("__root"), root?)?;
         KEPT.take();
         kin::open(lone || twice);
-        let out = timed(cx, "__out(__root)", None);
-        if kin::shut() && matches!(out, Ok(Err(_))) {
+        TOLD.take();
+        tell(0);
+        let out = cx.eval(Source::from_bytes("__out(__root)"));
+        if kin::shut() && out.is_err() {
             twice = true;
             *cx = boot();
             root = load(cx);
             continue;
         }
-        if twice && matches!(out, Ok(Ok(_))) {
+        if twice && out.is_ok() {
             *solo() = Some(script.to_path_buf());
         }
-        break out?.or_else(|e| fault(cx, e))?;
+        break out.or_else(|e| fault(cx, e))?;
     };
     let out = say(cx, out)?;
     let new = ST.take().2;
@@ -1326,7 +1372,7 @@ fn finish(out: &str, kept: Vec<Vec<f32>>, files: Vec<(u32, PathBuf)>, measure: M
         .clips
         .iter()
         .zip(measure(&tl.clips, frame))
-        .find(|(_, (w, h))| w.max(*h) > 16384. || w * h > 64e6_f64.max(frame.0 * frame.1))
+        .find(|(c, (w, h))| !c.projected() && (w.max(*h) > 16384. || w * h > 64e6_f64.max(frame.0 * frame.1)))
     {
         bail!(
             "line {}: {} would be drawn {w:.0}x{h:.0} pixels, over 16384 on a side or 64 million in all: lower its size or scale",
@@ -1350,7 +1396,7 @@ fn finish(out: &str, kept: Vec<Vec<f32>>, files: Vec<(u32, PathBuf)>, measure: M
             ),
             _ => continue,
         };
-        if let Val::Frames(n, s) = v
+        if let Val::Frames(n, s, _) = v
             && s.iter().any(|x| !(lo..=hi).contains(x))
         {
             s.iter_mut().for_each(|x| *x = x.clamp(lo, hi));
@@ -1481,7 +1527,7 @@ stack(
         assert!(at(8, 6) > 1. && at(9, 4) > at(9, 5) && at(10, 2) > 1.);
         let turn = |i| t.clips[11].rotate.at(i);
         assert_eq!((turn(1), turn(4), turn(8), &t.clips[11].opacity), (0., 2., 4., &Val::Fixed(1.)));
-        assert!(matches!(t.clips[0].opacity, Val::Frames(2, ref s) if s.len() == 10));
+        assert!(matches!(t.clips[0].opacity, Val::Frames(2, ref s, _) if s.len() == 10));
         assert_eq!((at(12, 2), at(12, 5), at(12, 8)), (0.104, 0.5, 0.896));
         assert_eq!((at(13, 0), at(13, 4), at(13, 8)), (0., 4., 8.));
         assert!(at(13, 5) - at(13, 3) > 2. && at(13, 1) < 0.7);
@@ -1497,11 +1543,70 @@ const all = [keys([0.5, 1], [0.2, 0.25], [0.2, 0.75], [-0.3, 0.1]), keys([0, 0],
   keys([0, 0], [0.2, 0.5, 'smooth'], [0.5, -1, 'smooth'], [0.9, 2, 'smooth'], [1.2, 0, 'slowOut']), keys([0.6, 1, 'smooth'], [0.1, 0, 'smooth'], [0.9, 0.5, 'smooth'])]
 const slow = k => (t, d) => k(t, d)
 stack(all.flatMap(k => [k, slow(k)].map(v => text('a').for(1.3).opacity(0.5).opacity(v).rotate(v))))");
+        let run = |v: &Val| match v {
+            Val::Frames(n, s, _) => Val::Frames(*n, s.clone(), vec![]),
+            v => v.clone(),
+        };
         for pair in t.clips.chunks(2) {
-            assert_eq!((&pair[0].opacity, &pair[0].rotate), (&pair[1].opacity, &pair[1].rotate));
+            assert_eq!(
+                (run(&pair[0].opacity), run(&pair[0].rotate)),
+                (run(&pair[1].opacity), run(&pair[1].rotate))
+            );
         }
-        assert!(matches!((&t.clips[0].rotate, &t.clips[4].rotate), (Val::Frames(_, s), Val::Fixed(_)) if s.len() == 32));
-        assert!(matches!(&t.clips[6].rotate, Val::Frames(_, s) if s[0] == 3. && s[31] < 0.1));
+        assert!(matches!((&t.clips[0].rotate, &t.clips[4].rotate), (Val::Frames(_, s, _), Val::Fixed(_)) if s.len() == 32));
+        assert!(matches!(&t.clips[6].rotate, Val::Frames(_, s, _) if s[0] == 3. && s[31] < 0.1));
+    }
+
+    // a step key or two keys at one time make the value jump: the timeline marks where, delay moves the
+    // mark and scale and add keep it, and between two frames the value holds until the jump
+    #[test]
+    fn keys_mark_where_values_jump() {
+        let t = tl("settings({ fps: 30 })
+const k = keys([0, 0.25], [0.5, 0.75, 'step'])
+stack(
+  text('a').pos(k, delay(k, 0.11)).scale(k).rotate(add(k, 1)),
+  text('b').pos(keys([0, 0], [0.4, 1], [0.4, 2], [0.6, 2, 'step']), keys([0, 0], [0.5, 1, 'smooth'])).opacity(keys([0.6, 1], [0.2, 0, 'step'])),
+).for(1)");
+        let jumps = |v: &Val| match v {
+            Val::Frames(_, _, j) => j.clone(),
+            Val::Fixed(_) => vec![],
+        };
+        let (a, b) = (&t.clips[0], &t.clips[1]);
+        let (x, y) = (a.pos.0.as_ref().unwrap(), a.pos.1.as_ref().unwrap());
+        assert_eq!(
+            [jumps(x), jumps(y), jumps(&a.scale), jumps(&a.rotate)],
+            [[15.], [(0.5 + 0.11) * 30.], [15.], [15.]]
+        );
+        assert_eq!(
+            [x.mid(14.), x.mid(14.99), x.mid(15.), y.mid(18.29), y.mid(18.31)],
+            [0.25, 0.25, 0.75, 0.25, 0.75]
+        );
+        assert_eq!(jumps(b.pos.0.as_ref().unwrap()), [0.4 * 30.]);
+        assert!(jumps(b.pos.1.as_ref().unwrap()).is_empty() && jumps(&b.opacity).is_empty());
+        let json = serde_json::to_string(&t).unwrap();
+        assert!(json.contains(",0.75],[15.0]]"));
+        assert_eq!(serde_json::from_str::<Timeline>(&json).unwrap(), t);
+    }
+
+    // a jump mark lands between the two frames whose samples jump, however the key time rounds, with
+    // one or two delays and at 25, 30 and 50 frames a second, so the value holds right up to the mark
+    #[test]
+    fn jump_marks_sit_where_the_samples_jump() {
+        for fps in [25, 30, 50] {
+            let t = tl(&format!(
+                "settings({{ fps: {fps} }})
+const k = t => keys([0, 0], [t, 1, 'step'])
+stack(Array.from({{ length: 199 }}, (_, i) => (i + 1) / 100).map(t => rect(1, 1).for(2.5).pos(k(t), delay(k(t), 0.25)).rotate(delay(delay(k(t), 0.1), 0.2))))"
+            ));
+            for c in &t.clips {
+                for v in [c.pos.0.as_ref().unwrap(), c.pos.1.as_ref().unwrap(), &c.rotate] {
+                    let Val::Frames(_, s, j) = v else { panic!("{v:?}") };
+                    let k = s.iter().position(|x| *x == 1.).unwrap() as f64;
+                    assert!(j.len() == 1 && k - 1. < j[0] && j[0] <= k, "{fps} {k} {j:?}");
+                    assert_eq!([v.mid(k - 1.), v.mid(j[0] - 1e-3), v.mid(j[0]), v.mid(k)], [0., 0., 1., 1.]);
+                }
+            }
+        }
     }
 
     // eased keys worked out all at once give the very same numbers as the keys asked frame by frame
@@ -1542,7 +1647,7 @@ stack(all.flatMap(k => [k, slow(k)].map(v => text('a').for(1.3).opacity(delay(v,
         for pair in t.clips.chunks(2) {
             assert_eq!((&pair[0].opacity, &pair[0].rotate), (&pair[1].opacity, &pair[1].rotate));
         }
-        assert!(matches!(&t.clips[0].opacity, Val::Frames(_, s) if s[2] == 0. && s[31] == 1.));
+        assert!(matches!(&t.clips[0].opacity, Val::Frames(_, s, _) if s[2] == 0. && s[31] == 1.));
     }
 
     // animated values are the same numbers before and after the timeline is saved and reopened, and a
@@ -1562,8 +1667,10 @@ stack(all.flatMap(k => [k, slow(k)].map(v => text('a').for(1.3).opacity(delay(v,
         ));
         let read: Vec<f32> = odd.iter().map(|v| serde_json::from_str(&v.to_string()).unwrap()).collect();
         let c = &t.clips[0];
-        assert!(matches!(&c.rotate, Val::Frames(3, s) if *s == read && s[0] != odd[0] as f32));
-        assert!(matches!(&c.pos, (Some(Val::Frames(_, x)), Some(Val::Frames(_, y))) if x[1].is_sign_positive() && y[1].is_sign_negative()));
+        assert!(matches!(&c.rotate, Val::Frames(3, s, _) if *s == read && s[0] != odd[0] as f32));
+        assert!(
+            matches!(&c.pos, (Some(Val::Frames(_, x, _)), Some(Val::Frames(_, y, _))) if x[1].is_sign_positive() && y[1].is_sign_negative())
+        );
         assert!(matches!(c.opacity, Val::Fixed(v) if v == 0. && v.is_sign_positive()));
     }
 
@@ -1584,7 +1691,7 @@ stack(...all.flatMap((k, i) => [k, slow(k)].map(v => {
         for (a, b) in [(0, 1), (2, 4), (3, 5), (6, 8), (7, 9)] {
             assert_eq!(moves(tags[a]), moves(tags[b]));
         }
-        assert!(matches!(&tags[2].pos.0, Some(Val::Frames(_, s)) if s.len() == 96 && s[0] == 1. && s[95] != s[40]));
+        assert!(matches!(&tags[2].pos.0, Some(Val::Frames(_, s, _)) if s.len() == 96 && s[0] == 1. && s[95] != s[40]));
     }
 
     // animated text comes back unchanged after the timeline is saved and loaded, and a still clip is saved
@@ -1597,10 +1704,10 @@ stack(...all.flatMap((k, i) => [k, slow(k)].map(v => {
         let c = &t.clips[0];
         let names: Vec<_> = c.vals().map(|v| v.0).collect();
         assert_eq!(names, ["scale", "y", "opacity", "rotate", "shown"]);
-        assert!(matches!((&c.scale, &c.pos.1), (Val::Frames(3, s), Some(Val::Frames(1, _))) if s[15] == 1.));
+        assert!(matches!((&c.scale, &c.pos.1), (Val::Frames(3, s, _), Some(Val::Frames(1, ..))) if s[15] == 1.));
         let span: Vec<_> = c.parts.iter().map(|p| (p.from, p.to, p.x.at(0))).collect();
         assert_eq!(span, [(0, 2, 3.), (3, 5, 3.), (6, 8, 3.)]);
-        assert!(matches!(c.parts[1].opacity, Val::Frames(2, _)));
+        assert!(matches!(c.parts[1].opacity, Val::Frames(2, ..)));
         let json = serde_json::to_string(&t).unwrap();
         assert!(json.contains("\"rotate\":90.0,\"shown\":0.5,\"parts\":[{\"from\":0,\"to\":2,\"opacity\":[2,["));
         assert_eq!(serde_json::from_str::<Timeline>(&json).unwrap(), t);
@@ -1654,7 +1761,10 @@ stack(title.at(1), tag, both.at(1.5), far.at(2), title.at(9))");
             (0.5, 1., 0.25, 0.75)
         );
         assert_eq!((dim(3, 0), dim(3, 5)), (0.25, 0.375));
-        assert!(matches!((&c[1].pos.1, &c[3].opacity), (Some(Val::Frames(3, _)), Val::Frames(5, _))));
+        assert!(matches!(
+            (&c[1].pos.1, &c[3].opacity),
+            (Some(Val::Frames(3, ..)), Val::Frames(5, ..))
+        ));
     }
 
     // following a value the other clip never set uses where it sits by default, and following a clip that
@@ -1693,6 +1803,98 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
         );
     }
 
+    // following a clip's pos gives the point its pos places, its middle when it is centered, so a centered
+    // clip that follows a centered clip sits on it, as a plain one does on a plain one
+    #[test]
+    fn follows_the_point_pos_places() {
+        let t = tl("settings({ fps: 10 })
+const a = text('a', { size: 100 }).for(1).pos(0.5, 0.25).centered().scale(keys([0, 1], [1, 2]))
+const b = text('b', { size: 100 }).pos(0.2, 0.3)
+const c = text('c', { size: 100 }).centered()
+stack(a, text('d').pos(a.pos).centered(), text('e').pos(a.pos), text('f').pos(b.pos), text('g').pos(c.pos).centered(), text('h').pos(add(a.pos.x, 0.1), mul(a.pos.y, 2))).for(1)");
+        let pos = |n: usize| t.clips[n].pos.clone();
+        let fixed = |x, y| (Some(Val::Fixed(x)), Some(Val::Fixed(y)));
+        assert_eq!((pos(1), pos(2), pos(3)), (fixed(0.5, 0.25), fixed(0.5, 0.25), fixed(0.2, 0.3)));
+        assert_eq!((pos(4), pos(5)), (fixed(0.5, 0.5), fixed(0.6, 0.5)));
+    }
+
+    // delay() on a followed value reads the other clip that many seconds earlier on the timeline, and a
+    // clip that follows a delayed follower adds both delays
+    #[test]
+    fn delayed_follows_read_earlier() {
+        let t = tl("settings({ fps: 10 })
+const a = text('a').for(2).scale(keys([0, 1], [1, 2])).pos(keys([0, 0.1], [1, 0.6]), 0.3)
+const b = text('b').for(2).scale(delay(a.scale, 0.5)).pos(delay(a.pos.x, 0.5), add(delay(delay(a.pos.x, 0.2), 0.3), 0.1))
+stack(a, b, text('c').for(1).at(1).scale(delay(b.scale, 0.5)))");
+        let at = |v: &Val, i| (v.at(i) * 1e4).round() / 1e4;
+        let (b, c) = (&t.clips[1], &t.clips[2]);
+        let (x, y) = (b.pos.0.as_ref().unwrap(), b.pos.1.as_ref().unwrap());
+        assert_eq!((at(&b.scale, 5), at(&b.scale, 10), at(&b.scale, 19)), (1., 1.5, 2.));
+        assert_eq!((at(x, 0), at(x, 10), at(y, 10)), (0.1, 0.35, 0.45));
+        assert_eq!((at(&c.scale, 0), at(&c.scale, 5)), (1., 1.5));
+    }
+
+    // reading a followed value inside a function of time, by calling it or as a number, names the value,
+    // the ways to follow it and the line of the function, and a followed value returned from a function or
+    // given where a time belongs keeps the error it had before
+    #[test]
+    fn follows_read_in_a_function_name_the_line() {
+        let dir = scratch("follow-read");
+        let says = |read: &str| {
+            fails(
+                &dir,
+                &format!("const ctrl = text('a').pos(0.2, 0.5).scale(2)\ntext('b').for(1)\n  .{read}"),
+            )
+        };
+        for (read, name) in [
+            ("pos(t => ctrl.pos.x(t) + 0.1, 0.5)", "ctrl.pos.x"),
+            ("pos(0.5, t => ctrl.pos.y * 2)", "ctrl.pos.y"),
+            ("scale(t => ctrl.scale(t) * 2)", "ctrl.scale"),
+            ("opacity(t => ctrl.opacity / 2)", "ctrl.opacity"),
+        ] {
+            let want = format!(
+                "line 3: {name} cannot be read inside a function: give it to a property as it is, or write add({name}, 0.1) or mul({name}, 2) for an offset or a multiple, or delay({name}, 0.5) to follow it later"
+            );
+            assert_eq!(says(read), want);
+        }
+        for (read, want) in [
+            ("opacity(t => ctrl.opacity)", "a function of time must return a number"),
+            ("scale(t => ctrl.scale)", "a function of time must return a number"),
+            ("opacity(mul(t => ctrl.opacity, 2))", "a function of time must return a number"),
+            (
+                "for(ctrl.scale)",
+                "for takes a time above 0, in seconds or \"m:ss\", up to 24 hours",
+            ),
+            ("at(ctrl.pos.x)", "at takes a time, in seconds or \"m:ss\", up to 24 hours"),
+        ] {
+            assert_eq!(says(read), format!("line 3: {want}"));
+        }
+    }
+
+    // keys read from a script with the time alone give their value, and keys timed from the end or by a
+    // share ask for the clip's length when it is left out
+    #[test]
+    fn keys_read_with_the_time_alone() {
+        let t = tl("settings({ fps: 10 })
+const k = keys([0, 0], [1, 1])
+const half = keys([0, 0], ['50%', 1])
+text('a').for(2).pos(t => k(t), (t, d) => half(t, d)).opacity(k(0.5))");
+        let c = &t.clips[0];
+        let (x, y) = (c.pos.0.as_ref().unwrap(), c.pos.1.as_ref().unwrap());
+        let near = |v: f64| (v * 1e4).round() / 1e4;
+        assert_eq!((near(x.at(5)), near(x.at(15)), near(y.at(5)), near(y.at(15))), (0.5, 1., 0.5, 1.));
+        assert_eq!(c.opacity, Val::Fixed(0.5));
+        for time in ["-0.5", "'30%'"] {
+            assert_eq!(
+                fails(
+                    &scratch("keys-alone"),
+                    &format!("const k = keys([0, 0], [{time}, 1])\ntext('a')\n  .pos(t => k(t), 0.5)")
+                ),
+                "line 3: keys with a time like -0.5 or \"30%\" need the clip's length to be read: give it, like (t, d) => k(t, d)"
+            );
+        }
+    }
+
     // trying to follow something that cannot be followed gives a clear message that names the line
     #[test]
     fn follow_errors_name_the_line() {
@@ -1723,6 +1925,11 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
                 "const a = text('a')\ntext('b').pos(\n  mul(a.pos.x, a.pos.y))",
                 3,
                 "mul is written mul(",
+            ),
+            (
+                "const a = text('a')\ntext('b').pos(\n  delay(a.pos, 0.5))",
+                3,
+                "delay cannot follow a.pos ",
             ),
             ("const a = text('a')\ntext('b').opacity('a.opacity')", 2, "opacity takes a number"),
             (
@@ -1756,7 +1963,7 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
             (c[1].kind, c[1].ends, c[1].size, c[1].color.as_str()),
             (Kind::Line, [0.1, 0.5, 0.9, 0.5], 4., "#ffffff")
         );
-        assert!(matches!((c[2].size, &c[2].rotate), (9., Val::Frames(4, _))));
+        assert!(matches!((c[2].size, &c[2].rotate), (9., Val::Frames(4, ..))));
         assert_eq!((c[3].background.as_str(), c[3].align.as_str()), ("#00000080", "left"));
         assert_eq!((c[4].background.as_str(), c[4].align.as_str(), c[4].end), ("", "", 2.));
         let json = serde_json::to_value(&t).unwrap();
@@ -1928,6 +2135,11 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
                 "roughen sharpness -1 is raised to 0, the least it takes",
             ),
             ("displace({ size: 0 })", "displace size 0 is raised to 1, the least it takes"),
+            ("opacity(2)", "opacity 2 is lowered to 1, the most it takes"),
+            (
+                "opacity(1 - 0.9 - 0.1)",
+                "opacity -2.7755575615628914e-17 is raised to 0, the least it takes",
+            ),
             (
                 "lens(keys([0, 0], [1, -200]))",
                 "lens goes past 170 either way and is held at 170, the most it takes",
@@ -1946,6 +2158,10 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
         ] {
             assert_eq!(tl(&format!("rect(9, 9).for(1)\n  .{src}")).note, format!("line 2: {note}"));
         }
+        assert_eq!(
+            tl("text('ab').for(1)\n  .each('char', i => ({ opacity: 1 - i * 1.5 }))").note,
+            "line 2: each opacity -0.5 is raised to 0, the least it takes"
+        );
         for (src, note) in [
             (
                 "rect(9, 9).for(1).roughen({ border: -3, scale: 0 })\n  .blur(1e9).lens(keys([0, 0], [1, -200]))",
@@ -1998,8 +2214,50 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
             ("text('a').for(-3)", 1, "for takes a time above 0"),
             ("text('a')\n  .for(1e9)", 2, "for takes a time above 0"),
             ("text('a')\n  .at('x')", 2, "at takes a time, in seconds"),
-            ("const a = text('a')\n  .speed(0)", 2, "speed takes a number above 0"),
-            ("text('a').speed(-1)", 1, "speed takes a number above 0"),
+            ("const a = text('a')\n  .speed(0)", 2, "speed takes a number from 0.001 to 1000"),
+            ("text('a').speed(-1)", 1, "speed takes a number from 0.001 to 1000"),
+            ("text('a')\n  .speed(0.0001)", 2, "speed takes a number from 0.001 to 1000"),
+            ("text('a').speed(5000)", 1, "speed takes a number from 0.001 to 1000"),
+            (
+                "text('a').speed(5000)\n  .pos(0.5, 0.5)",
+                1,
+                "speed takes a number from 0.001 to 1000",
+            ),
+            (
+                "text('a').speed(0.5)\n  .speed(0.001)",
+                2,
+                "speed(0.001) on a clip already at speed 0.5 makes 0.0005: speeds multiply, and take 0.001 to 1000 in all",
+            ),
+            (
+                "stack(text('a').speed(40),\n  text('b')).speed(40)",
+                2,
+                "speed(40) on a clip already at speed 40 makes 1600",
+            ),
+            (
+                "rect(100, 100)\n  .scale(2, 0.5)",
+                2,
+                "scale takes one number, a function of time or keys, which sizes the clip across and down alike",
+            ),
+            (
+                "const a = rect(100, 100)\na.matte(rect(50, 50))\n  .matte(rect(20, 20))",
+                3,
+                "a already has a matte, and a clip takes one: stack two mattes to show through either, like .matte(stack(a, b)), or give the matte its own to show through both, like .matte(a.matte(b))",
+            ),
+            (
+                "const a = rect(100, 100)\nstack(a.matte(rect(5, 5)), text('b')).matte(rect(9, 9))",
+                2,
+                "a already has a matte",
+            ),
+            (
+                "text('a').matte(rect(9, 9), 'alphainverted')",
+                1,
+                "matte is \"alpha\", \"alphaInverted\", \"luma\" or \"lumaInverted\": did you mean \"alphaInverted\"?",
+            ),
+            (
+                "text('a')\n  .matte(rect(9, 9), 'alpha', 2)",
+                2,
+                "matte takes a clip and a mode, like title.matte(shape, \"alphaInverted\")",
+            ),
             ("text('a')\n  .loop(Infinity)", 2, "loop takes a number"),
             ("text('a')\n  .loop(1e9)", 2, "loop takes a whole number from 1 to 1000"),
             ("text('a')\n  .fade('a')", 2, "fade takes seconds, 0 or more"),
@@ -2088,6 +2346,11 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
         );
         let fine = format!("{}text('a'){}", "stack(".repeat(99), ")".repeat(99));
         assert_eq!(tl(&fine).clips.len(), 1);
+        let grow = "keys([0, 1], [1, 0, 'overshootOut'])";
+        let edges = format!(
+            "const m = text('m').for(1)\nstack(rect(9, 9).scale(0), text('n').scale(-1).parent(empty().scale(-1)), ...[0.5, 1].map(m.scale), text('a').scale({grow}).opacity({grow}), text('b').opacity(0).opacity(1).speed(2000).speed(0.5)).for(1)"
+        );
+        assert!(run(&scratch("slip"), &edges).is_ok());
     }
 
     // lists, words and a script's own objects keep their own at, trim, shift and scale, though clips have methods
@@ -2344,9 +2607,12 @@ stack(
             ),
             (
                 "text('a').for(1).speed(1e-200).speed(1e-200)".into(),
-                "line 1: a has a time or speed out of range",
+                "line 1: speed takes a number from 0.001 to 1000",
             ),
-            ("text('a').for(1).speed(1e12)".into(), "line 1: a has a time or speed out of range"),
+            (
+                "const t = text('a').for(1)\nt.$.speed = 1e12\nt".into(),
+                "line 1: t has a time or speed out of range",
+            ),
             (
                 "const t = text('a')\nt.$.dur = -998\nt".into(),
                 "line 1: t has a time or speed out of range",
@@ -2384,7 +2650,7 @@ const out = ['fetch', 'XMLHttpRequest', 'WebSocket', 'require', 'process', 'Deno
 text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
         assert_eq!(
             tl(src).clips[0].label,
-            "__assigns __claim __d __dots __file __font __give __json __keep __late __lut __measure __model __n __out __plain __prep __probe __ramp __read __src __tag __take __used"
+            "__assigns __claim __d __dots __file __font __give __json __keep __late __lut __measure __model __n __out __plain __prep __probe __ramp __read __sampling __split __src __tag __take __used"
         );
     }
 
@@ -2633,6 +2899,12 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
         assert_eq!(run(&later), format!("v.mp4 {waits}"));
         let read = format!("{0}; {0}; exec sleep 60", note("edit.js"));
         assert_eq!(run(&read), "script took too long: stopped after 6 seconds");
+        let line = |n: u8| format!("printf '\\005\\0\\0\\0\\0\\0\\0\\0\\002\\{n:03o}\\0\\0\\0'");
+        let late = "script took too long: its animated values were still being worked out after 6 seconds";
+        assert_eq!(
+            run(&format!("{}; {}; exec sleep 60", line(0), line(12))),
+            format!("line 12: {late}")
+        );
         BUILT.set(None).unwrap();
         assert_eq!(fresh().err().unwrap().to_string(), "Origami was updated: restart it to run scripts");
     }
@@ -2716,8 +2988,8 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
         let t = tl(
             "settings({ fps: 4 })\nconst f = t => 0.25 + t\nstack(text('a').opacity(delay(f, 0.5)), text('b').opacity(delay(delay(f, -0.25), 0.5))).for(1)",
         );
-        assert_eq!(t.clips[0].opacity, Val::Frames(3, vec![0.25, 0.25, 0.25, 0.5]));
-        assert_eq!(t.clips[1].opacity, Val::Frames(3, vec![0.25, 0.25, 0.5, 0.75]));
+        assert_eq!(t.clips[0].opacity, Val::Frames(3, vec![0.25, 0.25, 0.25, 0.5], vec![]));
+        assert_eq!(t.clips[1].opacity, Val::Frames(3, vec![0.25, 0.25, 0.5, 0.75], vec![]));
     }
 
     // a trim that ends before it starts, or starts past the end of the file, is refused on its line
@@ -2783,6 +3055,86 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
             got("video('v.mp4').trim(1, 2).for(4).loop(2)"),
             (vec![(1., 0., 1.), (1., 1., 2.)], long(1, "4", "1 second"))
         );
+    }
+
+    // a trim shorter than a frame keeps its length, so a speed ramp cut into one-frame trims lasts as long
+    // as it is written, and a trim can start in the last frame of its file
+    #[test]
+    fn short_trims_keep_their_length() {
+        let dir = media("short-trim");
+        let spans = |src: &str| {
+            run(&dir, src)
+                .unwrap()
+                .clips
+                .iter()
+                .map(|c| (c.src_in, c.end - c.start))
+                .collect::<Vec<_>>()
+        };
+        let near = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).abs() < 1e-9 && (a.1 - b.1).abs() < 1e-9;
+        assert!(near(spans("video('v.mp4').trim(1, 1.01).speed(0.25)")[0], (1., 0.04)));
+        assert!(near(spans("sound('a.wav').trim(1.99)")[0], (1.99, 0.01)));
+        assert_eq!(spans("text('a').trim(1)")[0].1, spans("text('a')")[0].1);
+        let ramp = "const src = t => 0.5 + t * t / 2\ncat(Array.from({ length: 30 }, (_, i) => {\n  const a = src(i / 30), n = src((i + 1) / 30) - a\n  return video('v.mp4').trim(a, a + n).speed(n * 30)\n}))";
+        let cut = spans(ramp);
+        assert!(
+            cut.iter()
+                .enumerate()
+                .all(|(i, c)| near(*c, (0.5 + (i as f64 / 30.).powi(2) / 2., 1. / 30.)))
+        );
+        assert_eq!(
+            fails(&dir, "video('v.mp4').trim(0.5, 1)\n  .trim(1.5)"),
+            "line 2: trim(1.5) starts at or after where v ends, 1 second in"
+        );
+    }
+
+    // a colour given keys or a function of time is refused on its line, for every option that takes a colour
+    #[test]
+    fn colours_cannot_be_animated() {
+        let dir = scratch("animated-colour");
+        for src in [
+            "text('a', { color: K })",
+            "caption('a', { background: K })",
+            "color(K)",
+            "rect(9, 9, { color: K })",
+            "line(0, 0, 1, 1, { color: t => '#fff' })",
+            "path([[0, 0], [1, 0], [1, 1]], { color: K })",
+            "star(5, 80, 35, { color: K })",
+            "text('a').duotone('#000', K)",
+            "text('a').hslSecondary({ key: { color: K } })",
+            "stack(text('a'), light({ color: K }))",
+        ] {
+            assert_eq!(
+                fails(&dir, &format!("text('z')\n{}", src.replace('K', "keys([0, 0], [1, 1])"))),
+                "line 2: a colour cannot be animated: write one hex colour, like \"#ffffff\", and fade between two clips to change it",
+                "{src}"
+            );
+        }
+    }
+
+    // a picture method on a sound, or on a video file with only sound, is refused on its line, while the
+    // same method on a stack passes over the sounds inside it
+    #[test]
+    fn sounds_take_no_picture_methods() {
+        let dir = media("sound-picture");
+        for (src, says) in [
+            (
+                "sound('a.wav')\n  .opacity(0.5)",
+                "line 2: a is a sound, with no picture for opacity: a sound takes trim, for, at, shift, speed, volume, mute, fade, loop",
+            ),
+            ("sound('a.wav').scale(2)", "line 1: a is a sound, with no picture for scale"),
+            ("sound('a.wav').pos(0.1, 0.2)", "line 1: a is a sound, with no picture for pos"),
+            ("sound('a.wav').blur(4)", "line 1: a is a sound, with no picture for blur"),
+            (
+                "sound('a.wav').saturation(50)",
+                "line 1: a is a sound, with no picture for saturation",
+            ),
+            ("sound('a.wav').matte(text('x'))", "line 1: a is a sound, with no picture for matte"),
+            ("video('a.wav').rotate(10)", "line 1: a is a sound, with no picture for rotate"),
+        ] {
+            assert!(fails(&dir, src).starts_with(says), "{src}");
+        }
+        let both = "stack(video('v.mp4').trim(0, 1), sound('a.wav').trim(0, 1).fade(0.2).volume(0.5).speed(2).loop(2).at(0.5).shift(0.1))";
+        assert!(run(&dir, &format!("{both}.opacity(0.5).scale(0.5).blur(2).saturation(50).for(1)")).is_ok());
     }
 
     // an option whose name is misspelt or does not exist, such as colour for color, is refused on its
@@ -2993,22 +3345,27 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
         assert_eq!((t.clips.len(), t.duration, t.clips[483].start), (484, 124., 123.));
     }
 
-    // motion written as functions of time is worked out on several cores at once, and every frame still
-    // gets its value
-    #[test]
-    fn moving_clips_are_shared_out() {
-        let dir = scratch("shared");
-        let src = "var calls = 0\nconst slow = t => {\n  calls++\n  let x = 0\n  for (let i = 0; i < 300; i++) x += i % 7\n  return x * 0 + t / 10\n}\nstack(Array.from({ length: 24 }, () => text('a').for(10).opacity(t => slow(t))))";
+    fn counted(name: &str, src: &str) -> (f64, usize, Timeline) {
+        let dir = scratch(name);
         fs::write(dir.join("edit.js"), src).unwrap();
         let work = move || {
             let mut cx = boot();
             let (out, kept, files) = half(&mut cx, &dir.join("edit.js"), false, None, size).unwrap();
             (
                 cx.eval(Source::from_bytes("calls")).unwrap().as_number().unwrap(),
+                out.len(),
                 finish(&out, kept, files, size).unwrap(),
             )
         };
-        let (calls, t) = thread::Builder::new().stack_size(256 << 20).spawn(work).unwrap().join().unwrap();
+        thread::Builder::new().stack_size(256 << 20).spawn(work).unwrap().join().unwrap()
+    }
+
+    // motion written as functions of time is worked out on several cores at once, and every frame still
+    // gets its value
+    #[test]
+    fn moving_clips_are_shared_out() {
+        let src = "var calls = 0\nconst slow = t => {\n  calls++\n  let x = 0\n  for (let i = 0; i < 300; i++) x += i % 7\n  return x * 0 + t / 10\n}\nstack(Array.from({ length: 24 }, () => text('a').for(10).opacity(t => slow(t))))";
+        let (calls, _, t) = counted("shared", src);
         let at = |i: usize| t.clips[23].opacity.at(i);
         assert!(calls < 24. * 300., "{calls}");
         assert_eq!(
@@ -3017,14 +3374,94 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
         );
     }
 
-    // a function of time that counts its own calls still gives each clip its numbers in script order
+    // one function of time given to many clips at the same time is worked out once, and each clip still gets
+    // every value
+    #[test]
+    fn shared_motion_is_worked_out_once() {
+        let src = "var calls = 0\nconst f = t => {\n  calls++\n  let x = 0\n  for (let i = 0; i < 100; i++) x += i % 7\n  return x * 0 + t / 100\n}\nstack(Array.from({ length: 1000 }, () => rect(8, 8).for(60).opacity(f)))";
+        let (calls, _, t) = counted("same", src);
+        assert!(calls < 10000., "{calls}");
+        assert!(t.clips.iter().all(|c| c.opacity == t.clips[0].opacity));
+        assert_eq!(t.clips[999].opacity.at(1799), (1799f64 / 30. / 100.) as f32 as f64);
+    }
+
+    // a plain clip is written without the values it leaves as they are, so the 100,000 clips a script may make fit
+    // in the timeline text, and a timeline written out in full reads back the same
+    #[test]
+    fn plain_clips_are_written_short() {
+        let src = "var calls = 0\nstack(Array.from({ length: 1000 }, (_, i) => rect(4, 4, { color: '#ffffff' }).pos(i / 1000, 0.5)))";
+        let (_, len, t) = counted("short", src);
+        assert!(len < 1000 * (1 << 24) / 100_000, "{len}");
+        let full = serde_json::to_string(&t).unwrap();
+        assert_eq!(serde_json::from_str::<Timeline>(&full).unwrap(), t);
+    }
+
+    // a function of time shared by clips at the same time that is random or counts its calls, but starts at the same
+    // number, still gives each clip its own numbers
+    #[test]
+    fn shared_changing_functions_are_not_copied() {
+        let t = tl(
+            "const heavy = t => { let s = 0; for (let i = 0; i < 3000; i++) s += i; return 0.5 + s * 0 + t * 0.001 }
+const jit = t => Math.random() * t
+let n = 0
+const late = t => t < 0.1 ? 0 : n++ % 360
+stack(
+  ...Array.from({ length: 40 }, (_, i) => rect(4, 4).for(4).opacity(t => heavy(t + i))),
+  ...Array.from({ length: 4 }, () => rect(4, 4).for(4).rotate(jit)),
+  ...Array.from({ length: 4 }, () => rect(4, 4).for(4).pos(late, 0.5)),
+)",
+        );
+        assert!(t.clips[40..44].windows(2).all(|w| w[0].rotate != w[1].rotate));
+        let third: Vec<_> = t.clips[44..].iter().map(|c| c.pos.0.as_ref().unwrap().at(3)).collect();
+        assert_eq!(third, [0., 117., 234., 351.]);
+    }
+
+    // a function of time shared by clips at the same time that is random only for a moment still gives each clip
+    // its own numbers
+    #[test]
+    fn shared_random_moments_are_not_copied() {
+        let t = tl(
+            "const heavy = t => { let s = 0; for (let i = 0; i < 3000; i++) s += i; return 0.5 + s * 0 + t * 0.001 }
+const shake = t => t > 1 && t < 1.5 ? (Math.random() - 0.5) * 20 : 0
+stack(
+  ...Array.from({ length: 40 }, (_, i) => rect(4, 4).for(4).opacity(t => heavy(t + i))),
+  ...Array.from({ length: 4 }, () => rect(4, 4).for(4).rotate(shake)),
+)",
+        );
+        assert!(t.clips[40..].windows(2).all(|w| w[0].rotate != w[1].rotate));
+    }
+
+    // clips that each have their own function of time, random only for a moment, get their own numbers even when the
+    // script drew a random number before the work was shared out
+    #[test]
+    fn random_moments_differ_after_an_early_draw() {
+        let t = tl("Math.random()
+const heavy = t => { let s = 0; for (let i = 0; i < 3000; i++) s += i; return 0.5 + s * 0 + t * 0.001 }
+stack(
+  ...Array.from({ length: 40 }, (_, i) => rect(4, 4).for(4).opacity(t => heavy(t + i))),
+  ...Array.from({ length: 24 }, () => rect(4, 4).for(4).rotate(t => t > 1 && t < 1.5 ? Math.random() * 10 : 0)),
+)");
+        let shakes = &t.clips[40..];
+        assert!(
+            shakes
+                .iter()
+                .enumerate()
+                .all(|(i, a)| shakes[i + 1..].iter().all(|b| a.rotate != b.rotate))
+        );
+    }
+
+    // a function of time that counts its own calls still gives each clip its numbers in script order, whether
+    // each clip has its own or all share one
     #[test]
     fn remembering_functions_keep_their_order() {
-        let t = tl(
-            "let n = 0\nconst count = () => {\n  for (let i = 0; i < 3000; i++);\n  return n++ / 1000\n}\nstack(Array.from({ length: 6 }, () => text('a').for(1).opacity(() => count())))",
-        );
-        let first: Vec<_> = t.clips.iter().map(|c| c.opacity.at(0)).collect();
-        assert_eq!(first, [0., 0.03, 0.06, 0.09, 0.12, 0.15].map(|v: f64| v as f32 as f64));
+        let count = "let n = 0\nconst count = () => {\n  for (let i = 0; i < 3000; i++);\n  return n++ / 1000\n}\n";
+        for each in ["() => count()", "count"] {
+            let t = tl(&format!(
+                "{count}stack(Array.from({{ length: 6 }}, () => text('a').for(1).opacity({each})))"
+            ));
+            let first: Vec<_> = t.clips.iter().map(|c| c.opacity.at(0)).collect();
+            assert_eq!(first, [0., 0.03, 0.06, 0.09, 0.12, 0.15].map(|v: f64| v as f32 as f64));
+        }
     }
 
     // clips riding a curved path() and following its position open in time and land in the same place
@@ -3287,12 +3724,14 @@ stack(caption('a'), caption('b', { width: null }), text('c'), text('d', { width:
         let ok = "stack(color('#ffffff').for(1), color('#abc'), color('#abcd'), color('ABCDEF'), color('#aabbcc80'), text('a', { color: '#000000', background: '#0008' }), rect(9, 9, { color: '#fff' }), line(0, 0, 1, 1, { color: '#000' }), text('b').hslSecondary({ key: { color: '#f00' } }), text('c', { size: 11000 }))";
         assert!(run(&dir, ok).is_ok());
         assert!(run(&dir, "settings({ size: [16384, 8192] })\ntext('a', { size: 16384 })").is_ok());
+        assert!(run(&dir, "text('a')\nline(0, 0, 1, 1, { width: 12000 }).depth(9)").is_ok());
         for (src, want) in [
             ("text('a')\nrect(9, 9, { color: 'bleu' })", "line 2: \"bleu\" is not a colour"),
             ("text('a', { color: '#ff000' })", "line 1: \"#ff000\" is not a colour"),
             ("text('a',\n  { background: 'nope' })", "line 1: \"nope\" is not a colour"),
             ("text('a')\ncolor('red')", "line 2: \"red\" is not a colour"),
             ("text('a', { color: 'white' })", "line 1: \"white\" is not a colour: write hex"),
+            ("text('a', { color: 123 })", "line 1: 123 is not a colour: write hex"),
             (
                 "text('a').hslSecondary({ key: { color: '+fffff' } })",
                 "line 1: \"+fffff\" is not a colour",
@@ -3308,6 +3747,14 @@ stack(caption('a'), caption('b', { width: null }), text('c'), text('d', { width:
             (
                 "text('a')\ntext('b', { size: 12000 })",
                 "line 2: b would be drawn 12000x6000 pixels, over 16384 on a side or 64 million in all",
+            ),
+            (
+                "text('a')\nline(0, 0, 1, 1, { width: 12000 })",
+                "line 2: line would be drawn 12000x6000 pixels",
+            ),
+            (
+                "text('a')\nline(0, 0, 1, 1, { width: 12000 }).depth(9).casts()",
+                "line 2: line would be drawn 12000x6000 pixels",
             ),
         ] {
             let e = fails(&dir, src);
@@ -3397,7 +3844,7 @@ stack(caption('a'), caption('b', { width: null }), text('c'), text('d', { width:
     fn crawling_and_deafening_clips_are_refused() {
         let dir = scratch("crawl");
         for (odd, says) in [
-            ("speed(1e-6)", "line 2: b has a time or speed out of range"),
+            ("speed(1e-6)", "line 2: speed takes a number from 0.001 to 1000"),
             ("volume(2 ** 32)", "line 2: b is over a thousand times louder: lower its volume"),
             (
                 "volume(-1)",
@@ -3412,7 +3859,7 @@ stack(caption('a'), caption('b', { width: null }), text('c'), text('d', { width:
     // an error about a long text with line breaks in it stays short and on one line
     #[test]
     fn long_labels_stay_on_one_line() {
-        let e = fails(&scratch("long-lines"), "text('ab\\ncd '.repeat(400)).speed(1e4)");
+        let e = fails(&scratch("long-lines"), "text('ab\\ncd '.repeat(400)).volume(2 ** 32)");
         assert!(
             e.starts_with("line 1: ab cd ab") && !e.contains('\n') && e.chars().count() < 200,
             "{e}"
@@ -3594,7 +4041,7 @@ stack(a, b, trail, star(5, 80, 35), camera({ lens: 35, aperture: 300, focus: 2 }
                 &Val::Fixed(0.4)
             )
         );
-        assert!(matches!(&j.x, Val::Frames(2, s) if s[0] == 0.5 && (s[29] - 0.5 - 0.2 * 29. / 30.).abs() < 1e-6));
+        assert!(matches!(&j.x, Val::Frames(2, s, _) if s[0] == 0.5 && (s[29] - 0.5 - 0.2 * 29. / 30.).abs() < 1e-6));
         assert_eq!((c[2].size, c[2].closed, &c[2].shown), (4., false, &Val::Fixed(0.5)));
         assert_eq!(c[2].dash, [12., 8., 3.].map(Val::Fixed));
         assert_eq!((c[3].kind, c[3].w, c[3].h, c[3].size, c[3].radius), (Kind::Star, 160, 160, 5., 35.));
@@ -3620,6 +4067,21 @@ stack(a, b, trail, star(5, 80, 35), camera({ lens: 35, aperture: 300, focus: 2 }
         );
         assert!(fails(&d, "path([[0, 0], [1, 1]], { dash: [12, 8] })").starts_with("line 1: path is written"));
         assert!(fails(&d, "path([[0, 0], [1, 1]], { width: 2, dash: [12] })").starts_with("line 1: dash is written"));
+        assert_eq!(
+            fails(
+                &d,
+                "path([[0.2, 0.8], [0.5, 0.2], [0.8, 0.8]], { color: '#ffcc00', dash: [20, 10] })"
+            ),
+            "line 1: dash needs a width: a path without one is filled, with no line to break into dashes, so write { width: 4, dash: [12, 8] }"
+        );
+        assert_eq!(
+            fails(
+                &d,
+                "path([[0.1, 0.5], [0.9, 0.5]], { width: 10,\n  dashOffset: keys([0, 0], [1, -100]) })"
+            ),
+            "line 1: dashOffset needs a dash: it slides the dashes along the line, so write { width: 4, dash: [12, 8], dashOffset: 3 }"
+        );
+        assert!(run(&d, "path([[0, 0], [1, 1]], { width: 4, dash: null, dashOffset: 0 })").is_ok());
     }
 
     // model() keeps its file, size, light and animation, and a missing or unsupported file is refused on
@@ -3648,7 +4110,7 @@ cat(a, model('room.gltf', { animation: 'Run' }).trim(1, 4).speed(2), model('case
                 &"a".to_string()
             )
         );
-        assert!(matches!(&c[0].yaw, Val::Frames(1, s) if s.len() == 60 && s[30] == 180.) && c[0].video && !c[0].audio);
+        assert!(matches!(&c[0].yaw, Val::Frames(1, s, _) if s.len() == 60 && s[30] == 180.) && c[0].video && !c[0].audio);
         assert_eq!(
             (&c[1].src, c[1].size, c[1].start, c[1].end, c[1].src_in, c[1].speed),
             (&at("room.gltf"), 0., 2., 3.5, 1., 2.)

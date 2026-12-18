@@ -116,7 +116,7 @@ pub fn stroke(pts: &[(f64, f64)], half: f64, shown: f64, dash: Option<[f64; 3]>)
 pub fn bounds(c: &Clip) -> [f64; 4] {
     let ends = |v: &Val| match v {
         Val::Fixed(v) => (*v, *v),
-        Val::Frames(_, s) => s
+        Val::Frames(_, s, _) => s
             .iter()
             .fold((f64::MAX, f64::MIN), |(lo, hi), v| (lo.min(*v as f64), hi.max(*v as f64))),
     };
@@ -128,7 +128,7 @@ pub fn bounds(c: &Clip) -> [f64; 4] {
     }
     let long = |v: &Val| match v {
         Val::Fixed(_) => 1,
-        Val::Frames(_, s) => s.len(),
+        Val::Frames(_, s, _) => s.len(),
     };
     let frames = c.points.iter().map(|(x, y)| long(x).max(long(y))).max().unwrap_or(1);
     let wide = |b: [f64; 4], p: (f64, f64)| [b[0].min(p.0), b[1].min(p.1), b[2].max(p.0), b[3].max(p.1)];
