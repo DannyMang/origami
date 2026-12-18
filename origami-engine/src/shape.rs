@@ -32,7 +32,7 @@ fn outline(c: &Clip, i: usize, (sx, sy): (f64, f64)) -> Vec<(f64, f64)> {
     let mut out = vec![];
     for [x, y] in spans(c, i) {
         let ((x0, x1), (y0, y1)) = (bend(x, sx), bend(y, sy));
-        let n = (0.75 * x0.hypot(y0).max(x1.hypot(y1)) / FLAT).sqrt().ceil().clamp(1., 1024.) as usize;
+        let n = (0.75 * x0.hypot(y0).max(x1.hypot(y1)) / FLAT).sqrt().ceil().max(1.).min(1024.) as usize;
         out.extend((0..n).map(|j| j as f64 / n as f64).map(|t| (mix(x, t), mix(y, t))));
     }
     out.extend(c.points.last().filter(|_| c.size > 0. && !c.closed).map(at));
@@ -170,7 +170,8 @@ fn sweep(c: &Clip) -> [f64; 4] {
     spread(&mut each, 1, |from, part| {
         for (i, b) in (from..).zip(part) {
             if i == 0 || !c.points.iter().all(|(x, y)| same(x, i) && same(y, i)) {
-                *b = spans(c, i).fold(none, |b, [x, y]| {
+                let whole = spans(c, i).filter(|[x, y]| x.iter().chain(y).all(|v| v.is_finite()));
+                *b = whole.fold(none, |b, [x, y]| {
                     let ((x0, x1), (y0, y1)) = (reach(x), reach(y));
                     join(b, [x0, y0, x1, y1])
                 });
@@ -416,7 +417,7 @@ mod tests {
         assert_eq!((at(0, 20), at(0, 100), at(1, 20), at(1, 100)), (128, 0, 0, 128));
     }
 
-    // a moving curved path() keeps one box holding its whole curve at every frame, the bulges between its points included
+    // a moving curved path() keeps one box holding its whole curve at every frame, the bulges between its points included, and a point too large to draw leaves the box alone
     #[test]
     fn curved_paths_box_every_frame() {
         let c = clip(
@@ -430,6 +431,11 @@ mod tests {
         let b = bounds(&c);
         let off = [whole[0] - b[0], whole[1] - b[1], b[2] - whole[2], b[3] - whole[3]];
         assert!(whole[2] > 0.9 && whole[3] > 0.8 && off.iter().all(|d| (-1e-12..1e-6).contains(d)));
+        let far = clip(
+            "path",
+            r#","curve":true,"closed":true,"points":[[0.2,0.2],[[1,[0.5,1e39]],0.5],[0.8,0.2]]"#,
+        );
+        assert!(bounds(&far).iter().all(|v| v.is_finite()) && image(&far, (640., 360.), 1., 1).1 > 0);
     }
 
     // a curved path() is cut into pieces small enough to stay smooth at the size it is drawn, and points close together are not cut further
