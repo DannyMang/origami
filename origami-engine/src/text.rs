@@ -173,11 +173,9 @@ pub fn glyphs(c: &Clip, k: f64, ink: bool) -> (Vec<Glyph>, usize, usize) {
                     .trim_start_matches(|ch: char| ch.is_whitespace() && !TYPED.contains(&ch))
                     .len()
         };
-        let wide = |s: &str| {
-            s.chars()
-                .filter(|ch| !ch.is_ascii_control())
-                .map(|ch| fonts[pick(ch)].metrics(ch, em).advance_width.ceil())
-                .sum::<f32>()
+        let adv = |ch: char| match ch.is_ascii_control() {
+            true => 0.,
+            false => fonts[pick(ch)].metrics(ch, em).advance_width.ceil(),
         };
         let mut row = |at: usize, max: f32| {
             layout.reset(&LayoutSettings {
@@ -200,9 +198,15 @@ pub fn glyphs(c: &Clip, k: f64, ink: bool) -> (Vec<Glyph>, usize, usize) {
         };
         let mut at = 0;
         while let Some((mut head, pad)) = row(at, room) {
-            let word = c.src[head..].find(char::is_whitespace).map_or(c.src.len(), |e| head + e);
-            if !typed(head) && wide(&c.src[head..word]) <= pad {
-                match row(at, room - pad + wide(&c.src[head..past(word)])) {
+            let word = c.src[head..]
+                .char_indices()
+                .try_fold(0., |sum, (i, ch)| match (ch.is_whitespace(), sum + adv(ch)) {
+                    (true, _) => Err(Some(head + i)),
+                    (false, sum) if sum > pad => Err(None),
+                    (false, sum) => Ok(sum),
+                });
+            if let Some(word) = word.err().flatten().filter(|_| !typed(head)) {
+                match row(at, room - pad + c.src[head..past(word)].chars().map(adv).sum::<f32>()) {
                     Some((far, _)) => head = head.max(far),
                     None => break,
                 }
@@ -241,7 +245,7 @@ pub fn glyphs(c: &Clip, k: f64, ink: bool) -> (Vec<Glyph>, usize, usize) {
     }
     let wide = |r: &(usize, usize)| {
         let row = layout.glyphs().get(r.0..=r.1).unwrap_or_default();
-        let end = match row.last().is_some_and(|g| g.user_data == usize::MAX) {
+        let end = match c.wrap > 0. {
             true => row.iter().rposition(|g| g.width > 0).map_or(0, |i| i + 2),
             false => row.len(),
         };
@@ -470,6 +474,14 @@ mod tests {
             }
             assert_eq!(rows(&said(src, wrap as f64), 1.), want, "{wrap}");
         }
+    }
+
+    // spaces left at the end of a wrapped row do not widen its box
+    #[test]
+    fn trailing_spaces_leave_wrapped_boxes_alone() {
+        let w = |src: &str| glyphs(&said(src, 300.), 1., false).1;
+        assert_eq!(w("aaaa bbbb            "), w("aaaa bbbb "));
+        assert_eq!(w("aaaa bbbb            \ncc"), w("aaaa bbbb \ncc"));
     }
 
     // right-aligned wrapped rows end at the same edge and left-aligned rows start at the same edge
