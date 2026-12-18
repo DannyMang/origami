@@ -687,7 +687,7 @@
       return was[0] === false ? v.held?.(was[1]) ?? was[1] : [v.line, __keep(was[0])]
     }
     let s
-    if (!within && !v[run]) __sampling(v.line)
+    if (!within) __sampling(v.line)
     within++
     try {
       s = !v[run] && within === 1 ? apart(c, v, n, d) : v[run] ? v[run](n, d, c.start) : []
