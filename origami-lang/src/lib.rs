@@ -2835,6 +2835,30 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
         );
     }
 
+    // a colour given keys or a function of time is refused on its line, for every option that takes a colour
+    #[test]
+    fn colours_cannot_be_animated() {
+        let dir = scratch("animated-colour");
+        for src in [
+            "text('a', { color: K })",
+            "caption('a', { background: K })",
+            "color(K)",
+            "rect(9, 9, { color: K })",
+            "line(0, 0, 1, 1, { color: t => '#fff' })",
+            "path([[0, 0], [1, 0], [1, 1]], { color: K })",
+            "star(5, 80, 35, { color: K })",
+            "text('a').duotone('#000', K)",
+            "text('a').hslSecondary({ key: { color: K } })",
+            "stack(text('a'), light({ color: K }))",
+        ] {
+            assert_eq!(
+                fails(&dir, &format!("text('z')\n{}", src.replace('K', "keys([0, 0], [1, 1])"))),
+                "line 2: a colour cannot be animated: write one hex colour, like \"#ffffff\", and fade between two clips to change it",
+                "{src}"
+            );
+        }
+    }
+
     // an option whose name is misspelt or does not exist, such as colour for color, is refused on its
     // line with the name it most likely meant, instead of being ignored
     #[test]
@@ -3343,6 +3367,7 @@ stack(caption('a'), caption('b', { width: null }), text('c'), text('d', { width:
             ("text('a',\n  { background: 'nope' })", "line 1: \"nope\" is not a colour"),
             ("text('a')\ncolor('red')", "line 2: \"red\" is not a colour"),
             ("text('a', { color: 'white' })", "line 1: \"white\" is not a colour: write hex"),
+            ("text('a', { color: 123 })", "line 1: 123 is not a colour: write hex"),
             (
                 "text('a').hslSecondary({ key: { color: '+fffff' } })",
                 "line 1: \"+fffff\" is not a colour",

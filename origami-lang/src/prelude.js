@@ -62,7 +62,8 @@
   for (const k of hues) vets[k] = p => dotted(k, p)
   for (const k of tints) vets[k] = o => opts(k, picks(k, o, ['hue', 'amount']), ['hue', 'amount'])
   const paint = c => {
-    must(hue.test(c), `${JSON.stringify(c)} is not a colour: write hex, like "#ffffff" or "#ffffff80", and click it for the colour wheel`)
+    must(typeof c !== 'function', 'a colour cannot be animated: write one hex colour, like "#ffffff", and fade between two clips to change it')
+    must(typeof c === 'string' && hue.test(c), `${JSON.stringify(c)} is not a colour: write hex, like "#ffffff" or "#ffffff80", and click it for the colour wheel`)
     return c
   }
   const span = (k, t, some) => {
@@ -498,7 +499,7 @@
       }).filter(Boolean))
     }),
     color: leaf(c => {
-      must(typeof c === 'string', 'color is written color("#203040")')
+      must(['string', 'function'].includes(typeof c), 'color is written color("#203040")')
       return { kind: 'color', src: paint(c), video: true, audio: false, label: c }
     }),
     rect: shape('rect', 2, 'rect(400, 120, { color: "#0008", radius: 12 })', ['color', 'radius'], ([w, h], o) => ({ w: Math.max(1, Math.round(w)), h: Math.max(1, Math.round(h)), radius: fin('radius', o.radius ?? 0) })),
