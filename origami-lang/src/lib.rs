@@ -2018,16 +2018,6 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
                 "scale takes one number, a function of time or keys, which sizes the clip across and down alike",
             ),
             (
-                "text('Neg').scale(-1)",
-                1,
-                "scale takes a number, 0 or more: a clip cannot be flipped",
-            ),
-            (
-                "text('ab').each('char', i => ({ scale: -1 }))",
-                1,
-                "each scale takes a number, 0 or more: a part cannot be flipped",
-            ),
-            (
                 "text('a').scale(2)\n  .opacity(2)",
                 2,
                 "opacity takes a number from 0 to 1: 1 is solid, 0 invisible",
@@ -2148,7 +2138,7 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
         assert_eq!(tl(&fine).clips.len(), 1);
         let grow = "keys([0, 1], [1, 0, 'overshootOut'])";
         let edges = format!(
-            "stack(rect(9, 9).scale(0), text('a').scale({grow}).opacity({grow}), text('b').opacity(0).opacity(1).speed(1000)).for(1)"
+            "const m = text('m').for(1)\nstack(rect(9, 9).scale(0), text('n').scale(-1).parent(empty().scale(-1)), ...[0.5, 1].map(m.scale), text('a').scale({grow}).opacity({grow}), text('b').opacity(0).opacity(1).speed(1000)).for(1)"
         );
         assert!(run(&scratch("slip"), &edges).is_ok());
     }
