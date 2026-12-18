@@ -2785,6 +2785,36 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
         );
     }
 
+    // a trim shorter than a frame keeps its length, so a speed ramp cut into one-frame trims lasts as long
+    // as it is written, and a trim can start in the last frame of its file
+    #[test]
+    fn short_trims_keep_their_length() {
+        let dir = media("short-trim");
+        let spans = |src: &str| {
+            run(&dir, src)
+                .unwrap()
+                .clips
+                .iter()
+                .map(|c| (c.src_in, c.end - c.start))
+                .collect::<Vec<_>>()
+        };
+        let near = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).abs() < 1e-9 && (a.1 - b.1).abs() < 1e-9;
+        assert!(near(spans("video('v.mp4').trim(1, 1.01).speed(0.25)")[0], (1., 0.04)));
+        assert!(near(spans("sound('a.wav').trim(1.99)")[0], (1.99, 0.01)));
+        assert_eq!(spans("text('a').trim(1)")[0].1, spans("text('a')")[0].1);
+        let ramp = "const src = t => 0.5 + t * t / 2\ncat(Array.from({ length: 30 }, (_, i) => {\n  const a = src(i / 30), n = src((i + 1) / 30) - a\n  return video('v.mp4').trim(a, a + n).speed(n * 30)\n}))";
+        let cut = spans(ramp);
+        assert!(
+            cut.iter()
+                .enumerate()
+                .all(|(i, c)| near(*c, (0.5 + (i as f64 / 30.).powi(2) / 2., 1. / 30.)))
+        );
+        assert_eq!(
+            fails(&dir, "video('v.mp4').trim(0.5, 1)\n  .trim(1.5)"),
+            "line 2: trim(1.5) starts at or after where v ends, 1 second in"
+        );
+    }
+
     // an option whose name is misspelt or does not exist, such as colour for color, is refused on its
     // line with the name it most likely meant, instead of being ignored
     #[test]

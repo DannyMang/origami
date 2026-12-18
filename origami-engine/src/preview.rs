@@ -358,6 +358,13 @@ pub fn flat(src: &str) -> String {
     }
 }
 
+pub fn last(src: &str) -> Option<(f64, f64)> {
+    match probe(src) {
+        (_, _, n, d, dur, ..) if n > 0. && d > 0. && dur > 0. => Some((((dur * n / d + 1e-3).round().max(1.) - 1.) * d / n, d / n)),
+        _ => None,
+    }
+}
+
 pub fn lead(src: &str) -> f64 {
     match Path::new(src).is_file().then(|| probe(src)) {
         Some((_, _, n, d, .., late, _, _, true)) if n > 0. => late as f64 * d / n,

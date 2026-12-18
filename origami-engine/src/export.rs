@@ -1,5 +1,5 @@
 use crate::place::{place, plain};
-use crate::preview::{Preview, exact, flat, head, lead, learn, recheck, warm};
+use crate::preview::{Preview, exact, flat, head, last, lead, learn, recheck, warm};
 use crate::{
     grade,
     lut::Lut,
@@ -237,7 +237,11 @@ fn graph(
                 if video && c.video {
                     films.push((ins.len(), c.start, c.end, if c.w * c.h > 1920 * 1080 { "4" } else { "2" }));
                 }
-                let (at, slack) = (c.src_in + skip * c.speed, lead(&c.src));
+                let at = match (c.src_in + skip * c.speed, last(&c.src)) {
+                    (at, Some((top, step))) if video && c.video && at > top + 1e-6 => top - step / 2.,
+                    (at, _) => at,
+                };
+                let slack = lead(&c.src);
                 let whole = at < head(&c.src);
                 let lead = if whole { at } else { slack.min(at) };
                 if slack > 0. || whole {
