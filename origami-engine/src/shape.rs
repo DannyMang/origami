@@ -114,29 +114,37 @@ pub fn stroke(pts: &[(f64, f64)], half: f64, shown: f64, dash: Option<[f64; 3]>)
 }
 
 pub fn bounds(c: &Clip) -> [f64; 4] {
+    *c.bounds.get_or_init(|| sweep(c))
+}
+
+fn sweep(c: &Clip) -> [f64; 4] {
     let ends = |v: &Val| match v {
         Val::Fixed(v) => (*v, *v),
         Val::Frames(_, s) => s
             .iter()
             .fold((f64::MAX, f64::MIN), |(lo, hi), v| (lo.min(*v as f64), hi.max(*v as f64))),
     };
+    let none = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+    let join = |a: [f64; 4], b: [f64; 4]| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])];
     if !c.curve {
         let all = c.points.iter().map(|(x, y)| (ends(x), ends(y)));
-        return all.fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, (x, y)| {
-            [b[0].min(x.0), b[1].min(y.0), b[2].max(x.1), b[3].max(y.1)]
-        });
+        return all.fold(none, |b, (x, y)| join(b, [x.0, y.0, x.1, y.1]));
     }
     let long = |v: &Val| match v {
         Val::Fixed(_) => 1,
         Val::Frames(_, s) => s.len(),
     };
     let frames = c.points.iter().map(|(x, y)| long(x).max(long(y))).max().unwrap_or(1);
-    let wide = |b: [f64; 4], p: (f64, f64)| [b[0].min(p.0), b[1].min(p.1), b[2].max(p.0), b[3].max(p.1)];
     let same = |v: &Val, i: usize| v.at(i).to_bits() == v.at(i - 1).to_bits();
-    (0..frames)
-        .filter(|&i| i == 0 || !c.points.iter().all(|(x, y)| same(x, i) && same(y, i)))
-        .flat_map(|i| outline(c, i))
-        .fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], wide)
+    let mut each = vec![none; frames];
+    spread(&mut each, 1, |from, part| {
+        for (i, b) in (from..).zip(part) {
+            if i == 0 || !c.points.iter().all(|(x, y)| same(x, i) && same(y, i)) {
+                *b = outline(c, i).into_iter().fold(none, |b, p| join(b, [p.0, p.1, p.0, p.1]));
+            }
+        }
+    });
+    each.into_iter().fold(none, join)
 }
 
 pub fn extent(c: &Clip, (w, h): (f64, f64), k: f64) -> (usize, usize) {
@@ -344,6 +352,21 @@ mod tests {
             px[(20 * w + x) * 4 + 3]
         };
         assert_eq!((at(0, 20), at(0, 100), at(1, 20), at(1, 100)), (128, 0, 0, 128));
+    }
+
+    // a moving curved path() keeps one box holding its whole outline at every frame, the bulges between its points included
+    #[test]
+    fn curved_paths_box_every_frame() {
+        let c = clip(
+            "path",
+            r#","curve":true,"points":[[0.1,[1,[0.2,0.6,0.6,0.6,0.1]]],[[1,[0.5,0.5,0.9]],0.8],[0.9,0.3],[0.6,[1,[0.1,0.4]]]]"#,
+        );
+        let all = (0..5).flat_map(|i| outline(&c, i));
+        let whole = all.fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, p| {
+            [b[0].min(p.0), b[1].min(p.1), b[2].max(p.0), b[3].max(p.1)]
+        });
+        assert!(whole[2] > 0.9 && whole[3] > 0.8);
+        assert_eq!((bounds(&c), bounds(&c)), (whole, whole));
     }
 
     // a line() is drawn from one end to the other at the right thickness and nowhere else

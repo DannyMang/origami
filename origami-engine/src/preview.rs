@@ -1179,8 +1179,14 @@ impl Preview {
                         c.wrap,
                         c.radius,
                         c.ends,
-                        shape::outline(c, i),
-                        (c.size, c.closed, c.shown.at(i), c.dash.iter().map(|v| v.at(i)).collect::<Vec<_>>())
+                        c.points.iter().map(|(x, y)| (x.at(i), y.at(i))).collect::<Vec<_>>(),
+                        (
+                            c.size,
+                            c.closed,
+                            c.curve,
+                            c.shown.at(i),
+                            c.dash.iter().map(|v| v.at(i)).collect::<Vec<_>>()
+                        )
                     ),
                 };
                 if fixed && [&self.stills, &self.was.0].iter().any(|m| m.contains_key(&done(&base))) {
