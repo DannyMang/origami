@@ -8,7 +8,7 @@ use crate::{
     place::{alpha, frozen, grown, live, part, place, plain, seat},
     shade::{Lamp, Lens, Map, Sheds, inked},
     shape,
-    space::{Eye, Flat, Look, corners, drift, eye, frustum, inverse, mul, plane, pose, sharp},
+    space::{Eye, Flat, Look, drift, eye, framed, frustum, inverse, mul, plane, pose, sharp},
     text::{self, Glyph, rgba},
     timing::{index, seam, stamp},
 };
@@ -1481,7 +1481,11 @@ impl Preview {
         };
         let shining = |l: &&Clip| l.kind == Kind::Light && l.shadow && l.lamp != "point" && live(l, t) && self.look.is_none();
         let shot = |ahead: f64| {
-            let e = eye(tl, t, ahead, size, self.look);
+            let e = if self.look.is_some() {
+                front
+            } else {
+                eye(tl, t, ahead, size, None)
+            };
             let sheet = |(c, i, a, baked, mips, tile, fine, depth): &'_ Flat3| {
                 let world = pose(c, i + ahead, size, *tile, *baked).map(|r| [r[0] / fine.0, r[1] / fine.1, r[2], r[3]]);
                 let (back, span) = match depth {
@@ -1821,8 +1825,9 @@ impl Preview {
             let size = (pw as f64, ph as f64);
             let deep = |c: &&Clip| c.video && c.depth.is_some() && c.kind != Kind::Model && live(c, t);
             let deep = tl.clips.iter().filter(deep);
+            let e = eye(tl, t, 0., size, Some(look));
             let boxes = deep
-                .filter_map(|c| corners(tl, c, t, size, k, Some(look)))
+                .filter_map(|c| framed(&e, tl, c, t, size, k))
                 .map(|q| (q.to_vec(), [200, 200, 200]));
             let cam = frustum(tl, t, size, look).into_iter().map(|s| (s.to_vec(), [40, 150, 255]));
             for (line, ink) in boxes.chain(cam).collect::<Vec<_>>() {
