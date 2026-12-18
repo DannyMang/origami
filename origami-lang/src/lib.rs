@@ -1693,6 +1693,21 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
         );
     }
 
+    // following a clip's pos gives the point its pos places, its middle when it is centered, so a centered
+    // clip that follows a centered clip sits on it, as a plain one does on a plain one
+    #[test]
+    fn follows_the_point_pos_places() {
+        let t = tl("settings({ fps: 10 })
+const a = text('a', { size: 100 }).for(1).pos(0.5, 0.25).centered().scale(keys([0, 1], [1, 2]))
+const b = text('b', { size: 100 }).pos(0.2, 0.3)
+const c = text('c', { size: 100 }).centered()
+stack(a, text('d').pos(a.pos).centered(), text('e').pos(a.pos), text('f').pos(b.pos), text('g').pos(c.pos).centered(), text('h').pos(add(a.pos.x, 0.1), mul(a.pos.y, 2))).for(1)");
+        let pos = |n: usize| t.clips[n].pos.clone();
+        let fixed = |x, y| (Some(Val::Fixed(x)), Some(Val::Fixed(y)));
+        assert_eq!((pos(1), pos(2), pos(3)), (fixed(0.5, 0.25), fixed(0.5, 0.25), fixed(0.2, 0.3)));
+        assert_eq!((pos(4), pos(5)), (fixed(0.5, 0.5), fixed(0.6, 0.5)));
+    }
+
     // trying to follow something that cannot be followed gives a clear message that names the line
     #[test]
     fn follow_errors_name_the_line() {

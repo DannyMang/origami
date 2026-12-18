@@ -77,8 +77,8 @@
       const { of, k: p } = v, name = `${of.label ?? 'a group'}.${p === 'x' || p === 'y' ? 'pos.' : ''}${p}`
       if (of.kids || !reads.includes(p) || k.startsWith('each')) throw new Error(lined(`${k} cannot follow ${name} (pos.x, pos.y, depth, scale, rotate, rotateX, rotateY and opacity of one clip can be followed, outside each)`))
       let f
-      const led = T => (f ??= read(of, p))(T)
-      v = Object.assign((t, d, T) => led(T), { [run]: (n, d, from) => (f ??= read(of, p)).all(n, from), [calm]: 'drawn' })
+      const led = () => f ??= read(of, p, of.mid)
+      v = Object.assign((t, d, T) => led()(T), { [run]: (n, d, from) => led().all(n, from), [calm]: 'drawn' })
     }
     if (typeof v !== 'function' && !(typeof v === 'number' && v - v === 0)) throw new Error(lined(`${k} takes a number or a function of time`))
     return typeof v === 'number' ? v : Object.assign((t, d, T) => v(t, d, T), { line: at || here(), [run]: v[run], [calm]: v[calm] })
