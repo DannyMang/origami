@@ -169,7 +169,11 @@
       must([a, b].every(x => Number.isFinite(x) && x >= 0), 'fade takes seconds, 0 or more')
       return { ...d, fade: [a, b] }
     },
-    scale: (d, x) => ({ ...d, scale: times('scale', d.scale, x) }),
+    scale: (d, x, y) => {
+      must(y === undefined, 'scale takes one number, a function of time or keys, which sizes the clip across and down alike')
+      must(!(typeof x === 'number' && x < 0), 'scale takes a number, 0 or more: a clip cannot be flipped')
+      return { ...d, scale: times('scale', d.scale, x) }
+    },
     pos: (d, x, y) => ({ ...d, pos: (x?.k === 'pos' && y === undefined ? [x.x, x.y] : [x, y]).map(v => v == null ? null : anim('pos', v)) }),
     centered: d => ({ ...d, mid: true }),
     opacity: (d, x) => ({ ...d, opacity: times('opacity', d.opacity, x) }),
@@ -225,6 +229,7 @@
         ...d,
         parts: m.map((w, i) => {
           const o = picks('each', f(i, m.length), ['opacity', 'x', 'y', 'scale', 'rotate']), from = to + n(d.src.slice(past, w.index)), v = (k, z) => anim(`each ${k}`, o[k] ?? z)
+          must(!(typeof o.scale === 'number' && o.scale < 0), 'each scale takes a number, 0 or more: a part cannot be flipped')
           ;[to, past] = [from + n(w[0]), w.index + w[0].length]
           return { from, to, opacity: v('opacity', 1), x: v('x', 0), y: v('y', 0), scale: v('scale', 1), rotate: v('rotate', 0) }
         }),

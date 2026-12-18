@@ -2000,6 +2000,21 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
             ("text('a')\n  .at('x')", 2, "at takes a time, in seconds"),
             ("const a = text('a')\n  .speed(0)", 2, "speed takes a number above 0"),
             ("text('a').speed(-1)", 1, "speed takes a number above 0"),
+            (
+                "rect(100, 100)\n  .scale(2, 0.5)",
+                2,
+                "scale takes one number, a function of time or keys, which sizes the clip across and down alike",
+            ),
+            (
+                "text('Neg').scale(-1)",
+                1,
+                "scale takes a number, 0 or more: a clip cannot be flipped",
+            ),
+            (
+                "text('ab').each('char', i => ({ scale: -1 }))",
+                1,
+                "each scale takes a number, 0 or more: a part cannot be flipped",
+            ),
             ("text('a')\n  .loop(Infinity)", 2, "loop takes a number"),
             ("text('a')\n  .loop(1e9)", 2, "loop takes a whole number from 1 to 1000"),
             ("text('a')\n  .fade('a')", 2, "fade takes seconds, 0 or more"),
@@ -2088,6 +2103,11 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
         );
         let fine = format!("{}text('a'){}", "stack(".repeat(99), ")".repeat(99));
         assert_eq!(tl(&fine).clips.len(), 1);
+        let grow = "keys([0, 1], [1, 0, 'overshootOut'])";
+        let edges = format!(
+            "stack(rect(9, 9).scale(0), text('a').scale({grow}).opacity({grow}), text('b').opacity(0).opacity(1).speed(1000)).for(1)"
+        );
+        assert!(run(&scratch("slip"), &edges).is_ok());
     }
 
     // lists, words and a script's own objects keep their own at, trim, shift and scale, though clips have methods

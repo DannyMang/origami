@@ -683,6 +683,7 @@ mod tests {
             "video('a.mp4').speed(150)",
             "video('a.mp4').trim(0, 1).fade(5)",
             "stack(color('#333').for(1), text('').for(1), text('a').for(1).scale(0), video('a.mp4').trim(0, 1).scale(0))",
+            "stack(color('#333').for(1), text('a').for(1).scale(t => -1), video('a.mp4').trim(0, 1).scale(t => -1))",
         ]
         .into_iter()
         .enumerate()

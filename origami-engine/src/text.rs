@@ -147,7 +147,7 @@ pub struct Glyph {
 pub fn glyphs(c: &Clip, k: f64, ink: bool) -> (Vec<Glyph>, usize, usize) {
     let mut layout = Layout::new(CoordinateSystem::PositiveYDown);
     let Some(main) = face(&c.font, &c.src) else { return (vec![], 0, 0) };
-    let (odd, size) = (lacks(&main, &c.src), c.size * c.scale.max() * k);
+    let (odd, size) = (lacks(&main, &c.src), c.size * c.scale.max().max(0.) * k);
     let fonts: Vec<Arc<Font>> = [main]
         .into_iter()
         .chain(Some(&odd).filter(|o| !o.is_empty()).and_then(|o| face(SPARE, o)))
