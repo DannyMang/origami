@@ -3774,6 +3774,7 @@ stack(a, b, trail, star(5, 80, 35), camera({ lens: 35, aperture: 300, focus: 2 }
             ),
             "line 1: dashOffset needs a dash: it slides the dashes along the line, so write { width: 4, dash: [12, 8], dashOffset: 3 }"
         );
+        assert!(run(&d, "path([[0, 0], [1, 1]], { width: 4, dash: null, dashOffset: 0 })").is_ok());
     }
 
     // model() keeps its file, size, light and animation, and a missing or unsupported file is refused on
