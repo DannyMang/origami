@@ -2,6 +2,15 @@
 
 What changed in each version of Origami. The launch screen shows the version you are running under the name, and clicking it opens that version's release on GitHub; when a newer one is out, that line turns blue and underlined, and clicking it opens the download page.
 
+## Next (not yet released)
+
+### Dec 19
+
+- The project's name at the top left of a window opens a list of this project, the projects opened recently and Open…. Another project opens in a window of its own, and one that is already open comes to the front.
+- Each window holds one project. Closing a window closes only that project, Origami quits when the last one closes, and Quit asks in each window that has unsaved changes.
+- A project is shown by its folder's name when its script is called `edit.js`, in the title bar, the launch screen and Open Recent. Before, every such project showed as `edit.js`.
+- 3D plugin 0.1.1, which Origami offers in Settings, under Plugins: a model reads only the plain files it names, and films with motion blur render about 40% faster. It is signed by Origami's developer team, which 0.4.0 and later require.
+
 ## 0.4.0 (Dec 14, 2026)
 
 ### Dec 16
