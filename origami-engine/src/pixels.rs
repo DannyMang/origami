@@ -123,6 +123,17 @@ pub fn wipe(px: &mut [u8], w: usize, [x0, y0, x1, y1]: [usize; 4]) {
     }
 }
 
+pub fn lift(px: &[u8], from: [usize; 4], to: [usize; 4]) -> Vec<u8> {
+    let (fw, tw) = (from[2] - from[0], to[2] - to[0]);
+    let mut out = vec![0; tw * (to[3] - to[1]) * 4];
+    let [x0, y0, x1, y1] = meet(from, to);
+    for y in y0..y1 {
+        let row = &px[((y - from[1]) * fw + x0 - from[0]) * 4..][..(x1 - x0) * 4];
+        out[((y - to[1]) * tw + x0 - to[0]) * 4..][..row.len()].copy_from_slice(row);
+    }
+    out
+}
+
 pub fn crop(px: Arc<Vec<u8>>, (w, h): (usize, usize)) -> (Arc<Vec<u8>>, [usize; 4]) {
     let (rows, whole) = (px.chunks_exact(w.max(1) * 4), |r: Option<&[u8]>| {
         r.and_then(lit) == Some((0, w.saturating_sub(1)))

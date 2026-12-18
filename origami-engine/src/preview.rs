@@ -4,7 +4,7 @@ use crate::{
     lut::{self, Stamp, bands, spread},
     memo::{films, key, memo},
     model::{Film, SIDE, deep, film, lights, lit, shade, view},
-    pixels::{blit, crop, join, meet, nudge, spin, straight, wipe},
+    pixels::{blit, crop, join, lift, meet, nudge, spin, straight, wipe},
     place::{alpha, frozen, grown, live, part, place, plain, seat},
     shade::{Lamp, Lens, Map, Sheds, inked},
     shape,
@@ -41,7 +41,7 @@ type Key = (String, usize, usize);
 type Px = Arc<Vec<u8>>;
 type Layer = (Px, (usize, usize), (i64, i64), [usize; 4]);
 type Laid = Arc<(Vec<Glyph>, usize, usize)>;
-type Held = (Vec<Clip>, Option<Px>, (String, Px, [usize; 4]), Trail);
+type Held = (Vec<Clip>, Option<(Px, [usize; 4])>, (String, Px, [usize; 4]), Trail);
 type Spot = (u32, (usize, usize), u64, Option<(u64, bool, bool, u32)>);
 type Trail = (Vec<[Option<Stamp>; 4]>, bool, HashSet<String>, HashSet<Spot>);
 type Flat3<'a> = (&'a Clip, f64, f64, bool, Arc<Mips>, (f64, f64), f64, Option<Arc<Depth>>);
@@ -1088,7 +1088,7 @@ impl Preview {
             let (key, now, at) = ((c.id, size, k.to_bits(), step), fx::now(&c.fx, i), (x as i64, y as i64));
             let mark = format!("{:?}{:?}{now:?}", c.grade, c.grade.as_ref().map(grade::files));
             let [held, was] = &mut self.groups;
-            let still = self.look.is_none() && (flat || step.is_some()) && (held.len() + 1) * size.0 * size.1 * 4 <= 1 << 27;
+            let (still, whole) = (self.look.is_none() && (flat || step.is_some()), [0, 0, size.0, size.1]);
             let files: Vec<_> = cast.iter().filter(|_| still).map(|m| dated(m)).collect();
             let old = held
                 .remove(&key)
@@ -1110,24 +1110,49 @@ impl Preview {
                 let (mut px, calm) = (vec![0; size.0 * size.1 * 4], std::mem::take(&mut self.rough));
                 let names = |pv: &Self| pv.stills.keys().chain(pv.texts.keys()).cloned().collect::<HashSet<_>>();
                 let (had, spots) = (names(self), self.groups[0].keys().copied().collect::<HashSet<_>>());
-                self.draw(&mut px, tl, t, size, k, c.id);
+                let drawn = meet(self.draw(&mut px, tl, t, size, k, c.id), whole);
                 let rough = std::mem::replace(&mut self.rough, calm);
                 let spots = self.groups[0].keys().copied().filter(|s| !spots.contains(s)).collect();
-                (Arc::new(straight(px)), (files, rough, &names(self) - &had, spots))
+                let px = if drawn == whole { px } else { lift(&px, whole, drawn) };
+                ((Arc::new(straight(px)), drawn), (files, rough, &names(self) - &had, spots))
             });
             self.rough |= trail.1;
-            let px = c.grade.as_ref().map_or(raw.clone(), |g| grade::paint(g, raw.clone(), size, vec![]));
-            let px = fx::paint(&now, px, size, k);
-            if !still {
-                return Some((px, size, at, [0, 0, size.0, size.1]));
-            }
-            let (px, cut) = if c.depth.is_none() {
-                crop(px, size)
+            let edge = fx::reach(&now, k).filter(|_| c.depth.is_none() && c.grade.as_ref().is_none_or(|g| g.vignette.is_none()));
+            let ([x0, y0, x1, y1], (pw, ph)) = (raw.1, (size.0 as f64, size.1 as f64));
+            let area = match edge {
+                Some(m) if x0 < x1 => [
+                    (x0 as f64 - m).max(0.),
+                    (y0 as f64 - m).max(0.),
+                    (x1 as f64 + m).min(pw),
+                    (y1 as f64 + m).min(ph),
+                ]
+                .map(|v| v as usize),
+                Some(_) => [0; 4],
+                None => whole,
+            };
+            let (w, h) = (area[2] - area[0], area[3] - area[1]);
+            let px = if area == raw.1 {
+                raw.0.clone()
             } else {
-                (px, [0, 0, size.0, size.1])
+                Arc::new(lift(&raw.0, raw.1, area))
+            };
+            let px = c.grade.as_ref().map_or(px.clone(), |g| grade::paint(g, px, (w, h), vec![]));
+            let px = fx::paint(&now, px, (w, h), k);
+            if !still {
+                return Some((px, size, at, [area[0], area[1], w, h]));
+            }
+            let (px, cut) = match c.depth {
+                None => {
+                    let (px, [x, y, w, h]) = crop(px, (w, h));
+                    (px, [area[0] + x, area[1] + y, w, h])
+                }
+                Some(_) => (px, whole),
             };
             let raw = (now != c.fx).then_some(raw);
-            self.groups[0].insert(key, (cast.into_iter().cloned().collect(), raw, (mark, px.clone(), cut), trail));
+            let room = |g: &Held| g.2.1.len() + g.1.as_ref().map_or(0, |r| r.0.len());
+            if self.groups[0].values().map(room).sum::<usize>() + px.len() + raw.as_ref().map_or(0, |r| r.0.len()) <= 1 << 27 {
+                self.groups[0].insert(key, (cast.into_iter().cloned().collect(), raw, (mark, px.clone(), cut), trail));
+            }
             return Some((px, size, at, cut));
         }
         let now = fx::now(&c.fx, i);
