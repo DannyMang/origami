@@ -66,6 +66,19 @@ pub fn blit(
         let at = |d: f64| (d + cx - 0.5).floor().max(x0 as f64).min(x1 as f64) as usize;
         (at(u0.max(v0) - 1.), at(u1.min(v1) + 2.))
     };
+    let clear = |x: usize, u: f64, v: f64| {
+        let (s, r) = (u.floor() as i64 - part[0] as i64, v.floor() as i64 - part[1] as i64);
+        if cols.is_empty() || s < 0 || s >= part[2] as i64 {
+            return 0;
+        }
+        let rows = [r, r + 1].into_iter().filter(|r| (0..part[3] as i64).contains(r));
+        let bare = |r: i64| {
+            let row = src[(r as usize * part[2] + s as usize) * 4..(r as usize + 1) * part[2] * 4].chunks_exact(4);
+            row.take(256).position(|p| p[3] > 0).unwrap_or(256)
+        };
+        let n = rows.map(bare).min().unwrap_or(256);
+        cols[x - x0..].partition_point(|c| *c < (part[0] + s as usize + n) as f64 - 1.)
+    };
     let paint = |from: usize, rows: &mut [u8]| {
         for (y, row) in (y0 + from / (pw * 4)..).zip(rows.chunks_exact_mut(pw * 4)) {
             let dy = y as f64 + 0.5 - cy;
@@ -75,13 +88,16 @@ pub fn blit(
             } else {
                 inked(flat).unwrap_or((x0, x0))
             };
-            for (x, d) in (lo..hi).zip(row[lo * 4..].chunks_exact_mut(4)) {
+            let mut x = lo;
+            while x < hi {
                 let (u, v) = match cols.get(x - x0) {
                     Some(&u) => (u, flat),
                     None => uv(x as f64 + 0.5 - cx, dy),
                 };
-                let sum = fx::taps(src, part, u, v);
+                let (sum, d) = (fx::taps(src, part, u, v), &mut row[x * 4..x * 4 + 4]);
+                x += 1;
                 if sum[3] == 0. {
+                    x += clear(x, u, v);
                     continue;
                 }
                 for i in 0..3 {
