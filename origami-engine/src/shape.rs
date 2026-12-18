@@ -101,9 +101,9 @@ pub fn stroke(pts: &[(f64, f64)], half: f64, shown: f64, dash: Option<[f64; 3]>)
                         let px = x as f64 + 0.5 - ax;
                         let along = (px * ex + py * ey) / long;
                         let t = (along / long).clamp(0., 1.);
-                        let cut = |on: bool, v: f64| if on { (0.5 + v).clamp(0., 1.) } else { 1. };
-                        let ink =
-                            (0.5 + half - (px - t * ex).hypot(py - t * ey)).clamp(0., 1.) * cut(first, along) * cut(last, long - along);
+                        let cut = |on: bool, v: f64| if on { 0.5 + v } else { 1. };
+                        let ends = cut(first, along).min(cut(last, long - along)).min(to - from).clamp(0., 1.);
+                        let ink = (0.5 + half - (px - t * ex).hypot(py - t * ey)).clamp(0., 1.) * ends;
                         let d = &mut rows[(y - top) * cw + x - ox];
                         *d = d.max(ink as f32);
                     }
@@ -286,6 +286,24 @@ mod tests {
             cover
         };
         assert!(cover(1e300).iter().all(|v| *v == 0.) && cover(30.).iter().any(|v| *v == 1.));
+    }
+
+    // a stroke shorter than a pixel inks in proportion to its length, so one of almost no length, curved or not, draws nothing
+    #[test]
+    fn short_strokes_ink_by_length() {
+        let row = |shown: f64, dash: Option<[f64; 3]>| {
+            let mut cover = vec![0f32; 800];
+            stroke(&[(10.5, 4.), (90.5, 4.)], 3., shown, dash)(&mut cover, [0, 0, 100]);
+            cover[400..500].to_vec()
+        };
+        let sum = |v: Vec<f32>| v.iter().sum::<f32>();
+        assert!(sum(row(1e-8, None)) < 1e-5 && (sum(row(0.25 / 80., None)) - 0.25).abs() < 1e-6);
+        assert!((sum(row(0.125, None)) - 10.).abs() < 1e-6 && (row(1., Some([0.25, 0.75, 0.]))[50] - 0.25).abs() < 1e-6);
+        let dot = Clip {
+            size: 60.,
+            ..clip("path", r#","curve":true,"points":[[0.2,0.2],[0.2,0.2],[0.2,0.2]]"#)
+        };
+        assert!(image(&dot, (640., 360.), 1., 0).0.chunks_exact(4).all(|p| p[3] == 0));
     }
 
     // drawing just the visible part of a shape looks the same as that part of the whole shape
