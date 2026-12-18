@@ -337,13 +337,19 @@ fn film(
     Some((z, [0, 1, 2, 3].map(|i| front[i] * lit + back[i] * clear)))
 }
 
+fn bokeh(soft: f64, grain: f64) -> (f64, f64) {
+    let narrow = (soft * grain).max(1.);
+    let wide = (soft * grain * 2.).max(1.).min(soft + 4. - narrow).max(narrow);
+    (wide, (soft - wide + narrow) / 2.)
+}
+
 fn may(s: &Sheet, e: &Eye, y: f64, (t0, t1): (f64, f64), grain: f64) -> bool {
     let (b, (w, h)) = (&s.back, s.mips.size());
     let (g, o) = ([0, 1, 2].map(|r| b[r][0]), [0, 1, 2].map(|r| b[r][1] * y + b[r][2]));
     let q = |t: f64| g[2] * t + o[2];
     let lens = |t: f64| {
-        let soft = e.soft(1. / q(t).max(1e-300)).abs();
-        (soft * grain).max(1.) + soft / 2.
+        let (wide, far) = bokeh(e.soft(1. / q(t).max(1e-300)).abs(), grain);
+        wide + far
     };
     let r = lens(t0).max(lens(t1)) * (1. + 1e-6);
     let pad = |i: usize| {
@@ -476,10 +482,7 @@ pub fn cast<'a>(
                 let ((u, v), soft) = ((q[0] * z, q[1] * z), e.soft(z));
                 let ax = ((b[0][0] - u * b[2][0]) * z, (b[1][0] - v * b[2][0]) * z);
                 let ay = ((b[0][1] - u * b[2][1]) * z, (b[1][1] - v * b[2][1]) * z);
-                let ((wide, far), (du, dv)) = (
-                    ((soft * grain).max(1.), soft / 2.),
-                    (ax.0.abs() + ay.0.abs(), ax.1.abs() + ay.1.abs()),
-                );
+                let ((wide, far), (du, dv)) = (bokeh(soft, grain), (ax.0.abs() + ay.0.abs(), ax.1.abs() + ay.1.abs()));
                 let (ru, rv) = (du * (wide + far) + 1., dv * (wide + far) + 1.);
                 if u < -ru || v < -rv || u > w + ru || v > h + rv {
                     continue;
