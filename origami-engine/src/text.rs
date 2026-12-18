@@ -1,5 +1,5 @@
 use fontdue::{
-    Font, FontSettings,
+    Font, FontSettings, Metrics,
     layout::{CoordinateSystem, GlyphPosition, Layout, LayoutSettings, TextStyle},
 };
 use lru::LruCache;
@@ -172,12 +172,15 @@ pub fn glyphs(c: &Clip, k: f64, ink: bool) -> (Vec<Glyph>, usize, usize) {
     };
     let mut cuts = vec![];
     if c.wrap > 0. {
-        let edge = if c.background.is_empty() { 0. } else { (c.size * 0.3).floor() };
+        let (edge, em) = (
+            if c.background.is_empty() { 0. } else { (c.size * 0.3).floor() },
+            fonts[0].units_per_em() as f64,
+        );
         layout.reset(&LayoutSettings {
-            max_width: Some((c.wrap - 2. * edge) as f32),
+            max_width: Some(((c.wrap - 2. * edge) * em / c.size) as f32),
             ..Default::default()
         });
-        lay(&mut layout, c.size, &[]);
+        lay(&mut layout, em, &[]);
         let heads = layout
             .lines()
             .into_iter()
@@ -202,13 +205,30 @@ pub fn glyphs(c: &Clip, k: f64, ink: bool) -> (Vec<Glyph>, usize, usize) {
     }
     lay(&mut layout, size, &cuts);
     let rows: Vec<(usize, usize)> = layout.lines().into_iter().flatten().map(|l| (l.glyph_start, l.glyph_end)).collect();
+    let (mut pen, mut xs) = (0f32, vec![]);
+    for (n, p) in layout.glyphs().iter().enumerate() {
+        let m = match p.char_data.is_control() {
+            true => Metrics::default(),
+            false => fonts[p.font_index].metrics_indexed(p.key.glyph_index, p.key.px),
+        };
+        if rows.binary_search_by_key(&n, |r| r.0).is_ok() {
+            pen = 0.;
+        }
+        xs.push(pen.round() + m.xmin as f32);
+        pen += m.advance_width;
+    }
     let wide = |r: &(usize, usize)| {
         let row = layout.glyphs().get(r.0..=r.1).unwrap_or_default();
         let end = match row.last().is_some_and(|g| g.user_data == usize::MAX) {
             true => row.iter().rposition(|g| g.width > 0).map_or(0, |i| i + 2),
             false => row.len(),
         };
-        row.iter().take(end).map(|g| g.x as usize + g.width).max().unwrap_or(0)
+        row.iter()
+            .zip(&xs[r.0..])
+            .take(end)
+            .map(|(g, x)| *x as usize + g.width)
+            .max()
+            .unwrap_or(0)
     };
     let widths: Vec<usize> = rows.iter().map(wide).collect();
     let (w, [r, g, b, a]) = (widths.iter().copied().max().unwrap_or(0), rgba(&c.color));
@@ -223,7 +243,7 @@ pub fn glyphs(c: &Clip, k: f64, ink: bool) -> (Vec<Glyph>, usize, usize) {
     let starts: Vec<usize> = c.src.char_indices().map(|(i, _)| i).collect();
     let glyph = |(n, p): (usize, &GlyphPosition<usize>)| Glyph {
         i: starts.partition_point(|i| *i < p.user_data + p.byte_offset),
-        x: p.x as usize + pad.0 + widths.get(rows.partition_point(|r| r.1 < n)).map_or(0, |rw| (w - rw) * lean / 2),
+        x: xs[n] as usize + pad.0 + widths.get(rows.partition_point(|r| r.1 < n)).map_or(0, |rw| (w - rw) * lean / 2),
         y: p.y as usize + pad.1,
         w: p.width,
         h: p.height,
@@ -397,6 +417,18 @@ mod tests {
         for (other, k) in [(&c, 0.5), (&c, 0.25), (&c, 2.), (&grown, 1.), (&grown, 0.5)] {
             assert_eq!(rows(other, k), full, "{k}");
         }
+    }
+
+    // letters sit at the font's own advances, each rounded to a pixel once, and a row breaks only where
+    // those advances pass the width
+    #[test]
+    fn letters_keep_the_font_advances() {
+        let pen = |ch| face(PLAIN, "").metrics(ch, 40.).advance_width as f64;
+        let (src, line) = ("ii ".repeat(10), 20. * pen('i') + 9. * pen(' '));
+        let g = glyphs(&said(src.trim_end(), 0.), 1., false).0;
+        assert_eq!(g[28].x - g[0].x, (line - pen('i')).round() as usize);
+        let wrapped = |wrap: f64| rows(&said(src.trim_end(), wrap), 1.).len();
+        assert_eq!([wrapped(line + 0.5), wrapped(line - 0.5)], [1, 2]);
     }
 
     // right-aligned wrapped rows end at the same edge and left-aligned rows start at the same edge
