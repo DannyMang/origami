@@ -79,9 +79,12 @@ pub fn footprint(all: &[Clip], size: (f64, f64)) -> Vec<(f64, f64)> {
 }
 
 pub fn plain(c: &Clip) -> bool {
-    let fixed = |(n, v): (&str, &Val)| n == "opacity" || matches!(v, Val::Fixed(_));
-    c.parts.is_empty()
-        && c.blend.is_empty()
+    c.parts.is_empty() && c.shown == Val::Fixed(1.) && steady(c)
+}
+
+pub fn steady(c: &Clip) -> bool {
+    let fixed = |(n, v): (&str, &Val)| n == "opacity" || n == "shown" || matches!(v, Val::Fixed(_));
+    c.blend.is_empty()
         && c.step == 0.
         && c.into == 0
         && c.kind != Kind::Group
@@ -89,7 +92,6 @@ pub fn plain(c: &Clip) -> bool {
         && c.fx.is_empty()
         && c.points.iter().all(|p| matches!(p, (Val::Fixed(_), Val::Fixed(_))))
         && c.rotate == Val::Fixed(0.)
-        && c.shown == Val::Fixed(1.)
         && c.depth.is_none()
         && c.dash.iter().all(|v| matches!(v, Val::Fixed(_)))
         && c.vals().all(fixed)

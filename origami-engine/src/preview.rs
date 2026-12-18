@@ -5,7 +5,7 @@ use crate::{
     memo::{films, key, memo},
     model::{Film, SIDE, deep, film, lights, lit, shade, view},
     pixels::{blit, crop, nudge, spin, straight},
-    place::{alpha, frozen, grown, live, part, place, plain, seat},
+    place::{alpha, frozen, grown, live, part, place, plain, seat, steady},
     shade::{Lamp, Lens, Map, Sheds, inked},
     shape,
     space::{Eye, Flat, Look, corners, drift, eye, frustum, inverse, mul, plane, pose, sharp},
@@ -1288,10 +1288,16 @@ impl Preview {
         }
     }
 
-    fn moved(&mut self, out: &mut [u8], c: &Clip, t: f64, tl: &Timeline, (pw, ph): (usize, usize), k: f64, i: usize, a: f64) {
+    fn moved(&mut self, out: &mut [u8], c: &Clip, t: f64, tl: &Timeline, (pw, ph): (usize, usize), k: f64, i: usize, a: f64, snap: bool) {
         let ((w, h), q, turn) = ((pw as f64, ph as f64), grown(c, i), c.rotate.at(i));
         let mul = c.blend == "multiply";
-        let mid = |tw, th| seat(c, (w, h), (tw as f64, th as f64), i);
+        let mid = |tw, th| match snap {
+            true => {
+                let (.., x, y) = place(c, (w, h), k);
+                (x + tw as f64 / 2., y + th as f64 / 2.)
+            }
+            false => seat(c, (w, h), (tw as f64, th as f64), i),
+        };
         if c.kind != Kind::Text || c.parts.is_empty() && c.shown == Val::Fixed(1.) {
             let small = self.live && c.kind != Kind::Group && c.fx.iter().any(|f| matches!(f, Fx::Blur(_)));
             if let Some((px, (sw, sh), _, cut)) = self.layer(c, t, tl, (pw, ph), k, if small { q } else { 1. }) {
@@ -1324,7 +1330,7 @@ impl Preview {
                 blend: String::new(),
                 ..c.clone()
             };
-            self.moved(&mut own, &bare, t, tl, (pw, ph), k, i, 1.);
+            self.moved(&mut own, &bare, t, tl, (pw, ph), k, i, 1., false);
             let px = fx::paint(&fx::now(&c.fx, i), Arc::new(straight(own)), (pw, ph), k);
             return blit(out, (pw, ph), &px, (pw, ph), 1., 0., (w / 2., h / 2.), a, mul, [0, 0, pw, ph]);
         }
@@ -1434,7 +1440,7 @@ impl Preview {
                     blend: String::new(),
                     ..(*c).clone()
                 };
-                self.moved(&mut own, &bare, at, tl, (pw, ph), k, i, 1.);
+                self.moved(&mut own, &bare, at, tl, (pw, ph), k, i, 1., false);
                 Some((Arc::new(straight(own)), (pw, ph), (tw, th), 1.))
             } else {
                 let (tw, th, ..) = place(c, size, k);
@@ -1720,7 +1726,7 @@ impl Preview {
         let solid = c.kind == Kind::Video && !probe(&c.src).1.starts_with("premultiply") || c.kind == Kind::Color && rgba(&c.src)[3] == 255;
         let a = (alpha(c, t) * c.opacity.at(i)).clamp(0., 1.);
         if !plain(c) {
-            self.moved(out, c, t, tl, (pw, ph), k, i, a);
+            self.moved(out, c, t, tl, (pw, ph), k, i, a, c.kind == Kind::Text && steady(c));
             return;
         }
         let Some((px, _, (x, y), [left, top, sw, sh])) = self.layer(c, t, tl, (pw, ph), k, 1.) else {
@@ -1830,7 +1836,7 @@ mod tests {
     use super::*;
     use crate::{
         export::hold,
-        tests::{TIDY, clip, film, scratch, timeline},
+        tests::{TIDY, clip, film, scratch, script, timeline},
     };
     use std::process::Command;
 
@@ -3196,6 +3202,30 @@ mod tests {
         let (whole, letters) = (ink("[]", 1.), ink("[]", 0.99));
         assert!(whole > 400 && letters > 400, "{whole} {letters}");
         assert!(ink(grey, 1.) < whole / 8 && ink(grey, 0.99) < letters / 8);
+    }
+
+    // a text split into parts that stay still, or typed out to its last letter, draws on the same pixels as the
+    // text drawn whole, give or take one level of rounding, whether its box and the frame are an odd or an even
+    // number of pixels across
+    #[test]
+    fn still_parts_draw_like_the_whole_text() {
+        let dir = scratch("still-parts");
+        for (size, w) in [(12, 320), (20, 321), (33, 320), (33, 321)] {
+            let frame = |more: &str| {
+                let src = format!("settings({{ size: [{w}, 181] }})\ntext('Kinetic art and bold steel', {{ size: {size} }}){more}.for(1)");
+                Preview::default().frame(&script(&dir, &src), 0., (w as usize, 181))
+            };
+            let whole = frame("");
+            for more in [
+                ".each('char', () => ({}))",
+                ".each('word', () => ({}))",
+                ".each('line', () => ({}))",
+                ".shown(0.99)",
+            ] {
+                let near = frame(more).iter().zip(&whole).all(|(a, b)| a.abs_diff(*b) <= 1);
+                assert!(near, "{size} {w} {more}");
+            }
+        }
     }
 
     // changing only the width of a text redraws it with its new rows, whether it is shown whole or
