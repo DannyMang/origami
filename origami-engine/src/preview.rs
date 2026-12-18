@@ -1512,34 +1512,55 @@ impl Preview {
         };
         let lean = self.live && shots > 1;
         self.rough |= self.live && (shots > 1 || front.iris > 0.);
-        let sheets = |found: &[Option<(Flat, [usize; 4], f64, bool)>]| -> Vec<Sheet> {
-            let lit = found.iter().zip(&flats).filter_map(|(s, f)| {
-                let (back, span, alpha, mul) = (*s)?;
-                Some(Sheet {
-                    mips: &f.4,
-                    depth: f.7.as_deref(),
-                    casts: !f.0.casts.is_empty(),
-                    takes: match f.0.accepts.as_str() {
-                        "off" => 0,
-                        "only" => 2,
-                        _ => 1,
-                    },
-                    back,
-                    span,
-                    alpha,
-                    mul,
-                })
-            });
-            lit.collect()
+        let calm = all.iter().all(|(_, e, lamps)| e.iris == 0. && lamps.is_empty());
+        let still: Vec<bool> = (0..flats.len())
+            .map(|j| calm && all.iter().all(|s| s.0[j] == all[0].0[j]))
+            .collect();
+        let (split, whole) = (shots > 1 && still.contains(&true), [0, pw, 0, ph]);
+        let moving: Vec<[usize; 4]> = all
+            .iter()
+            .flat_map(|s| {
+                s.0.iter()
+                    .zip(&still)
+                    .filter(|f| !split || !f.1)
+                    .filter_map(|f| Some(f.0.as_ref()?.1))
+            })
+            .filter(|s| s[0] < s[1] && s[2] < s[3])
+            .collect();
+        let laid = |(j, s): (usize, &Option<(Flat, [usize; 4], f64, bool)>), cut: [usize; 4]| {
+            let ((back, span, alpha, mul), f) = ((*s)?, &flats[j]);
+            Some(Sheet {
+                mips: &f.4,
+                depth: f.7.as_deref(),
+                casts: !f.0.casts.is_empty(),
+                takes: match f.0.accepts.as_str() {
+                    "off" => 0,
+                    "only" => 2,
+                    _ => 1,
+                },
+                back,
+                span: [span[0].max(cut[0]), span[1].min(cut[1]), span[2].max(cut[2]), span[3].min(cut[3])],
+                alpha,
+                mul,
+            })
         };
+        let quiet: Vec<Sheet> = (all[0].0.iter().enumerate())
+            .filter(|f| split && still[f.0])
+            .filter_map(|f| laid(f, whole))
+            .collect();
         let (all, mid, halt): (Vec<_>, _, _) = (
-            all.iter().map(|(found, e, lamps)| (sheets(found), e, lamps)).collect(),
+            all.iter()
+                .map(|(found, e, lamps)| {
+                    let full = found.iter().enumerate().filter(|_| !split).filter_map(|f| laid(f, whole));
+                    (found, full.collect::<Vec<_>>(), e, lamps)
+                })
+                .collect(),
             (size.0 / 2., size.1 / 2.),
             self.halt.clone(),
         );
         let pairs: Vec<_> = all
             .iter()
-            .flat_map(|(sheets, e, lamps)| lamps.iter().map(move |l| (sheets, e, l)))
+            .flat_map(|(_, sheets, e, lamps)| lamps.iter().map(move |l| (sheets, e, l)))
             .collect();
         let mut flat: Vec<Option<Sheds>> = pairs.iter().map(|_| None).collect();
         spread(&mut flat, 1, |from, part| {
@@ -1548,22 +1569,47 @@ impl Preview {
             }
         });
         let mut flat = flat.into_iter().flatten();
-        let sheds: Vec<Vec<Sheds>> = all.iter().map(|s| flat.by_ref().take(s.2.len()).collect()).collect();
+        let sheds: Vec<Vec<Sheds>> = all.iter().map(|s| flat.by_ref().take(s.3.len()).collect()).collect();
         spread(out, pw * 4, |from, rows| {
             let (top, n) = (from / (pw * 4), all.len());
             if halt.load(Ordering::Relaxed) {
                 return;
             }
             if n == 1 {
-                return cast(rows, (top, pw), &all[0].0, (all[0].2, &sheds[0], mid), all[0].1, (0, 1, taps), lean);
+                return cast(rows, (top, pw), &all[0].1, (all[0].3, &sheds[0], mid), all[0].2, (0, 1, taps), lean);
             }
-            let (mut sum, mut own) = (vec![0u16; rows.len()], vec![0; rows.len()]);
-            for (i, (sheets, e, lamps)) in all.iter().enumerate().take_while(|_| !halt.load(Ordering::Relaxed)) {
-                own.copy_from_slice(rows);
-                cast(&mut own, (top, pw), sheets, (lamps, &sheds[i], mid), e, (i, n, taps), lean);
-                sum.iter_mut().zip(&own).for_each(|(s, p)| *s += *p as u16);
+            let (end, wide) = (top + rows.len() / (pw * 4), pw * 4);
+            let cut = moving.iter().filter(|s| s[2] < end && s[3] > top).fold([pw, 0, end, top], |r, s| {
+                [r[0].min(s[0]), r[1].max(s[1]), r[2].min(s[2].max(top)), r[3].max(s[3].min(end))]
+            });
+            let ((x0, x1), (y0, y1)) = ((cut[0] * 4, cut[1].max(cut[0]) * 4), (cut[2], cut[3].max(cut[2])));
+            let band = (y0 - top) * wide..(y1 - top) * wide;
+            let base = rows[band.clone()].to_vec();
+            if split {
+                cast(rows, (top, pw), &quiet, (&[], &[], mid), all[0].2, (0, n, taps), lean);
             }
-            rows.iter_mut().zip(&sum).for_each(|(d, s)| *d = ((*s as usize + n / 2) / n) as u8);
+            let (mut sum, mut own) = (vec![0u16; base.len()], base.clone());
+            for (i, (found, full, e, lamps)) in all.iter().enumerate().take_while(|_| !halt.load(Ordering::Relaxed)) {
+                for (o, b) in own.chunks_exact_mut(wide).zip(base.chunks_exact(wide)) {
+                    o[x0..x1].copy_from_slice(&b[x0..x1]);
+                }
+                let near: Vec<Sheet> = (found.iter().enumerate())
+                    .filter(|_| split)
+                    .filter_map(|f| laid(f, cut))
+                    .filter(|s| s.span[0] < s.span[1] && s.span[2] < s.span[3])
+                    .collect();
+                let sheets = if split { &near } else { full };
+                cast(&mut own, (y0, pw), sheets, (lamps, &sheds[i], mid), e, (i, n, taps), lean);
+                for (s, o) in sum.chunks_exact_mut(wide).zip(own.chunks_exact(wide)) {
+                    s[x0..x1].iter_mut().zip(&o[x0..x1]).for_each(|(s, p)| *s += *p as u16);
+                }
+            }
+            for (d, s) in rows[band].chunks_exact_mut(wide).zip(sum.chunks_exact(wide)) {
+                d[x0..x1]
+                    .iter_mut()
+                    .zip(&s[x0..x1])
+                    .for_each(|(d, s)| *d = ((*s as usize + n / 2) / n) as u8);
+            }
         });
         for (c, i, a) in ghosts {
             let (m, zoom) = view(tl, c, (i, 0.), size, self.look);
