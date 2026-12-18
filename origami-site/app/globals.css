@@ -1431,6 +1431,14 @@ html:has(.menu:popover-open) {
     width: 292px;
   }
 
+  .term p {
+    white-space: normal;
+  }
+
+  .term p span {
+    display: none;
+  }
+
   .section h2 {
     font-size: 26px;
     line-height: 32px;
