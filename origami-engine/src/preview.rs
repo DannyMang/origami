@@ -1646,7 +1646,7 @@ impl Preview {
     fn draw(&mut self, out: &mut [u8], tl: &Timeline, t: f64, (pw, ph): (usize, usize), k: f64, into: u32) -> [usize; 4] {
         let drawn = |c: &&Clip| c.into == into && c.scale.max() > 0. && (c.kind != Kind::Text || c.size > 0.);
         let (all, mut deep): (Vec<&Clip>, _) = (tl.clips.iter().filter(|c| c.video && live(c, t)).filter(drawn).collect(), 0);
-        let (mut used, mut own, mut mask): (_, Vec<u8>, (Vec<&Clip>, Vec<u8>, _)) = ([0; 4], vec![], Default::default());
+        let (mut used, mut own, mut mask): (_, (Vec<u8>, _), (Vec<&Clip>, Vec<u8>, _)) = ([0; 4], Default::default(), Default::default());
         for (j, c) in all.iter().enumerate() {
             if j < deep || self.look.is_some() && c.depth.is_none() {
                 continue;
@@ -1660,10 +1660,12 @@ impl Preview {
                 used = join(used, drawn);
                 continue;
             };
-            if own.is_empty() {
-                own = vec![0; out.len()];
+            match own.0.is_empty() {
+                true => own.0 = vec![0; out.len()],
+                false => wipe(&mut own.0, pw, own.1),
             }
-            let mine = self.one(&mut own, c, tl, t, (pw, ph), k);
+            own.1 = self.one(&mut own.0, c, tl, t, (pw, ph), k);
+            let mine = own.1;
             let cast: Vec<&Clip> = tl.clips.iter().filter(|m| m.into == *id).collect();
             let like = |a: &Clip, b: &Clip| {
                 a.kind != Kind::Group
@@ -1683,7 +1685,7 @@ impl Preview {
                 mask.2 = self.draw(&mut mask.1, tl, t, (pw, ph), k, *id);
                 mask.0 = cast;
             }
-            let cut = &mask.1;
+            let (cut, own) = (&mask.1, &own.0);
             let (mul, luma, flip) = (c.blend == "multiply", how.starts_with("luma"), how.ends_with("Inverted"));
             let [x0, y0, x1, y1] = if flip { mine } else { meet(mine, mask.2) };
             let paint = |from: usize, rows: &mut [u8]| {
@@ -1714,7 +1716,6 @@ impl Preview {
                 0 | 1 => paint(0, rows),
                 n => bands(rows, pw * 4, n, paint),
             }
-            wipe(&mut own, pw, mine);
             used = join(used, [x0, y0, x1, y1]);
         }
         used
