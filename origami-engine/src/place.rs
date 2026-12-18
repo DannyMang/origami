@@ -36,7 +36,8 @@ pub fn seat(c: &Clip, (w, h): (f64, f64), (tw, th): (f64, f64), i: usize) -> (f6
 }
 
 pub fn place(c: &Clip, (w, h): (f64, f64), k: f64) -> (f64, f64, f64, f64) {
-    let (bw, bh) = (w * c.scale.max(), h * c.scale.max());
+    let top = c.scale.max().max(0.);
+    let (bw, bh) = (w * top, h * top);
     let r = (bw / c.w as f64).min(bh / c.h as f64);
     match c.kind {
         Kind::Text => {

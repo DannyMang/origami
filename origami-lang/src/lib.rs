@@ -1928,6 +1928,11 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
                 "roughen sharpness -1 is raised to 0, the least it takes",
             ),
             ("displace({ size: 0 })", "displace size 0 is raised to 1, the least it takes"),
+            ("opacity(2)", "opacity 2 is lowered to 1, the most it takes"),
+            (
+                "opacity(1 - 0.9 - 0.1)",
+                "opacity -2.7755575615628914e-17 is raised to 0, the least it takes",
+            ),
             (
                 "lens(keys([0, 0], [1, -200]))",
                 "lens goes past 170 either way and is held at 170, the most it takes",
@@ -1946,6 +1951,10 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
         ] {
             assert_eq!(tl(&format!("rect(9, 9).for(1)\n  .{src}")).note, format!("line 2: {note}"));
         }
+        assert_eq!(
+            tl("text('ab').for(1)\n  .each('char', i => ({ opacity: 1 - i * 1.5 }))").note,
+            "line 2: each opacity -0.5 is raised to 0, the least it takes"
+        );
         for (src, note) in [
             (
                 "rect(9, 9).for(1).roughen({ border: -3, scale: 0 })\n  .blur(1e9).lens(keys([0, 0], [1, -200]))",
@@ -1998,8 +2007,50 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
             ("text('a').for(-3)", 1, "for takes a time above 0"),
             ("text('a')\n  .for(1e9)", 2, "for takes a time above 0"),
             ("text('a')\n  .at('x')", 2, "at takes a time, in seconds"),
-            ("const a = text('a')\n  .speed(0)", 2, "speed takes a number above 0"),
-            ("text('a').speed(-1)", 1, "speed takes a number above 0"),
+            ("const a = text('a')\n  .speed(0)", 2, "speed takes a number from 0.001 to 1000"),
+            ("text('a').speed(-1)", 1, "speed takes a number from 0.001 to 1000"),
+            ("text('a')\n  .speed(0.0001)", 2, "speed takes a number from 0.001 to 1000"),
+            ("text('a').speed(5000)", 1, "speed takes a number from 0.001 to 1000"),
+            (
+                "text('a').speed(5000)\n  .pos(0.5, 0.5)",
+                1,
+                "speed takes a number from 0.001 to 1000",
+            ),
+            (
+                "text('a').speed(0.5)\n  .speed(0.001)",
+                2,
+                "speed(0.001) on a clip already at speed 0.5 makes 0.0005: speeds multiply, and take 0.001 to 1000 in all",
+            ),
+            (
+                "stack(text('a').speed(40),\n  text('b')).speed(40)",
+                2,
+                "speed(40) on a clip already at speed 40 makes 1600",
+            ),
+            (
+                "rect(100, 100)\n  .scale(2, 0.5)",
+                2,
+                "scale takes one number, a function of time or keys, which sizes the clip across and down alike",
+            ),
+            (
+                "const a = rect(100, 100)\na.matte(rect(50, 50))\n  .matte(rect(20, 20))",
+                3,
+                "a already has a matte, and a clip takes one: stack two mattes to show through either, like .matte(stack(a, b)), or give the matte its own to show through both, like .matte(a.matte(b))",
+            ),
+            (
+                "const a = rect(100, 100)\nstack(a.matte(rect(5, 5)), text('b')).matte(rect(9, 9))",
+                2,
+                "a already has a matte",
+            ),
+            (
+                "text('a').matte(rect(9, 9), 'alphainverted')",
+                1,
+                "matte is \"alpha\", \"alphaInverted\", \"luma\" or \"lumaInverted\": did you mean \"alphaInverted\"?",
+            ),
+            (
+                "text('a')\n  .matte(rect(9, 9), 'alpha', 2)",
+                2,
+                "matte takes a clip and a mode, like title.matte(shape, \"alphaInverted\")",
+            ),
             ("text('a')\n  .loop(Infinity)", 2, "loop takes a number"),
             ("text('a')\n  .loop(1e9)", 2, "loop takes a whole number from 1 to 1000"),
             ("text('a')\n  .fade('a')", 2, "fade takes seconds, 0 or more"),
@@ -2088,6 +2139,11 @@ stack(text('b').for(2).pos(a.pos).rotate(a.rotate).opacity(a.opacity).shown(a.sc
         );
         let fine = format!("{}text('a'){}", "stack(".repeat(99), ")".repeat(99));
         assert_eq!(tl(&fine).clips.len(), 1);
+        let grow = "keys([0, 1], [1, 0, 'overshootOut'])";
+        let edges = format!(
+            "const m = text('m').for(1)\nstack(rect(9, 9).scale(0), text('n').scale(-1).parent(empty().scale(-1)), ...[0.5, 1].map(m.scale), text('a').scale({grow}).opacity({grow}), text('b').opacity(0).opacity(1).speed(2000).speed(0.5)).for(1)"
+        );
+        assert!(run(&scratch("slip"), &edges).is_ok());
     }
 
     // lists, words and a script's own objects keep their own at, trim, shift and scale, though clips have methods
@@ -2344,9 +2400,12 @@ stack(
             ),
             (
                 "text('a').for(1).speed(1e-200).speed(1e-200)".into(),
-                "line 1: a has a time or speed out of range",
+                "line 1: speed takes a number from 0.001 to 1000",
             ),
-            ("text('a').for(1).speed(1e12)".into(), "line 1: a has a time or speed out of range"),
+            (
+                "const t = text('a').for(1)\nt.$.speed = 1e12\nt".into(),
+                "line 1: t has a time or speed out of range",
+            ),
             (
                 "const t = text('a')\nt.$.dur = -998\nt".into(),
                 "line 1: t has a time or speed out of range",
@@ -2783,6 +2842,86 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
             got("video('v.mp4').trim(1, 2).for(4).loop(2)"),
             (vec![(1., 0., 1.), (1., 1., 2.)], long(1, "4", "1 second"))
         );
+    }
+
+    // a trim shorter than a frame keeps its length, so a speed ramp cut into one-frame trims lasts as long
+    // as it is written, and a trim can start in the last frame of its file
+    #[test]
+    fn short_trims_keep_their_length() {
+        let dir = media("short-trim");
+        let spans = |src: &str| {
+            run(&dir, src)
+                .unwrap()
+                .clips
+                .iter()
+                .map(|c| (c.src_in, c.end - c.start))
+                .collect::<Vec<_>>()
+        };
+        let near = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).abs() < 1e-9 && (a.1 - b.1).abs() < 1e-9;
+        assert!(near(spans("video('v.mp4').trim(1, 1.01).speed(0.25)")[0], (1., 0.04)));
+        assert!(near(spans("sound('a.wav').trim(1.99)")[0], (1.99, 0.01)));
+        assert_eq!(spans("text('a').trim(1)")[0].1, spans("text('a')")[0].1);
+        let ramp = "const src = t => 0.5 + t * t / 2\ncat(Array.from({ length: 30 }, (_, i) => {\n  const a = src(i / 30), n = src((i + 1) / 30) - a\n  return video('v.mp4').trim(a, a + n).speed(n * 30)\n}))";
+        let cut = spans(ramp);
+        assert!(
+            cut.iter()
+                .enumerate()
+                .all(|(i, c)| near(*c, (0.5 + (i as f64 / 30.).powi(2) / 2., 1. / 30.)))
+        );
+        assert_eq!(
+            fails(&dir, "video('v.mp4').trim(0.5, 1)\n  .trim(1.5)"),
+            "line 2: trim(1.5) starts at or after where v ends, 1 second in"
+        );
+    }
+
+    // a colour given keys or a function of time is refused on its line, for every option that takes a colour
+    #[test]
+    fn colours_cannot_be_animated() {
+        let dir = scratch("animated-colour");
+        for src in [
+            "text('a', { color: K })",
+            "caption('a', { background: K })",
+            "color(K)",
+            "rect(9, 9, { color: K })",
+            "line(0, 0, 1, 1, { color: t => '#fff' })",
+            "path([[0, 0], [1, 0], [1, 1]], { color: K })",
+            "star(5, 80, 35, { color: K })",
+            "text('a').duotone('#000', K)",
+            "text('a').hslSecondary({ key: { color: K } })",
+            "stack(text('a'), light({ color: K }))",
+        ] {
+            assert_eq!(
+                fails(&dir, &format!("text('z')\n{}", src.replace('K', "keys([0, 0], [1, 1])"))),
+                "line 2: a colour cannot be animated: write one hex colour, like \"#ffffff\", and fade between two clips to change it",
+                "{src}"
+            );
+        }
+    }
+
+    // a picture method on a sound, or on a video file with only sound, is refused on its line, while the
+    // same method on a stack passes over the sounds inside it
+    #[test]
+    fn sounds_take_no_picture_methods() {
+        let dir = media("sound-picture");
+        for (src, says) in [
+            (
+                "sound('a.wav')\n  .opacity(0.5)",
+                "line 2: a is a sound, with no picture for opacity: a sound takes trim, for, at, shift, speed, volume, mute, fade, loop",
+            ),
+            ("sound('a.wav').scale(2)", "line 1: a is a sound, with no picture for scale"),
+            ("sound('a.wav').pos(0.1, 0.2)", "line 1: a is a sound, with no picture for pos"),
+            ("sound('a.wav').blur(4)", "line 1: a is a sound, with no picture for blur"),
+            (
+                "sound('a.wav').saturation(50)",
+                "line 1: a is a sound, with no picture for saturation",
+            ),
+            ("sound('a.wav').matte(text('x'))", "line 1: a is a sound, with no picture for matte"),
+            ("video('a.wav').rotate(10)", "line 1: a is a sound, with no picture for rotate"),
+        ] {
+            assert!(fails(&dir, src).starts_with(says), "{src}");
+        }
+        let both = "stack(video('v.mp4').trim(0, 1), sound('a.wav').trim(0, 1).fade(0.2).volume(0.5).speed(2).loop(2).at(0.5).shift(0.1))";
+        assert!(run(&dir, &format!("{both}.opacity(0.5).scale(0.5).blur(2).saturation(50).for(1)")).is_ok());
     }
 
     // an option whose name is misspelt or does not exist, such as colour for color, is refused on its
@@ -3293,6 +3432,7 @@ stack(caption('a'), caption('b', { width: null }), text('c'), text('d', { width:
             ("text('a',\n  { background: 'nope' })", "line 1: \"nope\" is not a colour"),
             ("text('a')\ncolor('red')", "line 2: \"red\" is not a colour"),
             ("text('a', { color: 'white' })", "line 1: \"white\" is not a colour: write hex"),
+            ("text('a', { color: 123 })", "line 1: 123 is not a colour: write hex"),
             (
                 "text('a').hslSecondary({ key: { color: '+fffff' } })",
                 "line 1: \"+fffff\" is not a colour",
@@ -3397,7 +3537,7 @@ stack(caption('a'), caption('b', { width: null }), text('c'), text('d', { width:
     fn crawling_and_deafening_clips_are_refused() {
         let dir = scratch("crawl");
         for (odd, says) in [
-            ("speed(1e-6)", "line 2: b has a time or speed out of range"),
+            ("speed(1e-6)", "line 2: speed takes a number from 0.001 to 1000"),
             ("volume(2 ** 32)", "line 2: b is over a thousand times louder: lower its volume"),
             (
                 "volume(-1)",
@@ -3412,7 +3552,7 @@ stack(caption('a'), caption('b', { width: null }), text('c'), text('d', { width:
     // an error about a long text with line breaks in it stays short and on one line
     #[test]
     fn long_labels_stay_on_one_line() {
-        let e = fails(&scratch("long-lines"), "text('ab\\ncd '.repeat(400)).speed(1e4)");
+        let e = fails(&scratch("long-lines"), "text('ab\\ncd '.repeat(400)).volume(2 ** 32)");
         assert!(
             e.starts_with("line 1: ab cd ab") && !e.contains('\n') && e.chars().count() < 200,
             "{e}"
@@ -3620,6 +3760,21 @@ stack(a, b, trail, star(5, 80, 35), camera({ lens: 35, aperture: 300, focus: 2 }
         );
         assert!(fails(&d, "path([[0, 0], [1, 1]], { dash: [12, 8] })").starts_with("line 1: path is written"));
         assert!(fails(&d, "path([[0, 0], [1, 1]], { width: 2, dash: [12] })").starts_with("line 1: dash is written"));
+        assert_eq!(
+            fails(
+                &d,
+                "path([[0.2, 0.8], [0.5, 0.2], [0.8, 0.8]], { color: '#ffcc00', dash: [20, 10] })"
+            ),
+            "line 1: dash needs a width: a path without one is filled, with no line to break into dashes, so write { width: 4, dash: [12, 8] }"
+        );
+        assert_eq!(
+            fails(
+                &d,
+                "path([[0.1, 0.5], [0.9, 0.5]], { width: 10,\n  dashOffset: keys([0, 0], [1, -100]) })"
+            ),
+            "line 1: dashOffset needs a dash: it slides the dashes along the line, so write { width: 4, dash: [12, 8], dashOffset: 3 }"
+        );
+        assert!(run(&d, "path([[0, 0], [1, 1]], { width: 4, dash: null, dashOffset: 0 })").is_ok());
     }
 
     // model() keeps its file, size, light and animation, and a missing or unsupported file is refused on
