@@ -1494,12 +1494,12 @@ impl Preview {
             let lamps: Vec<Lamp> = tl.clips.iter().filter(shining).map(|l| lamp(l, &e, ahead)).collect();
             (flats.iter().map(sheet).collect::<Vec<_>>(), e, lamps)
         };
-        let ends: Vec<_> = (0..5).map(|q| shot((q as f64 / 4. - 0.5) * open)).collect();
+        let poses: Vec<_> = (0..5).map(|q| shot((q as f64 / 4. - 0.5) * open)).collect();
         let moved = (0..flats.len()).filter_map(|j| {
-            let path: Vec<Flat> = ends.iter().filter_map(|s| Some(s.0[j]?.0)).collect();
+            let path: Vec<Flat> = poses.iter().filter_map(|s| Some(s.0[j]?.0)).collect();
             (path.len() > 1).then(|| drift(&path, size))
         });
-        let shots = match ends.iter().all(|s| s.0 == ends[0].0) {
+        let shots = match poses.iter().all(|s| s.0 == poses[0].0) {
             true => 1,
             false => (moved.fold(0., f64::max) / gap).ceil().clamp(least, most) as usize,
         };
