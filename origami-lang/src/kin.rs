@@ -172,6 +172,10 @@ pub fn take(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue
     })
 }
 
+pub fn split(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    Ok(KIN.with_borrow(|k| k.shared.is_some()).into())
+}
+
 pub fn kid() -> bool {
     KIN.with_borrow(|k| k.me.is_some())
 }

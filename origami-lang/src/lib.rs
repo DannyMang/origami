@@ -640,19 +640,29 @@ fn single(v: f64) -> f32 {
 const MANY: usize = if cfg!(test) { 1 << 16 } else { 1 << 20 };
 
 fn keep(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
-    let Some(all) = list(args.get_or_undefined(0)) else {
-        return Ok(JsValue::undefined());
-    };
-    let mut s = vec![];
-    for j in 0..all.length(cx)? {
-        match all.get(j, cx)?.as_number().filter(|v| v.is_finite()) {
-            Some(v) => s.push(v),
+    let arg = args.get_or_undefined(0);
+    let run = match arg.as_number() {
+        Some(i) => match KEPT.with_borrow(|k| k.get(i as usize).cloned()) {
+            Some(run) => run,
             None => return Ok(JsValue::undefined()),
+        },
+        None => {
+            let Some(all) = list(arg) else {
+                return Ok(JsValue::undefined());
+            };
+            let mut s = vec![];
+            for j in 0..all.length(cx)? {
+                match all.get(j, cx)?.as_number().filter(|v| v.is_finite()) {
+                    Some(v) => s.push(v),
+                    None => return Ok(JsValue::undefined()),
+                }
+            }
+            if s.iter().all(|v| *v == s[0]) {
+                return Ok(false.into());
+            }
+            s.into_iter().map(single).collect()
         }
-    }
-    if s.iter().all(|v| *v == s[0]) {
-        return Ok(false.into());
-    }
+    };
     if KEPT.with_borrow(Vec::len) >= MANY {
         return Err(JsNativeError::error()
             .with_message(format!("the script has over {MANY} animated values"))
@@ -660,7 +670,7 @@ fn keep(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
     }
     Ok(KEPT
         .with_borrow_mut(|k| {
-            k.push(s.into_iter().map(single).collect());
+            k.push(run);
             k.len() - 1
         })
         .into())
@@ -849,6 +859,7 @@ fn boot() -> Context {
         (js_string!("__claim"), kin::claim),
         (js_string!("__give"), kin::give),
         (js_string!("__take"), kin::take),
+        (js_string!("__split"), kin::split),
     ] {
         cx.register_global_builtin_callable(name, 1, NativeFunction::from_fn_ptr(f))
             .unwrap();
@@ -2412,7 +2423,7 @@ const out = ['fetch', 'XMLHttpRequest', 'WebSocket', 'require', 'process', 'Deno
 text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
         assert_eq!(
             tl(src).clips[0].label,
-            "__assigns __claim __d __dots __file __font __give __json __keep __late __lut __measure __model __n __out __plain __prep __probe __ramp __read __sampling __src __tag __take __used"
+            "__assigns __claim __d __dots __file __font __give __json __keep __late __lut __measure __model __n __out __plain __prep __probe __ramp __read __sampling __split __src __tag __take __used"
         );
     }
 
@@ -3027,12 +3038,8 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
         assert_eq!((t.clips.len(), t.duration, t.clips[483].start), (484, 124., 123.));
     }
 
-    // motion written as functions of time is worked out on several cores at once, and every frame still
-    // gets its value
-    #[test]
-    fn moving_clips_are_shared_out() {
-        let dir = scratch("shared");
-        let src = "var calls = 0\nconst slow = t => {\n  calls++\n  let x = 0\n  for (let i = 0; i < 300; i++) x += i % 7\n  return x * 0 + t / 10\n}\nstack(Array.from({ length: 24 }, () => text('a').for(10).opacity(t => slow(t))))";
+    fn counted(name: &str, src: &str) -> (f64, Timeline) {
+        let dir = scratch(name);
         fs::write(dir.join("edit.js"), src).unwrap();
         let work = move || {
             let mut cx = boot();
@@ -3042,7 +3049,15 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
                 finish(&out, kept, files, size).unwrap(),
             )
         };
-        let (calls, t) = thread::Builder::new().stack_size(256 << 20).spawn(work).unwrap().join().unwrap();
+        thread::Builder::new().stack_size(256 << 20).spawn(work).unwrap().join().unwrap()
+    }
+
+    // motion written as functions of time is worked out on several cores at once, and every frame still
+    // gets its value
+    #[test]
+    fn moving_clips_are_shared_out() {
+        let src = "var calls = 0\nconst slow = t => {\n  calls++\n  let x = 0\n  for (let i = 0; i < 300; i++) x += i % 7\n  return x * 0 + t / 10\n}\nstack(Array.from({ length: 24 }, () => text('a').for(10).opacity(t => slow(t))))";
+        let (calls, t) = counted("shared", src);
         let at = |i: usize| t.clips[23].opacity.at(i);
         assert!(calls < 24. * 300., "{calls}");
         assert_eq!(
@@ -3051,14 +3066,29 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
         );
     }
 
-    // a function of time that counts its own calls still gives each clip its numbers in script order
+    // one function of time given to many clips at the same time is worked out once, and each clip still gets
+    // every value
+    #[test]
+    fn shared_motion_is_worked_out_once() {
+        let src = "var calls = 0\nconst f = t => {\n  calls++\n  let x = 0\n  for (let i = 0; i < 100; i++) x += i % 7\n  return x * 0 + t / 100\n}\nstack(Array.from({ length: 1000 }, () => rect(8, 8).for(60).opacity(f)))";
+        let (calls, t) = counted("same", src);
+        assert!(calls < 10000., "{calls}");
+        assert!(t.clips.iter().all(|c| c.opacity == t.clips[0].opacity));
+        assert_eq!(t.clips[999].opacity.at(1799), (1799f64 / 30. / 100.) as f32 as f64);
+    }
+
+    // a function of time that counts its own calls still gives each clip its numbers in script order, whether
+    // each clip has its own or all share one
     #[test]
     fn remembering_functions_keep_their_order() {
-        let t = tl(
-            "let n = 0\nconst count = () => {\n  for (let i = 0; i < 3000; i++);\n  return n++ / 1000\n}\nstack(Array.from({ length: 6 }, () => text('a').for(1).opacity(() => count())))",
-        );
-        let first: Vec<_> = t.clips.iter().map(|c| c.opacity.at(0)).collect();
-        assert_eq!(first, [0., 0.03, 0.06, 0.09, 0.12, 0.15].map(|v: f64| v as f32 as f64));
+        let count = "let n = 0\nconst count = () => {\n  for (let i = 0; i < 3000; i++);\n  return n++ / 1000\n}\n";
+        for each in ["() => count()", "count"] {
+            let t = tl(&format!(
+                "{count}stack(Array.from({{ length: 6 }}, () => text('a').for(1).opacity({each})))"
+            ));
+            let first: Vec<_> = t.clips.iter().map(|c| c.opacity.at(0)).collect();
+            assert_eq!(first, [0., 0.03, 0.06, 0.09, 0.12, 0.15].map(|v: f64| v as f32 as f64));
+        }
     }
 
     // clips riding a curved path() and following its position open in time and land in the same place
