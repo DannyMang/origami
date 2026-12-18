@@ -3131,6 +3131,25 @@ stack(
         assert!(t.clips[40..].windows(2).all(|w| w[0].rotate != w[1].rotate));
     }
 
+    // clips that each have their own function of time, random only for a moment, get their own numbers even when the
+    // script drew a random number before the work was shared out
+    #[test]
+    fn random_moments_differ_after_an_early_draw() {
+        let t = tl("Math.random()
+const heavy = t => { let s = 0; for (let i = 0; i < 3000; i++) s += i; return 0.5 + s * 0 + t * 0.001 }
+stack(
+  ...Array.from({ length: 40 }, (_, i) => rect(4, 4).for(4).opacity(t => heavy(t + i))),
+  ...Array.from({ length: 24 }, () => rect(4, 4).for(4).rotate(t => t > 1 && t < 1.5 ? Math.random() * 10 : 0)),
+)");
+        let shakes = &t.clips[40..];
+        assert!(
+            shakes
+                .iter()
+                .enumerate()
+                .all(|(i, a)| shakes[i + 1..].iter().all(|b| a.rotate != b.rotate))
+        );
+    }
+
     // a function of time that counts its own calls still gives each clip its numbers in script order, whether
     // each clip has its own or all share one
     #[test]

@@ -654,8 +654,7 @@
     if (kid) {
       try {
         rolled = false
-        const s = fill(c, v, d, from, to)
-        __give(u, rolled ? null : s)
+        __give(u, fill(c, v, d, from, to), rolled)
       } catch {
         __give(u)
       }
@@ -664,6 +663,7 @@
     let s
     while (!turn && (s = __take(u, to - from, checked === far.length)) === null) check()
     took ||= !!s
+    rolled ||= !!s?.rolled
     if (!s) {
       s = fill(c, v, d, from, to)
       __give(u)

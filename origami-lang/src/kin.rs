@@ -1,5 +1,5 @@
 use crate::{_exit, HEAVY, SERVING, heft, kill, list};
-use boa_engine::{Context, JsArgs, JsResult, JsValue, object::builtins::JsArray};
+use boa_engine::{Context, JsArgs, JsResult, JsValue, js_string, object::builtins::JsArray};
 use std::{
     cell::RefCell,
     os::unix::process::parent_id,
@@ -24,6 +24,7 @@ const ROOM: usize = 1 << 25;
 const LEN: usize = (1 + UNITS + ROOM) * 8;
 pub const SLIM: u64 = 256 << 20;
 const SOON: Duration = Duration::from_millis(if cfg!(test) { 0 } else { 5 });
+const ROLLED: u64 = 252;
 const OURS: u64 = 253;
 const DONE: u64 = 254;
 const FAILED: u64 = 255;
@@ -59,6 +60,7 @@ impl Kin {
         for k in 0..n.min(250) as u64 {
             match unsafe { fork() } {
                 0 => {
+                    let _ = rand::rng().reseed();
                     (self.me, self.kids) = (Some(k), vec![]);
                     break;
                 }
@@ -94,7 +96,7 @@ impl Kin {
         }
     }
 
-    fn give(&mut self, u: usize, s: Option<Vec<f64>>) {
+    fn give(&mut self, u: usize, s: Option<Vec<f64>>, rolled: bool) {
         self.spent += self.began.take().map_or(Duration::ZERO, |b| b.elapsed());
         let (Some(base), Some(_)) = (self.shared.filter(|_| u < UNITS), self.me) else {
             return;
@@ -105,23 +107,24 @@ impl Kin {
                 let room = base.add(1 + UNITS + at);
                 room.write(s.len() as u64);
                 s.iter().enumerate().for_each(|(j, v)| room.add(1 + j).write(v.to_bits()));
-                (at as u64) << 8 | DONE
+                (at as u64) << 8 | if rolled { ROLLED } else { DONE }
             })
         });
         cell(base, 1 + u).store(word.unwrap_or(FAILED), Release);
     }
 
-    fn take(&mut self, u: usize, n: usize, wait: bool) -> Option<Option<Vec<f64>>> {
+    fn take(&mut self, u: usize, n: usize, wait: bool) -> Option<Option<(Vec<f64>, bool)>> {
         let Some(base) = self.shared.filter(|_| u < UNITS) else {
             return Some(None);
         };
         loop {
             let word = cell(base, 1 + u).load(Acquire);
             match word & 255 {
-                DONE => {
+                DONE | ROLLED => {
                     let room = unsafe { base.add(1 + UNITS + (word >> 8) as usize) };
                     let s = unsafe { slice::from_raw_parts(room.add(1), n.min(room.read() as usize)) };
-                    return Some((s.len() == n).then(|| s.iter().map(|b| f64::from_bits(*b)).collect()));
+                    let all = s.iter().map(|b| f64::from_bits(*b)).collect();
+                    return Some((s.len() == n).then_some((all, word & 255 == ROLLED)));
                 }
                 k @ 1..=250 => {
                     let Some(pid) = self.kids.get_mut(k as usize - 1) else {
@@ -159,7 +162,7 @@ pub fn give(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue
             .collect::<JsResult<Option<Vec<f64>>>>()?,
         None => None,
     };
-    KIN.with_borrow_mut(|k| k.give(unit(args), s));
+    KIN.with_borrow_mut(|k| k.give(unit(args), s, args.get_or_undefined(2).to_boolean()));
     Ok(JsValue::undefined())
 }
 
@@ -169,7 +172,13 @@ pub fn take(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue
         args.get_or_undefined(2).to_boolean(),
     );
     Ok(match KIN.with_borrow_mut(|k| k.take(unit(args), n, wait)) {
-        Some(Some(s)) => JsArray::from_iter(s.into_iter().map(JsValue::from), cx).into(),
+        Some(Some((s, rolled))) => {
+            let s = JsArray::from_iter(s.into_iter().map(JsValue::from), cx);
+            if rolled {
+                s.set(js_string!("rolled"), true, false, cx)?;
+            }
+            s.into()
+        }
         Some(None) => JsValue::undefined(),
         None => JsValue::null(),
     })
