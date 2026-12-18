@@ -522,7 +522,7 @@ pub fn render(tl: &Timeline, out: &str, o: &Opts, mut progress: impl FnMut(f64))
         bail!(lost);
     }
     let (k, size) = sized(tl, o);
-    if let Some(c) = tl.clips.iter().find(|c| {
+    if let Some(c) = tl.clips.iter().filter(|c| !c.projected()).find(|c| {
         let (w, h, ..) = place(c, (size.0 as f64, size.1 as f64), k);
         w.max(h) > 16384. || w * h > 64e6_f64.max((size.0 * size.1) as f64) || (w + 128.) * (h + 128.) >= (1 << 28) as f64
     }) {

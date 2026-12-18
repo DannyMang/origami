@@ -4,7 +4,7 @@
   let L = {}, code = '', at = 0, N = 0, P = [], Q = new Map(), D = 0, W = [1, 1], note, nested = [0, 0]
   const M = new Map(), R = new Map(), V = new Map(), U = new Map(), reads = ['x', 'y', 'scale', 'rotate', 'opacity', 'depth', 'rotateX', 'rotateY'], even = n => Math.round(n / 2) * 2
   const digits = /^\d+$/, hue = /^#?([\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/i, share = /^[\d.]+%$/, written = 'keys are written keys([0, 0], ["50%", 1], [-0.5, 0])', named = /(?:const|let|var)\s+(\w+)\s*=/, made = 'video sound image model text captions caption color', bare = 'keys rect line path star camera light empty add mul cat stack settings delay bezier'
-  const DAY = 86400, run = Symbol(), calm = Symbol(), late = Symbol(), wait = Symbol(), same = Symbol()
+  const DAY = 86400, run = Symbol(), calm = Symbol(), late = Symbol(), wait = Symbol(), same = Symbol(), jump = Symbol()
   const lined = (say, n = at) => n ? `line ${n}: ${say}` : say
   const here = () => +(new Error().stack?.match(/script:(\d+):/)?.[1] ?? 0)
   const must = (ok, say) => { if (!ok) throw new Error(lined(say)) }
@@ -97,10 +97,11 @@
   }
   const num = (v, t, d, T) => typeof v === 'number' ? v : v(t, d, T)
   const ones = new WeakMap()
+  const remap = (s, f) => Object.assign(s.map(f), { [jump]: s[jump] })
   const times = (k, a, x) => {
     const b = anim(k, x)
     if (typeof a === 'number' && typeof b === 'number') return a * b - a * b === 0 ? a * b : anim(k, NaN)
-    const all = typeof a === 'number' && b[run] && ((n, d, from) => b[run](n, d, from).map(x => a * x))
+    const all = typeof a === 'number' && b[run] && ((n, d, from) => remap(b[run](n, d, from), x => a * x))
     const one = a === 1 ? ones.get(b[same]) ?? ones.set(b[same], {}).get(b[same]) : undefined
     return anim(k, Object.assign((t, d, T) => num(a, t, d, T) * num(b, t, d, T), { [run]: all, [calm]: all && b[calm], [same]: one }))
   }
@@ -425,7 +426,7 @@
     at = n
     if (!Number.isFinite(x)) throw new Error(lined(`${k} is written ${k}(title.pos.y, 0.5)`))
     const g = anim(k, v)
-    const all = g[run] && ((n, d, from) => g[run](n, d, from).map(y => f(y, x)))
+    const all = g[run] && ((n, d, from) => remap(g[run](n, d, from), y => f(y, x)))
     return typeof g === 'number' ? f(g, x) : Object.assign((t, d, T) => f(g(t, d, T), x), { [run]: all, [calm]: g[calm] })
   })
   Object.assign(globalThis, {
@@ -473,7 +474,20 @@
         }
         return s
       }
-      const all = (n, d, from, lag = []) => calmed && __ramp(k, d, n, S.fps, lag) || slow(n, d, lag)
+      const all = (n, d, from, lag = []) => {
+        const s = calmed && __ramp(k, d, n, S.fps, lag) || slow(n, d, lag), by = lag.reduce((a, b) => a + b, 0)
+        lay(d)
+        const sudden = (t, i) => i && (e[i] === eases.step || t === T[i - 1]) && k[i][1] !== k[i - 1][1]
+        const when = f => lag.reduce((x, l) => x - l, f / S.fps)
+        const mark = t => {
+          let f = Math.ceil((t + by) * S.fps)
+          while (when(f - 1) >= t) f--
+          while (when(f) < t) f++
+          return Math.min(f, Math.max((t + by) * S.fps, f - 1 + 1e-6))
+        }
+        s[jump] = T.every((t, i) => !i || T[i - 1] <= t) ? T.flatMap((t, i) => sudden(t, i) ? [mark(t)] : []) : []
+        return s
+      }
       return Object.assign(one, { [run]: all, [calm]: calmed, [late]: true })
     }),
     bezier: line(n => (x1, y1, x2, y2) => {
@@ -737,7 +751,7 @@
     if (!rolled) box?.set(when, [kept, s?.[0], s?.[n >> 1], s?.[n - 1]])
     if (!s) return 0
     if (kept === undefined) throw new Error(lined('a function of time must return a number', v.line))
-    return kept === false ? v.held?.(s[0]) ?? s[0] : [v.line, kept]
+    return kept === false ? v.held?.(s[0]) ?? s[0] : s[jump]?.length ? [v.line, kept, s[jump]] : [v.line, kept]
   }
   const drawn = (c, v) => typeof v === 'function' ? sample(c, v) : Array.isArray(v) ? v.map(x => drawn(c, x)) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, drawn(c, x)])) : v
   const unless = (v, d) => v === d ? undefined : v, zeros = a => a.every(v => v === 0) ? undefined : a

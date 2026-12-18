@@ -110,7 +110,7 @@ impl Origami {
     fn quad(&self, c: &Clip) -> Quad {
         let (size, i) = ((self.tl.size.0 as f64, self.tl.size.1 as f64), self.frame(c) as usize);
         let ((tw, th, ..), q) = (place(c, size, 1.), c.scale.at(i) / c.scale.max());
-        (seat(c, size, (tw, th), i), (tw * q, th * q), c.rotate.at(i))
+        (seat(c, size, (tw, th), i as f64), (tw * q, th * q), c.rotate.at(i))
     }
 
     fn deep(&self, c: &Clip) -> Option<[(f64, f64); 4]> {
@@ -191,7 +191,7 @@ impl Origami {
         let ((tw, th, ..), (_, (bw, bh), _), turn) = (place(c, (w, h), 1.), self.quad(c), self.turned(c));
         let corner = |(x, y): (f64, f64)| turn((x * bw / 2., y * bh / 2.));
         let at = |i: usize| {
-            let (x, y) = seat(c, (w, h), (tw, th), i);
+            let (x, y) = seat(c, (w, h), (tw, th), i as f64);
             (x / w, y / h)
         };
         let rows = self.rows(c);

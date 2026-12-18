@@ -1372,7 +1372,7 @@ fn finish(out: &str, kept: Vec<Vec<f32>>, files: Vec<(u32, PathBuf)>, measure: M
         .clips
         .iter()
         .zip(measure(&tl.clips, frame))
-        .find(|(_, (w, h))| w.max(*h) > 16384. || w * h > 64e6_f64.max(frame.0 * frame.1))
+        .find(|(c, (w, h))| !c.projected() && (w.max(*h) > 16384. || w * h > 64e6_f64.max(frame.0 * frame.1)))
     {
         bail!(
             "line {}: {} would be drawn {w:.0}x{h:.0} pixels, over 16384 on a side or 64 million in all: lower its size or scale",
@@ -1396,7 +1396,7 @@ fn finish(out: &str, kept: Vec<Vec<f32>>, files: Vec<(u32, PathBuf)>, measure: M
             ),
             _ => continue,
         };
-        if let Val::Frames(n, s) = v
+        if let Val::Frames(n, s, _) = v
             && s.iter().any(|x| !(lo..=hi).contains(x))
         {
             s.iter_mut().for_each(|x| *x = x.clamp(lo, hi));
@@ -1527,7 +1527,7 @@ stack(
         assert!(at(8, 6) > 1. && at(9, 4) > at(9, 5) && at(10, 2) > 1.);
         let turn = |i| t.clips[11].rotate.at(i);
         assert_eq!((turn(1), turn(4), turn(8), &t.clips[11].opacity), (0., 2., 4., &Val::Fixed(1.)));
-        assert!(matches!(t.clips[0].opacity, Val::Frames(2, ref s) if s.len() == 10));
+        assert!(matches!(t.clips[0].opacity, Val::Frames(2, ref s, _) if s.len() == 10));
         assert_eq!((at(12, 2), at(12, 5), at(12, 8)), (0.104, 0.5, 0.896));
         assert_eq!((at(13, 0), at(13, 4), at(13, 8)), (0., 4., 8.));
         assert!(at(13, 5) - at(13, 3) > 2. && at(13, 1) < 0.7);
@@ -1543,11 +1543,70 @@ const all = [keys([0.5, 1], [0.2, 0.25], [0.2, 0.75], [-0.3, 0.1]), keys([0, 0],
   keys([0, 0], [0.2, 0.5, 'smooth'], [0.5, -1, 'smooth'], [0.9, 2, 'smooth'], [1.2, 0, 'slowOut']), keys([0.6, 1, 'smooth'], [0.1, 0, 'smooth'], [0.9, 0.5, 'smooth'])]
 const slow = k => (t, d) => k(t, d)
 stack(all.flatMap(k => [k, slow(k)].map(v => text('a').for(1.3).opacity(0.5).opacity(v).rotate(v))))");
+        let run = |v: &Val| match v {
+            Val::Frames(n, s, _) => Val::Frames(*n, s.clone(), vec![]),
+            v => v.clone(),
+        };
         for pair in t.clips.chunks(2) {
-            assert_eq!((&pair[0].opacity, &pair[0].rotate), (&pair[1].opacity, &pair[1].rotate));
+            assert_eq!(
+                (run(&pair[0].opacity), run(&pair[0].rotate)),
+                (run(&pair[1].opacity), run(&pair[1].rotate))
+            );
         }
-        assert!(matches!((&t.clips[0].rotate, &t.clips[4].rotate), (Val::Frames(_, s), Val::Fixed(_)) if s.len() == 32));
-        assert!(matches!(&t.clips[6].rotate, Val::Frames(_, s) if s[0] == 3. && s[31] < 0.1));
+        assert!(matches!((&t.clips[0].rotate, &t.clips[4].rotate), (Val::Frames(_, s, _), Val::Fixed(_)) if s.len() == 32));
+        assert!(matches!(&t.clips[6].rotate, Val::Frames(_, s, _) if s[0] == 3. && s[31] < 0.1));
+    }
+
+    // a step key or two keys at one time make the value jump: the timeline marks where, delay moves the
+    // mark and scale and add keep it, and between two frames the value holds until the jump
+    #[test]
+    fn keys_mark_where_values_jump() {
+        let t = tl("settings({ fps: 30 })
+const k = keys([0, 0.25], [0.5, 0.75, 'step'])
+stack(
+  text('a').pos(k, delay(k, 0.11)).scale(k).rotate(add(k, 1)),
+  text('b').pos(keys([0, 0], [0.4, 1], [0.4, 2], [0.6, 2, 'step']), keys([0, 0], [0.5, 1, 'smooth'])).opacity(keys([0.6, 1], [0.2, 0, 'step'])),
+).for(1)");
+        let jumps = |v: &Val| match v {
+            Val::Frames(_, _, j) => j.clone(),
+            Val::Fixed(_) => vec![],
+        };
+        let (a, b) = (&t.clips[0], &t.clips[1]);
+        let (x, y) = (a.pos.0.as_ref().unwrap(), a.pos.1.as_ref().unwrap());
+        assert_eq!(
+            [jumps(x), jumps(y), jumps(&a.scale), jumps(&a.rotate)],
+            [[15.], [(0.5 + 0.11) * 30.], [15.], [15.]]
+        );
+        assert_eq!(
+            [x.mid(14.), x.mid(14.99), x.mid(15.), y.mid(18.29), y.mid(18.31)],
+            [0.25, 0.25, 0.75, 0.25, 0.75]
+        );
+        assert_eq!(jumps(b.pos.0.as_ref().unwrap()), [0.4 * 30.]);
+        assert!(jumps(b.pos.1.as_ref().unwrap()).is_empty() && jumps(&b.opacity).is_empty());
+        let json = serde_json::to_string(&t).unwrap();
+        assert!(json.contains(",0.75],[15.0]]"));
+        assert_eq!(serde_json::from_str::<Timeline>(&json).unwrap(), t);
+    }
+
+    // a jump mark lands between the two frames whose samples jump, however the key time rounds, with
+    // one or two delays and at 25, 30 and 50 frames a second, so the value holds right up to the mark
+    #[test]
+    fn jump_marks_sit_where_the_samples_jump() {
+        for fps in [25, 30, 50] {
+            let t = tl(&format!(
+                "settings({{ fps: {fps} }})
+const k = t => keys([0, 0], [t, 1, 'step'])
+stack(Array.from({{ length: 199 }}, (_, i) => (i + 1) / 100).map(t => rect(1, 1).for(2.5).pos(k(t), delay(k(t), 0.25)).rotate(delay(delay(k(t), 0.1), 0.2))))"
+            ));
+            for c in &t.clips {
+                for v in [c.pos.0.as_ref().unwrap(), c.pos.1.as_ref().unwrap(), &c.rotate] {
+                    let Val::Frames(_, s, j) = v else { panic!("{v:?}") };
+                    let k = s.iter().position(|x| *x == 1.).unwrap() as f64;
+                    assert!(j.len() == 1 && k - 1. < j[0] && j[0] <= k, "{fps} {k} {j:?}");
+                    assert_eq!([v.mid(k - 1.), v.mid(j[0] - 1e-3), v.mid(j[0]), v.mid(k)], [0., 0., 1., 1.]);
+                }
+            }
+        }
     }
 
     // eased keys worked out all at once give the very same numbers as the keys asked frame by frame
@@ -1588,7 +1647,7 @@ stack(all.flatMap(k => [k, slow(k)].map(v => text('a').for(1.3).opacity(delay(v,
         for pair in t.clips.chunks(2) {
             assert_eq!((&pair[0].opacity, &pair[0].rotate), (&pair[1].opacity, &pair[1].rotate));
         }
-        assert!(matches!(&t.clips[0].opacity, Val::Frames(_, s) if s[2] == 0. && s[31] == 1.));
+        assert!(matches!(&t.clips[0].opacity, Val::Frames(_, s, _) if s[2] == 0. && s[31] == 1.));
     }
 
     // animated values are the same numbers before and after the timeline is saved and reopened, and a
@@ -1608,8 +1667,10 @@ stack(all.flatMap(k => [k, slow(k)].map(v => text('a').for(1.3).opacity(delay(v,
         ));
         let read: Vec<f32> = odd.iter().map(|v| serde_json::from_str(&v.to_string()).unwrap()).collect();
         let c = &t.clips[0];
-        assert!(matches!(&c.rotate, Val::Frames(3, s) if *s == read && s[0] != odd[0] as f32));
-        assert!(matches!(&c.pos, (Some(Val::Frames(_, x)), Some(Val::Frames(_, y))) if x[1].is_sign_positive() && y[1].is_sign_negative()));
+        assert!(matches!(&c.rotate, Val::Frames(3, s, _) if *s == read && s[0] != odd[0] as f32));
+        assert!(
+            matches!(&c.pos, (Some(Val::Frames(_, x, _)), Some(Val::Frames(_, y, _))) if x[1].is_sign_positive() && y[1].is_sign_negative())
+        );
         assert!(matches!(c.opacity, Val::Fixed(v) if v == 0. && v.is_sign_positive()));
     }
 
@@ -1630,7 +1691,7 @@ stack(...all.flatMap((k, i) => [k, slow(k)].map(v => {
         for (a, b) in [(0, 1), (2, 4), (3, 5), (6, 8), (7, 9)] {
             assert_eq!(moves(tags[a]), moves(tags[b]));
         }
-        assert!(matches!(&tags[2].pos.0, Some(Val::Frames(_, s)) if s.len() == 96 && s[0] == 1. && s[95] != s[40]));
+        assert!(matches!(&tags[2].pos.0, Some(Val::Frames(_, s, _)) if s.len() == 96 && s[0] == 1. && s[95] != s[40]));
     }
 
     // animated text comes back unchanged after the timeline is saved and loaded, and a still clip is saved
@@ -1643,10 +1704,10 @@ stack(...all.flatMap((k, i) => [k, slow(k)].map(v => {
         let c = &t.clips[0];
         let names: Vec<_> = c.vals().map(|v| v.0).collect();
         assert_eq!(names, ["scale", "y", "opacity", "rotate", "shown"]);
-        assert!(matches!((&c.scale, &c.pos.1), (Val::Frames(3, s), Some(Val::Frames(1, _))) if s[15] == 1.));
+        assert!(matches!((&c.scale, &c.pos.1), (Val::Frames(3, s, _), Some(Val::Frames(1, ..))) if s[15] == 1.));
         let span: Vec<_> = c.parts.iter().map(|p| (p.from, p.to, p.x.at(0))).collect();
         assert_eq!(span, [(0, 2, 3.), (3, 5, 3.), (6, 8, 3.)]);
-        assert!(matches!(c.parts[1].opacity, Val::Frames(2, _)));
+        assert!(matches!(c.parts[1].opacity, Val::Frames(2, ..)));
         let json = serde_json::to_string(&t).unwrap();
         assert!(json.contains("\"rotate\":90.0,\"shown\":0.5,\"parts\":[{\"from\":0,\"to\":2,\"opacity\":[2,["));
         assert_eq!(serde_json::from_str::<Timeline>(&json).unwrap(), t);
@@ -1700,7 +1761,10 @@ stack(title.at(1), tag, both.at(1.5), far.at(2), title.at(9))");
             (0.5, 1., 0.25, 0.75)
         );
         assert_eq!((dim(3, 0), dim(3, 5)), (0.25, 0.375));
-        assert!(matches!((&c[1].pos.1, &c[3].opacity), (Some(Val::Frames(3, _)), Val::Frames(5, _))));
+        assert!(matches!(
+            (&c[1].pos.1, &c[3].opacity),
+            (Some(Val::Frames(3, ..)), Val::Frames(5, ..))
+        ));
     }
 
     // following a value the other clip never set uses where it sits by default, and following a clip that
@@ -1899,7 +1963,7 @@ text('a').for(2).pos(t => k(t), (t, d) => half(t, d)).opacity(k(0.5))");
             (c[1].kind, c[1].ends, c[1].size, c[1].color.as_str()),
             (Kind::Line, [0.1, 0.5, 0.9, 0.5], 4., "#ffffff")
         );
-        assert!(matches!((c[2].size, &c[2].rotate), (9., Val::Frames(4, _))));
+        assert!(matches!((c[2].size, &c[2].rotate), (9., Val::Frames(4, ..))));
         assert_eq!((c[3].background.as_str(), c[3].align.as_str()), ("#00000080", "left"));
         assert_eq!((c[4].background.as_str(), c[4].align.as_str(), c[4].end), ("", "", 2.));
         let json = serde_json::to_value(&t).unwrap();
@@ -2924,8 +2988,8 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
         let t = tl(
             "settings({ fps: 4 })\nconst f = t => 0.25 + t\nstack(text('a').opacity(delay(f, 0.5)), text('b').opacity(delay(delay(f, -0.25), 0.5))).for(1)",
         );
-        assert_eq!(t.clips[0].opacity, Val::Frames(3, vec![0.25, 0.25, 0.25, 0.5]));
-        assert_eq!(t.clips[1].opacity, Val::Frames(3, vec![0.25, 0.25, 0.5, 0.75]));
+        assert_eq!(t.clips[0].opacity, Val::Frames(3, vec![0.25, 0.25, 0.25, 0.5], vec![]));
+        assert_eq!(t.clips[1].opacity, Val::Frames(3, vec![0.25, 0.25, 0.5, 0.75], vec![]));
     }
 
     // a trim that ends before it starts, or starts past the end of the file, is refused on its line
@@ -3660,6 +3724,7 @@ stack(caption('a'), caption('b', { width: null }), text('c'), text('d', { width:
         let ok = "stack(color('#ffffff').for(1), color('#abc'), color('#abcd'), color('ABCDEF'), color('#aabbcc80'), text('a', { color: '#000000', background: '#0008' }), rect(9, 9, { color: '#fff' }), line(0, 0, 1, 1, { color: '#000' }), text('b').hslSecondary({ key: { color: '#f00' } }), text('c', { size: 11000 }))";
         assert!(run(&dir, ok).is_ok());
         assert!(run(&dir, "settings({ size: [16384, 8192] })\ntext('a', { size: 16384 })").is_ok());
+        assert!(run(&dir, "text('a')\nline(0, 0, 1, 1, { width: 12000 }).depth(9)").is_ok());
         for (src, want) in [
             ("text('a')\nrect(9, 9, { color: 'bleu' })", "line 2: \"bleu\" is not a colour"),
             ("text('a', { color: '#ff000' })", "line 1: \"#ff000\" is not a colour"),
@@ -3682,6 +3747,14 @@ stack(caption('a'), caption('b', { width: null }), text('c'), text('d', { width:
             (
                 "text('a')\ntext('b', { size: 12000 })",
                 "line 2: b would be drawn 12000x6000 pixels, over 16384 on a side or 64 million in all",
+            ),
+            (
+                "text('a')\nline(0, 0, 1, 1, { width: 12000 })",
+                "line 2: line would be drawn 12000x6000 pixels",
+            ),
+            (
+                "text('a')\nline(0, 0, 1, 1, { width: 12000 }).depth(9).casts()",
+                "line 2: line would be drawn 12000x6000 pixels",
             ),
         ] {
             let e = fails(&dir, src);
@@ -3968,7 +4041,7 @@ stack(a, b, trail, star(5, 80, 35), camera({ lens: 35, aperture: 300, focus: 2 }
                 &Val::Fixed(0.4)
             )
         );
-        assert!(matches!(&j.x, Val::Frames(2, s) if s[0] == 0.5 && (s[29] - 0.5 - 0.2 * 29. / 30.).abs() < 1e-6));
+        assert!(matches!(&j.x, Val::Frames(2, s, _) if s[0] == 0.5 && (s[29] - 0.5 - 0.2 * 29. / 30.).abs() < 1e-6));
         assert_eq!((c[2].size, c[2].closed, &c[2].shown), (4., false, &Val::Fixed(0.5)));
         assert_eq!(c[2].dash, [12., 8., 3.].map(Val::Fixed));
         assert_eq!((c[3].kind, c[3].w, c[3].h, c[3].size, c[3].radius), (Kind::Star, 160, 160, 5., 35.));
@@ -4037,7 +4110,7 @@ cat(a, model('room.gltf', { animation: 'Run' }).trim(1, 4).speed(2), model('case
                 &"a".to_string()
             )
         );
-        assert!(matches!(&c[0].yaw, Val::Frames(1, s) if s.len() == 60 && s[30] == 180.) && c[0].video && !c[0].audio);
+        assert!(matches!(&c[0].yaw, Val::Frames(1, s, _) if s.len() == 60 && s[30] == 180.) && c[0].video && !c[0].audio);
         assert_eq!(
             (&c[1].src, c[1].size, c[1].start, c[1].end, c[1].src_in, c[1].speed),
             (&at("room.gltf"), 0., 2., 3.5, 1., 2.)

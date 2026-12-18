@@ -337,13 +337,19 @@ fn film(
     Some((z, [0, 1, 2, 3].map(|i| front[i] * lit + back[i] * clear)))
 }
 
+fn bokeh(soft: f64, grain: f64) -> (f64, f64) {
+    let narrow = (soft * grain).max(1.);
+    let wide = (soft * grain * 2.).max(1.).min(soft + 4. - narrow).max(narrow);
+    (wide, (soft - wide + narrow) / 2.)
+}
+
 fn may(s: &Sheet, e: &Eye, y: f64, (t0, t1): (f64, f64), grain: f64) -> bool {
     let (b, (w, h)) = (&s.back, s.mips.size());
     let (g, o) = ([0, 1, 2].map(|r| b[r][0]), [0, 1, 2].map(|r| b[r][1] * y + b[r][2]));
     let q = |t: f64| g[2] * t + o[2];
     let lens = |t: f64| {
-        let soft = e.soft(1. / q(t).max(1e-300)).abs();
-        (soft * grain).max(1.) + soft / 2.
+        let (wide, far) = bokeh(e.soft(1. / q(t).max(1e-300)).abs(), grain);
+        wide + far
     };
     let r = lens(t0).max(lens(t1)) * (1. + 1e-6);
     let pad = |i: usize| {
@@ -402,11 +408,20 @@ pub fn cast<'a>(
     lean: bool,
 ) {
     let all = taps * shots;
-    let spot = |j: usize| {
-        let i = (j * shots + shot) as f64 + 0.5;
-        (2. * (i * 0.7548776662).fract() - 1., 2. * (i * 0.569840291).fract() - 1.)
-    };
-    let (iris, grain): (Vec<(f64, f64)>, _) = ((0..taps).map(spot).collect(), 1. / (all as f64).sqrt());
+    let mut points: Vec<[f64; 3]> = (0..all)
+        .map(|i| match (i as f64 + 0.5, shots) {
+            (i, 1) => [(i * 0.7548776662).fract(), (i * 0.569840291).fract(), 0.],
+            (i, _) => [0.8191725134, 0.6710436067, 0.5497004779].map(|a| (i * a).fract()),
+        })
+        .collect();
+    points.sort_by(|a, b| a[2].total_cmp(&b[2]));
+    let (iris, grain): (Vec<(f64, f64)>, _) = (
+        points[shot * taps..][..taps]
+            .iter()
+            .map(|p| (2. * p[0] - 1., 2. * p[1] - 1.))
+            .collect(),
+        1. / (all as f64).sqrt(),
+    );
     let cap = |d: &Depth| ((d.blur(e) * (0.5 + grain) + 2.).log2().ceil() as usize + 1).min(d.up.len());
     let tops: Vec<usize> = sheets.iter().map(|s| s.depth.map_or(0, cap)).collect();
     let mut hits: Vec<(f64, [f64; 4], &Sheet)> = vec![];
@@ -467,10 +482,7 @@ pub fn cast<'a>(
                 let ((u, v), soft) = ((q[0] * z, q[1] * z), e.soft(z));
                 let ax = ((b[0][0] - u * b[2][0]) * z, (b[1][0] - v * b[2][0]) * z);
                 let ay = ((b[0][1] - u * b[2][1]) * z, (b[1][1] - v * b[2][1]) * z);
-                let ((wide, far), (du, dv)) = (
-                    ((soft * grain).max(1.), soft / 2.),
-                    (ax.0.abs() + ay.0.abs(), ax.1.abs() + ay.1.abs()),
-                );
+                let ((wide, far), (du, dv)) = (bokeh(soft, grain), (ax.0.abs() + ay.0.abs(), ax.1.abs() + ay.1.abs()));
                 let (ru, rv) = (du * (wide + far) + 1., dv * (wide + far) + 1.);
                 if u < -ru || v < -rv || u > w + ru || v > h + rv {
                     continue;
@@ -601,8 +613,8 @@ mod tests {
                 for y in 0..180 {
                     let pass = |x: &usize| {
                         let q = [0, 1, 2].map(|r| b[r][0] * (*x as f64 + 0.5) + b[r][1] * (y as f64 + 0.5) + b[r][2]);
-                        let (z, r) = (1. / q[2], (e.soft(1. / q[2]) * grain).max(1.) + e.soft(1. / q[2]) / 2.);
-                        let (u, v) = (q[0] * z, q[1] * z);
+                        let (z, (wide, far)) = (1. / q[2], bokeh(e.soft(1. / q[2]), grain));
+                        let (u, v, r) = (q[0] * z, q[1] * z, wide + far);
                         let (ax, ay) = (
                             ((b[0][0] - u * b[2][0]) * z, (b[1][0] - v * b[2][0]) * z),
                             ((b[0][1] - u * b[2][1]) * z, (b[1][1] - v * b[2][1]) * z),

@@ -24,14 +24,14 @@ fn mid(c: &Clip) -> (f64, f64) {
     }
 }
 
-pub fn grown(c: &Clip, i: usize) -> f64 {
-    c.scale.at(i) / if c.kind == Kind::Group { 1. } else { c.scale.max() }
+pub fn grown(c: &Clip, f: f64) -> f64 {
+    c.scale.mid(f) / if c.kind == Kind::Group { 1. } else { c.scale.max() }
 }
 
-pub fn seat(c: &Clip, (w, h): (f64, f64), (tw, th): (f64, f64), i: usize) -> (f64, f64) {
-    let (q, m) = (grown(c, i), mid(c));
+pub fn seat(c: &Clip, (w, h): (f64, f64), (tw, th): (f64, f64), f: f64) -> (f64, f64) {
+    let (q, m) = (grown(c, f), mid(c));
     let half = if c.mid { 0. } else { q / 2. };
-    let at = |p: &Option<Val>, w: f64, tw: f64, m: f64| p.as_ref().map_or(m * w, |x| x.at(i) * w + tw * half);
+    let at = |p: &Option<Val>, w: f64, tw: f64, m: f64| p.as_ref().map_or(m * w, |x| x.mid(f) * w + tw * half);
     (at(&c.pos.0, w, tw, m.0), at(&c.pos.1, h, th, m.1))
 }
 

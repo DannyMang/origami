@@ -318,7 +318,7 @@ fn bounds(values: impl Iterator<Item = f64>) -> (f64, f64) {
 
 pub fn curve(c: &Clip, name: &str) -> Vec<f32> {
     match c.vals().find(|v| v.0 == name).map(|v| v.1) {
-        Some(Val::Frames(_, s)) => s.clone(),
+        Some(Val::Frames(_, s, _)) => s.clone(),
         Some(Val::Fixed(v)) => vec![*v as f32],
         None => vec![],
     }

@@ -66,8 +66,8 @@ pub fn inverse(m: &Mat) -> Mat {
     })
 }
 
-fn link(j: &Joint, i: usize, (w, h): (f64, f64)) -> Mat {
-    let at = |v: &Val| v.at(i);
+fn link(j: &Joint, f: f64, (w, h): (f64, f64)) -> Mat {
+    let at = |v: &Val| v.mid(f);
     let held = mul(
         &shift(at(&j.x) * w, at(&j.y) * h, at(&j.z) * w),
         &turn(at(&j.pitch), at(&j.yaw), at(&j.rotate), at(&j.scale)),
@@ -75,30 +75,25 @@ fn link(j: &Joint, i: usize, (w, h): (f64, f64)) -> Mat {
     mul(&held, &shift(-j.at[0] * w, -j.at[1] * h, -j.at[2] * w))
 }
 
-fn still(c: &Clip, i: usize, (w, h): (f64, f64), (tw, th): (f64, f64), baked: bool) -> Mat {
-    let (mid, z) = (seat(c, (w, h), (tw, th), i), c.depth.as_ref().map_or(0., |d| d.at(i)) * w);
+pub fn pose(c: &Clip, f: f64, (w, h): (f64, f64), (tw, th): (f64, f64), baked: bool) -> Mat {
+    let at = |v: &Val| v.mid(f);
+    let (mid, z) = (seat(c, (w, h), (tw, th), f), c.depth.as_ref().map_or(0., at) * w);
     let own = match baked {
-        true => mul(&turn(c.pitch.at(i), c.yaw.at(i), 0., 1.), &shift(-mid.0, -mid.1, 0.)),
+        true => mul(&turn(at(&c.pitch), at(&c.yaw), 0., 1.), &shift(-mid.0, -mid.1, 0.)),
         false => mul(
-            &turn(c.pitch.at(i), c.yaw.at(i), c.rotate.at(i), grown(c, i)),
+            &turn(at(&c.pitch), at(&c.yaw), at(&c.rotate), grown(c, f)),
             &shift(-tw / 2., -th / 2., 0.),
         ),
     };
     let aimed = c.aim.as_ref().map_or(own, |a| {
-        let d = [a[0].at(i) * w - mid.0, a[1].at(i) * h - mid.1, a[2].at(i) * w - z];
+        let d = [at(&a[0]) * w - mid.0, at(&a[1]) * h - mid.1, at(&a[2]) * w - z];
         let (yaw, pitch) = (d[0].atan2(d[2]), -d[1].atan2(d[0].hypot(d[2])));
         let toward = mul(&turn(0., yaw.to_degrees(), 0., 1.), &turn(pitch.to_degrees(), 0., 0., 1.));
         mul(&toward, &own)
     });
     c.rig
         .iter()
-        .fold(mul(&shift(mid.0, mid.1, z), &aimed), |m, j| mul(&link(j, i, (w, h)), &m))
-}
-
-pub fn pose(c: &Clip, f: f64, size: (f64, f64), tile: (f64, f64), baked: bool) -> Mat {
-    let (f, at) = (f.max(0.), |i: f64| still(c, i as usize, size, tile, baked));
-    let (a, b) = (at(f.floor()), at(f.ceil()));
-    [0, 1, 2].map(|r| [0, 1, 2, 3].map(|k| a[r][k] + (b[r][k] - a[r][k]) * f.fract()))
+        .fold(mul(&shift(mid.0, mid.1, z), &aimed), |m, j| mul(&link(j, f, (w, h)), &m))
 }
 
 pub fn eye(tl: &Timeline, t: f64, ahead: f64, (w, h): (f64, f64), look: Option<Look>) -> Eye {
@@ -165,25 +160,42 @@ pub fn frustum(tl: &Timeline, t: f64, (w, h): (f64, f64), look: Look) -> Vec<[(f
     sides.filter_map(|(a, b)| Some([seen(a)?, seen(b)?])).collect()
 }
 
-pub fn sharp(world: &Mat, e: &Eye, (tw, th): (f64, f64)) -> f64 {
-    let at = |u: f64, v: f64| spot(e, world, (u, v), (0., 0.));
-    let (Some(o), Some(a), Some(b)) = (at(tw / 2., th / 2.), at(tw / 2. + 1., th / 2.), at(tw / 2., th / 2. + 1.)) else {
-        return 1.;
+pub fn sharp(seen: &[(Mat, &Eye)], (tw, th): (f64, f64), (up, down): (bool, bool)) -> f64 {
+    let grow = |(world, e): &(Mat, &Eye), (u, v): (f64, f64)| {
+        let at = |u: f64, v: f64| spot(e, world, (u, v), (0., 0.));
+        let (o, a, b) = (at(u, v)?, at(u + 1., v)?, at(u, v + 1.)?);
+        Some((a.0 - o.0).hypot(a.1 - o.1).max((b.0 - o.0).hypot(b.1 - o.1)))
     };
-    let grow = (a.0 - o.0).hypot(a.1 - o.1).max((b.0 - o.0).hypot(b.1 - o.1));
-    2f64.powf(grow.log2().ceil()).clamp(1., (8192. / tw.max(th)).max(1.).min(4.))
+    let (step, mid) = (|g: f64| 2f64.powf(g.log2().ceil()), (tw / 2., th / 2.));
+    let near = match grow(&seen[0], mid) {
+        Some(g) if up => step(g).clamp(1., (8192. / tw.max(th)).max(1.).min(4.)),
+        _ => 1.,
+    };
+    let ends = [(0., 0.), (tw, 0.), (0., th), (tw, th), mid];
+    let most = seen
+        .iter()
+        .flat_map(|s| ends.map(|p| grow(s, p)))
+        .try_fold(0., |m, g| Some(f64::max(m, g?)));
+    let fine = match most {
+        Some(g) if down && g < 1. => step(g).max((64. / tw.min(th)).min(1.)),
+        _ => near,
+    };
+    match down && fine <= 1. {
+        true => fine.min(16384. / tw.max(th)).min((64e6 / (tw * th)).sqrt()),
+        false => fine,
+    }
 }
 
-pub fn drift(a: &Flat, b: &Flat, (w, h): (f64, f64)) -> f64 {
+pub fn drift(path: &[Flat], (w, h): (f64, f64)) -> f64 {
+    let at = |m: &Flat, x: f64, y: f64| {
+        let q = m.map(|r| r[0] * x + r[1] * y + r[2]);
+        (q[2] > 0.).then(|| (q[0] / q[2], q[1] / q[2]))
+    };
     let moved = |(x, y): (f64, f64)| {
-        let at = |m: &Flat, x: f64, y: f64| {
-            let q = m.map(|r| r[0] * x + r[1] * y + r[2]);
-            (q[2] > 0.).then(|| (q[0] / q[2], q[1] / q[2]))
-        };
-        let ((u, v), there) = (at(a, x, y)?, at(b, x, y)?);
-        let (right, down) = (at(a, x + 1., y)?, at(a, x, y + 1.)?);
+        let (a, seen) = (&path[0], path.iter().map(|m| at(m, x, y)).collect::<Option<Vec<_>>>()?);
+        let ((u, v), right, down) = (seen[0], at(a, x + 1., y)?, at(a, x, y + 1.)?);
         let grain = (right.0 - u).hypot(right.1 - v).max((down.0 - u).hypot(down.1 - v));
-        Some((there.0 - u).hypot(there.1 - v) / grain.max(1e-9))
+        Some(seen.windows(2).map(|s| (s[1].0 - s[0].0).hypot(s[1].1 - s[0].1)).sum::<f64>() / grain.max(1e-9))
     };
     let spots = [(0.5, 0.5), (0.1, 0.1), (0.9, 0.1), (0.1, 0.9), (0.9, 0.9)];
     spots.iter().filter_map(|p| moved((p.0 * w, p.1 * h))).fold(0., f64::max)
@@ -301,6 +313,81 @@ mod tests {
         assert!(near(child(joint(0.5, 1., 90.)), (960., 1020., e.zoom)));
         let two = format!("{},{}", joint(0.5, 1., 90.), joint(0.6, 1., 0.));
         assert!(near(child(two), (1152., 1020., e.zoom)));
+    }
+
+    // between two frames a turning clip keeps its size and sweeps the arc, and a clip whose keys jump
+    // stays put until the jump, rather than being a blend of the two frames' poses
+    #[test]
+    fn poses_between_frames_follow_the_values() {
+        let spin = Clip {
+            pos: fixed(0.5, 0.5),
+            rotate: Val::Frames(1, vec![0., 90.], vec![]),
+            mid: true,
+            ..clip("rect", r#","depth":0"#)
+        };
+        let edge = |f: f64| {
+            let m = pose(&spin, f, FRAME, (40., 20.), false);
+            (
+                m[0][0] * 40. + m[0][1] * 10. + m[0][3] - 960.,
+                m[1][0] * 40. + m[1][1] * 10. + m[1][3] - 540.,
+            )
+        };
+        let (x, y) = edge(0.5);
+        assert!((x.hypot(y) - 20.).abs() < 1e-9 && (x - y).abs() < 1e-9);
+        let slide = |jumps: Vec<f64>| Clip {
+            pos: (Some(Val::Frames(1, vec![0.25, 0.75], jumps)), Some(Val::Fixed(0.5))),
+            ..clip("rect", r#","depth":0"#)
+        };
+        let x = |c: &Clip, f: f64| pose(c, f, FRAME, (40., 20.), false)[0][3];
+        let (held, late, moving) = (slide(vec![1.]), slide(vec![0.6]), slide(vec![]));
+        assert_eq!([x(&held, 0.), x(&held, 0.99), x(&held, 1.)], [480., 480., 1440.]);
+        assert_eq!([x(&late, 0.59), x(&late, 0.6), x(&late, 1.)], [480., 1440., 1440.]);
+        assert_eq!(x(&moving, 0.25), 720.);
+    }
+
+    // a clip turning within the shutter counts the whole arc it sweeps, not the gap between its two ends
+    #[test]
+    fn a_turn_in_the_shutter_counts_its_whole_arc() {
+        let e = rest();
+        let turned = |a: f64| {
+            let c = Clip {
+                pos: fixed(0.5, 0.5),
+                rotate: Val::Fixed(a),
+                mid: true,
+                ..clip("rect", r#","depth":0"#)
+            };
+            plane(&pose(&c, 0., FRAME, (400., 40.), false), &e, (1920, 1080), (400., 40.))
+                .unwrap()
+                .0
+        };
+        let (ends, arc) = (
+            drift(&[turned(0.), turned(360.)], FRAME),
+            drift(&[0., 90., 180., 270., 360.].map(turned), FRAME),
+        );
+        assert!(
+            ends < 1e-6 && (arc - 4. * 768f64.hypot(432.) * 2f64.sqrt()).abs() < 1e-3,
+            "{ends} {arc}"
+        );
+    }
+
+    // a far layer scaled up to keep its framing is drawn at about the size it shows rather than its own size,
+    // a small or near one keeps its own size, and a huge near one stays within the largest picture
+    #[test]
+    fn far_layers_are_drawn_at_the_size_they_show() {
+        let e = rest();
+        let fine = |(w, h): (f64, f64), z: f64, g: f64| {
+            let c = Clip {
+                pos: fixed(0.5, 0.5),
+                mid: true,
+                ..clip("rect", &format!(r#","depth":{z}"#))
+            };
+            sharp(&[(pose(&c, 0., FRAME, (w * g, h * g), false), &e)], (w * g, h * g), (true, true))
+        };
+        let keep = |z: f64| (e.zoom / 1920. + z) / (e.zoom / 1920.);
+        assert_eq!(fine((1600., 300.), 10., keep(10.)), 0.125);
+        assert_eq!(fine((1600., 300.), 3., keep(3.)), 0.5);
+        assert_eq!([fine((1600., 300.), 0., 1.), fine((10., 10.), 5., 1.)], [1., 1.]);
+        assert_eq!(fine((1600., 300.), 0., 20.), 16384. / 32000.);
     }
 
     // a camera shows the scene from where it is placed: moving it right slides the picture left,
