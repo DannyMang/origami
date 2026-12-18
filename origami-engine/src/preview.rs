@@ -1410,7 +1410,7 @@ impl Preview {
         used
     }
 
-    fn scene(&mut self, out: &mut [u8], run: &[&Clip], tl: &Timeline, t: f64, (pw, ph): (usize, usize), k: f64) {
+    fn scene(&mut self, out: &mut [u8], run: &[&Clip], tl: &Timeline, t: f64, (pw, ph): (usize, usize), k: f64) -> [usize; 4] {
         let (size, fps, mut flats, mut ghosts, mut shades) = ((pw as f64, ph as f64), tl.fps as f64, vec![], vec![], vec![]);
         let front = eye(tl, t, 0., size, self.look);
         for c in run {
@@ -1575,8 +1575,10 @@ impl Preview {
         });
         let mut flat = flat.into_iter().flatten();
         let sheds: Vec<Vec<Sheds>> = all.iter().map(|s| flat.by_ref().take(s.2.len()).collect()).collect();
-        spread(out, pw * 4, |from, rows| {
-            let (top, n) = (from / (pw * 4), all.len());
+        let spans = all.iter().flat_map(|s| &s.0).map(|s| [s.span[0], s.span[2], s.span[1], s.span[3]]);
+        let mut used = spans.fold([0; 4], join);
+        spread(&mut out[used[1] * pw * 4..used[3] * pw * 4], pw * 4, |from, rows| {
+            let (top, n) = (used[1] + from / (pw * 4), all.len());
             if halt.load(Ordering::Relaxed) {
                 return;
             }
@@ -1600,8 +1602,10 @@ impl Preview {
             let metre = [(-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)].into_iter().map(seen);
             if let Some(line) = metre.collect::<Option<Vec<_>>>().filter(|_| a > 0.) {
                 trace(out, (pw, ph), line, [200, 200, 200]);
+                used = [0, 0, pw, ph];
             }
         }
+        used
     }
 
     fn film(&mut self, c: &Clip, t: f64, tl: &Timeline, size: (usize, usize), k: f64) -> Option<(Px, Px, Vec<(usize, Px)>)> {
@@ -1650,10 +1654,7 @@ impl Preview {
             let Some((id, how)) = &c.matte else {
                 deep = j + all[j..].iter().take_while(|c| c.depth.is_some() && c.matte.is_none()).count();
                 let drawn = match deep > j {
-                    true => {
-                        self.scene(out, &all[j..deep], tl, t, (pw, ph), k);
-                        [0, 0, pw, ph]
-                    }
+                    true => self.scene(out, &all[j..deep], tl, t, (pw, ph), k),
                     false => self.one(out, c, tl, t, (pw, ph), k),
                 };
                 used = join(used, drawn);
@@ -1751,8 +1752,7 @@ impl Preview {
 
     fn one(&mut self, out: &mut [u8], c: &Clip, tl: &Timeline, t: f64, (pw, ph): (usize, usize), k: f64) -> [usize; 4] {
         if c.depth.is_some() {
-            self.scene(out, &[c], tl, t, (pw, ph), k);
-            return [0, 0, pw, ph];
+            return self.scene(out, &[c], tl, t, (pw, ph), k);
         }
         let t = held(c, t);
         let i = ((t - c.start) * tl.fps as f64).round() as usize;
