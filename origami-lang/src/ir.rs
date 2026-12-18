@@ -155,6 +155,18 @@ fn zero() -> Val {
     Val::Fixed(0.)
 }
 
+fn one() -> Val {
+    Val::Fixed(1.)
+}
+
+fn unit() -> f64 {
+    1.
+}
+
+fn yes() -> bool {
+    true
+}
+
 fn flat(v: &Val) -> bool {
     *v == zero()
 }
@@ -162,17 +174,28 @@ fn flat(v: &Val) -> bool {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Clip {
     pub kind: Kind,
+    #[serde(default)]
     pub src: String,
+    #[serde(default)]
     pub w: u32,
+    #[serde(default)]
     pub h: u32,
+    #[serde(default)]
     pub start: f64,
     pub end: f64,
+    #[serde(default)]
     pub src_in: f64,
+    #[serde(default = "unit")]
     pub speed: f64,
+    #[serde(default)]
     pub z: u32,
+    #[serde(default = "one")]
     pub scale: Val,
+    #[serde(default)]
     pub pos: (Option<Val>, Option<Val>),
+    #[serde(default = "unit")]
     pub gain: f64,
+    #[serde(default)]
     pub fade: (f64, f64),
     pub label: String,
     #[serde(deserialize_with = "line")]
@@ -181,9 +204,13 @@ pub struct Clip {
     pub home: u32,
     #[serde(default)]
     pub total: f64,
+    #[serde(default = "yes")]
     pub video: bool,
+    #[serde(default)]
     pub audio: bool,
+    #[serde(default)]
     pub size: f64,
+    #[serde(default)]
     pub color: String,
     #[serde(default)]
     pub font: String,
@@ -199,8 +226,11 @@ pub struct Clip {
     pub wrap: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grade: Option<Grade>,
+    #[serde(default = "one")]
     pub opacity: Val,
+    #[serde(default = "zero")]
     pub rotate: Val,
+    #[serde(default = "one")]
     pub shown: Val,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parts: Vec<Part>,

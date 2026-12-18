@@ -46,7 +46,7 @@ text("spin", { size: 96 }).for(3).rotate(t => t * 120)
 
 A `keys` value can be read in a function: `k(t, d)` is its value `t` seconds into a clip `d` seconds long. `k(t)` will do when no key's time is from the end or a share.
 
-A function of time should give the same number whenever it is asked about the same moment. Origami works these functions out on every core at once, not frame after frame in order. One that counts its calls or uses `Math.random()` still works: Origami asks about some moments twice, and when the two numbers differ it works the whole script out on one core, in order, which takes longer.
+A function of time should give the same number whenever it is asked about the same moment. Origami works these functions out on every core at once, not frame after frame in order, and works a function shared by several clips out once when it gives them the same numbers. One that uses `Math.random()` or `Date.now()` still works and gives each clip its own numbers. One that counts its calls or reads the clock another way, such as `new Date()`, is only checked at a few moments: Origami asks about some moments twice and, when the two numbers differ, works the whole script out on one core, in order, which takes longer. A change between the checked moments can be missed, so clips sharing such a function can get the same numbers.
 
 ## shown
 

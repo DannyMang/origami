@@ -749,6 +749,7 @@ version = "0.4.0"
 dependencies = [
  "anyhow",
  "boa_engine",
+ "rand",
  "serde",
  "serde_json",
  "sha2",

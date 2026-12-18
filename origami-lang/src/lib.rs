@@ -74,6 +74,7 @@ thread_local! {
     static COLD: RefCell<(bool, Vec<(String, PathBuf)>, Lock)> = RefCell::default();
     static KEPT: RefCell<Vec<Vec<f32>>> = RefCell::default();
     static LINE: RefCell<u32> = RefCell::default();
+    static TOLD: RefCell<(u32, Option<Instant>)> = RefCell::default();
 }
 
 fn find(dir: &Path, rel: &str) -> Option<PathBuf> {
@@ -639,19 +640,29 @@ fn single(v: f64) -> f32 {
 const MANY: usize = if cfg!(test) { 1 << 16 } else { 1 << 20 };
 
 fn keep(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
-    let Some(all) = list(args.get_or_undefined(0)) else {
-        return Ok(JsValue::undefined());
-    };
-    let mut s = vec![];
-    for j in 0..all.length(cx)? {
-        match all.get(j, cx)?.as_number().filter(|v| v.is_finite()) {
-            Some(v) => s.push(v),
+    let arg = args.get_or_undefined(0);
+    let run = match arg.as_number() {
+        Some(i) => match KEPT.with_borrow(|k| k.get(i as usize).cloned()) {
+            Some(run) => run,
             None => return Ok(JsValue::undefined()),
+        },
+        None => {
+            let Some(all) = list(arg) else {
+                return Ok(JsValue::undefined());
+            };
+            let mut s = vec![];
+            for j in 0..all.length(cx)? {
+                match all.get(j, cx)?.as_number().filter(|v| v.is_finite()) {
+                    Some(v) => s.push(v),
+                    None => return Ok(JsValue::undefined()),
+                }
+            }
+            if s.iter().all(|v| *v == s[0]) {
+                return Ok(false.into());
+            }
+            s.into_iter().map(single).collect()
         }
-    }
-    if s.iter().all(|v| *v == s[0]) {
-        return Ok(false.into());
-    }
+    };
     if KEPT.with_borrow(Vec::len) >= MANY {
         return Err(JsNativeError::error()
             .with_message(format!("the script has over {MANY} animated values"))
@@ -659,7 +670,7 @@ fn keep(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
     }
     Ok(KEPT
         .with_borrow_mut(|k| {
-            k.push(s.into_iter().map(single).collect());
+            k.push(run);
             k.len() - 1
         })
         .into())
@@ -691,9 +702,9 @@ fn js(e: JsError) -> anyhow::Error {
     anyhow!("{e}")
 }
 
-fn timed(cx: &mut Context, code: &str, path: Option<&Path>) -> Result<JsResult<JsValue>> {
+fn timed(cx: &mut Context, code: &str) -> Result<JsResult<JsValue>> {
     let from = Instant::now();
-    let script = match Script::parse(Source::from_reader(code.as_bytes(), path), None, cx) {
+    let script = match Script::parse(Source::from_reader(code.as_bytes(), Some("script".as_ref())), None, cx) {
         Ok(script) => script,
         Err(e) => return Ok(Err(e)),
     };
@@ -710,6 +721,23 @@ fn timed(cx: &mut Context, code: &str, path: Option<&Path>) -> Result<JsResult<J
             Poll::Pending => {}
         }
     }
+}
+
+fn tell(line: u32) {
+    if SERVING.load(Relaxed) && !kin::kid() {
+        let _ = send(&mut io::stdout().lock(), &[&[2][..], &line.to_le_bytes()].concat());
+    }
+}
+
+fn sampled(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    let line = args.get_or_undefined(0).as_number().unwrap_or(0.) as u32;
+    let (told, at) = TOLD.with_borrow(|t| *t);
+    let soon = at.is_some_and(|at| at.elapsed() < Duration::from_millis(250));
+    if line != told && !(soon && told == 0) {
+        TOLD.set(if soon { (0, at) } else { (line, Some(Instant::now())) });
+        tell(if soon { 0 } else { line });
+    }
+    Ok(JsValue::undefined())
 }
 
 fn json(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
@@ -827,9 +855,11 @@ fn boot() -> Context {
         (js_string!("__ramp"), ramp),
         (js_string!("__keep"), keep),
         (js_string!("__json"), json),
+        (js_string!("__sampling"), sampled),
         (js_string!("__claim"), kin::claim),
         (js_string!("__give"), kin::give),
         (js_string!("__take"), kin::take),
+        (js_string!("__split"), kin::split),
     ] {
         cx.register_global_builtin_callable(name, 1, NativeFunction::from_fn_ptr(f))
             .unwrap();
@@ -922,11 +952,18 @@ pub fn serve(measure: Measure) {
         let _ = vm.send(Box::new(move |cx: &mut Context| {
             let reply = answer(cx, &job, measure);
             if send(&mut io::stdout().lock(), &reply).is_err() {
-                unsafe { _exit(0) }
+                gone()
             }
         }));
     }
-    unsafe { _exit(0) }
+    gone()
+}
+
+fn gone() -> ! {
+    unsafe {
+        kill(-(std::process::id() as i32), 9);
+        _exit(0)
+    }
 }
 
 type Head = (Result<(usize, Vec<usize>, Vec<(u32, PathBuf)>), Vec<String>>, Option<Error>);
@@ -989,7 +1026,7 @@ fn crashed() -> anyhow::Error {
 }
 
 fn wait(h: &Helper) -> Result<Vec<u8>> {
-    let (from, mut since, mut busy, mut held) = (Instant::now(), Instant::now(), false, vec![]);
+    let (from, mut since, mut busy, mut held, mut late) = (Instant::now(), Instant::now(), false, vec![], None);
     loop {
         match h.2.recv_timeout(Duration::from_millis(100)) {
             Ok(f) => match f.split_first() {
@@ -998,6 +1035,7 @@ fn wait(h: &Helper) -> Result<Vec<u8>> {
                     Some(i) => drop(held.remove(i)),
                     None => held.push(path.to_vec()),
                 },
+                Some((2, line)) => late = line.try_into().ok().map(u32::from_le_bytes),
                 Some((_, reply)) => return Ok(reply.to_vec()),
             },
             Err(RecvTimeoutError::Timeout) => {}
@@ -1010,7 +1048,13 @@ fn wait(h: &Helper) -> Result<Vec<u8>> {
         if over && !mem::take(&mut busy) || from.elapsed() > LIMIT * 30 {
             let secs = from.elapsed().as_secs();
             let Some(path) = held.first() else {
-                bail!("script took too long: stopped after {secs} seconds")
+                match late {
+                    None => bail!("script took too long: stopped after {secs} seconds"),
+                    Some(0) => bail!("script took too long: its animated values were still being worked out after {secs} seconds"),
+                    Some(n) => {
+                        bail!("line {n}: script took too long: its animated values were still being worked out after {secs} seconds")
+                    }
+                }
             };
             let why = format!("has not been read after {secs} seconds: macOS may be waiting for you to allow access to its folder");
             return Err(Error::Unread {
@@ -1210,7 +1254,7 @@ fn pass(cx: &mut Context, script: &Path, relock: bool, text: &str, keep: bool, m
         set(cx, js_string!("__src"), JsString::from(text).into())?;
         let code = run(cx, "__prep(__src)")?;
         let code = say(cx, code)?;
-        timed(cx, &code, Some("script".as_ref()))?.or_else(|e| fault(cx, e))
+        timed(cx, &code)?.or_else(|e| fault(cx, e))
     };
     COLD.set((true, vec![], Lock::new()));
     let mut root = load(cx);
@@ -1240,17 +1284,19 @@ fn pass(cx: &mut Context, script: &Path, relock: bool, text: &str, keep: bool, m
         set(cx, js_string!("__root"), root?)?;
         KEPT.take();
         kin::open(lone || twice);
-        let out = timed(cx, "__out(__root)", None);
-        if kin::shut() && matches!(out, Ok(Err(_))) {
+        TOLD.take();
+        tell(0);
+        let out = cx.eval(Source::from_bytes("__out(__root)"));
+        if kin::shut() && out.is_err() {
             twice = true;
             *cx = boot();
             root = load(cx);
             continue;
         }
-        if twice && matches!(out, Ok(Ok(_))) {
+        if twice && out.is_ok() {
             *solo() = Some(script.to_path_buf());
         }
-        break out?.or_else(|e| fault(cx, e))?;
+        break out.or_else(|e| fault(cx, e))?;
     };
     let out = say(cx, out)?;
     let new = ST.take().2;
@@ -2540,7 +2586,7 @@ const out = ['fetch', 'XMLHttpRequest', 'WebSocket', 'require', 'process', 'Deno
 text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
         assert_eq!(
             tl(src).clips[0].label,
-            "__assigns __claim __d __dots __file __font __give __json __keep __late __lut __measure __model __n __out __plain __prep __probe __ramp __read __src __tag __take __used"
+            "__assigns __claim __d __dots __file __font __give __json __keep __late __lut __measure __model __n __out __plain __prep __probe __ramp __read __sampling __split __src __tag __take __used"
         );
     }
 
@@ -2789,6 +2835,12 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
         assert_eq!(run(&later), format!("v.mp4 {waits}"));
         let read = format!("{0}; {0}; exec sleep 60", note("edit.js"));
         assert_eq!(run(&read), "script took too long: stopped after 6 seconds");
+        let line = |n: u8| format!("printf '\\005\\0\\0\\0\\0\\0\\0\\0\\002\\{n:03o}\\0\\0\\0'");
+        let late = "script took too long: its animated values were still being worked out after 6 seconds";
+        assert_eq!(
+            run(&format!("{}; {}; exec sleep 60", line(0), line(12))),
+            format!("line 12: {late}")
+        );
         BUILT.set(None).unwrap();
         assert_eq!(fresh().err().unwrap().to_string(), "Origami was updated: restart it to run scripts");
     }
@@ -3229,22 +3281,27 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
         assert_eq!((t.clips.len(), t.duration, t.clips[483].start), (484, 124., 123.));
     }
 
-    // motion written as functions of time is worked out on several cores at once, and every frame still
-    // gets its value
-    #[test]
-    fn moving_clips_are_shared_out() {
-        let dir = scratch("shared");
-        let src = "var calls = 0\nconst slow = t => {\n  calls++\n  let x = 0\n  for (let i = 0; i < 300; i++) x += i % 7\n  return x * 0 + t / 10\n}\nstack(Array.from({ length: 24 }, () => text('a').for(10).opacity(t => slow(t))))";
+    fn counted(name: &str, src: &str) -> (f64, usize, Timeline) {
+        let dir = scratch(name);
         fs::write(dir.join("edit.js"), src).unwrap();
         let work = move || {
             let mut cx = boot();
             let (out, kept, files) = half(&mut cx, &dir.join("edit.js"), false, None, size).unwrap();
             (
                 cx.eval(Source::from_bytes("calls")).unwrap().as_number().unwrap(),
+                out.len(),
                 finish(&out, kept, files, size).unwrap(),
             )
         };
-        let (calls, t) = thread::Builder::new().stack_size(256 << 20).spawn(work).unwrap().join().unwrap();
+        thread::Builder::new().stack_size(256 << 20).spawn(work).unwrap().join().unwrap()
+    }
+
+    // motion written as functions of time is worked out on several cores at once, and every frame still
+    // gets its value
+    #[test]
+    fn moving_clips_are_shared_out() {
+        let src = "var calls = 0\nconst slow = t => {\n  calls++\n  let x = 0\n  for (let i = 0; i < 300; i++) x += i % 7\n  return x * 0 + t / 10\n}\nstack(Array.from({ length: 24 }, () => text('a').for(10).opacity(t => slow(t))))";
+        let (calls, _, t) = counted("shared", src);
         let at = |i: usize| t.clips[23].opacity.at(i);
         assert!(calls < 24. * 300., "{calls}");
         assert_eq!(
@@ -3253,14 +3310,94 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
         );
     }
 
-    // a function of time that counts its own calls still gives each clip its numbers in script order
+    // one function of time given to many clips at the same time is worked out once, and each clip still gets
+    // every value
+    #[test]
+    fn shared_motion_is_worked_out_once() {
+        let src = "var calls = 0\nconst f = t => {\n  calls++\n  let x = 0\n  for (let i = 0; i < 100; i++) x += i % 7\n  return x * 0 + t / 100\n}\nstack(Array.from({ length: 1000 }, () => rect(8, 8).for(60).opacity(f)))";
+        let (calls, _, t) = counted("same", src);
+        assert!(calls < 10000., "{calls}");
+        assert!(t.clips.iter().all(|c| c.opacity == t.clips[0].opacity));
+        assert_eq!(t.clips[999].opacity.at(1799), (1799f64 / 30. / 100.) as f32 as f64);
+    }
+
+    // a plain clip is written without the values it leaves as they are, so the 100,000 clips a script may make fit
+    // in the timeline text, and a timeline written out in full reads back the same
+    #[test]
+    fn plain_clips_are_written_short() {
+        let src = "var calls = 0\nstack(Array.from({ length: 1000 }, (_, i) => rect(4, 4, { color: '#ffffff' }).pos(i / 1000, 0.5)))";
+        let (_, len, t) = counted("short", src);
+        assert!(len < 1000 * (1 << 24) / 100_000, "{len}");
+        let full = serde_json::to_string(&t).unwrap();
+        assert_eq!(serde_json::from_str::<Timeline>(&full).unwrap(), t);
+    }
+
+    // a function of time shared by clips at the same time that is random or counts its calls, but starts at the same
+    // number, still gives each clip its own numbers
+    #[test]
+    fn shared_changing_functions_are_not_copied() {
+        let t = tl(
+            "const heavy = t => { let s = 0; for (let i = 0; i < 3000; i++) s += i; return 0.5 + s * 0 + t * 0.001 }
+const jit = t => Math.random() * t
+let n = 0
+const late = t => t < 0.1 ? 0 : n++ % 360
+stack(
+  ...Array.from({ length: 40 }, (_, i) => rect(4, 4).for(4).opacity(t => heavy(t + i))),
+  ...Array.from({ length: 4 }, () => rect(4, 4).for(4).rotate(jit)),
+  ...Array.from({ length: 4 }, () => rect(4, 4).for(4).pos(late, 0.5)),
+)",
+        );
+        assert!(t.clips[40..44].windows(2).all(|w| w[0].rotate != w[1].rotate));
+        let third: Vec<_> = t.clips[44..].iter().map(|c| c.pos.0.as_ref().unwrap().at(3)).collect();
+        assert_eq!(third, [0., 117., 234., 351.]);
+    }
+
+    // a function of time shared by clips at the same time that is random only for a moment still gives each clip
+    // its own numbers
+    #[test]
+    fn shared_random_moments_are_not_copied() {
+        let t = tl(
+            "const heavy = t => { let s = 0; for (let i = 0; i < 3000; i++) s += i; return 0.5 + s * 0 + t * 0.001 }
+const shake = t => t > 1 && t < 1.5 ? (Math.random() - 0.5) * 20 : 0
+stack(
+  ...Array.from({ length: 40 }, (_, i) => rect(4, 4).for(4).opacity(t => heavy(t + i))),
+  ...Array.from({ length: 4 }, () => rect(4, 4).for(4).rotate(shake)),
+)",
+        );
+        assert!(t.clips[40..].windows(2).all(|w| w[0].rotate != w[1].rotate));
+    }
+
+    // clips that each have their own function of time, random only for a moment, get their own numbers even when the
+    // script drew a random number before the work was shared out
+    #[test]
+    fn random_moments_differ_after_an_early_draw() {
+        let t = tl("Math.random()
+const heavy = t => { let s = 0; for (let i = 0; i < 3000; i++) s += i; return 0.5 + s * 0 + t * 0.001 }
+stack(
+  ...Array.from({ length: 40 }, (_, i) => rect(4, 4).for(4).opacity(t => heavy(t + i))),
+  ...Array.from({ length: 24 }, () => rect(4, 4).for(4).rotate(t => t > 1 && t < 1.5 ? Math.random() * 10 : 0)),
+)");
+        let shakes = &t.clips[40..];
+        assert!(
+            shakes
+                .iter()
+                .enumerate()
+                .all(|(i, a)| shakes[i + 1..].iter().all(|b| a.rotate != b.rotate))
+        );
+    }
+
+    // a function of time that counts its own calls still gives each clip its numbers in script order, whether
+    // each clip has its own or all share one
     #[test]
     fn remembering_functions_keep_their_order() {
-        let t = tl(
-            "let n = 0\nconst count = () => {\n  for (let i = 0; i < 3000; i++);\n  return n++ / 1000\n}\nstack(Array.from({ length: 6 }, () => text('a').for(1).opacity(() => count())))",
-        );
-        let first: Vec<_> = t.clips.iter().map(|c| c.opacity.at(0)).collect();
-        assert_eq!(first, [0., 0.03, 0.06, 0.09, 0.12, 0.15].map(|v: f64| v as f32 as f64));
+        let count = "let n = 0\nconst count = () => {\n  for (let i = 0; i < 3000; i++);\n  return n++ / 1000\n}\n";
+        for each in ["() => count()", "count"] {
+            let t = tl(&format!(
+                "{count}stack(Array.from({{ length: 6 }}, () => text('a').for(1).opacity({each})))"
+            ));
+            let first: Vec<_> = t.clips.iter().map(|c| c.opacity.at(0)).collect();
+            assert_eq!(first, [0., 0.03, 0.06, 0.09, 0.12, 0.15].map(|v: f64| v as f32 as f64));
+        }
     }
 
     // clips riding a curved path() and following its position open in time and land in the same place
