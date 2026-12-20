@@ -1,5 +1,5 @@
 use crate::{Look, Preview, footprint, guard, memo::store, render, shell, wait};
-use anyhow::{Result, bail};
+use anyhow::{Result, anyhow, bail};
 use std::{env, io::Write, process::Stdio};
 
 pub fn cli() -> Result<()> {
@@ -41,7 +41,9 @@ pub fn cli() -> Result<()> {
             let mut preview = Preview::default();
             preview.look = look.into_iter().find(|l| flag(l.0)).map(|l| l.1);
             preview.wait = true;
-            let t: f64 = t.parse()?;
+            let t: f64 = t
+                .parse()
+                .map_err(|_| anyhow!("the time {t:?} is not a number: origami frame takes it in seconds, like 1 or 1.5"))?;
             if !(0. ..=tl.duration + 1e-6).contains(&t) {
                 let long = (tl.duration * 1e3).round() / 1e3;
                 bail!("{t} s is outside the timeline, which is {long} s long");
