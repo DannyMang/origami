@@ -31,7 +31,9 @@ pub struct Lamp {
 
 pub type Shed = (usize, Vec<[f64; 2]>);
 
-pub type Sheds = (f64, Vec<Shed>, Vec<Option<Vec<(usize, Option<[[f64; 2]; 4]>)>>>);
+pub type Ends = Vec<Option<[[f64; 3]; 4]>>;
+
+pub type Sheds = (f64, Vec<Shed>, Vec<Option<Vec<(usize, Option<[[f64; 2]; 4]>)>>>, Ends);
 
 fn span(all: &[[f64; 2]], y: usize) -> Option<(f64, f64)> {
     let (top, low) = (y as f64 - 2., y as f64 + 3.);
@@ -189,6 +191,13 @@ impl Lamp {
             });
             b[1] + 3. >= s[0] as f64 && b[0] - 3. <= s[1] as f64 && b[3] + 4. >= s[2] as f64 && b[2] - 4. <= s[3] as f64
         };
+        let ends = sheets.iter().enumerate().map(|c| {
+            let (fore, (w, h)) = (flip(&c.1.back).filter(|_| casts(&c))?, c.1.mips.size());
+            Some([(0., 0.), (w, 0.), (0., h), (w, h)].map(|(u, v)| {
+                let q = fore.map(|r| r[0] * u + r[1] * v + r[2]);
+                [(q[0] - mid.0 * q[2]) / e.zoom, (q[1] - mid.1 * q[2]) / e.zoom, q[2]]
+            }))
+        });
         let mut room = 32 * sheets.len();
         let onto = |(o, r): (usize, &Sheet)| {
             let kept: Vec<_> = match r.takes > 0 {
@@ -208,6 +217,7 @@ impl Lamp {
             lod,
             sheets.iter().enumerate().filter(casts).map(shed).collect(),
             sheets.iter().enumerate().map(onto).collect(),
+            ends.collect(),
         )
     }
 
@@ -216,7 +226,7 @@ impl Lamp {
         p: [f64; 3],
         sheets: &[Sheet],
         own: usize,
-        (lod, near): (f64, &[(usize, f64, f64)]),
+        (lod, near, ends): (f64, &[(usize, f64, f64)], &Ends),
         e: &Eye,
         mid: (f64, f64),
     ) -> [f64; 3] {
@@ -228,8 +238,13 @@ impl Lamp {
         let slack = 2. + 6. * (1. - facing / (0.3 + facing));
         let other = |m: &&Map| sheets[own].depth.is_none_or(|d| !std::ptr::eq(d, m.of as *const Depth));
         let mut clear: f64 = self.maps.iter().filter(other).map(|m| 1. - m.hid(p, self.soft, slack)).product();
-        let x = e.zoom * p[0] / p[2] + mid.0;
-        for s in near.iter().filter(|n| n.0 != own && !(x < n.1 || x > n.2)).map(|n| &sheets[n.0]) {
+        let (x, b) = (e.zoom * p[0] / p[2] + mid.0, &sheets[own].back[2]);
+        let me = [b[0] * e.zoom, b[1] * e.zoom, b[0] * mid.0 + b[1] * mid.1 + b[2]];
+        let dot = |v: &[f64; 3]| (0..3).map(|i| me[i] * v[i]).sum::<f64>();
+        let (lit, edge) = (dot(&way), 0.5 * dot(&me).sqrt());
+        let behind = |c: &[[f64; 3]; 4]| sheets[own].depth.is_none() && lit != 0. && c.iter().all(|c| (dot(c) - 1.) * lit.signum() <= edge);
+        let shown = |n: &&(usize, f64, f64)| n.0 != own && !(x < n.1 || x > n.2) && !ends[n.0].as_ref().is_some_and(behind);
+        for s in near.iter().filter(shown).map(|n| &sheets[n.0]) {
             let b = &s.back;
             let n = [b[2][0] * e.zoom, b[2][1] * e.zoom, b[2][0] * mid.0 + b[2][1] * mid.1 + b[2][2]];
             let (along, from) = ((0..3).map(|i| n[i] * way[i]).sum::<f64>(), (0..3).map(|i| n[i] * p[i]).sum::<f64>());
@@ -319,14 +334,14 @@ mod tests {
                     soft,
                     maps: vec![],
                 };
-                let (lod, sheds, mine) = lamp.sheds(&sheets, &e, mid);
+                let (lod, sheds, mine, ends) = lamp.sheds(&sheets, &e, mid);
                 let every = [0, 1, 2, 3].map(|i| (i, f64::MIN, f64::MAX));
                 for i in 0..107 * 60 * 5 {
                     let ((x, y), z) = ((i % 107 * 3, i / 107 % 60 * 3), [150., 380., 420., 700., 3000.][i / 6420]);
                     let p = [(x as f64 + 0.5 - mid.0) * z / e.zoom, (y as f64 + 0.5 - mid.1) * z / e.zoom, z];
                     let some = super::near(&sheds, y);
-                    let left = lamp.left(p, &sheets, i % 4, (lod, &some), &e, mid);
-                    assert_eq!(left, lamp.left(p, &sheets, i % 4, (lod, &every), &e, mid));
+                    let left = lamp.left(p, &sheets, i % 4, (lod, &some, &ends), &e, mid);
+                    assert_eq!(left, lamp.left(p, &sheets, i % 4, (lod, &every, &ends), &e, mid));
                     (dark, near) = (dark + (left[0] < 1.) as usize, near + some.len());
                 }
                 for (own, i) in (0..6).flat_map(|o| (0..160 * 90).map(move |i| (o, i))) {
@@ -341,14 +356,68 @@ mod tests {
                     let wide = super::near(&sheds, y);
                     let some = onto(&wide, mine[own].as_deref(), y);
                     assert_eq!(onto(&wide, None, y), wide);
-                    let left = lamp.left(p, &sheets, own, (lod, &some), &e, mid);
-                    assert_eq!(left, lamp.left(p, &sheets, own, (lod, &every), &e, mid));
+                    let left = lamp.left(p, &sheets, own, (lod, &some, &ends), &e, mid);
+                    assert_eq!(left, lamp.left(p, &sheets, own, (lod, &every, &ends), &e, mid));
                     (lit, few, many) = (lit + (left[0] < 1.) as usize, few + some.len(), many + wide.len());
                 }
             }
         }
         assert!(dark > 1000 && near < 16 * 107 * 60 * 5 * 4 * 9 / 10, "{dark} {near}");
         assert!(lit > 1000 && few * 3 < many * 2, "{lit} {few} {many}");
+    }
+
+    // a clip that lies wholly behind another, as seen from the light, casts nothing on it, so a lit wall stays clean where the roof meets it
+    #[test]
+    fn faces_behind_cast_nothing() {
+        let (mid, mips) = ((160., 90.), Mips::new(Arc::new(vec![255; 40 * 30 * 4]), (40, 30), true));
+        let e = Eye {
+            view: [[1., 0., 0., -160.], [0., 1., 0., -90.], [0., 0., 1., 400.]],
+            zoom: 400.,
+            focus: 400.,
+            iris: 0.,
+            lens: 0.,
+        };
+        let sheet = |world: Mat| Sheet {
+            mips: &mips,
+            depth: None,
+            casts: true,
+            takes: 1,
+            back: plane(&world, &e, (320, 180), (40., 30.)).unwrap().0,
+            span: [0, 320, 0, 180],
+            alpha: 1.,
+            mul: false,
+        };
+        let sheets = [
+            sheet([[1., 0., 0., 140.], [0., 1., 0., 120.], [0., 0., 1., 0.]]),
+            sheet([[1., 0., 0., 140.], [0., 0., 1., 120.], [0., 1., 0., 0.]]),
+        ];
+        let wall = |way: [f64; 3], soft: f64| {
+            let lamp = Lamp {
+                at: None,
+                way,
+                dark: 1.,
+                glow: [1.; 3],
+                soft,
+                maps: vec![],
+            };
+            let (lod, _, _, ends) = lamp.sheds(&sheets, &e, mid);
+            (1..40)
+                .map(|d| {
+                    lamp.left(
+                        [0., 30. + d as f64 / 4., 400.],
+                        &sheets,
+                        0,
+                        (lod, &[(1, f64::MIN, f64::MAX)], &ends),
+                        &e,
+                        mid,
+                    )[0]
+                })
+                .fold(1., f64::min)
+        };
+        for soft in [0., 3., 6., 12.] {
+            assert_eq!(wall([0.3, -0.8, -0.52], soft), 1.);
+            assert!(wall([0.3, -0.8, 0.52], soft) < 0.5);
+        }
     }
 
     // checking only the drawn part of a 3d model's shadow gives exactly the same shadow as checking all of it

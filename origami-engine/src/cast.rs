@@ -430,7 +430,7 @@ pub fn cast<'a>(
     for (y, row) in (top..).zip(rows.chunks_exact_mut(pw * 4)) {
         let near: Vec<_> = sheds
             .iter()
-            .map(|(lod, all, _)| (*lod, near(all, y), vec![OnceCell::new(); sheets.len()]))
+            .map(|(lod, all, ..)| (*lod, near(all, y), vec![OnceCell::new(); sheets.len()]))
             .collect();
         let seen = |(s, top): (&'a Sheet, usize)| {
             let (b, lim) = (&s.back[2], 1. / e.near());
@@ -531,9 +531,9 @@ pub fn cast<'a>(
                             .iter()
                             .zip(sheds)
                             .zip(&near)
-                            .fold([1.; 3], |lit, ((l, (.., falls)), (lod, near, mine))| {
+                            .fold([1.; 3], |lit, ((l, (.., falls, ends)), (lod, near, mine))| {
                                 let mine = mine[own].get_or_init(|| onto(near, falls[own].as_deref(), y));
-                                let left = l.left(p, sheets, own, (*lod, mine), e, mid);
+                                let left = l.left(p, sheets, own, (*lod, mine, ends), e, mid);
                                 [0, 1, 2].map(|i| lit[i] * left[i])
                             });
                         match s.takes {
