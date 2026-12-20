@@ -40,7 +40,7 @@ pub fn cli() -> Result<()> {
             ];
             let mut preview = Preview::default();
             preview.look = look.into_iter().find(|l| flag(l.0)).map(|l| l.1);
-            preview.wait = true;
+            (preview.wait, preview.once) = (true, true);
             let t: f64 = t.parse()?;
             if preview.look.is_none() {
                 wait(&tl, (t, t), |_, _| {})?;

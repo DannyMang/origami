@@ -502,6 +502,7 @@ pub fn serve(port: u16) {
                 .enforce_origin_validation();
             let (preview, open) = (Arc::<Mutex<Preview>>::default(), Arc::new(()));
             preview.lock().unwrap().wait = true;
+            preview.lock().unwrap().once = true;
             preview.lock().unwrap().room = 1 << 26;
             let service = StreamableHttpService::new(move || Ok(Agent(preview.clone())), Arc::new(NeverSessionManager::default()), config);
             loop {

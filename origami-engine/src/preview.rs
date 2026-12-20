@@ -589,6 +589,7 @@ struct Decoder {
     child: Option<Child>,
     out: Option<UnixStream>,
     next: i64,
+    end: i64,
     feed: Option<(Receiver<Vec<u8>>, Sender<Vec<u8>>, bool)>,
 }
 
@@ -655,6 +656,7 @@ pub struct Preview {
     pub live: bool,
     pub rough: bool,
     pub wait: bool,
+    pub once: bool,
     pub look: Option<Look>,
     seen: Option<((usize, usize), Eye)>,
     pub halt: Arc<AtomicBool>,
@@ -687,6 +689,7 @@ impl Default for Preview {
             live: false,
             rough: false,
             wait: false,
+            once: false,
             look: None,
             seen: None,
             halt: Arc::default(),
@@ -758,7 +761,7 @@ impl Preview {
     fn near(&self, key: &Key, k: i64) -> Option<usize> {
         self.decoders
             .iter()
-            .position(|(o, d)| o == key && d.next <= k && k <= d.next + reach(&key.0))
+            .position(|(o, d)| o == key && d.next <= k && k <= d.next + reach(&key.0) && k < d.end)
     }
 
     fn onward(&self, key: &Key, k: i64) -> Option<usize> {
@@ -892,7 +895,7 @@ impl Preview {
 
     fn lap(&self, key: &Key, k: i64) -> i64 {
         let back = self.decoders.iter().any(|(o, d)| o == key && k < d.next && d.next <= k + 60);
-        if back { self.block(key) } else { 0 }
+        if back && !self.once { self.block(key) } else { 0 }
     }
 
     fn decoder(&mut self, key: &Key, k: i64, from: i64, (n, d): (f64, f64)) -> Option<()> {
@@ -918,6 +921,8 @@ impl Preview {
                 let (seek, cut) = seek(&key.0, at);
                 let cores = thread::available_parallelism().map_or(1, usize::from);
                 let share = (self.shown > 2 && from == k).then(|| (cores / (self.shown - 1)).max(1).to_string());
+                let end = if self.once { k + 1 } else { i64::MAX };
+                let stop = self.once.then(|| (end - from).to_string());
                 let (grid, pix) = match far(&key.0) {
                     true => (format!("scale={}:{}:flags=neighbor", key.1, key.2), "gray16le"),
                     false => (sized(&key.0, down, key.1, key.2), "bgra"),
@@ -943,6 +948,7 @@ impl Preview {
                         .args(lean(&key.0))
                         .args(seek)
                         .args(["-i", &key.0])
+                        .args(stop.iter().flat_map(|n| ["-frames:v", n.as_str()]))
                         .args(out)
                         .stdin(Stdio::null())
                         .stdout(OwnedFd::from(theirs))
@@ -963,6 +969,7 @@ impl Preview {
                         child: Some(child),
                         out: Some(ours),
                         next: from,
+                        end,
                         feed: None,
                     },
                 )
@@ -1063,7 +1070,7 @@ impl Preview {
                 recycle(&mut self.spare, give, len);
             }
             let Some(px) = d.feed.as_ref().and_then(|f| f.0.recv().ok()) else {
-                let ended = d.feed.as_ref().is_some_and(|f| f.2);
+                let ended = d.feed.as_ref().is_some_and(|f| f.2) || d.next == d.end;
                 let died = !ended && d.child.take().is_some_and(|mut c| c.wait().is_ok_and(|s| !s.success()));
                 if died && soft(&key.0) {
                     self.decoders.retain(|(o, _)| o.0 != key.0);
@@ -1930,7 +1937,8 @@ impl Preview {
                 trace(&mut out, (pw, ph), line, ink);
             }
         }
-        let soon = |c: &&Clip| c.kind == Kind::Video && t < c.start && c.start < t + 1.;
+        let once = self.once;
+        let soon = |c: &&Clip| !once && c.kind == Kind::Video && t < c.start && c.start < t + 1.;
         let next = tl.clips.iter().filter(soon).map(|c| c.start).fold(f64::MAX, f64::min);
         for c in tl.clips.iter().filter(soon).filter(|c| c.start == next) {
             let (tw, th, ..) = place(c, (pw as f64, ph as f64), k);
@@ -2376,6 +2384,40 @@ mod tests {
         assert!(
             thumb(&twin, 0., 64, 36, false).is_some_and(|px| Some(px) == thumb(&dir.join("low.mp4").to_string_lossy(), 0., 64, 36, false))
         );
+    }
+
+    // a single still reads only up to the frame it shows, also from a file it draws twice, so its decoders
+    // stop instead of reading ahead, and it shows the same pictures as the preview, also for a later frame
+    #[test]
+    fn stills_read_only_their_frame() {
+        let file = scratch("still-frame").join("a.mp4");
+        film(&file, "testsrc2=s=320x180:r=30:d=3", &[]);
+        let first = Clip {
+            src: file.to_string_lossy().into(),
+            w: 320,
+            h: 180,
+            end: 2.,
+            ..clip("video", "")
+        };
+        let again = Clip {
+            src_in: 0.1,
+            opacity: Val::Fixed(0.5),
+            ..first.clone()
+        };
+        let tl = timeline(30, (320, 180), 2., vec![first, again]);
+        let mut pv = Preview::default();
+        (pv.wait, pv.once) = (true, true);
+        assert!(pv.frame(&tl, 1., (320, 180)) == Preview::default().frame(&tl, 1., (320, 180)));
+        let from = std::time::Instant::now();
+        let running = |pv: &mut Preview| {
+            let all = pv.decoders.iter_mut().flat_map(|(_, d)| d.child.as_mut());
+            all.map(|c| c.try_wait().unwrap().is_none()).filter(|&r| r).count()
+        };
+        while running(&mut pv) > 0 && from.elapsed() < std::time::Duration::from_secs(10) {
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!((pv.decoders.len(), running(&mut pv)), (2, 0));
+        assert!(pv.frame(&tl, 1.5, (320, 180)) == Preview::default().frame(&tl, 1.5, (320, 180)));
     }
 
     // a video that is open but not being played holds only a little memory
