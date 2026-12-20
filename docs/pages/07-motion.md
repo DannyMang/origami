@@ -14,7 +14,7 @@ text("hello", { size: 96 }).for(3)
 - Time is seconds from the clip's start (`1.5`), seconds before its end (`-0.5`), or a share of its length (`"30%"`).
 - `scale`, `pos`, `opacity` and `rotate` take keys on every clip with a picture. `rotate` is in degrees, clockwise.
 - Write keys in time order. Before the first key the value is the first key's; after the last, the last key's.
-- `scale` or `opacity` written twice multiplies. `pos`, `rotate` and `shown` written twice replaces.
+- `scale` or `opacity` written twice multiplies. `pos`, `rotate`, `shown`, `depth`, `rotateX` and `rotateY` written twice replaces.
 
 ## Eases
 
