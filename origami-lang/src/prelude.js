@@ -14,9 +14,9 @@
     return x
   }
   const held = (k, v, lo, hi, most) => typeof v === 'function' ? Object.assign(v, { held: x => fit(k, x, lo, hi, v.line, most) }) : fit(k, v, lo, hi, at, most)
-  const fin = (k, v, lo, hi) => {
+  const fin = (k, v, lo, hi, most) => {
     if (!Number.isFinite(v)) throw new Error(lined(`${k} takes a number`))
-    return fit(k, v, lo, hi)
+    return fit(k, v, lo, hi, at, most)
   }
   const opts = (k, o, names) => names.forEach(n => fin(`${k} ${n}`, o[n] ?? 0))
   const gap = (a, b) => {
@@ -133,9 +133,10 @@
     must(o && typeof o === 'object' && ['parallel', 'spot', 'point'].includes(o.kind ?? 'parallel'), 'light is written light({ kind: "spot", color: "#ffffff", power: 1, cone: 45, inner: 30, shadow: true }), with kind "parallel", "spot" or "point"')
     picks('light', o, ['kind', 'color', 'power', 'cone', 'inner', 'shadow', 'darkness', 'diffusion'])
     must(!o.shadow || o.kind !== 'point', 'a point light casts no shadows: make it a spot')
+    const cone = o.kind === 'spot' ? fin('cone', o.cone ?? 45, 1, 170) : 0
     return {
-      kind: 'light', lamp: o.kind ?? 'parallel', color: paint(o.color ?? '#ffffff'), power: fin('power', o.power ?? 1, 0), size: o.kind === 'spot' ? fin('cone', o.cone ?? 45, 1, 170) : 0,
-      shadow: !!o.shadow, darkness: fin('darkness', o.darkness ?? 1, 0, 1), diffusion: fin('diffusion', o.diffusion ?? 0, 0), inner: fin('inner', o.inner ?? 0, 0, 170),
+      kind: 'light', lamp: o.kind ?? 'parallel', color: paint(o.color ?? '#ffffff'), power: fin('power', o.power ?? 1, 0), size: cone,
+      shadow: !!o.shadow, darkness: fin('darkness', o.darkness ?? 1, 0, 1), diffusion: fin('diffusion', o.diffusion ?? 0, 0), inner: fin('inner', o.inner ?? 0, 0, cone || 170, cone ? 'width of the cone' : undefined),
     }
   }
   const inside = (d, list, what, name) => {
@@ -343,6 +344,7 @@
     if (n && vets[k]) vets[k](a[0], a[1])
     if (!d.kids && d.kind !== 'text' && (k === 'each' || k === 'shown' && !(d.kind === 'path' && d.size))) throw new Error(lined(k === 'shown' ? 'shown is for text, caption and a path with a width' : 'each is for text and caption'))
     if (n && (d.kind === 'sound' || d.kind === 'video' && !d.video) && !heard.includes(k)) throw new Error(lined(`${d.label} is a sound, with no picture for ${k}: a sound takes ${heard.join(', ')}`))
+    if (n && (d.kind === 'light' || d.kind === 'camera') && (k === 'casts' || k === 'accepts')) throw new Error(lined(`${k} goes on a clip or a model, not on a ${d.kind}: shadows come from light({ shadow: true })`))
     const o = d.kids && (d.kind ? loud : deep).includes(k) ? { ...d, kids: d.kids.map(c => work(c.$, k, 0, a)) } : ops[k](d, ...a)
     o.line = n || d.line
     return clip(o)

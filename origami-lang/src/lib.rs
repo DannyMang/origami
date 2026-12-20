@@ -1428,6 +1428,33 @@ fn finish(out: &str, kept: Vec<Vec<f32>>, files: Vec<(u32, PathBuf)>, measure: M
             said.0, said.1
         );
     }
+    let frames = |v: &Val| if let Val::Frames(_, s, _) = v { s.len() } else { 1 };
+    let blind = |c: &&Clip| {
+        let (half, flat) = (Val::Fixed(0.5), Val::Fixed(0.));
+        let own = [
+            c.pos.0.as_ref().unwrap_or(&half),
+            c.pos.1.as_ref().unwrap_or(&half),
+            c.depth.as_ref().unwrap_or(&flat),
+        ];
+        c.aim.as_ref().is_some_and(|a| {
+            let n = own.into_iter().chain(a).map(frames).fold(1, usize::max);
+            (0..n).any(|i| own.iter().zip(a).all(|(o, a)| o.at(i) == a.at(i)))
+        })
+    };
+    if tl.note.is_empty()
+        && let Some(c) = tl.clips.iter().find(blind)
+    {
+        tl.note = format!(
+            "line {}: {} aims at the point where it stands, which gives no direction: it points as if it had no aim",
+            c.line,
+            c.name()
+        );
+    }
+    if tl.note.is_empty()
+        && let Some(m) = models().find(|m| (0..frames(&m.scale)).all(|i| m.scale.at(i) == 0.))
+    {
+        tl.note = format!("line {}: {} is at scale 0, so it is not seen", m.line, m.name());
+    }
     tl.note = tl.note.chars().take(1000).collect();
     tl.files = files;
     Ok(tl)
@@ -4206,6 +4233,44 @@ cat(a, model('room.gltf', { animation: 'Run' }).trim(1, 4).speed(2), model('case
         assert_eq!(
             lit(9),
             "line 2: this light does not reach room: a model is lit by its first 8 lights"
+        );
+    }
+
+    // a spot's inner wider than its cone, shadows asked of a light or camera, an aim at the point where a light
+    // or camera stands and a model at scale 0 are each noted or stopped on their line
+    #[test]
+    fn idle_light_and_model_settings_are_noted() {
+        let dir = scratch("idle");
+        fs::write(dir.join("room.glb"), "x").unwrap();
+        let note = |s: &str| run(&dir, &format!("stack(rect(9, 9),\n  {s}).for(1)")).unwrap().note;
+        assert_eq!(
+            note("light({ kind: 'spot', cone: 30, inner: 60 })"),
+            "line 2: inner 60 is lowered to 30, the width of the cone"
+        );
+        assert_eq!(note("light({ kind: 'spot', cone: 30, inner: 20 })"), "");
+        assert_eq!(
+            fails(&dir, "light().casts()"),
+            "line 1: casts goes on a clip or a model, not on a light: shadows come from light({ shadow: true })"
+        );
+        assert_eq!(
+            fails(&dir, "camera().accepts(false)"),
+            "line 1: accepts goes on a clip or a model, not on a camera: shadows come from light({ shadow: true })"
+        );
+        assert_eq!(run(&dir, "stack(rect(9, 9), light(), camera()).casts().for(1)").unwrap().note, "");
+        let aimed = "line 2: camera aims at the point where it stands, which gives no direction: it points as if it had no aim";
+        assert_eq!(note("camera().pos(0.5, 0.5).depth(-1).aim(0.5, 0.5, -1)"), aimed);
+        assert_eq!(note("camera().depth(-1).aim(0.5, 0.5, -1)"), aimed);
+        assert_eq!(note("light().aim(0.2, 0.3, -1).pos(0.2, 0.3)"), aimed.replace("camera", "light"));
+        assert_eq!(note("camera().aim(0.5, 0.5, 0)"), "");
+        assert_eq!(note("model('room.glb').scale(0)"), "line 2: room is at scale 0, so it is not seen");
+        assert_eq!(
+            note("model('room.glb').scale(() => 0)"),
+            "line 2: room is at scale 0, so it is not seen"
+        );
+        assert_eq!(note("model('room.glb').scale(keys([0, 0], [1, 1]))"), "");
+        assert_eq!(
+            fails(&dir, "model('room')"),
+            "line 1: model is written model(\"case.glb\", { light: \"studio.exr\", unit: 1 }), the file named with its extension: .glb, .gltf, .fbx or .obj"
         );
     }
 
