@@ -78,10 +78,23 @@ pub fn stroke(pts: &[(f64, f64)], half: f64, shown: f64, dash: Option<[f64; 3]>)
         }
         None => vec![(0., end)],
     };
+    let boxes: Vec<(f64, f64)> = (0..pts.len() - 1)
+        .step_by(32)
+        .map(|j| {
+            pts[j..pts.len().min(j + 33)]
+                .iter()
+                .fold((f64::MAX, f64::MIN), |(lo, hi), p| (lo.min(p.1), hi.max(p.1)))
+        })
+        .collect();
     move |[ox, top, cw, ch]: [usize; 4], put: &mut dyn FnMut(usize, f32)| {
         let (low, wide) = (top + ch, ox + cw);
         let edge = |v: f64, n: usize| v.clamp(0., n as f64) as usize;
-        for (j, (a, b)) in pts.iter().zip(&pts[1..]).enumerate() {
+        let near = boxes
+            .iter()
+            .enumerate()
+            .filter(|(_, (lo, hi))| edge(lo - half - 1., low) < low && edge(hi + half + 2., low) > top);
+        for j in near.flat_map(|(g, _)| g * 32..(g * 32 + 32).min(pts.len() - 1)) {
+            let (a, b) = (&pts[j], &pts[j + 1]);
             if edge(a.1.min(b.1) - half - 1., low) >= low || edge(a.1.max(b.1) + half + 2., low) <= top {
                 continue;
             }
@@ -99,11 +112,10 @@ pub fn stroke(pts: &[(f64, f64)], half: f64, shown: f64, dash: Option<[f64; 3]>)
                 let ((ax, ay), (bx, by)) = (at(from), at(to));
                 let (ex, ey) = (bx - ax, by - ay);
                 let (long, (first, last)) = (ex.hypot(ey).max(1e-9), (from >= far[j], to <= far[j + 1]));
-                let (reach, tail, head) = (
-                    half + 0.5,
-                    if first { -0.5 } else { -half - 0.5 },
-                    long + if last { 0.5 } else { half + 0.5 },
-                );
+                let (reach, tail, head) = (half + 0.5, if first { -0.5 } else { 0. }, long + if last { 0.5 } else { 0. });
+                let cut = |on: bool, v: f64| if on { 0.5 + v } else { 1. };
+                let most = if ring { 1. } else { to - from };
+                let whole = most.min(1.);
                 let within = |e: f64, lo: f64, hi: f64| match e {
                     e if e > 0. => (lo / e, hi / e),
                     e if e < 0. => (hi / e, lo / e),
@@ -116,14 +128,24 @@ pub fn stroke(pts: &[(f64, f64)], half: f64, shown: f64, dash: Option<[f64; 3]>)
                         within(ex, tail * long - py * ey, head * long - py * ey),
                         within(ey, py * ex - reach * long, py * ex + reach * long),
                     );
-                    let (left, right) = (run.0.max(side.0) + ax - 1.5, run.1.min(side.1) + ax + 1.5);
-                    for x in edge(left.max(ax.min(bx) - half - 1.), wide).max(ox)..edge(right.min(ax.max(bx) + half + 2.), wide) {
+                    let cap = |on: bool, (cx, cy): (f64, f64)| match (reach * reach - (py - cy) * (py - cy)).sqrt() {
+                        w if on && w > 0. => (cx - w, cx + w),
+                        _ => (f64::MAX, f64::MIN),
+                    };
+                    let (left, right) = [(run.0.max(side.0), run.1.min(side.1)), cap(!first, (0., 0.)), cap(!last, (ex, ey))]
+                        .into_iter()
+                        .filter(|p| p.0 < p.1)
+                        .fold((f64::MAX, f64::MIN), |a, p| (a.0.min(p.0), a.1.max(p.1)));
+                    for x in edge((left + ax - 0.5).max(ax.min(bx) - half - 1.), wide).max(ox)
+                        ..edge((right + ax + 0.5).min(ax.max(bx) + half + 2.), wide)
+                    {
                         let px = x as f64 + 0.5 - ax;
                         let along = (px * ex + py * ey) / long;
                         let t = (along / long).clamp(0., 1.);
-                        let cut = |on: bool, v: f64| if on { 0.5 + v } else { 1. };
-                        let most = if ring { 1. } else { to - from };
-                        let ends = cut(first, along).min(cut(last, long - along)).min(most).clamp(0., 1.);
+                        let ends = match first || last {
+                            true => cut(first, along).min(cut(last, long - along)).min(most).clamp(0., 1.),
+                            false => whole,
+                        };
                         let ink = (0.5 + half - (px - t * ex).hypot(py - t * ey)).clamp(0., 1.) * ends;
                         put((y - top) * cw + x - ox, ink as f32);
                     }
