@@ -164,7 +164,7 @@ stack(
 
 - `depth` after `follow` lifts the clip off the path's face: it is the depth before the path is turned, so on a floor a lower depth is higher up.
 - The share is read on the timeline's clock. On a closed path it wraps, so `keys([0, 0], [4, 2])` goes round twice.
-- A clip other than a camera rides the path by its middle and does not turn.
+- A clip other than a camera rides the path by its middle on the path's face, so on a floor it lies flat like the path, and `.rotateX(90)` after `follow` stands it up. It does not turn to look where the path goes.
 - The path's points must stay still.
 
 ## model
