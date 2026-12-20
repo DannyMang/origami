@@ -791,9 +791,16 @@
     closed: c.closed, dash: c.dash?.map(v => sample(c, v)), focus: c.focus == null ? undefined : sample(c, c.focus), aperture: c.aperture, aim: c.aim?.map(v => sample(c, v)), mid: c.mid, light: c.light, animation: c.animation,
     lamp: c.lamp, power: unless(c.power ?? 0, 0), shadow: c.shadow, darkness: unless(c.darkness ?? 0, 0), diffusion: unless(c.diffusion ?? 0, 0), inner: unless(c.inner ?? 0, 0), casts: c.casts, accepts: c.accepts,
   })
+  const joints = new Map()
   const rig = c => {
-    const out = []
+    const out = [], when = `${c.start} ${c.end}`
     for (let p = c.parent; p; p = p.parent) {
+      const box = joints.get(p) ?? joints.set(p, new Map()).get(p), was = box.get(when)
+      if (was) {
+        const [j, moves] = was
+        out.push(moves.length ? { ...j, ...Object.fromEntries(moves.map(k => [k, [j[k][0], __keep(j[k][1])]])) } : j)
+        continue
+      }
       const [x, y, z, scale, rotate, pitch, yaw] = ['x', 'y', 'depth', 'scale', 'rotate', 'rotateX', 'rotateY'].map(k => read(p, k, true))
       const from = (Q.get(p.id) ?? { start: 0 }).start, held = f => {
         within++
@@ -801,7 +808,9 @@
         within--
         return Number.isFinite(v) ? v : sample(c, Object.assign((t, d, T) => f(T), { line: p.line, [run]: (n, d, from) => f.all(n, from) }))
       }
-      out.push({ x: held(x), y: held(y), z: held(z), at: [x(from), y(from), z(from)], scale: held(scale), rotate: held(rotate), pitch: held(pitch), yaw: held(yaw) })
+      const j = { x: held(x), y: held(y), z: held(z), at: [x(from), y(from), z(from)], scale: held(scale), rotate: held(rotate), pitch: held(pitch), yaw: held(yaw) }
+      box.set(when, [j, Object.keys(j).filter(k => k !== 'at' && Array.isArray(j[k]))])
+      out.push(j)
     }
     return out.length ? out : undefined
   }
@@ -854,6 +863,7 @@
     R.clear()
     roads.clear()
     M.clear()
+    joints.clear()
     P = P.filter(c => c.video || c.gain > 0)
     const late = P.find(c => !(c.start >= -DAY && c.end <= DAY))
     if (late) throw new Error(`line ${late.line}: ${late.label} would end more than 24 hours in`)

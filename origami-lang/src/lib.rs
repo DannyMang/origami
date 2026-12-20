@@ -3574,6 +3574,16 @@ stack(road, ...Array.from({ length: 40 }, (_, i) => rect(20, 20).follow(road, i 
         assert_eq!((t.clips.len(), &j.x, &j.yaw), (2000, &Val::Fixed(0.5), &Val::Fixed(1999.)));
     }
 
+    // thousands of clips on one turning empty open in time, each turning with it from its own start
+    #[test]
+    fn clips_on_one_turning_empty_stay_fast() {
+        let t = tl(
+            "const spin = empty().rotateY(t => t * 20)\nstack(...Array.from({ length: 2000 }, () => rect(20, 20).parent(spin)), rect(20, 20).at(1).parent(spin)).for(60)",
+        );
+        let yaw = |i: usize| &t.clips[i].rig[0].yaw;
+        assert_eq!((t.clips.len(), yaw(0), yaw(0).at(30), yaw(2000).at(0)), (2001, yaw(1999), 20., 20.));
+    }
+
     // a clip that follows another reads it where the timeline places it, and a clip on a path rides it
     // measured on the final frame, even when the script looked at the value earlier
     #[test]
