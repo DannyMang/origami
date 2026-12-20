@@ -643,7 +643,7 @@ pub struct Preview {
     groups: [HashMap<Spot, Held>; 2],
     twins: Vec<(Clip, String, Px)>,
     depths: [HashMap<(usize, u64), Arc<Depth>>; 2],
-    ups: [HashMap<usize, Arc<Up>>; 2],
+    ups: [HashMap<usize, (Px, Arc<Up>)>; 2],
     spare: Vec<Vec<u8>>,
     stamps: HashMap<String, (Option<(u64, SystemTime)>, Option<bool>)>,
     at: f64,
@@ -1484,7 +1484,7 @@ impl Preview {
                         shades.extend(maps.into_iter().filter_map(|(n, px)| {
                             let l = lights(tl, c).nth(n)?.0;
                             let up = match l.diffusion > 0. || soft {
-                                true => kept(ups, upper, Arc::as_ptr(&px) as usize, || Arc::new(up(&px, SIDE))),
+                                true => kept(ups, upper, Arc::as_ptr(&px) as usize, || (px.clone(), Arc::new(up(&px, SIDE)))).1,
                                 false => Arc::default(),
                             };
                             Some((*c, i as f64, l, inked(&px, SIDE), px, of, up))

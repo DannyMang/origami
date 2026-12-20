@@ -165,7 +165,7 @@ impl Map {
         let (l, top, w) = ((2. * wide).log2(), self.up.len(), [1., 2., 1.]);
         let tent = |l: usize| {
             let k = l.min(top).saturating_sub(1);
-            let at = |i: usize| (i as f64 - 1.) * (1u64 << k) as f64;
+            let at = |i: usize| (i as f64 - 1.) * (1u64 << k) as f64 * (2. * wide - 1.).min(1.);
             (0..9)
                 .map(|i| w[i % 3] * w[i / 3] * tap(k, (u + at(i % 3), v + at(i / 3))))
                 .sum::<f64>()
@@ -535,6 +535,8 @@ mod tests {
         let fade: Vec<f64> = (0..129).map(|x| m.hid([x as f64 / 4. - 16., 0.3, 90.], 10., 2.)).collect();
         assert!(fade[0] > 0.99 && fade[128] < 0.01);
         assert!(fade.windows(2).all(|w| w[1] < w[0] || w[0] > 0.99 || w[1] < 0.01), "{fade:?}");
+        let near = |soft: f64| m.hid([0.3, 0.3, 90.], soft, 2.);
+        assert!((near(0.999) - near(1.001)).abs() < 0.01, "{} {}", near(0.999), near(1.001));
         let (a, b) = (25f64.to_radians().cos(), 25f64.to_radians().sin());
         let px: Vec<u8> = (0..256 * 256)
             .flat_map(|i| {
