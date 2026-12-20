@@ -560,8 +560,9 @@
     camera: leaf((o = {}) => {
       must(typeof o === 'object', 'camera is written camera({ lens: 35, aperture: 300, focus: 1.2 })')
       picks('camera', o, ['lens', 'aperture', 'focus'])
-      const lens = fin('lens', o.lens ?? 50, 1, 1000)
-      return { kind: 'camera', src: '', video: false, audio: false, label: 'camera', size: lens, depth: -lens / 36, aperture: fin('aperture', o.aperture ?? 0, 0), focus: o.focus == null ? null : anim('focus', o.focus) }
+      const lens = fin('lens', o.lens ?? 50, 1, 1000), aperture = fin('aperture', o.aperture ?? 0, 0)
+      if (aperture > 16384) note ??= lined(`aperture ${aperture} is over 16384, wider than any picture: everything out of focus blurs away`)
+      return { kind: 'camera', src: '', video: false, audio: false, label: 'camera', size: lens, depth: -lens / 36, aperture, focus: o.focus == null ? null : held('focus', anim('focus', o.focus), Math.round(lens / 36 / 64 * 1e4) / 1e4) }
     }),
     model: leaf((p, o = {}) => {
       must(!/\.blend$/i.test(p), 'model() reads .glb, .gltf, .fbx and .obj files: export this one from Blender as glTF')

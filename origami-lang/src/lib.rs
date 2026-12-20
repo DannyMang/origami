@@ -1380,28 +1380,35 @@ fn finish(out: &str, kept: Vec<Vec<f32>>, files: Vec<(u32, PathBuf)>, measure: M
             c.name()
         );
     }
-    for f in tl.clips.iter_mut().flat_map(|c| &mut c.fx) {
-        let (v, lo, hi, said) = match f {
-            Fx::Lens(v) => (
+    for c in &mut tl.clips {
+        let near = ((c.size / 36. / 64. * 1e4).round() / 1e4) as f32;
+        let focus = c.focus.as_mut().map(|v| {
+            let said = format!("focus goes below {near} and is held at {near}, the least it takes");
+            (v, near, f32::MAX, said)
+        });
+        let fx = c.fx.iter_mut().filter_map(|f| match f {
+            Fx::Lens(v) => Some((
                 v,
                 -170.,
                 170.,
-                "lens goes past 170 either way and is held at 170, the most it takes",
-            ),
-            Fx::Blur(v) => (
+                "lens goes past 170 either way and is held at 170, the most it takes".into(),
+            )),
+            Fx::Blur(v) => Some((
                 v,
                 f32::MIN,
                 16384.,
-                "blur goes past 16384 and is held at 16384, the widest a picture can be",
-            ),
-            _ => continue,
-        };
-        if let Val::Frames(n, s, _) = v
-            && s.iter().any(|x| !(lo..=hi).contains(x))
-        {
-            s.iter_mut().for_each(|x| *x = x.clamp(lo, hi));
-            if tl.note.is_empty() {
-                tl.note = if *n > 0 { format!("line {n}: {said}") } else { said.into() };
+                "blur goes past 16384 and is held at 16384, the widest a picture can be".into(),
+            )),
+            _ => None,
+        });
+        for (v, lo, hi, said) in focus.into_iter().chain(fx) {
+            if let Val::Frames(n, s, _) = v
+                && s.iter().any(|x| !(lo..=hi).contains(x))
+            {
+                s.iter_mut().for_each(|x| *x = x.clamp(lo, hi));
+                if tl.note.is_empty() {
+                    tl.note = if *n > 0 { format!("line {n}: {said}") } else { said };
+                }
             }
         }
     }
@@ -4012,6 +4019,26 @@ stack(caption('a'), caption('b', { width: null }), text('c'), text('d', { width:
         let all = fonts();
         assert!(all.contains(&"Menlo".to_string()) && all.iter().all(|n| face(Path::new("/nowhere"), n).is_some()));
         assert!(all.windows(2).all(|w| w[0] != w[1]));
+    }
+
+    // a camera focuses no nearer than 1/64 of its resting distance, the nearest place it draws, and an aperture
+    // wider than any picture is noted
+    #[test]
+    fn focus_and_aperture_are_noted() {
+        let cam = |o: &str| tl(&format!("stack(rect(9, 9).depth(0.5),\n  camera({{ {o} }})).for(1)"));
+        assert_eq!(cam("focus: -1").note, "line 2: focus -1 is raised to 0.0217, the least it takes");
+        assert_eq!(cam("focus: 0.0217").note, "");
+        assert_eq!(
+            cam("focus: () => 0").note,
+            "line 2: focus 0 is raised to 0.0217, the least it takes"
+        );
+        let t = cam("focus: keys([0, 1], [1, -1])");
+        assert!(matches!(&t.clips[1].focus, Some(Val::Frames(2, s, _)) if s[0] == 1. && s[29] == 0.0217));
+        assert_eq!(t.note, "line 2: focus goes below 0.0217 and is held at 0.0217, the least it takes");
+        assert_eq!(
+            cam("aperture: 1e6").note,
+            "line 2: aperture 1000000 is over 16384, wider than any picture: everything out of focus blurs away"
+        );
     }
 
     // .depth(), .rotateX(), .rotateY() and .parent() place clips in 3d, children move with their parent,
