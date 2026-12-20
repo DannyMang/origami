@@ -5,10 +5,10 @@ use crate::{
     memo::{films, key, memo},
     model::{Film, SIDE, deep, film, lights, lit, shade, view},
     pixels::{blit, crop, join, lift, meet, nudge, spin, straight, wipe},
-    place::{alpha, frozen, grown, live, part, place, plain, seat, steady},
+    place::{alpha, frozen, grown, live, part, place, plain, seat, steady, within},
     shade::{Lamp, Lens, Map, Sheds, inked},
     shape,
-    space::{Eye, Flat, Look, drift, eye, framed, frustum, inverse, mul, plane, pose, sharp},
+    space::{Eye, Flat, Look, ahead, drift, eye, framed, frustum, inverse, mul, plane, pose, sharp, window},
     text::{self, Glyph, rgba},
     timing::{index, seam, stamp},
 };
@@ -641,6 +641,7 @@ pub struct Preview {
     was: (HashMap<String, Option<Px>>, HashMap<String, Laid>),
     mips: [HashMap<usize, Arc<Mips>>; 2],
     groups: [HashMap<Spot, Held>; 2],
+    lately: [HashMap<u32, (u8, bool)>; 2],
     twins: Vec<(Clip, String, Px)>,
     depths: [HashMap<usize, Arc<Depth>>; 2],
     spare: Vec<Vec<u8>>,
@@ -674,6 +675,7 @@ impl Default for Preview {
             was: Default::default(),
             mips: Default::default(),
             groups: Default::default(),
+            lately: Default::default(),
             twins: vec![],
             depths: Default::default(),
             spare: vec![],
@@ -1086,9 +1088,13 @@ impl Preview {
         self.frames.get(&(key.clone(), k)).cloned()
     }
 
-    fn layer(&mut self, c: &Clip, t: f64, tl: &Timeline, frame: (f64, f64), k: f64, q: f64) -> Option<Layer> {
+    fn layer(&mut self, c: &Clip, t: f64, tl: &Timeline, frame: (f64, f64), k: f64, q: f64, view: Option<[f64; 4]>) -> Option<Layer> {
         let ((tw, th, x, y), size) = (place(c, frame, k), (frame.0 as usize, frame.1 as usize));
-        let (cut, tw, th, fps) = (part(c, (tw, th, x, y), size), tw as usize, th as usize, tl.fps);
+        let cut = match view {
+            Some(v) => within(v, (tw as usize, th as usize)),
+            None => part(c, (tw, th, x, y), size),
+        };
+        let (tw, th, fps) = (tw as usize, th as usize, tl.fps);
         let len = cut[2] * cut[3] * 4;
         let i = ((t - c.start) * fps as f64).round() as usize;
         if c.kind == Kind::Group {
@@ -1353,7 +1359,7 @@ impl Preview {
         };
         if c.kind != Kind::Text || c.parts.is_empty() && c.shown == Val::Fixed(1.) {
             let small = self.live && c.kind != Kind::Group && c.fx.iter().any(|f| matches!(f, Fx::Blur(_)));
-            let Some((px, (sw, sh), _, cut)) = self.layer(c, t, tl, (w, h), k, if small { q } else { 1. }) else {
+            let Some((px, (sw, sh), _, cut)) = self.layer(c, t, tl, (w, h), k, if small { q } else { 1. }, None) else {
                 return [0; 4];
             };
             let (tw, th) = match small {
@@ -1469,8 +1475,28 @@ impl Preview {
     fn scene(&mut self, out: &mut [u8], run: &[&Clip], tl: &Timeline, t: f64, (pw, ph): (usize, usize), k: f64) -> [usize; 4] {
         let (size, fps, mut flats, mut ghosts, mut shades) = ((pw as f64, ph as f64), tl.fps as f64, vec![], vec![], vec![]);
         let (seen, open) = (self.chart(tl, (pw, ph)), tl.shutter / 360.);
-        let front = seen.unwrap_or_else(|| eye(tl, t, 0., size, None));
-        let ends = [-open / 2., open / 2.].map(|a| seen.unwrap_or_else(|| eye(tl, t, a, size, None)));
+        let sight = |a: f64| seen.unwrap_or_else(|| eye(tl, t, a, size, None));
+        let later = |n: f64| seen.unwrap_or_else(|| eye(tl, t + n / fps, 0., size, None));
+        let (front, ends) = (sight(0.), [-open / 2., open / 2.].map(sight));
+        let (gap, least, most) = match (self.live, pw < tl.size.0 as usize) {
+            (true, _) => (3., 2., 8.),
+            (false, true) => (1.5, 4., 16.),
+            (false, false) => (1.5, 4., 32.),
+        };
+        let times = || -> Vec<(f64, Eye)> {
+            let drift: Vec<f64> = (0..5).map(|q| (q as f64 / 4. - 0.5) * open).collect();
+            let mut shut: Vec<f64> = (least as usize..=most as usize)
+                .flat_map(|n| (0..n).map(move |j| ((j as f64 + 0.5) / n as f64 - 0.5) * open))
+                .filter(|s| !drift.contains(s))
+                .collect();
+            shut.sort_by(f64::total_cmp);
+            shut.dedup();
+            match open > 0. {
+                true => drift.into_iter().chain(shut).map(|s| (s, sight(s))).collect(),
+                false => vec![(0., front)],
+            }
+        };
+        let (mut eyes, mut stirred): (Option<Vec<(f64, Eye)>>, bool) = (None, false);
         for c in run {
             let at = held(c, t);
             let i = ((at - c.start) * fps).round() as usize;
@@ -1500,8 +1526,49 @@ impl Preview {
                 }
                 continue;
             }
+            let kids = match c.kind == Kind::Group {
+                true => inside(tl, c.id, at),
+                false => vec![],
+            };
+            let ((tw, th, ..), warm) = (
+                place(c, size, k),
+                c.kind == Kind::Video || kids.iter().any(|m| matches!(m.kind, Kind::Video | Kind::Model)),
+            );
+            let slim = (c.kind == Kind::Path).then(|| {
+                let [x0, y0, x1, y1] = shape::bounds(c).map(Val::Fixed);
+                Clip {
+                    points: vec![(x0, y0), (x1, y1)],
+                    curve: false,
+                    ..(*c).clone()
+                }
+            });
+            let slim = slim.as_ref().unwrap_or(c);
+            let turn = |s: f64| pose(slim, i as f64 + s, size, (tw, th), baked);
+            if c.kind == Kind::Image {
+                let name = format!("{}|{}x{}", c.src, tw as usize, th as usize);
+                self.stills.extend(self.was.0.remove_entry(&name));
+            }
+            let hidden = !warm
+                && (a <= 0.
+                    || c.casts.is_empty() && ahead(&mul(&front.view, &turn(0.)), &front, size, 4.) == 0 && {
+                        let eyes = eyes.get_or_insert_with(&times);
+                        eyes.iter().all(|(s, e)| ahead(&mul(&e.view, &turn(*s)), e, size, 4.) == 0)
+                    });
+            let (left, whole) = self.lately[1].get(&c.id).copied().unwrap_or_default();
+            if hidden && left == 0 {
+                if a > 0. {
+                    let sheet = |(s, e): &(f64, Eye)| {
+                        let span = if baked { size } else { (tw, th) };
+                        plane(&turn(*s), e, (pw, ph), span).filter(|(_, p)| p[0] < p[1] && p[2] < p[3])
+                    };
+                    let sheets: Vec<_> = eyes.get_or_insert_with(&times).iter().take(5).map(sheet).collect();
+                    stirred |= sheets.iter().any(|p| *p != sheets[0]);
+                }
+                continue;
+            }
+            self.lately[0].insert(c.id, (if hidden { left - 1 } else { 30 }, whole));
             let got = if baked {
-                let ((tw, th, ..), mut own) = (place(c, size, k), vec![0; pw * ph * 4]);
+                let mut own = vec![0; pw * ph * 4];
                 let bare = Clip {
                     depth: None,
                     rig: vec![],
@@ -1511,22 +1578,51 @@ impl Preview {
                 self.moved(&mut own, &bare, at, tl, (pw, ph), k, i, 1., false);
                 Some((Arc::new(straight(own)), (pw, ph), [0, 0, pw, ph], (tw, th), (1., 1.)))
             } else {
-                let ((tw, th, ..), up) = (
-                    place(c, size, k),
-                    matches!(c.kind, Kind::Text | Kind::Rect | Kind::Line | Kind::Path | Kind::Star),
-                );
+                let up = matches!(c.kind, Kind::Text | Kind::Rect | Kind::Line | Kind::Path | Kind::Star);
                 let seen = [(0., &front), (-open / 2., &ends[0]), (open / 2., &ends[1])]
                     .map(|(a, e)| (pose(c, i as f64 + a, size, (tw, th), false), e));
                 let grain = |m: &Clip| m.fx.iter().any(|f| matches!(f, Fx::Noise(..) | Fx::Fractal { .. }));
                 let small = c.kind == Kind::Group
                     && c.casts.is_empty()
                     && !grain(c)
-                    && inside(tl, c.id, at)
-                        .iter()
-                        .all(|m| !matches!(m.kind, Kind::Video | Kind::Model) && !grain(m));
+                    && kids.iter().all(|m| !matches!(m.kind, Kind::Video | Kind::Model) && !grain(m));
                 let fine = sharp(&seen, (tw, th), (up, c.projected() || small, c.projected()));
                 let fill = fine < 1. && matches!(c.kind, Kind::Rect | Kind::Line | Kind::Image | Kind::Color);
-                let got = self.layer(c, at, tl, (size.0 * fine, size.1 * fine), k * fine, 1.);
+                let cut = matches!(c.kind, Kind::Rect | Kind::Line | Kind::Path | Kind::Star)
+                    && tw * th * fine * fine > 8. * size.0 * size.1
+                    && c.fx.is_empty()
+                    && c.casts.is_empty()
+                    && c.grade.as_ref().is_none_or(|g| g.vignette.is_none())
+                    && front.iris == 0.;
+                let sees = |n: f64| {
+                    let e = later(n);
+                    (mul(&e.view, &turn(n)), e.zoom)
+                };
+                let view = cut
+                    .then(|| {
+                        let poses: Vec<_> = eyes.get_or_insert_with(&times).iter().map(|(s, e)| (turn(*s), e)).collect();
+                        let faced = poses.iter().all(|(m, e)| ahead(&mul(&e.view, m), e, size, 16.) == 4);
+                        faced.then(|| window(&poses, (tw, th), size))
+                    })
+                    .flatten()
+                    .filter(|v| {
+                        !whole
+                            && (v.is_none()
+                                || (-30..31)
+                                    .map(f64::from)
+                                    .filter(|n| live(c, t + n / fps))
+                                    .all(|n| sees(n) == sees(0.)))
+                    });
+                if cut && view.is_none() {
+                    self.lately[0].entry(c.id).and_modify(|l| l.1 = true);
+                }
+                let got = match view {
+                    Some(None) => {
+                        let (w, h, ..) = place(c, (size.0 * fine, size.1 * fine), k * fine);
+                        (w as usize * h as usize > 0).then(|| (Arc::new(vec![]), (w as usize, h as usize), (0, 0), [0; 4]))
+                    }
+                    view => self.layer(c, at, tl, (size.0 * fine, size.1 * fine), k * fine, 1., view.flatten()),
+                };
                 got.map(|(px, s, _, cut)| match fill {
                     true => (px, s, cut, (tw, th), (s.0 as f64 / tw, s.1 as f64 / th)),
                     false => (px, s, cut, (s.0 as f64 / fine, s.1 as f64 / fine), (fine, fine)),
@@ -1536,15 +1632,13 @@ impl Preview {
                 && a > 0.
             {
                 let [now, was] = &mut self.mips;
-                let mips = kept(now, was, Arc::as_ptr(&px) as usize, || Arc::new(Mips::new(px, s, cut, true)));
+                let mips = match px.is_empty() {
+                    true => Arc::new(Mips::new(px, s, cut, true)),
+                    false => kept(now, was, Arc::as_ptr(&px) as usize, || Arc::new(Mips::new(px, s, cut, true))),
+                };
                 flats.push((*c, i as f64, a, baked, mips, tile, fine, None));
             }
         }
-        let (gap, least, most) = match (self.live, pw < tl.size.0 as usize) {
-            (true, _) => (3., 2., 8.),
-            (false, true) => (1.5, 4., 16.),
-            (false, false) => (1.5, 4., 32.),
-        };
         let lamp = |l: &Clip, e: &Eye, ahead: f64| {
             let m = mul(&e.view, &pose(l, ((t - l.start) * fps).round() + ahead, size, (0., 0.), false));
             let (long, back) = ((0..3).map(|r| m[r][2].powi(2)).sum::<f64>().sqrt().max(1e-9), inverse(&e.view));
@@ -1591,7 +1685,7 @@ impl Preview {
             let path: Vec<Flat> = poses.iter().filter_map(|s| Some(s.0[j]?.0)).collect();
             (path.len() > 1).then(|| drift(&path, size))
         });
-        let shots = match poses.iter().all(|s| s.0 == poses[0].0) {
+        let shots = match !stirred && poses.iter().all(|s| s.0 == poses[0].0) {
             true => 1,
             false => (moved.fold(0., f64::max) / gap).ceil().clamp(least, most) as usize,
         };
@@ -1751,7 +1845,7 @@ impl Preview {
         open.then_some(())?;
         flat.src = name(&file);
         let (_, i, rate) = Self::cell(&flat, t, tl.fps, size, false);
-        let px = self.layer(&flat, t, tl, (size.0 as f64, size.1 as f64), k, 1.)?.0;
+        let px = self.layer(&flat, t, tl, (size.0 as f64, size.1 as f64), k, 1., None)?.0;
         let mut read = |(src, (w, h)): &(String, (usize, usize))| self.video((src.clone(), *w, *h), i, rate);
         let far = read(&sides[0])?;
         let shades = maps.iter().zip(&sides[1..]).map(|(n, side)| Some((*n, read(side)?)));
@@ -1881,7 +1975,7 @@ impl Preview {
         if !plain(c) {
             return self.moved(out, c, t, tl, (pw, ph), k, i, a, c.kind == Kind::Text && steady(c));
         }
-        let Some((px, _, (x, y), [left, top, sw, sh])) = self.layer(c, t, tl, (pw as f64, ph as f64), k, 1.) else {
+        let Some((px, _, (x, y), [left, top, sw, sh])) = self.layer(c, t, tl, (pw as f64, ph as f64), k, 1., None) else {
             return [0; 4];
         };
         let (x, y) = (x.saturating_add(left as i64), y.saturating_add(top as i64));
@@ -1937,6 +2031,7 @@ impl Preview {
         let was = std::mem::replace(&mut self.was, (std::mem::take(&mut self.stills), std::mem::take(&mut self.texts)));
         self.mips[1] = std::mem::take(&mut self.mips[0]);
         self.groups[1] = std::mem::take(&mut self.groups[0]);
+        self.lately[1] = std::mem::take(&mut self.lately[0]);
         self.depths[1] = std::mem::take(&mut self.depths[0]);
         self.spare
             .extend(was.0.into_values().flatten().filter_map(|px| Arc::try_unwrap(px).ok()));
@@ -3155,6 +3250,107 @@ stack(color('#000000'), stack(rect(300, 200, {{ color: '#ff8800' }}).centered().
         assert!(most < Some(&96) && sum < off.len() as u64 / 16, "{most:?} {sum}");
     }
 
+    // 3d clips behind the camera at every shutter sample, or fully transparent, are not drawn, and the frame stays the same;
+    // a picture behind the camera is read once and kept, and so is a merged group that blinks
+    #[test]
+    fn clips_behind_the_camera_or_unseen_are_not_drawn() {
+        let dir = scratch("behind");
+        film(&dir.join("a.png"), "testsrc=s=64x36", &["-frames:v", "1"]);
+        let shot = |extra: &str| {
+            let src = format!(
+                "settings({{ fps: 30, size: [160, 90], shutter: 180 }})
+const ring = j => path([[0.2, 0.2], [0.8, 0.3 + j * 0.1], [0.5, 0.9]], {{ width: 4, closed: true, color: '#2ad8ff' }})
+stack(color('#04050a'), rect(60, 40, {{ color: '#ff8800' }}).centered().pos(0.5, 0.5).depth(1), {extra}
+  camera({{ lens: 24 }})).for(1)"
+            );
+            let mut pv = Preview::default();
+            let px = pv.frame(&crate::tests::script(&dir, &src), 0.5, (160, 90));
+            (
+                px,
+                pv.stills
+                    .values()
+                    .chain(pv.was.0.values())
+                    .flatten()
+                    .map(|p| p.len())
+                    .sum::<usize>(),
+            )
+        };
+        let moving = |casts: &str| format!("...[0, 1, 2].map(j => ring(j).depth(keys([0, -1 - j], [1, -2 - j])){casts}),");
+        let ((none, bare), (gone, kept), (cast, all)) = (shot(""), shot(&moving("")), shot(&moving(".casts()")));
+        let ((clear, held), (lit, seen)) = (
+            shot("...[0, 1, 2].map(j => ring(j).depth(2).opacity(0)),"),
+            shot("ring(0).depth(2),"),
+        );
+        let (tl, mut pv) = (
+            crate::tests::script(
+                &dir,
+                "settings({ fps: 30, size: [160, 90] })\nstack(image('a.png').depth(-2)).for(1)",
+            ),
+            Preview::default(),
+        );
+        let mut read = |i: usize| {
+            pv.frame(&tl, i as f64 / 30., (160, 90));
+            let px = pv.stills.iter().find(|s| s.0.contains("a.png")).and_then(|s| s.1.as_ref());
+            px.map(Arc::as_ptr)
+        };
+        let first = read(0);
+        assert!(first.is_some() && (1..4).all(|i| read(i) == first));
+        let blink = "settings({ fps: 30, size: [160, 90] })
+stack(stack(rect(60, 40, { color: '#ff8800' })).merge().depth(1).opacity(t => Math.round(t * 30) % 2 ? 0 : 1)).for(1)";
+        let (tl, mut pv) = (crate::tests::script(&dir, blink), Preview::default());
+        let mut group = |i: usize| {
+            pv.frame(&tl, i as f64 / 30., (160, 90));
+            pv.groups[0].values().next().map(|g| Arc::as_ptr(&g.2.1))
+        };
+        let first = group(0);
+        assert!(first.is_some() && (1..4).all(|i| group(i) == first));
+        assert!(gone == cast && kept == bare && all > bare, "{} {kept} {bare} {all}", gone == cast);
+        assert!(
+            clear == none && held == bare && lit != none && seen > bare,
+            "{} {held} {seen}",
+            clear == none
+        );
+    }
+
+    // a big 3d shape is drawn only where it can reach the frame, and not at all when it is off screen, and looks the same
+    #[test]
+    fn shapes_in_3d_draw_only_what_can_be_seen() {
+        let dir = scratch("seenpart");
+        let shot = |clip: String| {
+            let src = format!("settings({{ fps: 30, size: [320, 180] }})\nstack({clip}).for(0.1)");
+            let mut pv = Preview::default();
+            let px = pv.frame(&crate::tests::script(&dir, &src), 0., (320, 180));
+            (px, pv.stills.values().flatten().map(|p| p.len()).sum::<usize>())
+        };
+        let card = |x: f64, casts: &str| {
+            shot(format!(
+                "rect(1000, 1000, {{ color: '#ff8800', radius: 300 }}).centered().pos({x}, 0.5).rotateY(40).depth(0.2){casts}"
+            ))
+        };
+        let floor = |casts: &str| {
+            shot(format!(
+                "rect(6000, 600, {{ color: '#ff8800' }}).centered().pos(0.5, 0.55).rotateX(88).depth(0.5){casts}"
+            ))
+        };
+        let ((part, kept), (whole, all)) = (card(0.9, ""), card(0.9, ".casts()"));
+        let ((gone, held), (none, had)) = (card(4., ""), card(4., ".casts()"));
+        let ((low, _), (flat, _)) = (floor(""), floor(".casts()"));
+        assert!(part == whole && kept > 0 && kept * 2 < all, "{} {kept} {all}", part == whole);
+        assert!(gone == none && held == 0 && had > 0, "{held} {had}");
+        let off = low.iter().zip(&flat).filter(|(a, b)| a != b).count();
+        assert!(off == 0 && flat != none, "{off}");
+        let sea = |shape: &str, casts: &str| {
+            let look = "camera({ lens: 28 }).pos(0.3, 0.45).depth(-0.6).rotateY(-10)";
+            shot(format!("{shape}.pos(0.5, 0.8).rotateX(-82).rotate(12){casts}, {look}")).0
+        };
+        for shape in [
+            "star(40, 2000, 1734, { color: '#d8b070' }).centered()",
+            "path([[-2.6, -4], [3.6, -4], [3.4, 5], [-2.4, 5]], { color: '#d8b070' })",
+        ] {
+            assert!(sea(shape, "") == sea(shape, ".casts()"), "{shape}");
+        }
+    }
+
     // merged groups drawn one after another in a frame each start from a clear picture, after mattes too
     #[test]
     fn merged_groups_start_clear() {
@@ -3346,8 +3542,8 @@ stack(color('#000000'), stack(rect(300, 200, {{ color: '#ff8800' }}).centered().
                 ..c.clone()
             };
             let (tl, mut pv) = (timeline(30, (200, 100), 1., vec![]), Preview::default());
-            let (plain, ..) = pv.layer(c, 0., &tl, (200., 100.), 1., 1.).unwrap();
-            let (got, (w, h), ..) = pv.layer(&graded, 0., &tl, (200., 100.), 1., 1.).unwrap();
+            let (plain, ..) = pv.layer(c, 0., &tl, (200., 100.), 1., 1., None).unwrap();
+            let (got, (w, h), ..) = pv.layer(&graded, 0., &tl, (200., 100.), 1., 1., None).unwrap();
             assert_eq!(*got, *grade::paint(graded.grade.as_ref().unwrap(), plain, (w, h), vec![]));
         }
     }

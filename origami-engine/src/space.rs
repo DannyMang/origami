@@ -258,6 +258,64 @@ pub fn sharp(seen: &[(Mat, &Eye)], (tw, th): (f64, f64), (up, down, cap): (bool,
     }
 }
 
+pub fn window(seen: &[(Mat, &Eye)], (tw, th): (f64, f64), (pw, ph): (f64, f64)) -> Option<[f64; 4]> {
+    let mut most = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+    for (world, e) in seen {
+        let (m, (hx, hy)) = (mul(&e.view, world), (pw / 2. + 16., ph / 2. + 16.));
+        let mut ring = vec![(0., 0.), (tw, 0.), (tw, th), (0., th)];
+        for [a, b, c, d] in [
+            [0., 0., 1., -e.near()],
+            [1., 0., hx, 0.],
+            [-1., 0., hx, 0.],
+            [0., 1., hy, 0.],
+            [0., -1., hy, 0.],
+        ] {
+            let side = |(u, v): (f64, f64)| {
+                let q = [0, 1, 2].map(|r| m[r][0] * u + m[r][1] * v + m[r][3]);
+                e.zoom * (a * q[0] + b * q[1]) + c * q[2] + d
+            };
+            ring = (0..ring.len())
+                .flat_map(|j| {
+                    let (from, to) = (ring[j], ring[(j + 1) % ring.len()]);
+                    let (f, t) = (side(from), side(to));
+                    let cross = (f >= 0.) != (t >= 0.);
+                    let at = f / (f - t);
+                    [
+                        (f >= 0.).then_some(from),
+                        cross.then(|| (from.0 + (to.0 - from.0) * at, from.1 + (to.1 - from.1) * at)),
+                    ]
+                })
+                .flatten()
+                .collect();
+        }
+        for (u, v) in ring {
+            let q = [0, 1, 2].map(|r| m[r][0] * u + m[r][1] * v + m[r][3]);
+            let rate = |k: usize, r: usize| e.zoom * (m[r][k] * q[2] - q[r] * m[2][k]) / (q[2] * q[2]);
+            let ([a, b], [c, d]) = ([rate(0, 0), rate(1, 0)], [rate(0, 1), rate(1, 1)]);
+            let det = (a * d - b * c).abs();
+            let grow = 4. * (a.abs() + b.abs() + c.abs() + d.abs()) / det;
+            most = [
+                most[0].min(u - grow),
+                most[1].min(v - grow),
+                most[2].max(u + grow),
+                most[3].max(v + grow),
+            ];
+        }
+    }
+    (most[0] <= most[2]).then_some([most[0] / tw, most[1] / th, most[2] / tw, most[3] / th].map(|f| f.clamp(0., 1.)))
+}
+
+pub fn ahead(m: &Mat, e: &Eye, (pw, ph): (f64, f64), edge: f64) -> usize {
+    let col = |k: usize| [e.zoom * m[0][k] + pw / 2. * m[2][k], e.zoom * m[1][k] + ph / 2. * m[2][k], m[2][k]];
+    let (a, b, o) = (col(0), col(1), col(3));
+    flip(&[0, 1, 2].map(|r| [a[r], b[r], o[r]])).map_or(0, |back| {
+        [(-edge, -edge), (pw + edge, -edge), (-edge, ph + edge), (pw + edge, ph + edge)]
+            .iter()
+            .filter(|(x, y)| back[2][0] * x + back[2][1] * y + back[2][2] >= 0.)
+            .count()
+    })
+}
+
 pub fn drift(path: &[Flat], (w, h): (f64, f64)) -> f64 {
     let at = |m: &Flat, x: f64, y: f64| {
         let q = m.map(|r| r[0] * x + r[1] * y + r[2]);

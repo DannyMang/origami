@@ -72,6 +72,19 @@ pub fn part(c: &Clip, (tw, th, x, y): (f64, f64, f64, f64), (pw, ph): (usize, us
     [left, top, wide, high]
 }
 
+pub fn within([x0, y0, x1, y1]: [f64; 4], (tw, th): (usize, usize)) -> [usize; 4] {
+    let span = |a: f64, b: f64, n: usize| {
+        let lo = ((a * n as f64).max(0.) as usize).saturating_sub(16) / 128 * 128;
+        let hi = (((b * n as f64).ceil().max(0.) as usize + 16).div_ceil(128) * 128).min(n);
+        (lo.min(hi), hi.saturating_sub(lo))
+    };
+    let ((left, wide), (top, high)) = (span(x0, x1, tw), span(y0, y1, th));
+    match wide * high * 2 > tw * th {
+        true => [0, 0, tw, th],
+        false => [left, top, wide, high],
+    }
+}
+
 pub fn footprint(all: &[Clip], size: (f64, f64)) -> Vec<(f64, f64)> {
     text::learn(all);
     let placed = all.iter().map(|c| place(c, size, 1.));
