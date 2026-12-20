@@ -201,6 +201,14 @@ pub fn nudge(px: &[u8], w: usize, (fx, fy): (f64, f64)) -> Vec<u8> {
     out
 }
 
+pub fn shows(m: &[u8], (luma, flip): (bool, bool)) -> f64 {
+    let key = match luma {
+        true => 0.0722 * m[0] as f64 + 0.7152 * m[1] as f64 + 0.2126 * m[2] as f64,
+        false => m[3] as f64,
+    };
+    (if flip { 255. - key } else { key }) / 255.
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

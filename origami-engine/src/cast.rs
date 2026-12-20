@@ -1,5 +1,6 @@
 use crate::{
     lut::spread,
+    pixels::shows,
     shade::{Lamp, Sheds, near, onto},
     space::{Eye, Flat},
 };
@@ -259,6 +260,19 @@ pub struct Sheet<'a> {
     pub span: [usize; 4],
     pub alpha: f64,
     pub mul: bool,
+    pub cut: Option<(&'a [u8], [usize; 4], (bool, bool))>,
+}
+
+impl Sheet<'_> {
+    fn key(&self, x: usize, y: usize) -> f64 {
+        match self.cut {
+            None => 1.,
+            Some((px, [x0, y0, x1, y1], how)) => match (x0..x1).contains(&x) && (y0..y1).contains(&y) {
+                true => shows(&px[((y - y0) * (x1 - x0) + x - x0) * 4..][..4], how),
+                false => shows(&[0; 4], how),
+            },
+        }
+    }
 }
 
 fn film(
@@ -467,10 +481,13 @@ pub fn cast<'a>(
             }
             hits.clear();
             for (s, top, ..) in live.iter().copied() {
-                let (b, (sx, sy)) = (&s.back, (x as f64 + 0.5, y as f64 + 0.5));
+                let (b, (sx, sy), cut) = (&s.back, (x as f64 + 0.5, y as f64 + 0.5), s.key(x, y));
+                if cut == 0. {
+                    continue;
+                }
                 if let Some(d) = s.depth {
                     if let Some((z, ink)) = film(s, d, e, (x, y), *top, &iris, grain, lean).filter(|f| f.1[3] > 0.) {
-                        hits.insert(after(&hits, z), (z, ink, s));
+                        hits.insert(after(&hits, z), (z, ink.map(|v| v * cut), s));
                     }
                     continue;
                 }
@@ -514,7 +531,7 @@ pub fn cast<'a>(
                     }
                 };
                 if ink[3] > 0. {
-                    hits.insert(after(&hits, z), (z, ink, s));
+                    hits.insert(after(&hits, z), (z, ink.map(|v| v * cut), s));
                 }
             }
             let d = &mut row[x * 4..][..4];
@@ -607,6 +624,7 @@ mod tests {
                         span,
                         alpha: 1.,
                         mul: false,
+                        cut: None,
                     },
                     &back,
                 );
