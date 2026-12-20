@@ -524,7 +524,7 @@ pub fn film(tl: &Timeline, c: &Clip) -> Film {
 
 pub fn look(tl: &Timeline, c: &Clip, at: f64, wait: bool) -> Film {
     match (wait, ask(tl, c, false, None, !wait)) {
-        (true, None) => ask(tl, c, false, Some(at), true),
+        (true, None) => ask(tl, c, true, Some(at), true),
         (_, got) => got,
     }
     .unwrap_or(Film::Missing)
