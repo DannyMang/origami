@@ -3007,7 +3007,7 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
         use std::os::unix::fs::PermissionsExt;
         let (dir, at) = (media("probe"), |c: &Clip| (c.src_in, c.end, c.w, c.h));
         let (script, lock) = (dir.join("edit.js"), dir.join("origami.lock"));
-        let src = "const at = '.'\nconst v = video(at + '/v.mp4')\nstack(v.trim(1.5, 9), video('tall.mp4'), sound('a.wav').trim(-1, 1),\n  image('i.png').for(1))";
+        let src = "const at = '.'\nconst v = video(at + '/v.mp4')\nstack(v.trim(1.5), video('tall.mp4'), sound('a.wav').trim(0, 1),\n  image('i.png').for(1))";
         fs::write(&script, src).unwrap();
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
         let shut = eval(&script, false, size);
@@ -3042,7 +3042,8 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
         assert_eq!(t.clips[1].opacity, Val::Frames(3, vec![0.25, 0.25, 0.5, 0.75], vec![]));
     }
 
-    // a trim that ends before it starts, or starts past the end of the file, is refused on its line
+    // a trim that ends before it starts, or starts before 0 or past the end of the file, is refused on its line, and
+    // one that ends past the file plays to its end with a note
     #[test]
     fn backward_and_late_trims_name_their_line() {
         let dir = media("late-trim");
@@ -3060,9 +3061,44 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
                 "video('v.mp4').trim(2)",
                 "line 1: trim starts 2 seconds in, but v is only 2 seconds long",
             ),
+            (
+                "video('v.mp4').trim(-0.5)",
+                "line 1: trim starts 0.5 seconds before v begins: for its last 0.5 seconds, write trim(1.5)",
+            ),
+            (
+                "video('v.mp4').trim(-1, 1)",
+                "line 1: trim starts 1 second before v begins: for its last 1 second, write trim(1)",
+            ),
+            (
+                "video('v.mp4').trim(-3)",
+                "line 1: trim starts 3 seconds before v begins: v is only 2 seconds long",
+            ),
+            (
+                "rect(10, 10).trim(-1)",
+                "line 1: trim starts 1 second before rect begins: start it at 0 or later",
+            ),
+            (
+                "video('v.mp4').trim(-0.0004)",
+                "line 1: trim starts 0.001 seconds before v begins: for its last",
+            ),
+            ("video('v.mp4').trim(-1e-7, 0)", "line 1: trim(0, 0) ends at or before its start"),
         ] {
             assert!(fails(&dir, src).starts_with(says), "{src}");
         }
+        let got = |src: &str| {
+            let t = run(&dir, src).unwrap();
+            (t.clips[0].src_in, t.clips[0].end, t.note)
+        };
+        assert_eq!(got("video('v.mp4').trim(1, 2.04)"), (1., 1., String::new()));
+        assert_eq!(got("video('v.mp4').trim(0.3 - 0.1 * 3, 1)"), (0., 1., String::new()));
+        assert_eq!(
+            got("video('v.mp4')\n  .trim(1, 9)"),
+            (
+                1.,
+                1.,
+                "line 2: trim ends 9 seconds in, but v is only 2 seconds long: it plays to its end, so leave the end out".into()
+            )
+        );
     }
 
     // a .for() on a trimmed video or sound can shorten it but never plays past the end of the trim: a longer

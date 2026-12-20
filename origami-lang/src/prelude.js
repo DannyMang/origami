@@ -162,11 +162,15 @@
     __proto__: null,
     trim: (d, a, b) => {
       must(!d.kids, 'trim works on one clip, not a stack or cat: trim the clips inside')
-      const top = d.total ? Math.ceil(d.total * 1e3) / 1e3 : DAY, s = span('trim', a), e = b == null ? d.out : span('trim', b), i = Math.max(0, s)
-      must(b == null || e > i, `trim(${s}, ${e}) ends at or before its start: write the start first, like trim(1, 4)`)
-      must(s < top, `trim starts ${s} seconds in, but ${d.label} is only ${top} seconds long`)
-      if (e != null) must(e > i, `trim(${s}) starts at or after where ${d.label} ends, ${secs(e)} in`)
-      return { ...d, in: i, out: e == null ? null : Math.min(e, top), cut: true }
+      const top = d.total ? Math.ceil(d.total * 1e3) / 1e3 : DAY, early = span('trim', a), e = b == null ? d.out : span('trim', b), gap = Math.ceil(-early * 1e3 - 1e-6) / 1e3
+      const back = !d.total ? 'start it at 0 or later' : gap <= d.total ? `for its last ${secs(gap)}, write trim(${+(d.total - gap).toFixed(3)})` : `${d.label} is only ${secs(d.total)} long`
+      must(early > -1e-6, `trim starts ${secs(gap)} before ${d.label} begins: ${back}`)
+      const s = Math.max(0, early)
+      must(b == null || e > s, `trim(${s}, ${e}) ends at or before its start: write the start first, like trim(1, 4)`)
+      must(s < top, `trim starts ${secs(s)} in, but ${d.label} is only ${secs(top)} long`)
+      if (b != null && e > top + 0.05) note ??= lined(`trim ends ${secs(e)} in, but ${d.label} is only ${secs(top)} long: it plays to its end, so leave the end out`)
+      if (e != null) must(e > s, `trim(${s}) starts at or after where ${d.label} ends, ${secs(e)} in`)
+      return { ...d, in: s, out: e == null ? null : Math.min(e, top), cut: true }
     },
     for: (d, s) => d.loop > 1 ? { ...d, cap: [span('for', s, true), at] } : { ...d, dur: span('for', s, true), held: at },
     at: (d, t) => ({ ...d, at: span('at', t) }),
