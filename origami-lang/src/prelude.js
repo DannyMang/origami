@@ -248,11 +248,11 @@
       let to = 0, past = 0
       return {
         ...d,
-        parts: m.map((w, i) => {
+        parts: [...d.parts ?? [], ...m.map((w, i) => {
           const o = picks('each', f(i, m.length), ['opacity', 'x', 'y', 'scale', 'rotate']), from = to + n(d.src.slice(past, w.index)), v = (k, z) => anim(`each ${k}`, o[k] ?? z)
           ;[to, past] = [from + n(w[0]), w.index + w[0].length]
           return { from, to, opacity: anim('each opacity', fit('each opacity', o.opacity ?? 1, 0, 1)), x: v('x', 0), y: v('y', 0), scale: v('scale', 1), rotate: v('rotate', 0) }
-        }),
+        })],
       }
     },
     blend: (d, m) => {

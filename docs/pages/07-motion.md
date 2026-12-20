@@ -74,6 +74,8 @@ text("one by one", { size: 72 }).for(3)
 
 `x` and `y` move the part by fractions of the frame. `scale` and `rotate` turn it around its own centre. Each value is a number, keys or a function.
 
+Calls of `each` stack, in any order: a letter takes every part it is in, the smallest first, each turning and scaling it around that part's own centre, with `x`, `y` and `rotate` added and `scale` and `opacity` multiplied. So `.each("word", ...)` can move the words while `.each("char", ...)` fades their letters.
+
 `"line"` means a line you typed, ended with `\n`. The rows that a `width` wraps a long line into are not parts of their own: they move together as one line.
 
 ## Connections

@@ -3683,6 +3683,26 @@ stack(caption('a'), caption('b', { width: null }), text('c'), text('d', { width:
         assert_eq!(parts(", { width: 0.01 }").len(), 2);
     }
 
+    // a second each() keeps the parts of the first, so a letter can take both its word's and its own values
+    #[test]
+    fn each_calls_keep_every_part() {
+        let t = tl("text('ab cd').each('word', i => ({ y: i })).each('char', () => ({ opacity: 0.5 }))");
+        let parts: Vec<_> = t.clips[0]
+            .parts
+            .iter()
+            .map(|p| (p.from, p.to, p.y.at(0), p.opacity.at(0)))
+            .collect();
+        let want = [
+            (0, 2, 0., 1.),
+            (3, 5, 1., 1.),
+            (0, 1, 0., 0.5),
+            (1, 2, 0., 0.5),
+            (3, 4, 0., 0.5),
+            (4, 5, 0., 0.5),
+        ];
+        assert_eq!(parts, want);
+    }
+
     // a montage that cuts one new file 200 times opens about as fast as a single clip of it
     #[test]
     fn new_media_is_read_once() {
