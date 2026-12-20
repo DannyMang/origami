@@ -11,7 +11,7 @@ use std::{
     os::unix::fs::MetadataExt,
     sync::{Arc, LazyLock, Mutex},
 };
-use ttf_parser::Face;
+use ttf_parser::{Face, PlatformId, cmap};
 
 const SPARE: &str = "/System/Library/Fonts/Supplemental/Arial Unicode.ttf";
 const PLAIN: &str = "/System/Library/Fonts/HelveticaNeue.ttc";
@@ -22,19 +22,33 @@ type Kept = (Arc<Font>, BTreeSet<char>);
 static FONTS: LazyLock<Mutex<LruCache<Option<(u64, u64)>, Kept>>> =
     LazyLock::new(|| Mutex::new(LruCache::new(NonZeroUsize::new(16).unwrap())));
 
-fn few(mut data: Vec<u8>, asked: &BTreeSet<char>) -> Option<Font> {
+fn mapped(cmap: Option<cmap::Table>, asked: &BTreeSet<char>, glyphs: u16) -> Option<BTreeMap<u32, u32>> {
     let (mut map, mut fits) = (BTreeMap::new(), true);
-    let face = Face::parse(&data, 0).ok()?;
-    for sub in face.tables().cmap.iter().flat_map(|t| t.subtables) {
+    let all: Vec<_> = cmap.iter().flat_map(|t| t.subtables).collect();
+    let unicode = all.iter().any(|s| s.is_unicode());
+    let symbol = all.iter().filter(|s| s.platform_id == PlatformId::Windows && s.encoding_id == 0);
+    let mac = all.iter().filter(|s| s.platform_id == PlatformId::Macintosh);
+    for (sub, wide) in symbol
+        .chain(all.iter().filter(|s| s.is_unicode()))
+        .map(|s| (s, true))
+        .chain(mac.map(|s| (s, false)))
+    {
         sub.codepoints(|cp| {
-            if let (Some(g), Some(c)) = (sub.glyph_index(cp).filter(|g| g.0 > 0), char::from_u32(cp)) {
-                fits &= g.0 < face.number_of_glyphs();
-                if asked.contains(&c) {
+            let c = char::from_u32(cp).filter(|c| wide || !unicode || c.is_ascii());
+            if let (Some(g), Some(c)) = (sub.glyph_index(cp).filter(|g| g.0 > 0), c) {
+                fits &= g.0 < glyphs;
+                if asked.contains(&c) && (wide || !map.contains_key(&cp)) {
                     map.insert(cp, g.0 as u32);
                 }
             }
         });
     }
+    fits.then_some(map)
+}
+
+fn few(mut data: Vec<u8>, asked: &BTreeSet<char>) -> Option<Font> {
+    let face = Face::parse(&data, 0).ok()?;
+    let map = mapped(face.tables().cmap, asked, face.number_of_glyphs())?;
     let at = if data.starts_with(b"ttcf") {
         u32::from_be_bytes(data[12..16].try_into().unwrap()) as usize
     } else {
@@ -53,7 +67,7 @@ fn few(mut data: Vec<u8>, asked: &BTreeSet<char>) -> Option<Font> {
         load_substitutions: false,
         ..Default::default()
     };
-    Font::from_bytes(data, settings).ok().filter(|_| fits)
+    Font::from_bytes(data, settings).ok()
 }
 
 fn face(path: &str, text: &str) -> Option<Arc<Font>> {
@@ -602,6 +616,30 @@ mod tests {
         for ch in "géЖω".chars() {
             assert_eq!(more.rasterize(ch, 40.), whole.rasterize(ch, 40.));
         }
+    }
+
+    // letters come from a font's Unicode tables, and its Mac tables give only the plain ASCII letters the Unicode
+    // ones lack, never their other byte codes read as Unicode; a symbol font with no Unicode table keeps every code
+    // of its symbol and Mac tables
+    #[test]
+    fn unicode_tables_come_first() {
+        let map = |tables: &[(u16, u16, u16, &[u16])], glyphs| {
+            let (mut records, mut body) = (vec![], vec![]);
+            for (platform, encoding, first, ids) in tables {
+                let at = 4 + 8 * tables.len() + 2 * body.len();
+                records.extend([*platform, *encoding, (at >> 16) as u16, at as u16]);
+                body.extend([6, 10 + 2 * ids.len() as u16, 0, *first, ids.len() as u16]);
+                body.extend(*ids);
+            }
+            let head = [0, tables.len() as u16];
+            let bytes: Vec<u8> = head.into_iter().chain(records).chain(body).flat_map(u16::to_be_bytes).collect();
+            mapped(cmap::Table::parse(&bytes), &"a·éü\u{f0fc}".chars().collect(), glyphs)
+        };
+        let text = [(0, 3, 0xb7, &[5][..]), (1, 0, 0x61, &[7]), (1, 0, 0xe9, &[8]), (1, 29, 0xb7, &[9])];
+        assert_eq!(map(&text, 10), Some(BTreeMap::from([(0x61, 7), (0xb7, 5)])));
+        assert_eq!(map(&text, 7), None);
+        let symbol = [(1, 0, 0x61, &[6][..]), (1, 0, 0xfc, &[3]), (3, 0, 0x61, &[2]), (3, 0, 0xf0fc, &[4])];
+        assert_eq!(map(&symbol, 10), Some(BTreeMap::from([(0x61, 2), (0xfc, 3), (0xf0fc, 4)])));
     }
 
     // trying many different fonts in a row does not keep using more and more memory
