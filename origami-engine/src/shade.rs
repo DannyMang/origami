@@ -221,7 +221,26 @@ impl Lamp {
         let (lod, casts) = (self.soft.max(1.).log2().round(), |s: &(usize, &Sheet)| {
             s.1.casts && s.1.depth.is_none()
         });
-        let pad = 3. * lod.exp2() + 1.;
+        let ends: Ends = sheets
+            .iter()
+            .map(|s| {
+                let (fore, (w, h)) = (flip(&s.back)?, s.mips.size());
+                Some([(0., 0.), (w, 0.), (0., h), (w, h)].map(|(u, v)| {
+                    let q = fore.map(|r| r[0] * u + r[1] * v + r[2]);
+                    [(q[0] - mid.0 * q[2]) / e.zoom, (q[1] - mid.1 * q[2]) / e.zoom, q[2]]
+                }))
+            })
+            .collect();
+        let blur = |z: f64| e.soft(z.max(e.near())) * z.max(e.near()) / e.zoom;
+        let most = sheets.iter().zip(&ends).filter(|s| s.0.takes > 0).map(|(s, c)| {
+            let [a, b] = match (s.depth, c) {
+                (Some(d), _) => d.range(),
+                (None, Some(c)) => c.iter().fold([f64::MAX, f64::MIN], |r, c| [r[0].min(c[2]), r[1].max(c[2])]),
+                (None, None) => return 0.,
+            };
+            blur(a).max(blur(b))
+        });
+        let pad = 3. * (lod.exp2() + most.fold(0., f64::max)) + 1.;
         let shed = |(i, s): (usize, &Sheet)| (i, self.shed(s, pad, e, mid).unwrap_or_default());
         let meets = |f: &[[f64; 2]; 4], s: [usize; 4]| {
             let b = f.iter().fold([f64::MAX, f64::MIN, f64::MAX, f64::MIN], |b, p| {
@@ -229,13 +248,6 @@ impl Lamp {
             });
             b[1] + 3. >= s[0] as f64 && b[0] - 3. <= s[1] as f64 && b[3] + 4. >= s[2] as f64 && b[2] - 4. <= s[3] as f64
         };
-        let ends = sheets.iter().enumerate().map(|c| {
-            let (fore, (w, h)) = (flip(&c.1.back).filter(|_| casts(&c))?, c.1.mips.size());
-            Some([(0., 0.), (w, 0.), (0., h), (w, h)].map(|(u, v)| {
-                let q = fore.map(|r| r[0] * u + r[1] * v + r[2]);
-                [(q[0] - mid.0 * q[2]) / e.zoom, (q[1] - mid.1 * q[2]) / e.zoom, q[2]]
-            }))
-        });
         let mut room = 32 * sheets.len();
         let onto = |(o, r): (usize, &Sheet)| {
             let kept: Vec<_> = match r.takes > 0 {
@@ -255,7 +267,7 @@ impl Lamp {
             lod,
             sheets.iter().enumerate().filter(casts).map(shed).collect(),
             sheets.iter().enumerate().map(onto).collect(),
-            ends.collect(),
+            ends,
         )
     }
 
@@ -275,7 +287,13 @@ impl Lamp {
         }
         let slack = 2. + 6. * (1. - facing / (0.3 + facing));
         let other = |m: &&Map| sheets[own].depth.is_none_or(|d| !std::ptr::eq(d, m.of as *const Depth));
-        let mut clear: f64 = self.maps.iter().filter(other).map(|m| 1. - m.hid(p, self.soft, slack)).product();
+        let blur = e.soft(p[2]) * p[2] / e.zoom;
+        let mut clear: f64 = self
+            .maps
+            .iter()
+            .filter(other)
+            .map(|m| 1. - m.hid(p, self.soft + blur, slack))
+            .product();
         let (x, b) = (e.zoom * p[0] / p[2] + mid.0, &sheets[own].back[2]);
         let me = [b[0] * e.zoom, b[1] * e.zoom, b[0] * mid.0 + b[1] * mid.1 + b[2]];
         let dot = |v: &[f64; 3]| (0..3).map(|i| me[i] * v[i]).sum::<f64>();
@@ -294,7 +312,7 @@ impl Lamp {
             let h = [e.zoom * q[0] + mid.0 * q[2], e.zoom * q[1] + mid.1 * q[2], q[2]];
             let t = b.map(|r| r[0] * h[0] + r[1] * h[1] + r[2] * h[2]);
             if t[2] != 0. {
-                clear *= 1. - s.mips.cover((t[0] / t[2], t[1] / t[2]), lod) * s.alpha;
+                clear *= 1. - s.mips.cover((t[0] / t[2], t[1] / t[2]), (lod.exp2() + blur).log2()) * s.alpha;
             }
         }
         let (hid, fill) = (self.dark * (1. - clear), |glow: f64| (FILL / (FILL + facing * glow)).powf(1. / 2.2));
@@ -364,7 +382,9 @@ mod tests {
         let spots = [[-100., -150., 250.], [-80., -40., 399.9], [0., 0., 800.], [-90., -45., 400.]].map(Some);
         let suns = [[0.3, -0.8, -0.5], [0., 0., -1.], [0.7, 0., 0.7], [1., 0., 0.]];
         let (mut dark, mut near, mut lit, mut few, mut many) = (0, 0, 0, 0, 0);
-        for (at, way) in spots.into_iter().zip([[0.; 3]; 4]).chain([None; 4].into_iter().zip(suns)) {
+        let blurry = Eye { iris: 40., lens: 50., ..e };
+        let lights = spots.into_iter().zip([[0.; 3]; 4]).chain([None; 4].into_iter().zip(suns));
+        for ((at, way), (e, sharp)) in lights.flat_map(|l| [(l, (&e, true)), (l, (&blurry, false))]) {
             for soft in [0., 6.] {
                 let lamp = Lamp {
                     at,
@@ -374,14 +394,14 @@ mod tests {
                     soft,
                     maps: vec![],
                 };
-                let (lod, sheds, mine, ends) = lamp.sheds(&sheets, &e, mid);
+                let (lod, sheds, mine, ends) = lamp.sheds(&sheets, e, mid);
                 let every = [0, 1, 2, 3].map(|i| (i, f64::MIN, f64::MAX));
-                for i in 0..107 * 60 * 5 {
+                for i in (0..107 * 60 * 5).filter(|_| sharp) {
                     let ((x, y), z) = ((i % 107 * 3, i / 107 % 60 * 3), [150., 380., 420., 700., 3000.][i / 6420]);
                     let p = [(x as f64 + 0.5 - mid.0) * z / e.zoom, (y as f64 + 0.5 - mid.1) * z / e.zoom, z];
                     let some = super::near(&sheds, y);
-                    let left = lamp.left(p, &sheets, i % 4, (lod, &some, &ends), &e, mid);
-                    assert_eq!(left, lamp.left(p, &sheets, i % 4, (lod, &every, &ends), &e, mid));
+                    let left = lamp.left(p, &sheets, i % 4, (lod, &some, &ends), e, mid);
+                    assert_eq!(left, lamp.left(p, &sheets, i % 4, (lod, &every, &ends), e, mid));
                     (dark, near) = (dark + (left[0] < 1.) as usize, near + some.len());
                 }
                 for (own, i) in (0..6).flat_map(|o| (0..160 * 90).map(move |i| (o, i))) {
@@ -396,8 +416,8 @@ mod tests {
                     let wide = super::near(&sheds, y);
                     let some = onto(&wide, mine[own].as_deref(), y);
                     assert_eq!(onto(&wide, None, y), wide);
-                    let left = lamp.left(p, &sheets, own, (lod, &some, &ends), &e, mid);
-                    assert_eq!(left, lamp.left(p, &sheets, own, (lod, &every, &ends), &e, mid));
+                    let left = lamp.left(p, &sheets, own, (lod, &some, &ends), e, mid);
+                    assert_eq!(left, lamp.left(p, &sheets, own, (lod, &every, &ends), e, mid));
                     (lit, few, many) = (lit + (left[0] < 1.) as usize, few + some.len(), many + wide.len());
                 }
             }
@@ -458,6 +478,51 @@ mod tests {
             assert_eq!(wall([0.3, -0.8, -0.52], soft), 1.);
             assert!(wall([0.3, -0.8, 0.52], soft) < 0.5);
         }
+    }
+
+    // a shadow on a clip out of focus is as soft as the clip, and stays sharp on one in focus
+    #[test]
+    fn shadows_blur_with_what_they_fall_on() {
+        let (mid, mips) = ((160., 90.), Mips::new(Arc::new(vec![255; 40 * 30 * 4]), (40, 30), true));
+        let sharp = Eye {
+            view: [[1., 0., 0., -160.], [0., 1., 0., -90.], [0., 0., 1., 400.]],
+            zoom: 400.,
+            focus: 400.,
+            iris: 0.,
+            lens: 50.,
+        };
+        let sheet = |world: Mat, casts: bool| Sheet {
+            mips: &mips,
+            depth: None,
+            casts,
+            takes: 1,
+            back: plane(&world, &sharp, (320, 180), (40., 30.)).unwrap().0,
+            span: [0, 320, 0, 180],
+            alpha: 1.,
+            mul: false,
+        };
+        let sheets = [
+            sheet([[1., 0., 0., 60.], [0., 1., 0., 40.], [0., 0., 1., 0.]], true),
+            sheet([[12., 0., 0., -80.], [0., 12., 0., -100.], [0., 0., 1., 400.]], false),
+        ];
+        let lamp = Lamp {
+            at: None,
+            way: [0., 0., -1.],
+            dark: 1.,
+            glow: [1.; 3],
+            soft: 0.,
+            maps: vec![],
+        };
+        let edge = |e: &Eye| {
+            let (lod, _, _, ends) = lamp.sheds(&sheets, e, mid);
+            let left = |x: f64| lamp.left([x - 160., -35., 800.], &sheets, 1, (lod, &[(0, f64::MIN, f64::MAX)], &ends), e, mid)[0];
+            (0..160)
+                .map(|x| left(80. + x as f64 / 4.))
+                .filter(|l| *l > 0.05 && *l < 0.95)
+                .count()
+        };
+        let blurry = Eye { iris: 40., ..sharp };
+        assert!(edge(&sharp) >= 1 && edge(&blurry) > 4 * edge(&sharp));
     }
 
     // a 3d model's soft shadow fades evenly across its edge instead of in rings, and is even along a slanted edge instead of streaked

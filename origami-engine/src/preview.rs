@@ -1481,7 +1481,7 @@ impl Preview {
                         let of = Arc::as_ptr(&depth) as usize;
                         shades.extend(maps.into_iter().filter_map(|(n, px)| {
                             let l = lights(tl, c).nth(n)?.0;
-                            let up = match l.diffusion > 0. {
+                            let up = match l.diffusion > 0. || soft {
                                 true => kept(ups, upper, Arc::as_ptr(&px) as usize, || Arc::new(up(&px, SIDE))),
                                 false => Arc::default(),
                             };

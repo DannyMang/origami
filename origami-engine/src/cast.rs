@@ -163,6 +163,7 @@ pub struct Depth {
     up: Vec<(Vec<u16>, usize, usize)>,
     zoom: f64,
     spread: f64,
+    back: u16,
 }
 
 fn nearest<T: Copy>(px: &[T], (w, h): (usize, usize), read: impl Fn(T) -> u16) -> (Vec<u16>, usize, usize) {
@@ -182,7 +183,16 @@ fn nearest<T: Copy>(px: &[T], (w, h): (usize, usize), read: impl Fn(T) -> u16) -
 
 impl Depth {
     pub fn new(own: Arc<Vec<u8>>, (w, h): (usize, usize), zoom: f64, spread: f64) -> Self {
-        let mut up = vec![nearest(own.as_chunks().0, (w, h), u16::from_le_bytes)];
+        let (mut up, back) = (
+            vec![nearest(own.as_chunks().0, (w, h), u16::from_le_bytes)],
+            own.as_chunks()
+                .0
+                .iter()
+                .map(|b| u16::from_le_bytes(*b))
+                .filter(|v| *v > 0)
+                .min()
+                .unwrap_or(0),
+        );
         while let Some((px, w, h)) = up.last()
             && (*w).max(*h) > 1
         {
@@ -194,7 +204,12 @@ impl Depth {
             up,
             zoom,
             spread,
+            back,
         }
+    }
+
+    pub fn range(&self) -> [f64; 2] {
+        [self.far(self.up[self.up.len() - 1].0[0]), self.far(self.back)]
     }
 
     fn far(&self, v: u16) -> f64 {
