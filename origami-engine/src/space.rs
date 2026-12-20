@@ -232,7 +232,7 @@ pub fn frustum(tl: &Timeline, t: f64, (w, h): (f64, f64), e: &Eye) -> Vec<[(f64,
     sides.filter_map(|(a, b)| Some([seen(a)?, seen(b)?])).collect()
 }
 
-pub fn sharp(seen: &[(Mat, &Eye)], (tw, th): (f64, f64), (up, down): (bool, bool)) -> f64 {
+pub fn sharp(seen: &[(Mat, &Eye)], (tw, th): (f64, f64), (up, down, cap): (bool, bool, bool)) -> f64 {
     let grow = |(world, e): &(Mat, &Eye), (u, v): (f64, f64)| {
         let at = |u: f64, v: f64| spot(e, world, (u, v), (0., 0.));
         let (o, a, b) = (at(u, v)?, at(u + 1., v)?, at(u, v + 1.)?);
@@ -252,7 +252,7 @@ pub fn sharp(seen: &[(Mat, &Eye)], (tw, th): (f64, f64), (up, down): (bool, bool
         Some(g) if down && g < 1. => step(g).max((64. / tw.min(th)).min(1.)),
         _ => near,
     };
-    match down && fine <= 1. {
+    match cap && fine <= 1. {
         true => fine.min(16384. / tw.max(th)).min((64e6 / (tw * th)).sqrt()),
         false => fine,
     }
@@ -453,7 +453,11 @@ mod tests {
                 mid: true,
                 ..clip("rect", &format!(r#","depth":{z}"#))
             };
-            sharp(&[(pose(&c, 0., FRAME, (w * g, h * g), false), &e)], (w * g, h * g), (true, true))
+            sharp(
+                &[(pose(&c, 0., FRAME, (w * g, h * g), false), &e)],
+                (w * g, h * g),
+                (true, true, true),
+            )
         };
         let keep = |z: f64| (e.zoom / 1920. + z) / (e.zoom / 1920.);
         assert_eq!(fine((1600., 300.), 10., keep(10.)), 0.125);

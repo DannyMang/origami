@@ -1507,7 +1507,14 @@ impl Preview {
                 );
                 let seen = [(0., &front), (-open / 2., &ends[0]), (open / 2., &ends[1])]
                     .map(|(a, e)| (pose(c, i as f64 + a, size, (tw, th), false), e));
-                let fine = sharp(&seen, (tw, th), (up, c.projected()));
+                let grain = |m: &Clip| m.fx.iter().any(|f| matches!(f, Fx::Noise(..) | Fx::Fractal { .. }));
+                let small = c.kind == Kind::Group
+                    && c.casts.is_empty()
+                    && !grain(c)
+                    && inside(tl, c.id, at)
+                        .iter()
+                        .all(|m| !matches!(m.kind, Kind::Video | Kind::Model) && !grain(m));
+                let fine = sharp(&seen, (tw, th), (up, c.projected() || small, c.projected()));
                 let fill = fine < 1. && matches!(c.kind, Kind::Rect | Kind::Line | Kind::Image | Kind::Color);
                 let got = self.layer(c, at, tl, (size.0 * fine, size.1 * fine), k * fine, 1.);
                 got.map(|(px, s, _, cut)| match fill {
@@ -3104,6 +3111,33 @@ mod tests {
             let ((kept, small), (fresh, none)) = (draw(vec![]), draw(vec![ghost.clone()]));
             assert!(kept == fresh && kept[0] != kept[1] && small < Some(64 * 36 * 2) && none.is_none());
         }
+    }
+
+    // a merged group far away in 3d is drawn at the size it shows instead of the size of the frame, and looks as if drawn at
+    // full size, while one holding noise, fractal noise or a model is drawn at the size of the frame
+    #[test]
+    fn far_groups_are_drawn_at_the_size_they_show() {
+        let dir = scratch("fargroup");
+        fs::write(dir.join("m.glb"), "x").unwrap();
+        let shot = |inner: &str, casts: &str| {
+            let src = format!(
+                "settings({{ fps: 30, size: [640, 360] }})
+stack(color('#000000'), stack(rect(300, 200, {{ color: '#ff8800' }}).centered().pos(0.5, 0.5),
+  text('Far', {{ size: 80 }}).centered().pos(0.5, 0.5){inner}).merge().depth(3){casts}).for(0.1)"
+            );
+            let mut pv = Preview::default();
+            let px = pv.frame(&crate::tests::script(&dir, &src), 0., (640, 360));
+            (px, pv.mips[0].values().map(|m| m.size()).collect::<Vec<_>>())
+        };
+        let ((small, size), (full, whole)) = (shot("", ""), shot("", ".casts()"));
+        let kept = [shot("", ".noise(0.2)"), shot("", ".fractal()"), shot(", model('m.glb')", "")].map(|s| s.1);
+        let off: Vec<_> = small.iter().zip(&full).map(|(a, b)| a.abs_diff(*b) as u64).collect();
+        let (most, sum) = (off.iter().max(), off.iter().sum::<u64>());
+        assert!(
+            size == [(320., 180.)] && whole == [(640., 360.)] && kept.iter().all(|k| *k == whole),
+            "{size:?} {whole:?} {kept:?}"
+        );
+        assert!(most < Some(&96) && sum < off.len() as u64 / 16, "{most:?} {sum}");
     }
 
     // a group at a lower frame rate is drawn once a step, looks the same as drawn fresh, and shows edits to its clips and mattes at once
