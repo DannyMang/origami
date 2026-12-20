@@ -175,6 +175,10 @@ impl Map {
     }
 }
 
+fn fine(s: &Sheet, c: &[[f64; 3]; 4]) -> f64 {
+    s.mips.size().0 / (0..3).map(|i| (c[1][i] - c[0][i]).powi(2)).sum::<f64>().sqrt().max(1e-9)
+}
+
 impl Lamp {
     fn shed(&self, s: &Sheet, pad: f64, e: &Eye, mid: (f64, f64)) -> Option<Vec<[f64; 2]>> {
         let (fore, b, (w, h)) = (flip(&s.back)?, &s.back[2], s.mips.size());
@@ -232,16 +236,24 @@ impl Lamp {
             })
             .collect();
         let blur = |z: f64| e.soft(z.max(e.near())) * z.max(e.near()) / e.zoom;
-        let most = sheets.iter().zip(&ends).filter(|s| s.0.takes > 0).map(|(s, c)| {
-            let [a, b] = match (s.depth, c) {
-                (Some(d), _) => d.range(),
-                (None, Some(c)) => c.iter().fold([f64::MAX, f64::MIN], |r, c| [r[0].min(c[2]), r[1].max(c[2])]),
-                (None, None) => return 0.,
-            };
-            blur(a).max(blur(b))
-        });
-        let pad = 3. * (lod.exp2() + most.fold(0., f64::max)) + 1.;
-        let shed = |(i, s): (usize, &Sheet)| (i, self.shed(s, pad, e, mid).unwrap_or_default());
+        let reach: Vec<f64> = sheets
+            .iter()
+            .zip(&ends)
+            .map(|(s, c)| {
+                if e.iris == 0. || s.takes == 0 {
+                    return 0.;
+                }
+                let [a, b] = match (s.depth, c) {
+                    (Some(d), _) => d.range(),
+                    (None, Some(c)) => c.iter().fold([f64::MAX, f64::MIN], |r, c| [r[0].min(c[2]), r[1].max(c[2])]),
+                    (None, None) => return 0.,
+                };
+                blur(a).max(blur(b))
+            })
+            .collect();
+        let most = reach.iter().copied().fold(0., f64::max);
+        let pad = |i: usize, b: f64| 3. * (lod.exp2() + ends[i].as_ref().filter(|_| b > 0.).map_or(0., |c| b * fine(&sheets[i], c))) + 1.;
+        let shed = |(i, s): (usize, &Sheet)| (i, self.shed(s, pad(i, most), e, mid).unwrap_or_default());
         let meets = |f: &[[f64; 2]; 4], s: [usize; 4]| {
             let b = f.iter().fold([f64::MAX, f64::MIN, f64::MAX, f64::MIN], |b, p| {
                 [b[0].min(p[0]), b[1].max(p[0]), b[2].min(p[1]), b[3].max(p[1])]
@@ -255,7 +267,7 @@ impl Lamp {
                     .iter()
                     .enumerate()
                     .filter(|c| c.0 != o && casts(c))
-                    .map(|(i, c)| (i, r.depth.is_none().then(|| self.fall(r, c, pad, e, mid)).flatten()))
+                    .map(|(i, c)| (i, r.depth.is_none().then(|| self.fall(r, c, pad(i, reach[o]), e, mid)).flatten()))
                     .filter(|(_, f)| f.as_ref().is_none_or(|f| meets(f, r.span)))
                     .collect(),
                 false => vec![],
@@ -300,7 +312,7 @@ impl Lamp {
         let (lit, edge) = (dot(&way), 0.5 * dot(&me).sqrt());
         let behind = |c: &[[f64; 3]; 4]| sheets[own].depth.is_none() && lit != 0. && c.iter().all(|c| (dot(c) - 1.) * lit.signum() <= edge);
         let shown = |n: &&(usize, f64, f64)| n.0 != own && !(x < n.1 || x > n.2) && !ends[n.0].as_ref().is_some_and(behind);
-        for s in near.iter().filter(shown).map(|n| &sheets[n.0]) {
+        for (s, c) in near.iter().filter(shown).map(|n| (&sheets[n.0], &ends[n.0])) {
             let b = &s.back;
             let n = [b[2][0] * e.zoom, b[2][1] * e.zoom, b[2][0] * mid.0 + b[2][1] * mid.1 + b[2][2]];
             let (along, from) = ((0..3).map(|i| n[i] * way[i]).sum::<f64>(), (0..3).map(|i| n[i] * p[i]).sum::<f64>());
@@ -312,7 +324,8 @@ impl Lamp {
             let h = [e.zoom * q[0] + mid.0 * q[2], e.zoom * q[1] + mid.1 * q[2], q[2]];
             let t = b.map(|r| r[0] * h[0] + r[1] * h[1] + r[2] * h[2]);
             if t[2] != 0. {
-                clear *= 1. - s.mips.cover((t[0] / t[2], t[1] / t[2]), (lod.exp2() + blur).log2()) * s.alpha;
+                let wide = lod.exp2() + c.as_ref().filter(|_| blur > 0.).map_or(0., |c| blur * fine(s, c));
+                clear *= 1. - s.mips.cover((t[0] / t[2], t[1] / t[2]), wide.log2()) * s.alpha;
             }
         }
         let (hid, fill) = (self.dark * (1. - clear), |glow: f64| (FILL / (FILL + facing * glow)).powf(1. / 2.2));
