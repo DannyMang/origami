@@ -42,6 +42,11 @@ pub fn cli() -> Result<()> {
             preview.look = look.into_iter().find(|l| flag(l.0)).map(|l| l.1);
             preview.wait = true;
             let t: f64 = t.parse()?;
+            if !(0. ..=tl.duration + 1e-6).contains(&t) {
+                let long = (tl.duration * 1e3).round() / 1e3;
+                bail!("{t} s is outside the timeline, which is {long} s long");
+            }
+            let t = t.min(tl.duration - 1. / tl.fps as f64).max(0.);
             if preview.look.is_none() {
                 wait(&tl, (t, t), |_, _| {})?;
             }
