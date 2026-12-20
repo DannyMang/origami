@@ -112,6 +112,7 @@ fn cube(dir: &Path, name: &str) -> Option<PathBuf> {
 }
 
 const FACES: [&str; 3] = ["ttf", "otf", "ttc"];
+pub const LIGHTS: usize = 8;
 
 fn bare(name: &str) -> bool {
     !name.contains('/') && Path::new(name).extension().is_none()
@@ -1411,6 +1412,21 @@ fn finish(out: &str, kept: Vec<Vec<f32>>, files: Vec<(u32, PathBuf)>, measure: M
                 }
             }
         }
+    }
+    let models = || tl.clips.iter().filter(|c| c.kind == Kind::Model);
+    let lit = |m: &Clip| {
+        tl.clips
+            .iter()
+            .filter(|l| l.kind == Kind::Light && l.start < m.end && m.start < l.end)
+            .nth(LIGHTS)
+    };
+    if tl.note.is_empty()
+        && let Some(said) = models().find_map(|m| Some((lit(m)?.line, m.name())))
+    {
+        tl.note = format!(
+            "line {}: this light does not reach {}: a model is lit by its first {LIGHTS} lights",
+            said.0, said.1
+        );
     }
     tl.note = tl.note.chars().take(1000).collect();
     tl.files = files;
@@ -4171,6 +4187,26 @@ cat(a, model('room.gltf', { animation: 'Run' }).trim(1, 4).speed(2), model('case
             let e = fails(&dir, src);
             assert!(e.starts_with(says), "{src}: {e}");
         }
+    }
+
+    // a model is lit by its first 8 lights at once, and a 9th is noted on its line
+    #[test]
+    fn a_ninth_light_is_noted() {
+        let dir = scratch("nine");
+        fs::write(dir.join("room.glb"), "x").unwrap();
+        let lit = |n: usize| {
+            run(
+                &dir,
+                &format!("stack(model('room.glb'),\n  {}).for(1)", vec!["light()"; n].join(", ")),
+            )
+            .unwrap()
+            .note
+        };
+        assert_eq!(lit(8), "");
+        assert_eq!(
+            lit(9),
+            "line 2: this light does not reach room: a model is lit by its first 8 lights"
+        );
     }
 
     // a 3d model that makes the plugin use too much memory while it is read is stopped with a message on its line

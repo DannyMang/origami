@@ -31,7 +31,7 @@ use std::{
 };
 
 const ROOM: u64 = 2 << 30;
-const MOST: usize = 8;
+const MOST: usize = origami_lang::LIGHTS;
 const LONG: usize = 250_000;
 const HEAVY: u64 = if cfg!(test) { 128 << 20 } else { 4 << 30 };
 pub const SIDE: usize = 1024;
