@@ -1460,7 +1460,7 @@ mod tests {
     static PLUGIN: std::sync::LazyLock<()> = std::sync::LazyLock::new(|| {
         let plugins = std::env::temp_dir().join("origami-lang-home-test/Library/Application Support/Origami/plugins");
         fs::create_dir_all(&plugins).unwrap();
-        let told = r#"{"bounds":[[-1,-1,-1],[1,1,1]],"animations":[],"cameras":[{"name":"Cam","yfov":0.5,"poses":[[1,0,0,0,0,-1,0,0,0,0,-1,4]]}],"lights":[{"name":"Sun","kind":"spot","color":[1,0.5,0],"power":3,"cone":60,"inner":40,"poses":[[1,0,0,0,0,-1,0,2,0,0,-1,0],[0,0,1,1,0,-1,0,2,1,0,0,0]]}]}"#;
+        let told = r#"{"bounds":[[-1,-1,-1],[1,1,1]],"animations":[{"name":"Run","seconds":2}],"cameras":[{"name":"Cam","yfov":0.5,"poses":[[1,0,0,0,0,-1,0,0,0,0,-1,4]]}],"lights":[{"name":"Sun","kind":"spot","color":[1,0.5,0],"power":3,"cone":60,"inner":40,"poses":[[1,0,0,0,0,-1,0,2,0,0,-1,0],[0,0,1,1,0,-1,0,2,1,0,0,0]]}]}"#;
         let big = "case \"$2\" in *big*) exec perl -e 'vec($x, 320 << 20, 8) = 1; sleep 30';; esac";
         fs::write(plugins.join("new"), format!("#!/bin/sh\n{big}\necho '{told}'\n")).unwrap();
         fs::set_permissions(plugins.join("new"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
@@ -4206,6 +4206,19 @@ cat(a, model('room.gltf', { animation: 'Run' }).trim(1, 4).speed(2), model('case
         assert_eq!(
             lit(9),
             "line 2: this light does not reach room: a model is lit by its first 8 lights"
+        );
+    }
+
+    // a trim that starts where a model's animation has already ended is noted on its line
+    #[test]
+    fn trims_past_an_animation_are_noted() {
+        let (_plugin, dir) = (*PLUGIN, scratch("late"));
+        fs::write(dir.join("room.glb"), "x").unwrap();
+        let trim = |s: f64| run(&dir, &format!("model('room.glb').trim({s}).for(1)")).unwrap().note;
+        assert_eq!(trim(1.5), "");
+        assert_eq!(
+            trim(2.),
+            "line 1: trim starts 2 seconds in, but the animation of room ends at 2 seconds: it holds its last pose"
         );
     }
 

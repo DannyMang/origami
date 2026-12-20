@@ -834,6 +834,13 @@
     if (kid) return ''
     __sampling(0)
     while (took && checked < far.length) check()
+    for (const c of P) {
+      if (note != null || c.kind !== 'model' || !(c.in > 0)) continue
+      try {
+        const a = JSON.parse(__model(c.src, 'model', 0, S.fps, c.animation ?? '')).animations.find(x => !c.animation || x.name === c.animation)
+        if (a && c.in >= a.seconds) note = lined(`trim starts ${c.in} seconds in, but the animation of ${c.label} ends at ${a.seconds} seconds: it holds its last pose`, c.line)
+      } catch {}
+    }
     const tl = { fps: S.fps, size: W, duration: D, preview: S.preview, proxy: S.proxy, shutter: S.shutter, note, clips }
     return __json(tl) ?? JSON.stringify(tl)
   }
