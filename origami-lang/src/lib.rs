@@ -2240,6 +2240,10 @@ text('a').for(2).pos(t => k(t), (t, d) => half(t, d)).opacity(k(0.5))");
                 2,
                 "scale takes one number, a function of time or keys, which sizes the clip across and down alike",
             ),
+            ("rect(100, 100)\n  .rotateX(30, 20)", 2, "rotateX takes one value, not 2"),
+            ("rect(9, 9).casts(true, 'soft')", 1, "casts takes one value, not 2"),
+            ("stack(rect(9, 9))\n  .pos(0.5, 0.5, 0.2)", 2, "pos takes two values, not 3"),
+            ("text('a')\n  .mute(1)", 2, "mute takes no value, not 1"),
             (
                 "const a = rect(100, 100)\na.matte(rect(50, 50))\n  .matte(rect(20, 20))",
                 3,
@@ -2350,7 +2354,7 @@ text('a').for(2).pos(t => k(t), (t, d) => half(t, d)).opacity(k(0.5))");
         assert_eq!(tl(&fine).clips.len(), 1);
         let grow = "keys([0, 1], [1, 0, 'overshootOut'])";
         let edges = format!(
-            "const m = text('m').for(1)\nstack(rect(9, 9).scale(0), text('n').scale(-1).parent(empty().scale(-1)), ...[0.5, 1].map(m.scale), text('a').scale({grow}).opacity({grow}), text('b').opacity(0).opacity(1).speed(2000).speed(0.5)).for(1)"
+            "const m = text('m').for(1)\nstack(rect(9, 9).scale(0), text('n').scale(-1).parent(empty().scale(-1)), ...[0.5, 1].map(m.scale), ...[10, 20].map(m.rotateX), text('a').scale({grow}).opacity({grow}), text('b').opacity(0).opacity(1).speed(2000).speed(0.5)).for(1)"
         );
         assert!(run(&scratch("slip"), &edges).is_ok());
     }

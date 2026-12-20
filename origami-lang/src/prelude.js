@@ -343,12 +343,15 @@
   const loud = ['volume', 'mute'], heard = ['trim', 'for', 'at', 'shift', 'speed', 'volume', 'mute', 'fade', 'loop']
   const nums = new Set(['speed', 'volume', 'loop', 'fps', 'sharpen', ...dials])
   const called = Object.keys(ops).join(' ')
+  const takes = { __proto__: null, mute: 0, centered: 0, merge: 0, trim: 2, fade: 2, pos: 2, follow: 2, light: 2, each: 2, matte: 2, noise: 2, look: 2, curve: 2, wheel: 2, duotone: 2, aim: 3, levels: 3 }
   const work = (d, k, n, a) => {
     if (nums.has(k) && !Number.isFinite(a[0])) throw new Error(lined(`${k} takes a number`))
     if (n && vets[k]) vets[k](a[0], a[1])
     if (!d.kids && d.kind !== 'text' && (k === 'each' || k === 'shown' && !(d.kind === 'path' && d.size))) throw new Error(lined(k === 'shown' ? 'shown is for text, caption and a path with a width' : 'each is for text and caption'))
     if (n && (d.kind === 'sound' || d.kind === 'video' && !d.video) && !heard.includes(k)) throw new Error(lined(`${d.label} is a sound, with no picture for ${k}: a sound takes ${heard.join(', ')}`))
     const o = d.kids && (d.kind ? loud : deep).includes(k) ? { ...d, kids: d.kids.map(c => work(c.$, k, 0, a)) } : ops[k](d, ...a)
+    const most = takes[k] ?? 1
+    if (n && a.length > most) throw new Error(lined(`${k} takes ${['no value', 'one value', 'two values', 'three values'][most]}, not ${a.length}`, n))
     o.line = n || d.line
     return clip(o)
   }
