@@ -304,7 +304,11 @@ fn graph(
                         _ => (String::new(), String::new(), 1., ""),
                     };
                     let at = c.start + skip;
+                    let [left, top, wide, high] = crate::place::part(c, (tw, th, x, y), (size.0 as usize, size.1 as usize));
                     let mut s = format!("[{n}:v]{flat}{cut}{pad}setpts=(PTS-STARTPTS)/{pace}+{at}/TB+1e-6,scale={tw}:{th}{fine}");
+                    if [left, top, wide, high] != [0, 0, tw as usize, th as usize] {
+                        s += &format!(",crop={wide}:{high}:{left}:{top}:exact=1");
+                    }
                     if lut.is_some() || mask.is_some() {
                         s += ",format=bgra";
                     }
@@ -329,7 +333,8 @@ fn graph(
                     if c.fade.1 > 0. {
                         s += &format!(",fade=out:st={}:d={}:alpha=1", c.end - c.fade.1, c.fade.1);
                     }
-                    format!("{s}[c{i}];[b{b0}][c{i}]overlay={}:{}:eof_action=pass:{on}[b{}]", x - ox, y - oy, b0 + 1)
+                    let (x, y) = (x - ox + left as f64, y - oy + top as f64);
+                    format!("{s}[c{i}];[b{b0}][c{i}]overlay={x}:{y}:eof_action=pass:{on}[b{}]", b0 + 1)
                 }
             });
             b0 += 1;
@@ -817,6 +822,25 @@ mod tests {
         let px = origami_lang::output(ffmpeg().args(args)).unwrap().stdout;
         let shown = Preview::default().frame(&tl, 9. / 30., (64, 36))[(18 * 64 + 32) * 4];
         assert!(px[9 * 64 * 36 + 18 * 64 + 32] > 200 && shown > 200);
+    }
+
+    // a scaled video cut to the frame keeps its last column at an odd width, and one wholly off frame still exports
+    #[test]
+    fn videos_cut_to_the_frame_keep_their_edges() {
+        let _tidy = TIDY.read();
+        let dir = scratch("cutedge");
+        film(&dir.join("w.mp4"), "color=white:s=64x36:r=30:d=1", &[]);
+        let src = "settings({ fps: 30, size: [64, 36] })
+stack(color('#000000'), video('w.mp4').scale(0.8).pos(-0.5, 0), video('w.mp4').scale(0.5).pos(1.5, 0)).for(0.5)";
+        let out = dir.join("cut.mp4").to_string_lossy().to_string();
+        render(&script(&dir, src), &out, &Opts::default(), |_| {}).unwrap();
+        let args = ["-v", "error", "-i", &out, "-f", "rawvideo", "-pix_fmt", "gray", "-"];
+        let px = origami_lang::output(ffmpeg().args(args)).unwrap().stdout;
+        assert!(
+            px[10 * 64 + 18] > 100 && px[10 * 64 + 19] < 50,
+            "{:?}",
+            &px[10 * 64 + 16..10 * 64 + 22]
+        );
     }
 
     // a clip whose video runs out slightly early holds its last picture instead of flashing black

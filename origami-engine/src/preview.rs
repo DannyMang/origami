@@ -37,7 +37,7 @@ use std::{
     time::SystemTime,
 };
 
-type Key = (String, usize, usize);
+type Key = (String, usize, usize, [usize; 4]);
 type Px = Arc<Vec<u8>>;
 type Layer = (Px, (usize, usize), (i64, i64), [usize; 4]);
 type Laid = Arc<(Vec<Glyph>, usize, usize)>;
@@ -99,8 +99,13 @@ fn far(src: &str) -> bool {
     src.ends_with(".mkv") && Path::new(src).starts_with(films())
 }
 
+fn seen(c: &Clip, (pw, ph): (usize, usize), k: f64) -> (usize, usize, [usize; 4]) {
+    let (tw, th, x, y) = place(c, (pw as f64, ph as f64), k);
+    (tw as usize, th as usize, part(c, (tw, th, x, y), (pw, ph)))
+}
+
 fn bytes(key: &Key) -> usize {
-    key.1 * key.2 * if far(&key.0) { 2 } else { 4 }
+    key.3[2] * key.3[3] * if far(&key.0) { 2 } else { 4 }
 }
 
 fn turn(key: String) -> Arc<Mutex<()>> {
@@ -711,7 +716,7 @@ impl Preview {
         (((w * n / 8.) as usize).max(1), ((h * n / 8.) as usize).max(1))
     }
 
-    fn cell(c: &Clip, t: f64, fps: u32, (tw, th): (usize, usize), fast: bool) -> (Key, i64, (f64, f64)) {
+    fn cell(c: &Clip, t: f64, fps: u32, (tw, th, cut): (usize, usize, [usize; 4]), fast: bool) -> (Key, i64, (f64, f64)) {
         let (lrf, fps) = (Path::new(&c.src).with_extension("LRF"), fps as f64);
         let src = if fast && lrf.is_file() {
             lrf.to_string_lossy().into()
@@ -729,7 +734,7 @@ impl Preview {
             true => index(&Clip { src_in, ..c.clone() }, t, fps, (n, d, tb), probe(&c.src).4),
             false => stamp(&Clip { src_in, ..c.clone() }, t, fps, tb, &stamps),
         };
-        ((src, tw, th), i, (n, d))
+        ((src, tw, th, cut), i, (n, d))
     }
 
     pub fn seam(c: &Clip, t: f64, fps: u32, seq: bool) -> Option<(f64, f64, f64, f64)> {
@@ -851,8 +856,7 @@ impl Preview {
         self.shown = showing(tl, t);
         let mut all = true;
         for c in tl.clips.iter().filter(shown) {
-            let (tw, th, ..) = place(c, (pw as f64, ph as f64), k);
-            let (key, i, rate) = Self::cell(c, t, tl.fps, (tw as usize, th as usize), false);
+            let (key, i, rate) = Self::cell(c, t, tl.fps, seen(c, (pw, ph), k), false);
             if !self.frames.contains(&(key.clone(), i)) && self.near(&key, i).is_none() {
                 all = false;
                 if (t != self.at || self.decoders.iter().all(|(o, _)| o.0 != key.0))
@@ -924,7 +928,13 @@ impl Preview {
                 let share = (self.shown > 2 && from == k).then(|| (cores / (self.shown - 1)).max(1).to_string());
                 let (grid, pix) = match far(&key.0) {
                     true => (format!("scale={}:{}:flags=neighbor", key.1, key.2), "gray16le"),
-                    false => (sized(&key.0, down, key.1, key.2), "bgra"),
+                    false => match key.3 == [0, 0, key.1, key.2] {
+                        true => (sized(&key.0, down, key.1, key.2), "bgra"),
+                        false => {
+                            let [x, y, w, h] = key.3;
+                            (format!("{},crop={w}:{h}:{x}:{y}", sized(&key.0, down, key.1, key.2)), "bgra")
+                        }
+                    },
                 };
                 let out = [
                     "-vf",
@@ -1202,7 +1212,7 @@ impl Preview {
             Kind::Video => {
                 let tries = [self.fast, false];
                 let ((key, i), px) = tries[..1 + self.fast as usize].iter().find_map(|fast| {
-                    let (key, i, rate) = Self::cell(c, t, fps, (tw, th), *fast);
+                    let (key, i, rate) = Self::cell(c, t, fps, (tw, th, cut), *fast);
                     self.renew(&key.0);
                     Some(((key.clone(), i), self.video(key, i, rate)?))
                 })?;
@@ -1213,7 +1223,7 @@ impl Preview {
                     (tw as f64 / c.w as f64, th as f64 / c.h as f64)
                 };
                 self.rough |= lean.0 > 0.;
-                (if lean.0 > 0. { Arc::new(nudge(&px, tw, lean)) } else { px }, base)
+                (if lean.0 > 0. { Arc::new(nudge(&px, cut[2], lean)) } else { px }, base)
             }
             _ => {
                 let ink = || {
@@ -1844,9 +1854,9 @@ impl Preview {
         self.rough |= !open;
         open.then_some(())?;
         flat.src = name(&file);
-        let (_, i, rate) = Self::cell(&flat, t, tl.fps, size, false);
+        let (_, i, rate) = Self::cell(&flat, t, tl.fps, (size.0, size.1, [0, 0, size.0, size.1]), false);
         let px = self.layer(&flat, t, tl, (size.0 as f64, size.1 as f64), k, 1., None)?.0;
-        let mut read = |(src, (w, h)): &(String, (usize, usize))| self.video((src.clone(), *w, *h), i, rate);
+        let mut read = |(src, (w, h)): &(String, (usize, usize))| self.video((src.clone(), *w, *h, [0, 0, *w, *h]), i, rate);
         let far = read(&sides[0])?;
         let shades = maps.iter().zip(&sides[1..]).map(|(n, side)| Some((*n, read(side)?)));
         Some((px, far, shades.collect::<Option<_>>()?))
@@ -1935,8 +1945,7 @@ impl Preview {
     }
 
     fn opened(&mut self, c: &Clip, t: f64, tl: &Timeline, size: (usize, usize), k: f64) -> bool {
-        let (tw, th, ..) = place(c, (size.0 as f64, size.1 as f64), k);
-        let (key, i, rate) = Self::cell(c, t, tl.fps, (tw as usize, th as usize), false);
+        let (key, i, rate) = Self::cell(c, t, tl.fps, seen(c, size, k), false);
         self.drain();
         if self.wait || self.frames.iter().any(|(at, _)| at.0 == key) {
             return true;
@@ -2052,8 +2061,7 @@ impl Preview {
         let soon = |c: &&Clip| c.kind == Kind::Video && t < c.start && c.start < t + 1.;
         let next = tl.clips.iter().filter(soon).map(|c| c.start).fold(f64::MAX, f64::min);
         for c in tl.clips.iter().filter(soon).filter(|c| c.start == next) {
-            let (tw, th, ..) = place(c, (pw as f64, ph as f64), k);
-            let (key, first, rate) = Self::cell(c, c.start, tl.fps, (tw as usize, th as usize), self.fast);
+            let (key, first, rate) = Self::cell(c, c.start, tl.fps, seen(c, (pw, ph), k), self.fast);
             if !self.frames.contains(&(key.clone(), first))
                 && self.decoder(&key, first, first, rate).is_some()
                 && let Some((_, d)) = self.decoders.last_mut()
@@ -2069,9 +2077,8 @@ impl Preview {
         let gone = |c: &&Clip| back && c.kind == Kind::Video && c.video && c.scale.max() > 0. && c.end <= t + 1e-6 && t - 1. < c.end;
         let last = tl.clips.iter().filter(gone).map(|c| c.end).fold(f64::MIN, f64::max);
         for c in tl.clips.iter().filter(gone).filter(|c| c.end == last) {
-            let (tw, th, ..) = place(c, (pw as f64, ph as f64), k);
             let at = (((c.end - 1e-6) * fps).ceil() - 1.) / fps;
-            let (key, end, rate) = Self::cell(c, at, tl.fps, (tw as usize, th as usize), false);
+            let (key, end, rate) = Self::cell(c, at, tl.fps, seen(c, (pw, ph), k), false);
             self.ahead(&key, end + 1, rate);
         }
         self.spare.clear();
@@ -2369,7 +2376,7 @@ mod tests {
         let (mut back, mut played) = (Preview::default(), Preview::default());
         let shown = |pv: &mut Preview, k: i64| pv.frame(&tl, k as f64 / 30., (64, 36));
         let mut stepped: Vec<_> = (60..=100).rev().map(|k| shown(&mut back, k)).collect();
-        let key = (file.to_string_lossy().into_owned(), 64, 36);
+        let key = (file.to_string_lossy().into_owned(), 64, 36, [0, 0, 64, 36]);
         let kept = (0..500).any(|_| {
             thread::sleep(std::time::Duration::from_millis(10));
             shown(&mut back, 60);
@@ -2402,7 +2409,7 @@ mod tests {
         let (mut back, mut played) = (Preview::default(), Preview::default());
         let shown = |pv: &mut Preview, k: i64| pv.frame(&tl, k as f64 / 30., (64, 36));
         let mut stepped: Vec<_> = (70..=80).rev().map(|k| shown(&mut back, k)).collect();
-        let key = (files[0].to_string_lossy().into_owned(), 64, 36);
+        let key = (files[0].to_string_lossy().into_owned(), 64, 36, [0, 0, 64, 36]);
         let kept = (0..500).any(|_| {
             thread::sleep(std::time::Duration::from_millis(10));
             shown(&mut back, 70);
@@ -2749,7 +2756,7 @@ mod tests {
     fn file_ends_start_no_decoders() {
         let file = scratch("end").join("a.mp4");
         film(&file, "testsrc=s=64x36:r=30:d=1", &[]);
-        let (mut pv, key) = (Preview::default(), (file.to_string_lossy().into_owned(), 64, 36));
+        let (mut pv, key) = (Preview::default(), (file.to_string_lossy().into_owned(), 64, 36, [0, 0, 64, 36]));
         let mut shown = |ks: std::ops::Range<i64>| ks.filter(|k| pv.video(key.clone(), *k, (30., 1.)).is_some()).count();
         assert_eq!(shown(20..31), 10);
         film(&file, "testsrc=s=64x36:r=30:d=3", &[]);
@@ -3155,7 +3162,7 @@ mod tests {
             ..Default::default()
         };
         for i in 0..9 {
-            pv.decoder(&(format!("/none/{i}.mp4"), 64, 36), 0, 0, (30., 1.));
+            pv.decoder(&(format!("/none/{i}.mp4"), 64, 36, [0, 0, 64, 36]), 0, 0, (30., 1.));
         }
         assert_eq!(pv.decoders.len(), 4);
     }
@@ -3248,6 +3255,26 @@ stack(color('#000000'), stack(rect(300, 200, {{ color: '#ff8800' }}).centered().
             "{size:?} {whole:?} {kept:?}"
         );
         assert!(most < Some(&96) && sum < off.len() as u64 / 16, "{most:?} {sum}");
+    }
+
+    // a video scaled past the frame is decoded only as far as the frame can show it, with the same pixels as decoding it whole
+    #[test]
+    fn videos_past_the_frame_decode_only_what_shows() {
+        let dir = scratch("pastframe");
+        film(&dir.join("a.mp4"), "testsrc2=s=64x36:r=30:d=1", &["-pix_fmt", "yuv420p"]);
+        let tl = crate::tests::script(&dir, "settings({ fps: 30, size: [64, 36] })\nvideo('a.mp4').scale(4).pos(0.3, 0.6)");
+        let mut pv = Preview::default();
+        let shown = pv.frame(&tl, 0.5, (64, 36));
+        let ((key, i), part) = pv
+            .frames
+            .iter()
+            .max_by_key(|f| f.1.len())
+            .map(|(k, p)| (k.clone(), p.clone()))
+            .unwrap();
+        let ([x, y, w, h], (tw, th)) = (key.3, (key.1, key.2));
+        let whole = pv.video((key.0.clone(), tw, th, [0, 0, tw, th]), i, (30., 1.)).unwrap();
+        assert!(shown.iter().any(|&v| v > 0) && w * h * 3 < tw * th, "{:?}", key.3);
+        assert!(*part == lift(&whole, [0, 0, tw, th], [x, y, x + w, y + h]));
     }
 
     // 3d clips behind the camera at every shutter sample, or fully transparent, are not drawn, and the frame stays the same;
