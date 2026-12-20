@@ -235,7 +235,7 @@ fn graph(
             (None, Kind::Image) if video => ins.extend(own(&[&["-protocol_whitelist", "file"], literal(&c.src), &["-i", &c.src]].concat())),
             (None, Kind::Video | Kind::Sound) if video && c.video || part.is_none() && c.audio && c.gain > 0. => {
                 if video && c.video {
-                    films.push((ins.len(), c.start, c.end, if c.w * c.h > 1920 * 1080 { "4" } else { "2" }));
+                    films.push((ins.len(), c.start, c.end));
                 }
                 let from = c.src_in + skip * c.speed;
                 let at = match last(&c.src) {
@@ -356,11 +356,9 @@ fn graph(
             mix += &format!("[a{i}]");
         }
     }
-    if films.len() > thread::available_parallelism().map_or(8, usize::from) {
-        for &(at, on, off, n) in films.iter().rev() {
-            if films.iter().any(|f| f.0 != at && f.1 < off && on < f.2) {
-                ins.splice(at..at, own(&["-threads", n]));
-            }
+    for &(at, on, off) in films.iter().rev() {
+        if films.iter().any(|f| f.0 != at && f.1 < off && on < f.2) {
+            ins.splice(at..at, own(&["-threads", "2"]));
         }
     }
     let n = mix.matches('[').count();
