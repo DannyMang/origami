@@ -99,7 +99,7 @@
   const ones = new WeakMap()
   const remap = (s, f) => Object.assign(s.map(f), { [jump]: s[jump] })
   const over = (g, f) => typeof g === 'number' ? f(g) : Object.assign((t, d, T) => f(g(t, d, T)), { line: g.line, [run]: g[run] && ((n, d, from) => remap(g[run](n, d, from), f)), [calm]: g[calm] })
-  const tilt = d => d.kind === 'camera' && d.parent?.[rides] && !d.aim ? over(d.rotateX ?? 0, x => x + 90) : d.rotateX
+  const tilt = d => d.kind === 'camera' && d.parent?.[rides] ? over(d.rotateX ?? 0, x => x + 90) : d.rotateX
   const times = (k, a, x) => {
     const b = anim(k, x)
     if (typeof a === 'number' && typeof b === 'number') return a * b - a * b === 0 ? a * b : anim(k, NaN)
@@ -765,7 +765,7 @@
     opacity: unless(sample(c, c.opacity), 1), rotate: unless(sample(c, c.rotate), 0), shown: unless(sample(c, c.shown), 1),
     parts: c.parts?.map(p => Object.fromEntries(Object.entries(p).map(([k, v]) => [k, sample(c, v)]))),
     blend: unless(c.blend ?? '', ''), step: unless(c.step ?? 0, 0), matte: c.matte, native: c.native, points: c.points?.map(q => q.map(v => sample(c, v))), curve: c.curve,
-    fx: c.fx?.map(f => drawn(c, f)), depth: c.depth == null ? undefined : sample(c, c.depth), pitch: unless(sample(c, tilt(c) ?? 0), 0), yaw: unless(sample(c, c.rotateY ?? 0), 0), rig: kid ? undefined : rig(c),
+    fx: c.fx?.map(f => drawn(c, f)), depth: c.depth == null ? undefined : sample(c, c.depth), pitch: unless(sample(c, (c.aim ? c.rotateX : tilt(c)) ?? 0), 0), yaw: unless(sample(c, c.rotateY ?? 0), 0), rig: kid ? undefined : rig(c),
     closed: c.closed, dash: c.dash?.map(v => sample(c, v)), focus: c.focus == null ? undefined : sample(c, c.focus), aperture: c.aperture, aim: c.aim?.map(v => sample(c, v)), mid: c.mid, light: c.light, animation: c.animation,
     lamp: c.lamp, power: unless(c.power ?? 0, 0), shadow: c.shadow, darkness: unless(c.darkness ?? 0, 0), diffusion: unless(c.diffusion ?? 0, 0), inner: unless(c.inner ?? 0, 0), casts: c.casts, accepts: c.accepts,
   })
