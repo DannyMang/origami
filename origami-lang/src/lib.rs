@@ -4184,6 +4184,17 @@ cat(a, model('room.gltf', { animation: 'Run' }).trim(1, 4).speed(2), model('case
             e.starts_with("line 3: Sun comes from the model room, which places it, and follow would take the model's place: follow with a light of your own"),
             "{e}"
         );
+        let e = fails(&dir, "model('room.glb').camera()\n  .parent(empty())");
+        assert!(
+            e.starts_with("line 2: Cam comes from the model room, which places it, and parent would take the model's place: parent a camera of your own")
+                && e.contains("or parent the model and take Cam from it, like room.parent(rig).camera(\"Cam\")"),
+            "{e}"
+        );
+        let e = fails(&dir, &format!("{road}camera().parent(model('room.glb'))\n  .follow(road, 0)"));
+        assert!(
+            e.starts_with("line 3: camera already has a parent, and follow would take its place"),
+            "{e}"
+        );
         let t = run(
             &dir,
             &format!("{road}const m = model('room.glb').follow(road, 0.5)\nstack(road, m, m.camera()).for(1)"),

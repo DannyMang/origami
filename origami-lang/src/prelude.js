@@ -4,7 +4,7 @@
   let L = {}, code = '', at = 0, N = 0, P = [], Q = new Map(), D = 0, W = [1, 1], note, nested = [0, 0]
   const M = new Map(), R = new Map(), V = new Map(), U = new Map(), reads = ['x', 'y', 'scale', 'rotate', 'opacity', 'depth', 'rotateX', 'rotateY'], even = n => Math.round(n / 2) * 2
   const digits = /^\d+$/, hue = /^#?([\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/i, share = /^[\d.]+%$/, written = 'keys are written keys([0, 0], ["50%", 1], [-0.5, 0])', named = /(?:const|let|var)\s+(\w+)\s*=/, made = 'video sound image model text captions caption color', bare = 'keys rect line path star camera light empty add mul cat stack settings delay bezier'
-  const DAY = 86400, run = Symbol(), calm = Symbol(), late = Symbol(), wait = Symbol(), same = Symbol(), jump = Symbol(), rides = Symbol()
+  const DAY = 86400, run = Symbol(), calm = Symbol(), late = Symbol(), wait = Symbol(), same = Symbol(), jump = Symbol(), rides = Symbol(), owned = Symbol()
   const lined = (say, n = at) => n ? `line ${n}: ${say}` : say
   const here = () => +(new Error().stack?.match(/script:(\d+):/)?.[1] ?? 0)
   const must = (ok, say) => { if (!ok) throw new Error(lined(say)) }
@@ -155,10 +155,11 @@
     const off = (T, i) => (d.size ? now(T)[i * 4 + 3] : (now(T)[i * 4 + 3] - (lo[i] + hi[i]) / 2) / long) * unit
     const put = f => anim('model', (t, n, T) => f(T))
     return {
-      parent: d, mid: true, rotate: put(T => Math.atan2(-now(T)[1], now(T)[0]) * deg), rotateX: put(T => Math.atan2(now(T)[6], -now(T)[10]) * deg), rotateY: put(T => Math.asin(Math.min(1, Math.max(-1, now(T)[2]))) * deg),
+      parent: d, [owned]: true, mid: true, rotate: put(T => Math.atan2(-now(T)[1], now(T)[0]) * deg), rotateX: put(T => Math.atan2(now(T)[6], -now(T)[10]) * deg), rotateY: put(T => Math.asin(Math.min(1, Math.max(-1, now(T)[2]))) * deg),
       pos: [put(T => mid[0](born()) + off(T, 0)), put(T => mid[1](born()) - off(T, 1) * W[0] / W[1])], depth: put(T => mid[2](born()) - off(T, 2)),
     }
   }
+  const owns = (d, op, [mine, theirs], how) => must(!d[owned], `${d.label} comes from the model ${d.parent?.label}, which places it, and ${op} would take the model's place: ${mine} a ${d.kind} of your own, like ${d.kind}().${how}, or ${theirs} and take ${d.label} from it, like ${d.parent?.label}.${how}.${d.kind}("${d.label}")`)
   const ops = {
     __proto__: null,
     trim: (d, a, b) => {
@@ -207,7 +208,7 @@
     follow: (d, path, far) => {
       const p = path?.$
       must(p?.kind === 'path' && p.points.every(q => q.every(v => typeof v === 'number')), 'follow takes a path whose points stay still and how far along it, like camera().follow(trail, keys([0, 0], [4, 1]))')
-      must(d.parent?.kind !== 'model', `${d.label} comes from the model ${d.parent?.label}, which places it, and follow would take the model's place: follow with a ${d.kind} of your own, like ${d.kind}().follow(road, 0.5), or make the model follow the path, which carries ${d.label} with it`)
+      owns(d, 'follow', ['follow with', 'make the model follow the path'], 'follow(road, 0.5)')
       must(!d.parent || d.parent[rides], `${d.label} already has a parent, and follow would take its place: parent the path instead, like road.parent(rig)`)
       const share = anim('follow', far), cam = d.kind === 'camera'
       let on
@@ -222,6 +223,7 @@
     },
     parent: (d, p) => {
       must(p?.$ && !p.$.kids, 'parent takes an empty or one clip, like title.parent(rig)')
+      owns(d, 'parent', ['parent', 'parent the model'], 'parent(rig)')
       must(!d.parent?.[rides], `${d.label} already follows a path, which carries it in place of a parent: parent the path instead, like road.parent(rig)`)
       return { ...d, depth: d.depth ?? 0, parent: p.$ }
     },
