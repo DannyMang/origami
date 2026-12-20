@@ -1480,6 +1480,7 @@ impl Preview {
                         let of = Arc::as_ptr(&depth) as usize;
                         shades.extend(
                             maps.into_iter()
+                                .filter(|_| c.matte.is_none())
                                 .filter_map(|(n, px)| Some((*c, i as f64, lights(tl, c).nth(n)?.0, inked(&px, SIDE), px, of))),
                         );
                         flats.push((*c, i as f64, a, baked, mips, size, (1., 1.), Some(depth)));
