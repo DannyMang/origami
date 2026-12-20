@@ -3499,14 +3499,31 @@ stack(trail, text('a').for(90).pos(trail.pos.x, trail.pos.y).parent(trail), text
         assert_eq!((t.clips.len(), last.rig[0].x.at(150), last.opacity.at(150)), (400, 0.5, 0.5));
     }
 
-    // a clip that follows another reads it where the timeline places it, even when the script looked at
-    // the value earlier
+    // dozens of clips riding one long curved path open in time
+    #[test]
+    fn riders_on_one_path_stay_fast() {
+        let t = tl(
+            "const road = path(Array.from({ length: 100 }, (_, i) => [i / 99, 0.5 + 0.2 * Math.sin(i / 5)]), { width: 4, curve: true })
+stack(road, ...Array.from({ length: 40 }, (_, i) => rect(20, 20).follow(road, i / 40))).for(6)",
+        );
+        let j = &t.clips[1].rig[0];
+        assert_eq!((t.clips.len(), &j.x, &j.y), (41, &Val::Fixed(0.), &Val::Fixed(0.5)));
+    }
+
+    // a clip that follows another reads it where the timeline places it, and a clip on a path rides it
+    // measured on the final frame, even when the script looked at the value earlier
     #[test]
     fn early_readings_do_not_stick() {
         let t = tl(
             "const lead = text('a').at(1).for(2).opacity(keys([0, 0], [2, 1]))\nconst peek = add(lead.opacity, 0)(0, 0, 0)\nstack(lead, text('b' + peek).for(3).opacity(lead.opacity))",
         );
         assert_eq!((t.clips[1].opacity.at(15), t.clips[1].opacity.at(60)), (0., 0.5));
+        let road = "const road = path([[0.1, 0.1], [0.9, 0.9], [0.1, 0.9]], { width: 4 })\n";
+        let ride = "stack(road, rect(20, 20).follow(road, 0.5)).for(2)";
+        let peek = "const peek = add(rect(20, 20).follow(road, 0.5).pos.x, 0)(0, 0, 0)\n";
+        let (late, once) = (tl(&format!("{road}{peek}{ride}")), tl(&format!("{road}{ride}")));
+        assert_eq!(late.clips[1].rig, once.clips[1].rig);
+        assert!(matches!(&once.clips[1].rig[0].x, Val::Fixed(x) if (x - 0.8486).abs() < 1e-4));
     }
 
     // captions() shows every subtitle at its times, even with windows line endings, extra blank lines or

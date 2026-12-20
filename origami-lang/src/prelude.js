@@ -117,16 +117,22 @@
     }
     return out
   }
+  const roads = new Map()
   const ride = d => {
+    if (roads.has(d)) return roads.get(d)
     const pts = trace(d, 48), far = [0]
     for (let i = 1; i < pts.length; i++) far.push(far[i - 1] + Math.hypot((pts[i][0] - pts[i - 1][0]) * W[0], (pts[i][1] - pts[i - 1][1]) * W[1]))
-    return share => {
+    return roads.set(d, share => {
       const s = (d.size > 0 && !d.closed ? Math.min(Math.max(share, 0), 1) : share - Math.floor(share)) * far.at(-1)
-      let i = 1
-      while (i < far.length - 1 && far[i] < s) i++
+      let i = 1, j = far.length - 1
+      while (i < j) {
+        const m = (i + j) >> 1
+        if (far[m] < s) i = m + 1
+        else j = m
+      }
       const t = (s - far[i - 1]) / (far[i] - far[i - 1] || 1)
       return [0, 1].map(x => pts[i - 1][x] + (pts[i][x] - pts[i - 1][x]) * t)
-    }
+    }).get(d)
   }
   const lone = () => ({ ...base, src: '', video: false, audio: false, home: at, id: ++N })
   const lit = o => {
@@ -206,8 +212,7 @@
       const p = path?.$
       must(p?.kind === 'path' && p.points.every(q => q.every(v => typeof v === 'number')), 'follow takes a path whose points stay still and how far along it, like camera().follow(trail, keys([0, 0], [4, 1]))')
       const share = anim('follow', far), cam = d.kind === 'camera'
-      let on
-      const at = (T, by) => (on ??= ride(p))(num(share, T, D, T) + by)
+      const at = (T, by) => ride(p)(num(share, T, D, T) + by)
       const turn = (t, n, T) => {
         const [a, b] = [at(T, -0.005), at(T, 0.005)]
         return Math.atan2((b[0] - a[0]) * W[0], (a[1] - b[1]) * W[1]) * 180 / Math.PI
@@ -822,6 +827,7 @@
     place(root, 0, len(root) ?? 5, P)
     Q = new Map(P.map(c => [c.id, c]).reverse())
     R.clear()
+    roads.clear()
     M.clear()
     P = P.filter(c => c.video || c.gain > 0)
     const late = P.find(c => !(c.start >= -DAY && c.end <= DAY))
