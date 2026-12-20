@@ -112,14 +112,14 @@ fn spare(mut films: Vec<(SystemTime, u64, bool, PathBuf)>, room: u64) -> Vec<Pat
     old.map(|f| f.3).collect()
 }
 
-fn evict(used: &[u64]) {
+fn evict(used: &[u64], room: u64) {
     let all = memo::made();
     let films = all.filter(|p| p.extension().is_some_and(|e| e == "mov")).filter_map(|p| {
         let (m, stem) = (p.metadata().ok()?, p.file_stem()?.to_str()?.to_string());
         let all = m.len() + beside(&p).filter_map(|f| f.metadata().ok()).map(|m| m.len()).sum::<u64>();
         Some((m.accessed().ok()?, all, used.iter().any(|k| format!("{k:016x}") == stem), p))
     });
-    for p in spare(films.collect(), ROOM) {
+    for p in spare(films.collect(), room) {
         let _ = fs::remove_file(&p);
         beside(&p).for_each(|f| drop(fs::remove_file(f)));
     }
@@ -418,7 +418,7 @@ fn render(tool: Option<PathBuf>, key: u64, run: u64, mut job: Value, all: &[Path
     let why = said(ran, all);
     if why.is_none() {
         learn();
-        evict(used);
+        evict(used, ROOM);
     }
     let mut jobs = JOBS.lock().unwrap();
     let Some(j) = jobs.get_mut(&key).filter(|j| j.run == run) else {
@@ -430,7 +430,22 @@ fn render(tool: Option<PathBuf>, key: u64, run: u64, mut job: Value, all: &[Path
     }
 }
 
-fn ask(tl: &Timeline, c: &Clip, keep: bool, one: Option<usize>, go: bool) -> Option<Film> {
+fn still(tl: &Timeline, c: &Clip, at: f64) -> (u64, usize) {
+    let k = (((held(c, at) - c.start) * tl.fps as f64).round().max(0.) as usize).min(frames(tl, c) - 1);
+    let mut h = DefaultHasher::new();
+    (key(tl, c), k).hash(&mut h);
+    (h.finish(), k)
+}
+
+fn used(tl: &Timeline, at: Option<f64>) -> Vec<u64> {
+    let models = tl.clips.iter().filter(|o| o.kind == Kind::Model);
+    models
+        .flat_map(|o| [Some(key(tl, o)), at.map(|t| still(tl, o, t).0)])
+        .flatten()
+        .collect()
+}
+
+fn ask(tl: &Timeline, c: &Clip, keep: bool, at: Option<f64>, go: bool) -> Option<Film> {
     static SWEPT: Once = Once::new();
     SWEPT.call_once(|| {
         thread::spawn(|| {
@@ -444,13 +459,8 @@ fn ask(tl: &Timeline, c: &Clip, keep: bool, one: Option<usize>, go: bool) -> Opt
             frames(tl, c)
         )));
     }
-    let (mut key, slot) = (key(tl, c), (c.src.clone(), c.line));
-    if let Some(k) = one {
-        let mut h = DefaultHasher::new();
-        (key, k).hash(&mut h);
-        key = h.finish();
-    }
-    let n = if one.is_some() { 1 } else { frames(tl, c) };
+    let (key, slot) = (at.map_or_else(|| key(tl, c), |t| still(tl, c, t).0), (c.src.clone(), c.line));
+    let n = if at.is_some() { 1 } else { frames(tl, c) };
     let out = films().join(format!("{key:016x}.mov"));
     let mut jobs = JOBS.lock().unwrap();
     if let Some(j) = jobs.get_mut(&key) {
@@ -475,10 +485,9 @@ fn ask(tl: &Timeline, c: &Clip, keep: bool, one: Option<usize>, go: bool) -> Opt
         (None, None) => return Some(Film::Missing),
         (tool, made) => tool.filter(|_| made.is_none()),
     };
-    let models = || tl.clips.iter().filter(|o| o.kind == Kind::Model);
-    let used: Vec<u64> = models().map(|o| self::key(tl, o)).chain([key]).collect();
-    let wanted: Vec<u64> = models()
-        .filter(|o| (&o.src, o.line) == (&c.src, c.line))
+    let used = used(tl, at);
+    let wanted: Vec<u64> = (tl.clips.iter())
+        .filter(|o| o.kind == Kind::Model && (&o.src, o.line) == (&c.src, c.line))
         .map(|o| self::key(tl, o))
         .collect();
     jobs.retain(|k, j| {
@@ -488,10 +497,10 @@ fn ask(tl: &Timeline, c: &Clip, keep: bool, one: Option<usize>, go: bool) -> Opt
         }
         !stale
     });
-    let job = match (&tool, one) {
+    let job = match (&tool, at) {
         (None, _) => Value::Null,
         (Some(_), None) => job(tl, c),
-        (Some(_), Some(k)) => only(job(tl, c), k),
+        (Some(_), Some(t)) => only(job(tl, c), still(tl, c, t).1),
     };
     let run = RUNS.fetch_add(1, Relaxed);
     let state = Film::Rendering(if tool.is_some() { 0 } else { n }, n);
@@ -513,13 +522,9 @@ pub fn film(tl: &Timeline, c: &Clip) -> Film {
     ask(tl, c, false, None, true).unwrap_or(Film::Missing)
 }
 
-fn frame(tl: &Timeline, c: &Clip, at: f64) -> usize {
-    (((at - c.start) * tl.fps as f64).round().max(0.) as usize).min(frames(tl, c) - 1)
-}
-
 pub fn look(tl: &Timeline, c: &Clip, at: f64, wait: bool) -> Film {
     match (wait, ask(tl, c, false, None, !wait)) {
-        (true, None) => ask(tl, c, false, Some(frame(tl, c, at)), true),
+        (true, None) => ask(tl, c, false, Some(at), true),
         (_, got) => got,
     }
     .unwrap_or(Film::Missing)
@@ -529,8 +534,9 @@ pub fn wait(tl: &Timeline, (from, to): (f64, f64), mut seen: impl FnMut(usize, u
     let halts = HALTS.load(Relaxed);
     let shown = |c: &&Clip| c.kind == Kind::Model && c.video && c.scale.max() > 0. && c.start <= to && from < c.end;
     let (clips, mut slow): (Vec<&Clip>, Vec<bool>) = (tl.clips.iter().filter(shown).collect(), vec![]);
-    let still = |c: &Clip| (from == to && ask(tl, c, true, None, false).is_none()).then(|| frame(tl, c, held(c, from)));
-    let ones: Vec<Option<usize>> = clips.iter().map(|c| still(c)).collect();
+    let ones: Vec<Option<f64>> = (clips.iter())
+        .map(|c| (from == to && ask(tl, c, true, None, false).is_none()).then_some(from))
+        .collect();
     let total: Vec<usize> = clips.iter().zip(&ones).map(|(c, one)| one.map_or(frames(tl, c), |_| 1)).collect();
     loop {
         let states: Vec<Film> = clips
@@ -779,6 +785,32 @@ stack(color('#0000ff'), model('case.glb').rotateY(keys([0, 0], [2, 90]))).for(2)
         assert!(shot() == still);
         wait(&tl, (1.5, 1.5), |_, _| {}).unwrap();
         assert_eq!(runs(), 2);
+    }
+
+    // a still keeps the one-frame films of every model it shows when the cache makes room, so two models
+    // cannot take turns deleting each other's film
+    #[test]
+    fn stills_keep_each_others_films() {
+        let (_one, _tidy, _plugin) = (ONE.lock(), TIDY.write(), *PLUGIN);
+        let dir = scratch("model-stills");
+        for f in ["a.glb", "b.glb"] {
+            fs::write(dir.join(f), "x").unwrap();
+        }
+        let src = "settings({ fps: 30, size: [64, 36] })
+stack(color('#0000ff'), model('a.glb'), model('b.glb').rotateY(30)).for(2)";
+        let tl = script(&dir, src);
+        wait(&tl, (1., 1.), |_, _| {}).unwrap();
+        let models = || tl.clips.iter().filter(|c| c.kind == Kind::Model);
+        let kept = || {
+            models()
+                .map(|c| films().join(format!("{:016x}.mov", still(&tl, c, 1.).0)).is_file())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(kept(), [true, true]);
+        evict(&used(&tl, Some(1.)), 0);
+        assert_eq!(kept(), [true, true]);
+        evict(&used(&tl, None), 0);
+        assert_eq!(kept(), [false, false]);
     }
 
     // a model() is drawn in front of clips farther away and behind nearer ones,
