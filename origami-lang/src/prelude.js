@@ -776,7 +776,12 @@
     const out = []
     for (let p = c.parent; p; p = p.parent) {
       const [x, y, z, scale, rotate, pitch, yaw] = ['x', 'y', 'depth', 'scale', 'rotate', 'rotateX', 'rotateY'].map(k => read(p, k, true))
-      const from = (Q.get(p.id) ?? { start: 0 }).start, held = f => sample(c, Object.assign((t, d, T) => f(T), { line: p.line, [run]: (n, d, from) => f.all(n, from) }))
+      const from = (Q.get(p.id) ?? { start: 0 }).start, held = f => {
+        within++
+        const v = f.steady && f(from)
+        within--
+        return Number.isFinite(v) ? v : sample(c, Object.assign((t, d, T) => f(T), { line: p.line, [run]: (n, d, from) => f.all(n, from) }))
+      }
       out.push({ x: held(x), y: held(y), z: held(z), at: [x(from), y(from), z(from)], scale: held(scale), rotate: held(rotate), pitch: held(pitch), yaw: held(yaw) })
     }
     return out.length ? out : undefined
@@ -789,13 +794,14 @@
     const s = Q.get(d.id) ?? { start: 0, end: own(d) ?? D }, n = s.end - s.start, seen = [], runs = {}
     const get = (v, j) => num(v, j / S.fps, n, s.start + j / S.fps)
     const i = ['x', 'y'].indexOf(k), v = i < 0 ? d[k] : d.pos?.[i], eager = v?.[calm] === true || v?.[calm] === 'drawn' && (s.video || s.gain > 0)
+    const flat = ['empty', 'camera', 'model', 'light'].includes(d.kind), steady = typeof v !== 'function' && (i < 0 || flat || typeof d.scale !== 'function')
     let all, centre
     const middle = () => {
       const across = d.kind === 'path' ? trace(d, 12).map(q => q[i]) : [0.5]
       return d.kind === 'line' ? (d.ends[i] + d.ends[i + 2]) / 2 : (Math.min(...across) + Math.max(...across)) / 2
     }
     const half = j => {
-      if (['empty', 'camera', 'model', 'light'].includes(d.kind)) return 0
+      if (flat) return 0
       if (!M.has(d)) {
         within++
         try {
@@ -819,7 +825,7 @@
       const j = Math.min(Math.max(Math.round((T - s.start) * S.fps), 0), frames(n) - 1)
       return seen[j] ??= look(j)
     }
-    return Object.assign(seek, { all: (n, from, lag = []) => runs[[n, from, lag]] ??= Array.from({ length: n }, (_, i) => seek(lag.reduce((T, s) => T - s, from + i / S.fps))) })
+    return Object.assign(seek, { steady, all: (n, from, lag = []) => runs[[n, from, lag]] ??= Array.from({ length: n }, (_, i) => seek(lag.reduce((T, s) => T - s, from + i / S.fps))) })
   }
   globalThis.__out = r => {
     if (!r || !r.$) throw new Error(`line ${tail()}: script must end with a clip`)

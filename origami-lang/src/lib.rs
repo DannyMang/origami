@@ -1869,6 +1869,8 @@ stack(a, b, text('c').for(1).at(1).scale(delay(b.scale, 0.5)))");
         ] {
             assert_eq!(says(read), format!("line 3: {want}"));
         }
+        let arm = "const dot = rect(10, 10).pos(0.2, 0.5)\nconst arm = path([[t => dot.pos.x * 1, 0.4], [0.8, 0.6]], { width: 4 })\nstack(dot, rect(20, 20).parent(arm)).for(2)";
+        assert!(fails(&dir, arm).starts_with("line 2: dot.pos.x cannot be read inside a function"));
     }
 
     // keys read from a script with the time alone give their value, and keys timed from the end or by a
@@ -3508,6 +3510,14 @@ stack(road, ...Array.from({ length: 40 }, (_, i) => rect(20, 20).follow(road, i 
         );
         let j = &t.clips[1].rig[0];
         assert_eq!((t.clips.len(), &j.x, &j.y), (41, &Val::Fixed(0.), &Val::Fixed(0.5)));
+    }
+
+    // thousands of clips with a still empty of their own each open in time
+    #[test]
+    fn clips_with_their_own_empties_stay_fast() {
+        let t = tl("stack(...Array.from({ length: 2000 }, (_, i) => rect(20, 20).parent(empty().pos(0.5, 0.5).rotateY(i)))).for(8)");
+        let j = &t.clips[1999].rig[0];
+        assert_eq!((t.clips.len(), &j.x, &j.yaw), (2000, &Val::Fixed(0.5), &Val::Fixed(1999.)));
     }
 
     // a clip that follows another reads it where the timeline places it, and a clip on a path rides it
