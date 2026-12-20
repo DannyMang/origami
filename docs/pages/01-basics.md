@@ -25,7 +25,7 @@ cat(
 
 ## Folders
 
-Paths are relative to the script. Build them with variables. The extension is optional.
+Paths are relative to the script. Build them with variables. The extension is optional, except in `model()`: a model's file often shares its name with others, like the `.bin` beside a `.gltf` or the `.mtl` beside an `.obj`.
 
 ```origami
 let folder = "clips"

@@ -188,6 +188,7 @@ Whatever size the file was made at, a model starts out half the frame wide, in t
 | `animation` | the name of the animation in the file to play, as in `{ animation: "Run" }` | the first animation in the file |
 
 - Models are drawn by the 3D plugin, which is not part of Origami: get it in Settings, under Plugins. Without it the model does not show, and `origami render` and `origami frame` stop with `model() needs the 3D plugin: get it in Settings, under Plugins`. Origami needs no other app for it.
+- The file is named with its extension, `model("case.glb")`, since the files beside it often share its name.
 - A Blender scene is not read: `model("case.blend")` stops with `model() reads .glb, .gltf, .fbx and .obj files: export this one from Blender as glTF`. In Blender that is File, Export, glTF 2.0.
 - Without `unit`, the model's longest side is half the frame's width at depth 0 and `pos` puts its middle. With `unit`, the model keeps the size it was made at, `pos` puts the origin of the file, and it turns about that origin. Use `unit` when several models must keep their sizes next to each other.
 - `pos` is the middle of the frame when left out. `depth`, `scale`, `rotate`, `rotateX`, `rotateY` and `parent` move and turn the model like any clip, and the camera looks at it the same way. A model is at depth 0 unless it is given a depth.
