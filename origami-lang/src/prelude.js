@@ -4,7 +4,7 @@
   let L = {}, code = '', at = 0, N = 0, P = [], Q = new Map(), D = 0, W = [1, 1], note, nested = [0, 0]
   const M = new Map(), R = new Map(), V = new Map(), U = new Map(), reads = ['x', 'y', 'scale', 'rotate', 'opacity', 'depth', 'rotateX', 'rotateY'], even = n => Math.round(n / 2) * 2
   const digits = /^\d+$/, hue = /^#?([\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/i, share = /^[\d.]+%$/, written = 'keys are written keys([0, 0], ["50%", 1], [-0.5, 0])', named = /(?:const|let|var)\s+(\w+)\s*=/, made = 'video sound image model text captions caption color', bare = 'keys rect line path star camera light empty add mul cat stack settings delay bezier'
-  const DAY = 86400, run = Symbol(), calm = Symbol(), late = Symbol(), wait = Symbol(), same = Symbol(), jump = Symbol()
+  const DAY = 86400, run = Symbol(), calm = Symbol(), late = Symbol(), wait = Symbol(), same = Symbol(), jump = Symbol(), rides = Symbol()
   const lined = (say, n = at) => n ? `line ${n}: ${say}` : say
   const here = () => +(new Error().stack?.match(/script:(\d+):/)?.[1] ?? 0)
   const must = (ok, say) => { if (!ok) throw new Error(lined(say)) }
@@ -98,6 +98,7 @@
   const num = (v, t, d, T) => typeof v === 'number' ? v : v(t, d, T)
   const ones = new WeakMap()
   const remap = (s, f) => Object.assign(s.map(f), { [jump]: s[jump] })
+  const over = (g, f) => typeof g === 'number' ? f(g) : Object.assign((t, d, T) => f(g(t, d, T)), { line: g.line, [run]: g[run] && ((n, d, from) => remap(g[run](n, d, from), f)), [calm]: g[calm] })
   const times = (k, a, x) => {
     const b = anim(k, x)
     if (typeof a === 'number' && typeof b === 'number') return a * b - a * b === 0 ? a * b : anim(k, NaN)
@@ -213,8 +214,8 @@
         return Math.atan2((b[0] - a[0]) * W[0], (a[1] - b[1]) * W[1]) * 180 / Math.PI
       }
       const spot = [0, 1].map(i => anim('follow', (t, n, T) => at(T, 0)[i])), home = [0, 1].map(i => anim('follow', () => at(0, 0)[i]))
-      const carrier = ops.parent({ ...empty().$, pos: spot, depth: p.depth ?? 0, rotate: cam ? anim('follow', turn) : 0 }, path)
-      return { ...d, pos: home, mid: true, depth: p.depth ?? 0, rotateX: cam ? 90 : d.rotateX, parent: carrier }
+      const carrier = ops.parent({ ...empty().$, pos: spot, depth: p.depth ?? 0, rotate: cam ? anim('follow', turn) : 0, [rides]: true }, path)
+      return { ...d, pos: home, mid: true, depth: p.depth ?? 0, parent: carrier }
     },
     parent: (d, p) => {
       must(p?.$ && !p.$.kids, 'parent takes an empty or one clip, like title.parent(rig)')
@@ -425,9 +426,7 @@
   const wire = (k, f) => line(n => (v, x) => {
     at = n
     if (!Number.isFinite(x)) throw new Error(lined(`${k} is written ${k}(title.pos.y, 0.5)`))
-    const g = anim(k, v)
-    const all = g[run] && ((n, d, from) => remap(g[run](n, d, from), y => f(y, x)))
-    return typeof g === 'number' ? f(g, x) : Object.assign((t, d, T) => f(g(t, d, T), x), { [run]: all, [calm]: g[calm] })
+    return over(anim(k, v), y => f(y, x))
   })
   Object.assign(globalThis, {
     add: wire('add', (a, b) => a + b),
@@ -763,7 +762,7 @@
     opacity: unless(sample(c, c.opacity), 1), rotate: unless(sample(c, c.rotate), 0), shown: unless(sample(c, c.shown), 1),
     parts: c.parts?.map(p => Object.fromEntries(Object.entries(p).map(([k, v]) => [k, sample(c, v)]))),
     blend: unless(c.blend ?? '', ''), step: unless(c.step ?? 0, 0), matte: c.matte, native: c.native, points: c.points?.map(q => q.map(v => sample(c, v))), curve: c.curve,
-    fx: c.fx?.map(f => drawn(c, f)), depth: c.depth == null ? undefined : sample(c, c.depth), pitch: unless(sample(c, c.rotateX ?? 0), 0), yaw: unless(sample(c, c.rotateY ?? 0), 0), rig: kid ? undefined : rig(c),
+    fx: c.fx?.map(f => drawn(c, f)), depth: c.depth == null ? undefined : sample(c, c.depth), pitch: unless(sample(c, c.kind === 'camera' && c.parent?.[rides] ? over(c.rotateX ?? 0, x => x + 90) : c.rotateX ?? 0), 0), yaw: unless(sample(c, c.rotateY ?? 0), 0), rig: kid ? undefined : rig(c),
     closed: c.closed, dash: c.dash?.map(v => sample(c, v)), focus: c.focus == null ? undefined : sample(c, c.focus), aperture: c.aperture, aim: c.aim?.map(v => sample(c, v)), mid: c.mid, light: c.light, animation: c.animation,
     lamp: c.lamp, power: unless(c.power ?? 0, 0), shadow: c.shadow, darkness: unless(c.darkness ?? 0, 0), diffusion: unless(c.diffusion ?? 0, 0), inner: unless(c.inner ?? 0, 0), casts: c.casts, accepts: c.accepts,
   })

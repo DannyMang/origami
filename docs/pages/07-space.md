@@ -147,7 +147,7 @@ While it plays, is scrubbed or is stepped frame by frame, a scene with clips in 
 
 ## follow
 
-`clip.follow(path, share)` puts a clip on a [path](video.html#path), a share of the way along its length: `0` is the start, `1` the end, and keys move it. The clip goes wherever the path is put, so a path laid down as a floor carries it across the floor. A camera that follows a path also turns to look where the path goes, standing upright on the path's face.
+`clip.follow(path, share)` puts a clip on a [path](video.html#path), a share of the way along its length: `0` is the start, `1` the end, and keys move it. The clip goes wherever the path is put, so a path laid down as a floor carries it across the floor. A camera that follows a path also turns to look where the path goes, standing upright on the path's face. Its own `rotateX`, `rotateY` and `rotate` tilt, pan and roll it from there.
 
 ```origami
 settings({ size: [640, 360], shutter: 180 })
