@@ -491,6 +491,7 @@ pub fn cast<'a>(
                 next += 1;
             }
             hits.clear();
+            let mut hid = 0.;
             for (s, top, ..) in live.iter().copied() {
                 let (b, (sx, sy), cut) = (&s.back, (x as f64 + 0.5, y as f64 + 0.5), s.key(x, y));
                 if cut == 0. {
@@ -498,12 +499,16 @@ pub fn cast<'a>(
                 }
                 if let Some(d) = s.depth {
                     if let Some((z, ink)) = film(s, d, e, (x, y), *top, &iris, grain, lean).filter(|f| f.1[3] > 0.) {
-                        hits.insert(after(&hits, z), (z, ink.map(|v| v * cut), s));
+                        let ink = ink.map(|v| v * cut);
+                        if covers(&ink, s) {
+                            hid = f64::max(hid, 1. / (z * (1. + 1e-3)));
+                        }
+                        hits.insert(after(&hits, z), (z, ink, s));
                     }
                     continue;
                 }
                 let q = [0, 1, 2].map(|r| b[r][0] * sx + b[r][1] * sy + b[r][2]);
-                if q[2] <= 0. || q[2] * e.near() > 1. {
+                if q[2] <= hid || q[2] * e.near() > 1. {
                     continue;
                 }
                 let (z, (w, h)) = (1. / q[2], s.mips.size());
@@ -523,7 +528,6 @@ pub fn cast<'a>(
                         let a = c[3] as f64 / 255.;
                         [c[0] as f64 * a, c[1] as f64 * a, c[2] as f64 * a, a]
                     }
-                    None if hits[after(&hits, z)..].iter().any(|(_, ink, s)| covers(ink, s)) => continue,
                     None => {
                         let (ax, ay, mut ink) = ((ax.0 * wide, ax.1 * wide), (ay.0 * wide, ay.1 * wide), [0.; 4]);
                         let lens = if soft > 1. { &iris[..] } else { &[(0., 0.)] };
@@ -542,7 +546,11 @@ pub fn cast<'a>(
                     }
                 };
                 if ink[3] > 0. {
-                    hits.insert(after(&hits, z), (z, ink.map(|v| v * cut), s));
+                    let ink = ink.map(|v| v * cut);
+                    if covers(&ink, s) {
+                        hid = f64::max(hid, q[2] / (1. + 1e-3));
+                    }
+                    hits.insert(after(&hits, z), (z, ink, s));
                 }
             }
             let d = &mut row[x * 4..][..4];
