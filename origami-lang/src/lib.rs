@@ -4213,15 +4213,19 @@ cat(a, model('room.gltf', { animation: 'Run' }).trim(1, 4).speed(2), model('case
     }
 
     // .follow() puts a clip on a path() a share of the way along, and a camera on it turns to look where
-    // the path goes, standing up, and its own rotateX tilts it from there
+    // the path goes, standing up, and its own rotateX tilts it from there; an aimed one looks at its aim instead
     #[test]
     fn clips_follow_a_path() {
         let t = tl("settings({ size: [1000, 500] })
 const road = path([[0.2, 0.2], [0.8, 0.2], [0.8, 0.8]], { width: 4 }).depth(0.3).rotateX(-90)
 stack(road, rect(10, 10).follow(road, 0.75), camera().follow(road, keys([0, 0], [1, 1])),
-  camera().follow(road, 0.5).rotateX(-15), camera().rotateX(10).follow(road, 0.5), camera().follow(road, 0.5).rotateX(keys([0, 0], [1, -20]))).for(1)");
+  camera().follow(road, 0.5).rotateX(-15), camera().rotateX(10).follow(road, 0.5), camera().follow(road, 0.5).rotateX(keys([0, 0], [1, -20])),
+  camera().aim(0.5, 0.5, 1).follow(road, 0.5).rotateX(-10)).for(1)");
         let tilts = &t.clips[3..];
-        assert_eq!((&tilts[0].pitch, &tilts[1].pitch), (&Val::Fixed(75.), &Val::Fixed(100.)));
+        assert_eq!(
+            (&tilts[0].pitch, &tilts[1].pitch, &tilts[3].pitch),
+            (&Val::Fixed(75.), &Val::Fixed(100.), &Val::Fixed(-10.))
+        );
         assert!((tilts[2].pitch.at(0) - 90.).abs() < 1e-9 && (tilts[2].pitch.at(29) - 70.67).abs() < 0.01);
         let (dot, cam) = (&t.clips[1], &t.clips[2]);
         let j = &dot.rig[0];

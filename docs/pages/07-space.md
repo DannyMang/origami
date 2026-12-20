@@ -68,7 +68,7 @@ stack(
 - The blur grows with distance from `focus`, so a floor is sharp where it crosses the focus distance and soft nearer and farther.
 - The blur is as strong as After Effects makes it for the same lens, aperture and distances on a 1920 wide composition, and keeps its share of the frame at other sizes. It is square, like After Effects' default Fast Rectangle iris.
 
-`aim(x, y, depth)` points the camera at a place, like the point of interest of a two-node camera in After Effects: x and y are shares of the frame, depth is in frame widths, and each takes a number, a function of time, keys or a [followed](motion.html#connections) value. The camera keeps that place in the middle of the frame wherever it moves, and its own rotations turn it from there.
+`aim(x, y, depth)` points the camera at a place, like the point of interest of a two-node camera in After Effects: x and y are shares of the frame, depth is in frame widths, and each takes a number, a function of time, keys or a [followed](motion.html#connections) value. The camera keeps that place in the middle of the frame wherever it moves, and its own rotations turn it from there. A [parent](#parent) or a followed path carries the camera but not the place it aims at, which stays put.
 
 ```origami
 settings({ size: [640, 360] })
