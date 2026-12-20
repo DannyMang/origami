@@ -3,7 +3,7 @@ use crate::{
     fx, grade,
     lut::{self, Stamp, bands, spread},
     memo::{films, key, memo},
-    model::{Film, SIDE, deep, film, lights, lit, shade, view},
+    model::{Film, SIDE, deep, lights, lit, look, shade, view},
     pixels::{blit, crop, join, lift, meet, nudge, spin, straight, wipe},
     place::{alpha, frozen, grown, live, part, place, plain, seat, steady},
     shade::{Lamp, Lens, Map, Sheds, Up, inked, up},
@@ -438,7 +438,7 @@ pub fn peaks(path: &str) -> Vec<f32> {
     peaks.into_iter().map(|p| p / top).collect()
 }
 
-fn held(c: &Clip, t: f64) -> f64 {
+pub fn held(c: &Clip, t: f64) -> f64 {
     if c.step > 0. {
         c.start + ((t - c.start) * c.step + 1e-6).floor() / c.step
     } else {
@@ -1714,7 +1714,7 @@ impl Preview {
     }
 
     fn film(&mut self, c: &Clip, t: f64, tl: &Timeline, size: (usize, usize), k: f64) -> Option<(Px, Px, Vec<(usize, Px)>)> {
-        let (None, Film::Ready(file)) = (self.look, film(tl, c)) else {
+        let (None, Film::Ready(file)) = (self.look, look(tl, c, t, self.wait)) else {
             return None;
         };
         let name = |f: &Path| f.to_string_lossy().into_owned();
