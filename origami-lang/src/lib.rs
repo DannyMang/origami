@@ -4213,7 +4213,8 @@ cat(a, model('room.gltf', { animation: 'Run' }).trim(1, 4).speed(2), model('case
     }
 
     // .follow() puts a clip on a path() a share of the way along, and a camera on it turns to look where
-    // the path goes, standing up, and its own rotateX tilts it from there; an aimed one looks at its aim instead
+    // the path goes, standing up, and its own rotateX tilts it from there; an aimed one looks at its aim instead.
+    // A clip follows a path or has a parent, never both: the path takes the parent
     #[test]
     fn clips_follow_a_path() {
         let t = tl("settings({ size: [1000, 500] })
@@ -4255,5 +4256,20 @@ stack(road, cam, low, light({ kind: 'spot' }).parent(cam), text('HUD').depth(0.1
         let d = scratch("ride");
         assert!(fails(&d, "text('a').follow(text('b'), 0.5)").starts_with("line 1: follow takes a path"));
         assert!(fails(&d, "text('a').follow(path([[0, 0], [t => t, 1]], { width: 2 }), 0.5)").starts_with("line 1: follow takes a path"));
+        let both = "const road = path([[0, 0], [1, 1]], { width: 2 })\nconst rig = empty()\nrect(10, 10)";
+        let e = fails(&d, &format!("{both}.follow(road, 0)\n  .parent(rig)"));
+        assert!(
+            e.starts_with("line 4: rect already follows a path, which carries it in place of a parent: parent the path"),
+            "{e}"
+        );
+        let e = fails(&d, &format!("{both}.parent(rig)\n  .follow(road, 0)"));
+        assert!(
+            e.starts_with("line 4: rect already has a parent, and follow would take its place: parent the path"),
+            "{e}"
+        );
+        let t = tl(
+            "const rig = empty().rotate(30)\nconst road = path([[0, 0], [1, 1]], { width: 2 }).parent(rig)\nstack(road, rect(10, 10).follow(road, 0).follow(road, 1))",
+        );
+        assert_eq!(t.clips[1].rig.len(), 3);
     }
 }
