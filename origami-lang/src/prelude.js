@@ -758,18 +758,25 @@
   }
   const drawn = (c, v) => typeof v === 'function' ? sample(c, v) : Array.isArray(v) ? v.map(x => drawn(c, x)) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, drawn(c, x)])) : v
   const unless = (v, d) => v === d ? undefined : v, zeros = a => a.every(v => v === 0) ? undefined : a
-  const ir = (c, z) => ({
-    line: c.line, kind: c.kind, src: unless(c.src, ''), w: unless(c.kind === 'group' ? W[0] : c.w ?? 0, 0), h: unless(c.kind === 'group' ? W[1] : c.h ?? 0, 0), id: unless(c.id, 0), into: unless(c.into, 0), start: unless(c.start, 0), end: c.end, src_in: unless(c.in, 0), speed: unless(c.speed, 1), z: unless(z, 0),
-    scale: unless(sample(c, c.scale), 1), pos: c.pos?.map(v => v == null ? null : sample(c, v)), gain: unless(c.gain, 1), fade: zeros(c.fade.map(f => Math.min(f, c.end - c.start))), label: c.label, home: unless(c.home, 0), total: unless(c.total ?? 0, 0),
-    video: unless(c.video, true), audio: unless(c.audio, false), size: unless(c.fov ? 18 * W[1] / W[0] / Math.tan(c.fov / 2) : c.size ?? 0, 0), color: unless(c.color ?? '', ''), font: unless(c.font ?? '', ''), grade: c.grade,
-    radius: unless(c.radius ?? 0, 0), ends: zeros(c.ends ?? [0, 0, 0, 0]), background: unless(c.background ?? '', ''), align: unless(c.align ?? '', ''), wrap: unless((c.wrap ?? 0) * W[0], 0),
-    opacity: unless(sample(c, c.opacity), 1), rotate: unless(sample(c, c.rotate), 0), shown: unless(sample(c, c.shown), 1),
-    parts: c.parts?.map(p => Object.fromEntries(Object.entries(p).map(([k, v]) => [k, sample(c, v)]))),
-    blend: unless(c.blend ?? '', ''), step: unless(c.step ?? 0, 0), matte: c.matte, native: c.native, points: c.points?.map(q => q.map(v => sample(c, v))), curve: c.curve,
-    fx: c.fx?.map(f => drawn(c, f)), depth: c.depth == null ? undefined : sample(c, c.depth), pitch: unless(sample(c, c.rotateX ?? 0), 0), yaw: unless(sample(c, c.rotateY ?? 0), 0), rig: kid ? undefined : rig(c),
-    closed: c.closed, dash: c.dash?.map(v => sample(c, v)), focus: c.focus == null ? undefined : sample(c, c.focus), aperture: c.aperture, aim: c.aim?.map(v => sample(c, v)), mid: c.mid, light: c.light, animation: c.animation,
-    lamp: c.lamp, power: unless(c.power ?? 0, 0), shadow: c.shadow, darkness: unless(c.darkness ?? 0, 0), diffusion: unless(c.diffusion ?? 0, 0), inner: unless(c.inner ?? 0, 0), casts: c.casts, accepts: c.accepts,
-  })
+  const ir = (c, z) => {
+    const scale = sample(c, c.scale), pos = c.pos?.map(v => v == null ? null : sample(c, v)), opacity = sample(c, c.opacity), rotate = sample(c, c.rotate), shown = sample(c, c.shown)
+    const parts = c.parts?.map(p => Object.fromEntries(Object.entries(p).map(([k, v]) => [k, sample(c, v)]))), points = c.points?.map(q => q.map(v => sample(c, v))), fx = c.fx?.map(f => drawn(c, f))
+    const depth = c.depth == null ? undefined : sample(c, c.depth), pitch = sample(c, c.rotateX ?? 0), yaw = sample(c, c.rotateY ?? 0), bones = kid ? undefined : rig(c)
+    const dash = c.dash?.map(v => sample(c, v)), focus = c.focus == null ? undefined : sample(c, c.focus), aim = c.aim?.map(v => sample(c, v))
+    if (kid && !within) return
+    return {
+      line: c.line, kind: c.kind, src: unless(c.src, ''), w: unless(c.kind === 'group' ? W[0] : c.w ?? 0, 0), h: unless(c.kind === 'group' ? W[1] : c.h ?? 0, 0), id: unless(c.id, 0), into: unless(c.into, 0), start: unless(c.start, 0), end: c.end, src_in: unless(c.in, 0), speed: unless(c.speed, 1), z: unless(z, 0),
+      scale: unless(scale, 1), pos, gain: unless(c.gain, 1), fade: zeros(c.fade.map(f => Math.min(f, c.end - c.start))), label: c.label, home: unless(c.home, 0), total: unless(c.total ?? 0, 0),
+      video: unless(c.video, true), audio: unless(c.audio, false), size: unless(c.fov ? 18 * W[1] / W[0] / Math.tan(c.fov / 2) : c.size ?? 0, 0), color: unless(c.color ?? '', ''), font: unless(c.font ?? '', ''), grade: c.grade,
+      radius: unless(c.radius ?? 0, 0), ends: zeros(c.ends ?? [0, 0, 0, 0]), background: unless(c.background ?? '', ''), align: unless(c.align ?? '', ''), wrap: unless((c.wrap ?? 0) * W[0], 0),
+      opacity: unless(opacity, 1), rotate: unless(rotate, 0), shown: unless(shown, 1),
+      parts,
+      blend: unless(c.blend ?? '', ''), step: unless(c.step ?? 0, 0), matte: c.matte, native: c.native, points, curve: c.curve,
+      fx, depth, pitch: unless(pitch, 0), yaw: unless(yaw, 0), rig: bones,
+      closed: c.closed, dash, focus, aperture: c.aperture, aim, mid: c.mid, light: c.light, animation: c.animation,
+      lamp: c.lamp, power: unless(c.power ?? 0, 0), shadow: c.shadow, darkness: unless(c.darkness ?? 0, 0), diffusion: unless(c.diffusion ?? 0, 0), inner: unless(c.inner ?? 0, 0), casts: c.casts, accepts: c.accepts,
+    }
+  }
   const rig = c => {
     const out = []
     for (let p = c.parent; p; p = p.parent) {
