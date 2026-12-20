@@ -644,6 +644,7 @@ pub struct Preview {
     twins: Vec<(Clip, String, Px)>,
     depths: [HashMap<usize, Arc<Depth>>; 2],
     spare: Vec<Vec<u8>>,
+    blank: Vec<Vec<u8>>,
     stamps: HashMap<String, (Option<(u64, SystemTime)>, Option<bool>)>,
     at: f64,
     back: bool,
@@ -676,6 +677,7 @@ impl Default for Preview {
             twins: vec![],
             depths: Default::default(),
             spare: vec![],
+            blank: vec![],
             stamps: HashMap::new(),
             at: -1.,
             back: false,
@@ -1122,7 +1124,7 @@ impl Preview {
                 old => old.and_then(|o| Some((o.1?, o.3))),
             };
             let (raw, trail) = raw.unwrap_or_else(|| {
-                let (mut px, calm) = (vec![0; size.0 * size.1 * 4], std::mem::take(&mut self.rough));
+                let (mut px, calm) = (reuse(&mut self.blank, size.0 * size.1 * 4), std::mem::take(&mut self.rough));
                 let names = |pv: &Self| pv.stills.keys().chain(pv.texts.keys()).cloned().collect::<HashSet<_>>();
                 let (had, spots) = (names(self), self.groups[0].keys().copied().collect::<HashSet<_>>());
                 let drawn = match meet(self.draw(&mut px, tl, t, size, k, c.id), whole) {
@@ -1131,7 +1133,15 @@ impl Preview {
                 };
                 let rough = std::mem::replace(&mut self.rough, calm);
                 let spots = self.groups[0].keys().copied().filter(|s| !spots.contains(s)).collect();
-                let px = if drawn == whole { px } else { lift(&px, whole, drawn) };
+                let px = match drawn == whole {
+                    true => px,
+                    false => {
+                        let part = lift(&px, whole, drawn);
+                        wipe(&mut px, size.0, drawn);
+                        self.blank.push(px);
+                        part
+                    }
+                };
                 ((Arc::new(straight(px)), drawn), (files, rough, &names(self) - &had, spots))
             });
             self.rough |= trail.1;
@@ -1766,7 +1776,7 @@ impl Preview {
                 continue;
             };
             match own.0.is_empty() {
-                true => own.0 = vec![0; out.len()],
+                true => own.0 = reuse(&mut self.blank, out.len()),
                 false => wipe(&mut own.0, pw, own.1),
             }
             own.1 = self.one(&mut own.0, c, tl, t, (pw, ph), k);
@@ -1784,7 +1794,7 @@ impl Preview {
             };
             if mask.1.is_empty() || cast.len() != mask.0.len() || !cast.iter().zip(&mask.0).all(|(a, b)| like(a, b)) {
                 match mask.1.is_empty() {
-                    true => mask.1 = vec![0; out.len()],
+                    true => mask.1 = reuse(&mut self.blank, out.len()),
                     false => wipe(&mut mask.1, pw, mask.2),
                 }
                 mask.2 = self.draw(&mut mask.1, tl, t, (pw, ph), k, *id);
@@ -1822,6 +1832,10 @@ impl Preview {
                 n => bands(rows, pw * 4, n, paint),
             }
             used = join(used, [x0, y0, x1, y1]);
+        }
+        for (mut px, dirty) in [(own.0, own.1), (mask.1, mask.2)].into_iter().filter(|b| !b.0.is_empty()) {
+            wipe(&mut px, pw, dirty);
+            self.blank.push(px);
         }
         used
     }
@@ -1966,6 +1980,7 @@ impl Preview {
             self.ahead(&key, end + 1, rate);
         }
         self.spare.clear();
+        self.blank.clear();
         self.twins.clear();
         out
     }
@@ -3138,6 +3153,49 @@ stack(color('#000000'), stack(rect(300, 200, {{ color: '#ff8800' }}).centered().
             "{size:?} {whole:?} {kept:?}"
         );
         assert!(most < Some(&96) && sum < off.len() as u64 / 16, "{most:?} {sum}");
+    }
+
+    // merged groups drawn one after another in a frame each start from a clear picture, after mattes too
+    #[test]
+    fn merged_groups_start_clear() {
+        let group = |id: u32, opacity: f64| Clip {
+            id,
+            w: 64,
+            h: 36,
+            opacity: Val::Fixed(opacity),
+            ..clip("group", "")
+        };
+        let dot = |into: u32, (x, y): (f64, f64)| Clip {
+            into,
+            w: 8,
+            h: 6,
+            color: "#00ff00".into(),
+            pos: (Some(Val::Fixed(x)), Some(Val::Fixed(y))),
+            ..clip("rect", "")
+        };
+        let cutout = Clip {
+            matte: Some((5, "alpha".into())),
+            ..dot(7, (0.45, 0.45))
+        };
+        let mask = Clip {
+            into: 5,
+            w: 64,
+            h: 36,
+            ..clip("rect", "")
+        };
+        let first = vec![group(7, 0.5), cutout, mask];
+        let second = vec![group(8, 1.), dot(8, (0.1, 0.1)), dot(8, (0.8, 0.8))];
+        let draw = |clips: Vec<Clip>| Preview::default().frame(&timeline(1, (64, 36), 1., clips), 0., (64, 36));
+        let (both, one, two, none) = (
+            draw([first.clone(), second.clone()].concat()),
+            draw(first),
+            draw(second),
+            draw(vec![]),
+        );
+        let px = |f: &Vec<u8>| f.chunks_exact(4).map(<[u8]>::to_vec).collect::<Vec<_>>();
+        let (one, two, none) = (px(&one), px(&two), px(&none));
+        let fair = (0..none.len()).map(|i| if one[i] != none[i] { &one[i] } else { &two[i] });
+        assert!(px(&both).iter().eq(fair) && one != none && two != none);
     }
 
     // a group at a lower frame rate is drawn once a step, looks the same as drawn fresh, and shows edits to its clips and mattes at once
