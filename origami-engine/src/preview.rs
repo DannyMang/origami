@@ -6,7 +6,7 @@ use crate::{
     model::{Film, SIDE, deep, film, lights, lit, shade, view},
     pixels::{blit, crop, join, lift, meet, nudge, spin, straight, wipe},
     place::{alpha, frozen, grown, live, part, place, plain, seat, steady},
-    shade::{Lamp, Lens, Map, Sheds, inked},
+    shade::{Lamp, Lens, Map, Sheds, Up, inked, up},
     shape,
     space::{Eye, Flat, Look, drift, eye, framed, frustum, inverse, mul, plane, pose, sharp},
     text::{self, Glyph, rgba},
@@ -643,6 +643,7 @@ pub struct Preview {
     groups: [HashMap<Spot, Held>; 2],
     twins: Vec<(Clip, String, Px)>,
     depths: [HashMap<(usize, u64), Arc<Depth>>; 2],
+    ups: [HashMap<usize, Arc<Up>>; 2],
     spare: Vec<Vec<u8>>,
     stamps: HashMap<String, (Option<(u64, SystemTime)>, Option<bool>)>,
     at: f64,
@@ -675,6 +676,7 @@ impl Default for Preview {
             groups: Default::default(),
             twins: vec![],
             depths: Default::default(),
+            ups: Default::default(),
             spare: vec![],
             stamps: HashMap::new(),
             at: -1.,
@@ -1466,7 +1468,7 @@ impl Preview {
             if c.kind == Kind::Model {
                 match self.film(c, at, tl, (pw, ph), k) {
                     Some((px, far, maps)) if a > 0. => {
-                        let ([now, was], [deep, deeper]) = (&mut self.mips, &mut self.depths);
+                        let ([now, was], [deep, deeper], [ups, upper]) = (&mut self.mips, &mut self.depths, &mut self.ups);
                         let soft = front.iris > 0.;
                         let mips = kept(now, was, Arc::as_ptr(&px) as usize + soft as usize, || {
                             Arc::new(Mips::new(px, (pw, ph), soft))
@@ -1477,10 +1479,14 @@ impl Preview {
                             Arc::new(Depth::new(far, (pw, ph), zoom, spread))
                         });
                         let of = Arc::as_ptr(&depth) as usize;
-                        shades.extend(
-                            maps.into_iter()
-                                .filter_map(|(n, px)| Some((*c, i as f64, lights(tl, c).nth(n)?.0, inked(&px, SIDE), px, of))),
-                        );
+                        shades.extend(maps.into_iter().filter_map(|(n, px)| {
+                            let l = lights(tl, c).nth(n)?.0;
+                            let up = match l.diffusion > 0. {
+                                true => kept(ups, upper, Arc::as_ptr(&px) as usize, || Arc::new(up(&px, SIDE))),
+                                false => Arc::default(),
+                            };
+                            Some((*c, i as f64, l, inked(&px, SIDE), px, of, up))
+                        }));
                         flats.push((*c, i as f64, a, baked, mips, size, (1., 1.), Some(depth)));
                     }
                     Some(_) => {}
@@ -1529,10 +1535,11 @@ impl Preview {
         let lamp = |l: &Clip, e: &Eye, ahead: f64| {
             let m = mul(&e.view, &pose(l, ((t - l.start) * fps).round() + ahead, size, (0., 0.), false));
             let (long, back) = ((0..3).map(|r| m[r][2].powi(2)).sum::<f64>().sqrt().max(1e-9), inverse(&e.view));
-            let maps = shades.iter().filter(|s| ptr::eq(s.2, l)).map(|(c, i, _, span, px, of)| {
+            let maps = shades.iter().filter(|s| ptr::eq(s.2, l)).map(|(c, i, _, span, px, of, up)| {
                 let (to, ends) = lit(tl, c, l, (*i, 0.), size);
                 Map {
                     px: px.clone(),
+                    up: up.clone(),
                     n: SIDE,
                     of: *of,
                     span: *span,
@@ -1915,6 +1922,7 @@ impl Preview {
         self.mips[1] = std::mem::take(&mut self.mips[0]);
         self.groups[1] = std::mem::take(&mut self.groups[0]);
         self.depths[1] = std::mem::take(&mut self.depths[0]);
+        self.ups[1] = std::mem::take(&mut self.ups[0]);
         self.spare
             .extend(was.0.into_values().flatten().filter_map(|px| Arc::try_unwrap(px).ok()));
         self.seen = None;

@@ -11,8 +11,11 @@ pub enum Lens {
     Cone(f64, f64),
 }
 
+pub type Up = Vec<Vec<(u32, u16, u16)>>;
+
 pub struct Map {
     pub px: Arc<Vec<u8>>,
+    pub up: Arc<Up>,
     pub n: usize,
     pub to: Mat,
     pub lens: Lens,
@@ -86,6 +89,28 @@ pub fn inked(px: &[u8], n: usize) -> [usize; 4] {
     })
 }
 
+pub fn up(px: &[u8], n: usize) -> Up {
+    let mut all: Up = vec![];
+    for l in 1..=n.trailing_zeros() {
+        let w = n >> l;
+        let low = |x: usize, y: usize| match all.last() {
+            Some(up) => up[y * w * 2 + x],
+            None => match u16::from_le_bytes([px[(y * n + x) * 2], px[(y * n + x) * 2 + 1]]) {
+                0 => (0, u16::MAX, 0),
+                v => (1, v, v),
+            },
+        };
+        let block = |i: usize| {
+            let (x, y) = (i % w * 2, i / w * 2);
+            let kids = [(x, y), (x + 1, y), (x, y + 1), (x + 1, y + 1)].map(|(x, y)| low(x, y));
+            kids.iter().fold((0, u16::MAX, 0), |a, b| (a.0 + b.0, a.1.min(b.1), a.2.max(b.2)))
+        };
+        let next = (0..w * w).map(block).collect();
+        all.push(next);
+    }
+    all
+}
+
 impl Map {
     fn hid(&self, p: [f64; 3], soft: f64, slack: f64) -> f64 {
         let (q, n) = (self.to.map(|r| r[0] * p[0] + r[1] * p[1] + r[2] * p[2] + r[3]), self.n as f64);
@@ -95,45 +120,58 @@ impl Map {
             Lens::Cone(..) => return 0.,
         };
         let (wide, [x0, x1, y0, y1]) = (soft / grain / 2., self.span.map(|c| c as f64));
-        let reach = if wide < 0.5 { 2.5 } else { 0.7 * wide + 2.5 };
+        let reach = if wide < 0.5 { 2.5 } else { 6. * wide + 2.5 };
         if u + reach < x0 || u - reach > x1 || v + reach < y0 || v - reach > y1 {
             return 0.;
         }
-        let near = |x: i64, y: i64| {
-            if x < 0 || y < 0 || x >= self.n as i64 || y >= self.n as i64 {
-                return false;
-            }
-            let i = (y as usize * self.n + x as usize) * 2;
-            let v = u16::from_le_bytes([self.px[i], self.px[i + 1]]) as f64;
-            let z = match self.lens {
-                Lens::Flat(_, near, far) => near + v / 65535. * (far - near),
-                Lens::Cone(zoom, k) => zoom * (65535. / v - 1.) * k,
-            };
-            v > 0. && z + slack * grain < q[2]
+        let far = |v: f64| match self.lens {
+            Lens::Flat(_, near, far) => near + v / 65535. * (far - near),
+            Lens::Cone(zoom, k) => zoom * (65535. / v - 1.) * k,
         };
-        let tap = |u: f64, v: f64| {
-            let ((x, y), (fx, fy)) = (
-                ((u - 0.5).floor(), (v - 0.5).floor()),
-                ((u - 0.5).rem_euclid(1.), (v - 0.5).rem_euclid(1.)),
-            );
-            let part = |ox: i64, oy: i64, w: f64| if near(x as i64 + ox, y as i64 + oy) { w } else { 0. };
+        let part = |l: usize, x: i64, y: i64| {
+            let w = (self.n >> l) as i64;
+            if x < 0 || y < 0 || x >= w || y >= w {
+                return 0.;
+            }
+            let i = (y * w + x) as usize;
+            let (n, lo, hi) = match l {
+                0 => match u16::from_le_bytes([self.px[i * 2], self.px[i * 2 + 1]]) {
+                    0 => return 0.,
+                    v => (1, v, v),
+                },
+                _ => self.up[l - 1][i],
+            };
+            if n == 0 {
+                return 0.;
+            }
+            let ((a, b), bias) = ((far(lo as f64), far(hi as f64)), slack * grain);
+            let (near, back) = (a.min(b), a.max(b));
+            let behind = match (back + bias < q[2], near + bias < q[2]) {
+                (true, _) => 1.,
+                (false, false) => 0.,
+                (false, true) => (q[2] - bias - near) / (back - near),
+            };
+            behind * n as f64 / (1u64 << (2 * l)) as f64
+        };
+        let tap = |l: usize, (u, v): (f64, f64)| {
+            let (a, b) = (u / (1u64 << l) as f64 - 0.5, v / (1u64 << l) as f64 - 0.5);
+            let ((x, y), (fx, fy)) = ((a.floor() as i64, b.floor() as i64), (a.rem_euclid(1.), b.rem_euclid(1.)));
+            let part = |ox: i64, oy: i64, w: f64| part(l, x + ox, y + oy) * w;
             part(0, 0, (1. - fx) * (1. - fy)) + part(1, 0, fx * (1. - fy)) + part(0, 1, (1. - fx) * fy) + part(1, 1, fx * fy)
         };
         if wide < 0.5 {
-            return tap(u, v);
+            return tap(0, (u, v));
         }
-        let ring = [
-            (0., 0.),
-            (-0.7, -0.3),
-            (0.3, -0.7),
-            (0.7, 0.3),
-            (-0.3, 0.7),
-            (-0.35, 0.35),
-            (0.35, -0.35),
-            (0.35, 0.35),
-            (-0.35, -0.35),
-        ];
-        ring.iter().map(|(a, b)| tap(u + a * wide, v + b * wide)).sum::<f64>() / ring.len() as f64
+        let (l, top, w) = ((2. * wide).log2(), self.up.len(), [1., 2., 1.]);
+        let tent = |l: usize| {
+            let k = l.min(top).saturating_sub(1);
+            let at = |i: usize| (i as f64 - 1.) * (1u64 << k) as f64;
+            (0..9)
+                .map(|i| w[i % 3] * w[i / 3] * tap(k, (u + at(i % 3), v + at(i / 3))))
+                .sum::<f64>()
+                / 16.
+        };
+        tent(l as usize) * (1. - l.fract()) + tent(l as usize + 1) * l.fract()
     }
 }
 
@@ -274,9 +312,11 @@ mod tests {
     use crate::{cast::Mips, space::plane};
 
     fn map(px: Vec<u8>, lens: Lens, span: [usize; 4]) -> Map {
+        let n = (px.len() / 2).isqrt();
         Map {
+            up: Arc::new(up(&px, n)),
             px: Arc::new(px),
-            n: 64,
+            n,
             to: [[1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 1., 0.]],
             lens,
             of: 0,
@@ -417,6 +457,31 @@ mod tests {
         for soft in [0., 3., 6., 12.] {
             assert_eq!(wall([0.3, -0.8, -0.52], soft), 1.);
             assert!(wall([0.3, -0.8, 0.52], soft) < 0.5);
+        }
+    }
+
+    // a 3d model's soft shadow fades evenly across its edge instead of in rings, and is even along a slanted edge instead of streaked
+    #[test]
+    fn soft_shadows_of_models_fade_evenly() {
+        let px: Vec<u8> = (0..64 * 64)
+            .flat_map(|i| if i % 64 < 32 { 1000u16 } else { 0 }.to_le_bytes())
+            .collect();
+        let m = map(px.clone(), Lens::Flat(64., 0., 100.), inked(&px, 64));
+        let fade: Vec<f64> = (0..129).map(|x| m.hid([x as f64 / 4. - 16., 0.3, 90.], 10., 2.)).collect();
+        assert!(fade[0] > 0.99 && fade[128] < 0.01);
+        assert!(fade.windows(2).all(|w| w[1] < w[0] || w[0] > 0.99 || w[1] < 0.01), "{fade:?}");
+        let (a, b) = (25f64.to_radians().cos(), 25f64.to_radians().sin());
+        let px: Vec<u8> = (0..256 * 256)
+            .flat_map(|i| {
+                let (x, y) = ((i % 256) as f64 - 127.5, (i / 256) as f64 - 127.5);
+                if x * a + y * b < 0. { 1000u16 } else { 0 }.to_le_bytes()
+            })
+            .collect();
+        let m = map(px.clone(), Lens::Flat(256., 0., 100.), inked(&px, 256));
+        for d in [-5., -2.5, 0., 2.5, 5.] {
+            let along = (0..241).map(|t| m.hid([d * a - (t as f64 / 2. - 60.) * b, d * b + (t as f64 / 2. - 60.) * a, 90.], 10., 2.));
+            let (lo, hi) = along.fold((1f64, 0f64), |r, h| (r.0.min(h), r.1.max(h)));
+            assert!(hi - lo < 0.05, "{d} {lo} {hi}");
         }
     }
 
