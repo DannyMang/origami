@@ -8,7 +8,7 @@ use crate::{
     place::{alpha, frozen, grown, live, part, place, plain, seat, steady},
     shade::{Lamp, Lens, Map, Sheds, inked},
     shape,
-    space::{Eye, Flat, Look, drift, eye, framed, frustum, inverse, mul, plane, pose, sharp},
+    space::{Eye, Flat, Look, drift, eye, flip, framed, frustum, inverse, mul, plane, pose, sharp},
     text::{self, Glyph, rgba},
     timing::{index, seam, stamp},
 };
@@ -18,7 +18,7 @@ use std::{
     collections::{HashMap, HashSet},
     ffi::{c_char, c_void},
     fs,
-    hash::Hash,
+    hash::{DefaultHasher, Hash, Hasher},
     io::{BufReader, Read},
     num::NonZeroUsize,
     os::{
@@ -46,7 +46,7 @@ type Spot = (u32, (usize, usize), u64, Option<(u64, bool, bool, u32)>);
 type Trail = (Vec<[Option<Stamp>; 4]>, bool, HashSet<String>, HashSet<Spot>);
 type Flat3<'a> = (&'a Clip, f64, f64, bool, Arc<Mips>, (f64, f64), (f64, f64), Option<Arc<Depth>>);
 type Mask<'a> = (Vec<&'a Clip>, Vec<u8>, [usize; 4]);
-type Cut = (Px, [usize; 4], (bool, bool));
+type Cut = (Px, [usize; 4], (bool, bool), Option<Arc<Mips>>);
 
 type Info = (
     &'static [&'static str],
@@ -645,6 +645,7 @@ pub struct Preview {
     groups: [HashMap<Spot, Held>; 2],
     twins: Vec<(Clip, String, Px)>,
     depths: [HashMap<usize, Arc<Depth>>; 2],
+    carved: [HashMap<u64, (Arc<Mips>, Arc<Mips>)>; 2],
     spare: Vec<Vec<u8>>,
     stamps: HashMap<String, (Option<(u64, SystemTime)>, Option<bool>)>,
     at: f64,
@@ -659,6 +660,7 @@ pub struct Preview {
     pub wait: bool,
     pub look: Option<Look>,
     seen: Option<((usize, usize), Eye)>,
+    pinhole: bool,
     pub halt: Arc<AtomicBool>,
 }
 
@@ -677,6 +679,7 @@ impl Default for Preview {
             groups: Default::default(),
             twins: vec![],
             depths: Default::default(),
+            carved: Default::default(),
             spare: vec![],
             stamps: HashMap::new(),
             at: -1.,
@@ -691,6 +694,7 @@ impl Default for Preview {
             wait: false,
             look: None,
             seen: None,
+            pinhole: false,
             halt: Arc::default(),
         }
     }
@@ -1457,9 +1461,15 @@ impl Preview {
 
     fn scene(&mut self, out: &mut [u8], run: &[&Clip], tl: &Timeline, t: f64, (pw, ph): (usize, usize), k: f64) -> [usize; 4] {
         let (size, fps, mut flats, mut ghosts, mut shades) = ((pw as f64, ph as f64), tl.fps as f64, vec![], vec![], vec![]);
-        let (seen, open) = (self.chart(tl, (pw, ph)), tl.shutter / 360.);
-        let front = seen.unwrap_or_else(|| eye(tl, t, 0., size, None));
-        let ends = [-open / 2., open / 2.].map(|a| seen.unwrap_or_else(|| eye(tl, t, a, size, None)));
+        let (seen, pinhole) = (self.chart(tl, (pw, ph)), self.pinhole);
+        let open = if pinhole { 0. } else { tl.shutter / 360. };
+        let see = |ahead: f64| {
+            seen.unwrap_or_else(|| match eye(tl, t, ahead, size, None) {
+                e if pinhole => Eye { iris: 0., ..e },
+                e => e,
+            })
+        };
+        let (front, ends) = (see(0.), [-open / 2., open / 2.].map(see));
         for c in run {
             let at = held(c, t);
             let i = ((at - c.start) * fps).round() as usize;
@@ -1525,15 +1535,83 @@ impl Preview {
             }
         }
         let (mut mask, mut last): (Mask, Px) = Default::default();
-        let cuts: Vec<Option<Cut>> = (flats.iter())
-            .map(|f| {
-                let (id, how) = f.0.matte.as_ref()?;
+        let ahead: Vec<f64> = (0..5).map(|q| (q as f64 / 4. - 0.5) * open).collect();
+        let to = |m: &Flat, (u, v): (f64, f64)| {
+            let p = m.map(|r| r[0] * u + r[1] * v + r[2]);
+            (p[2] > 0.).then(|| (p[0] / p[2], p[1] / p[2]))
+        };
+        let mut cuts: Vec<Option<Cut>> = (flats.iter())
+            .map(|(c, i, _, baked, mips, tile, fine, depth)| {
+                let (id, how) = c.matte.as_ref()?;
+                let ((w, h), how) = (mips.size(), (how.starts_with("luma"), how.ends_with("Inverted")));
+                let lay = |a: f64| {
+                    let world = pose(c, i + a, size, *tile, *baked).map(|r| [r[0] / fine.0, r[1] / fine.1, r[2], r[3]]);
+                    plane(&world, &see(a), (pw, ph), (w, h)).and_then(|(back, _)| Some((back, flip(&back)?)))
+                };
+                let base = lay(0.);
+                let ride = |a: f64, s: (f64, f64)| match depth {
+                    Some(_) => Some(s),
+                    None => to(&lay(a)?.1, to(&base?.0, s)?),
+                };
+                let fits = |a: f64, s: Option<(f64, f64)>, p: Option<(f64, f64)>| {
+                    matches!((s.and_then(|s| ride(a, s)), p), (Some(r), Some(p)) if (r.0 - p.0).hypot(r.1 - p.1) < 1e-3)
+                };
+                let rides = |m: &&Clip| match m.depth {
+                    None => [(0., 0.), (w, 0.), (0., h), (w, h)].iter().all(|&u| {
+                        let s = base.and_then(|b| to(&b.1, u));
+                        depth.is_some() || ahead.iter().all(|&a| fits(a, s, s))
+                    }),
+                    Some(_) => {
+                        let ((tw, th, ..), j) = (place(m, size, k), ((held(m, t) - m.start) * fps).round());
+                        let side = |a: f64| plane(&pose(m, j + a, size, (tw, th), false), &see(a), (pw, ph), (tw, th)).and_then(|p| flip(&p.0));
+                        let at = |a: f64, u: (f64, f64)| to(&side(a)?, u);
+                        [(0., 0.), (tw, 0.), (0., th), (tw, th)].iter().all(|&u| ahead.iter().all(|&a| fits(a, at(0., u), at(a, u))))
+                    }
+                };
+                let onto = match depth {
+                    _ if front.iris == 0. || w * h == 0. => None,
+                    Some(d) => (d.blur(&front) > 1.).then_some([[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]]),
+                    None => base.map(|b| b.1).filter(|m| {
+                        [(0., 0.), (w, 0.), (0., h), (w, h)].iter().any(|&(u, v)| {
+                            let z = m[2][0] * u + m[2][1] * v + m[2][2];
+                            z <= front.near() || front.soft(z) > 1.
+                        })
+                    }),
+                }
+                .filter(|_| open == 0. || inside(tl, *id, t).iter().all(rides));
+                if self.pinhole != (pinhole || onto.is_some()) {
+                    (self.pinhole, mask.1) = (pinhole || onto.is_some(), vec![]);
+                }
                 if self.matte(&mut mask, tl, t, (pw, ph), k, *id) {
                     last = Arc::new(lift(&mask.1, [0, 0, pw, ph], mask.2));
                 }
-                Some((last.clone(), mask.2, (how.starts_with("luma"), how.ends_with("Inverted"))))
+                let [x0, y0, x1, y1] = mask.2;
+                let at = |x: f64, y: f64| match x >= x0 as f64 && y >= y0 as f64 && x < x1 as f64 && y < y1 as f64 {
+                    true => shows(&last[((y as usize - y0) * (x1 - x0) + x as usize - x0) * 4..][..4], how),
+                    false => shows(&[0; 4], how),
+                };
+                let key = |(x, y): (f64, f64)| {
+                    let (gx, gy) = (x - 0.5, y - 0.5);
+                    let ((ix, iy), (fx, fy)) = ((gx.floor(), gy.floor()), (gx - gx.floor(), gy - gy.floor()));
+                    (at(ix, iy) * (1. - fx) + at(ix + 1., iy) * fx) * (1. - fy)
+                        + (at(ix, iy + 1.) * (1. - fx) + at(ix + 1., iy + 1.) * fx) * fy
+                };
+                let soft = onto.map(|m| {
+                    let mut seal = DefaultHasher::new();
+                    (Arc::as_ptr(mips), &last[..], mask.2, how, m.map(|r| r.map(f64::to_bits))).hash(&mut seal);
+                    let [now, was] = &mut self.carved;
+                    kept(now, was, seal.finish(), || (mips.clone(), Arc::new(mips.cut(|u, v| key(to(&m, (u, v)).unwrap_or((-1., -1.)))))))
+                        .1
+                });
+                Some((last.clone(), mask.2, how, soft))
             })
             .collect();
+        self.pinhole = pinhole;
+        for (f, cut) in flats.iter_mut().zip(&mut cuts) {
+            if let Some(m) = cut.as_ref().and_then(|c| c.3.clone()) {
+                (f.4, *cut) = (m, None);
+            }
+        }
         let (gap, least, most) = match (self.live, pw < tl.size.0 as usize) {
             (true, _) => (3., 2., 8.),
             (false, true) => (1.5, 4., 16.),
@@ -1567,7 +1645,7 @@ impl Preview {
         };
         let shining = |l: &&Clip| l.kind == Kind::Light && l.shadow && l.lamp != "point" && live(l, t) && self.look.is_none();
         let shot = |ahead: f64| {
-            let e = seen.unwrap_or_else(|| eye(tl, t, ahead, size, None));
+            let e = see(ahead);
             let sheet = |((c, i, a, baked, mips, tile, fine, depth), cut): (&'_ Flat3, &Option<Cut>)| {
                 let world = pose(c, i + ahead, size, *tile, *baked).map(|r| [r[0] / fine.0, r[1] / fine.1, r[2], r[3]]);
                 let (back, span) = match depth {
@@ -1575,11 +1653,11 @@ impl Preview {
                     None => plane(&world, &e, (pw, ph), mips.size())?,
                 };
                 let span = match cut {
-                    Some((_, b, (_, false))) => [span[0].max(b[0]), span[1].min(b[2]), span[2].max(b[1]), span[3].min(b[3])],
+                    Some((_, b, (_, false), _)) => [span[0].max(b[0]), span[1].min(b[2]), span[2].max(b[1]), span[3].min(b[3])],
                     _ => span,
                 };
                 let seen = c.casts != "only" && span[0] < span[1] && span[2] < span[3];
-                let casts = !c.casts.is_empty() && cut.is_none();
+                let casts = !c.casts.is_empty() && c.matte.is_none();
                 (seen || casts).then_some((back, if seen { span } else { [0; 4] }, *a, c.blend == "multiply"))
             };
             let lamps: Vec<Lamp> = tl.clips.iter().filter(shining).map(|l| lamp(l, &e, ahead)).collect();
@@ -1622,7 +1700,7 @@ impl Preview {
             Some(Sheet {
                 mips: &f.4,
                 depth: f.7.as_deref(),
-                casts: !f.0.casts.is_empty() && cuts[j].is_none(),
+                casts: !f.0.casts.is_empty() && f.0.matte.is_none(),
                 takes: match f.0.accepts.as_str() {
                     "off" => 0,
                     "only" => 2,
@@ -1632,7 +1710,7 @@ impl Preview {
                 span: [span[0].max(cut[0]), span[1].min(cut[1]), span[2].max(cut[2]), span[3].min(cut[3])],
                 alpha,
                 mul,
-                cut: cuts[j].as_ref().map(|(px, b, how)| (&px[..], *b, *how)),
+                cut: cuts[j].as_ref().map(|(px, b, how, _)| (&px[..], *b, *how)),
             })
         };
         let quiet: Vec<Sheet> = (all[0].0.iter().enumerate())
@@ -1933,6 +2011,7 @@ impl Preview {
         self.mips[1] = std::mem::take(&mut self.mips[0]);
         self.groups[1] = std::mem::take(&mut self.groups[0]);
         self.depths[1] = std::mem::take(&mut self.depths[0]);
+        self.carved[1] = std::mem::take(&mut self.carved[0]);
         self.spare
             .extend(was.0.into_values().flatten().filter_map(|px| Arc::try_unwrap(px).ok()));
         self.seen = None;
@@ -3616,6 +3695,24 @@ stack(color('#000000'), at(rect(10, 10, { color: '#ffffff' })).depth(0.1),
         let px = Preview::default().frame(&crate::tests::script(&dir, src), 0., (64, 36));
         let at = |x: usize| px[(18 * 64 + x) * 4..][..3].to_vec();
         assert_eq!([at(32), at(22), at(12)], [vec![255, 255, 255], vec![0, 0, 255], vec![0, 0, 0]]);
+    }
+
+    // out of focus, a matted clip blurs like the shape its matte cuts would on its own
+    #[test]
+    fn matted_deep_clips_blur_once() {
+        let dir = scratch("matte-blur");
+        let shot = |clip: &str| {
+            let src = format!(
+                "settings({{ size: [128, 72] }})
+const at = c => c.centered().pos(0.5, 0.5).depth(0.8)
+stack(color('#000000'), {clip}, camera({{ aperture: 600, focus: 0.5 }})).for(1)"
+            );
+            Preview::default().frame(&crate::tests::script(&dir, &src), 0., (128, 72))
+        };
+        let cut = shot("at(rect(40, 40, { color: '#ffffff' })).matte(at(rect(40, 40, { radius: 12 })))");
+        let own = shot("at(rect(40, 40, { color: '#ffffff', radius: 12 }))");
+        let most = cut.iter().zip(&own).map(|(a, b)| a.abs_diff(*b)).max();
+        assert!(most < Some(10), "{most:?}");
     }
 
     // a light() with shadows puts a clip's shadow where the light throws it,

@@ -105,6 +105,17 @@ impl Mips {
         (self.0[0].2 as f64, self.0[0].3 as f64)
     }
 
+    pub fn cut(&self, key: impl Fn(f64, f64) -> f64 + Sync) -> Self {
+        let (px, _, w, h) = &self.0[0];
+        let mut own = px.to_vec();
+        spread(&mut own, w * 4, |from, rows| {
+            for (i, d) in (from / 4..).zip(rows.chunks_exact_mut(4)) {
+                d[3] = (d[3] as f64 * key((i % w) as f64 + 0.5, (i / w) as f64 + 0.5)).round() as u8;
+            }
+        });
+        Self::new(Arc::new(own), (*w, *h), true)
+    }
+
     fn dot(&self, x: usize, y: usize) -> [f64; 4] {
         let (px, _, w, _) = &self.0[0];
         let s = &px[(y * w + x) * 4..][..4];
@@ -200,7 +211,7 @@ impl Depth {
         self.zoom * (65535. / v as f64 - 1.)
     }
 
-    fn blur(&self, e: &Eye) -> f64 {
+    pub fn blur(&self, e: &Eye) -> f64 {
         let near = self.far(self.up[self.up.len() - 1].0[0]).max(e.near());
         e.soft(near).max(e.soft(1e12))
     }
@@ -675,12 +686,17 @@ mod tests {
         assert!(mips.cover((-200., 5.), 1.) == 0. && mips.cover((20., 12.), 1.) > 0.);
     }
 
-    // a text(' ') rotated in 3d draws nothing instead of crashing
+    // a text(' ') rotated in 3d, or matted under an aperture, draws nothing instead of crashing
     #[test]
     fn empty_pictures_turn_in_3d() {
         let dir = crate::tests::scratch("empty-3d");
-        let src = "settings({ size: [64, 36] })\nstack(color('#203040'), text(' ').rotateY(20)).for(1)";
-        let px = crate::Preview::default().frame(&crate::tests::script(&dir, src), 0., (64, 36));
-        assert_eq!(px[..4], [0x40, 0x30, 0x20, 255]);
+        for clip in [
+            "text(' ').rotateY(20)",
+            "text(' ').depth(0.5).matte(rect(20, 20).depth(0.5)), camera({ aperture: 300, focus: 0.2 })",
+        ] {
+            let src = format!("settings({{ size: [64, 36] }})\nstack(color('#203040'), {clip}).for(1)");
+            let px = crate::Preview::default().frame(&crate::tests::script(&dir, &src), 0., (64, 36));
+            assert_eq!(px[..4], [0x40, 0x30, 0x20, 255]);
+        }
     }
 }
