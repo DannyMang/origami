@@ -344,6 +344,13 @@
   const nums = new Set(['speed', 'volume', 'loop', 'fps', 'sharpen', ...dials])
   const called = Object.keys(ops).join(' ')
   const takes = { __proto__: null, mute: 0, centered: 0, merge: 0, trim: 2, fade: 2, pos: 2, follow: 2, light: 2, each: 2, matte: 2, noise: 2, look: 2, curve: 2, wheel: 2, duotone: 2, aim: 3, levels: 3 }
+  const moved = { __proto__: null, rotateZ: 'rotate', rotation: 'rotate', orientation: 'rotateX and rotateY', position: 'pos', pointAt: 'aim', lookAt: 'aim', orbit: 'aim, with the camera parented to a turning empty()', shadow: 'casts', mask: 'matte' }
+  const gone = { __proto__: null, substr: 'slice' }, peek = eval
+  const methods = v => {
+    const all = new Set()
+    for (let o = Object(v); o; o = Object.getPrototypeOf(o)) for (const k of Object.getOwnPropertyNames(o)) if (typeof Object.getOwnPropertyDescriptor(o, k).value === 'function') all.add(k)
+    return [...all]
+  }
   const work = (d, k, n, a) => {
     if (nums.has(k) && !Number.isFinite(a[0])) throw new Error(lined(`${k} takes a number`))
     if (n && vets[k]) vets[k](a[0], a[1])
@@ -676,8 +683,17 @@
     const rows = code.split('\n'), stale = /^TypeError: cannot convert/.test(head) && /^\s*at <main>/.test(stack[0]) && !/[.[]\s*$/.test([...rows[n - 1] ?? ''].slice(0, col - 1).join(''))
     const spins = /iteration loops/.test(top) && stack[0]?.includes('(script:')
     const row = /\bline \d/.test(head) && !slip ? 0 : /unterminated string/.test(head) ? loose() : /abrupt end/.test(head) ? tail() : spot ?? (spins ? only(lines(s => /(?<![.\w$])(for|while|do)(?![\w$])/.test(s))) : stale ? 0 : n)
-    const odd = head === 'TypeError: not a callable function' && [...code.split('\n')[n - 1] ?? ''].slice(0, col - 1).join('').match(/\.\s*([\w$]+)\s*$/)?.[1]
-    const what = odd ? `${odd} is not a clip method: check the spelling, or the script may need a newer Origami` : slip ?? head
+    const [, host, odd] = head === 'TypeError: not a callable function' && [...code.split('\n')[n - 1] ?? ''].slice(0, col - 1).join('').match(/(['"`]|[\w$]*)\s*\.\s*([\w$]+)\s*$/) || []
+    let v
+    try {
+      v = /['"`]/.test(host) ? '' : host ? peek(host) : undefined
+    } catch {}
+    const kind = typeof v === 'string' ? 'strings' : typeof v === 'number' ? 'numbers' : Array.isArray(v) ? 'arrays' : v != null && !v.$ ? host : v == null && gone[odd] ? 'strings' : ''
+    const near = odd ? (kind ? methods(v ?? '') : Object.keys(ops)).map(m => [gap(odd.toLowerCase(), m.toLowerCase()), m]).filter(([g, m]) => g <= Math.min(2, m.length / 2)) : []
+    const like = near.filter(([g]) => g === Math.min(...near.map(([g]) => g))).map(([, m]) => m).join(' or ')
+    const swap = kind ? kind === 'strings' && gone[odd] : moved[odd]
+    const why = swap ? `use ${swap}` : like ? `did you mean ${like}?` : kind ? 'check the spelling' : 'check the spelling, or the script may need a newer Origami'
+    const what = odd ? `${odd} ${kind ? `is not available on ${kind}` : 'is not a clip method'}: ${why}` : slip ?? head
     return row ? `line ${row}: ${what}` : what
   }
   const nil = say => (n, ...v) => {

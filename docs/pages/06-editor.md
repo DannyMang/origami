@@ -104,7 +104,7 @@ stack(                   // this ( is never closed
 A file that does not exist, or a line that fails when the script runs, is marked on save. The status bar shows the error with its line.
 
 ```js
-clip.tirm(0, 1)          // tirm is not a clip method: check the spelling, or the script may need a newer Origami
+clip.tirm(0, 1)          // tirm is not a clip method: did you mean trim or tint?
 ```
 
 A method called on a value that is not there is marked on the line where the method is written, wherever that is: at the top of the script, inside a function, or on a later line of a chain. The same goes for names taken out of nothing, as in `const { size } = missing`, and for a name that is not defined.

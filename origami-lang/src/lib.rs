@@ -2245,6 +2245,56 @@ text('a').for(2).pos(t => k(t), (t, d) => half(t, d)).opacity(k(0.5))");
             ("stack(rect(9, 9))\n  .pos(0.5, 0.5, 0.2)", 2, "pos takes two values, not 3"),
             ("text('a')\n  .mute(1)", 2, "mute takes no value, not 1"),
             (
+                "rect(9, 9)\n  .rotatY(30)",
+                2,
+                "rotatY is not a clip method: did you mean rotate or rotateY?",
+            ),
+            (
+                "rect(9, 9).depht(1).parnet(empty())",
+                1,
+                "depht is not a clip method: did you mean depth?",
+            ),
+            ("rect(9, 9).parnet(empty())", 1, "parnet is not a clip method: did you mean parent?"),
+            ("rect(9, 9)\n  .rotateZ(30)", 2, "rotateZ is not a clip method: use rotate"),
+            (
+                "rect(9, 9).orientation(30)",
+                1,
+                "orientation is not a clip method: use rotateX and rotateY",
+            ),
+            ("camera()\n  .pointAt(0.5, 0.5, 0)", 2, "pointAt is not a clip method: use aim"),
+            (
+                "camera().orbit(30)",
+                1,
+                "orbit is not a clip method: use aim, with the camera parented to a turning empty()",
+            ),
+            ("rect(9, 9).depth(0.2).shadow(true)", 1, "shadow is not a clip method: use casts"),
+            ("rect(9, 9).mask(text('a'))", 1, "mask is not a clip method: use matte"),
+            (
+                "var card = rect(9, 9)\ncard.parnet(empty())",
+                2,
+                "parnet is not a clip method: did you mean parent?",
+            ),
+            (
+                "text('a').for(Math.flor(1.5))",
+                1,
+                "flor is not available on Math: did you mean floor?",
+            ),
+            (
+                "const c = '#ff8800'\ntext(c.substr(1, 2)).for(1)",
+                2,
+                "substr is not available on strings: use slice",
+            ),
+            (
+                "text('#ff8800'.substr(1, 2)).for(1)",
+                1,
+                "substr is not available on strings: use slice",
+            ),
+            (
+                "const a = [1, 2]\ntext('a').for(a.flatt().length)",
+                2,
+                "flatt is not available on arrays: did you mean flat?",
+            ),
+            (
                 "const a = rect(100, 100)\na.matte(rect(50, 50))\n  .matte(rect(20, 20))",
                 3,
                 "a already has a matte, and a clip takes one: stack two mattes to show through either, like .matte(stack(a, b)), or give the matte its own to show through both, like .matte(a.matte(b))",
@@ -2717,8 +2767,8 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
         let dir = scratch("inherited");
         let unknown =
             |name: &str| format!("line 2: {name} is not a clip method: check the spelling, or the script may need a newer Origami");
-        assert_eq!(fails(&dir, "text('z')\ntext('a').for(2).nope(1)"), unknown("nope"));
-        assert_eq!(fails(&dir, "text('z')\ntext('a').nope().nada()"), unknown("nope"));
+        assert_eq!(fails(&dir, "text('z')\ntext('a').for(2).wiggle(1)"), unknown("wiggle"));
+        assert_eq!(fails(&dir, "text('z')\ntext('a').wiggle().nada()"), unknown("wiggle"));
         for name in [
             "valueOf",
             "toString",
