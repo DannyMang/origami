@@ -272,7 +272,10 @@ mod tests {
     // skipping clips whose shadow cannot reach a spot or cannot land on the lit clip gives exactly the same lighting as checking every clip
     #[test]
     fn shadows_fall_where_they_can() {
-        let (mid, mips) = ((160., 90.), Mips::new(Arc::new(vec![255; 40 * 30 * 4]), (40, 30), true));
+        let (mid, mips) = (
+            (160., 90.),
+            Mips::new(Arc::new(vec![255; 40 * 30 * 4]), (40, 30), [0, 0, 40, 30], true),
+        );
         let e = Eye {
             view: [[1., 0., 0., -160.], [0., 1., 0., -90.], [0., 0., 1., 400.]],
             zoom: 400.,

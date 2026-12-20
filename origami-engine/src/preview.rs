@@ -1111,6 +1111,7 @@ impl Preview {
             if let Some(o) = old.as_ref().filter(|_| step.is_some()) {
                 self.carry(&o.3);
             }
+            let most = |w: usize, h: usize| c.depth.is_some() && w * h * 2 > size.0 * size.1;
             let raw = match old {
                 Some(old) if old.2.0 == mark => {
                     let (px, cut) = (old.2.1.clone(), old.2.2);
@@ -1124,15 +1125,19 @@ impl Preview {
                 let (mut px, calm) = (vec![0; size.0 * size.1 * 4], std::mem::take(&mut self.rough));
                 let names = |pv: &Self| pv.stills.keys().chain(pv.texts.keys()).cloned().collect::<HashSet<_>>();
                 let (had, spots) = (names(self), self.groups[0].keys().copied().collect::<HashSet<_>>());
-                let drawn = meet(self.draw(&mut px, tl, t, size, k, c.id), whole);
+                let drawn = match meet(self.draw(&mut px, tl, t, size, k, c.id), whole) {
+                    [x0, y0, x1, y1] if most(x1.saturating_sub(x0), y1.saturating_sub(y0)) => whole,
+                    part => part,
+                };
                 let rough = std::mem::replace(&mut self.rough, calm);
                 let spots = self.groups[0].keys().copied().filter(|s| !spots.contains(s)).collect();
                 let px = if drawn == whole { px } else { lift(&px, whole, drawn) };
                 ((Arc::new(straight(px)), drawn), (files, rough, &names(self) - &had, spots))
             });
             self.rough |= trail.1;
-            let edge = fx::reach(&now, k).filter(|_| c.depth.is_none() && c.grade.as_ref().is_none_or(|g| g.vignette.is_none()));
             let ([x0, y0, x1, y1], (pw, ph)) = (raw.1, (size.0 as f64, size.1 as f64));
+            let edge =
+                fx::reach(&now, k).filter(|m| (c.depth.is_none() || *m == 0.) && c.grade.as_ref().is_none_or(|g| g.vignette.is_none()));
             let area = match edge {
                 Some(m) if x0 < x1 => [
                     (x0 as f64 - m - 1.).max(0.),
@@ -1156,13 +1161,11 @@ impl Preview {
             if !still {
                 return window;
             }
-            let (px, cut) = match c.depth {
-                None => {
-                    let (px, [x, y, w, h]) = crop(px, (w, h));
-                    (px, [area[0] + x, area[1] + y, w, h])
-                }
-                Some(_) => (px, whole),
+            let (px, [x, y, w, h]) = match crop(px.clone(), (w, h)) {
+                (_, part) if most(part[2], part[3]) => (px, [0, 0, w, h]),
+                part => part,
             };
+            let cut = [area[0] + x, area[1] + y, w, h];
             let raw = (now != c.fx).then_some(raw);
             let room = |g: &Held| g.2.1.len() + g.1.as_ref().map_or(0, |r| r.0.len());
             if self.groups[0].values().map(room).sum::<usize>() + px.len() + raw.as_ref().map_or(0, |r| r.0.len()) > 1 << 27 {
@@ -1259,7 +1262,7 @@ impl Preview {
                 .clamp(0., (tw.min(th) as f64).log2().floor().max(0.)) as usize,
             false => 0,
         };
-        let shrink = |px: Px| (0..n).fold(px, |px, l| Arc::new(halve(&px, (tw.div_ceil(1 << l), th.div_ceil(1 << l))).0));
+        let shrink = |px: Px| (0..n).fold(px, |px, l| Arc::new(halve(&px, (tw.div_ceil(1 << l), th.div_ceil(1 << l)))));
         let (k, tw, th, len, cut) = match n {
             0 => (k, tw, th, len, cut),
             _ => {
@@ -1469,7 +1472,7 @@ impl Preview {
                         let ([now, was], [deep, deeper]) = (&mut self.mips, &mut self.depths);
                         let soft = front.iris > 0.;
                         let mips = kept(now, was, Arc::as_ptr(&px) as usize + soft as usize, || {
-                            Arc::new(Mips::new(px, (pw, ph), soft))
+                            Arc::new(Mips::new(px, (pw, ph), [0, 0, pw, ph], soft))
                         });
                         let zoom = eye(tl, c.start, 0., size, None).zoom;
                         let depth = kept(deep, deeper, Arc::as_ptr(&far) as usize, || {
@@ -1496,7 +1499,7 @@ impl Preview {
                     ..(*c).clone()
                 };
                 self.moved(&mut own, &bare, at, tl, (pw, ph), k, i, 1., false);
-                Some((Arc::new(straight(own)), (pw, ph), (tw, th), (1., 1.)))
+                Some((Arc::new(straight(own)), (pw, ph), [0, 0, pw, ph], (tw, th), (1., 1.)))
             } else {
                 let ((tw, th, ..), up) = (
                     place(c, size, k),
@@ -1507,16 +1510,16 @@ impl Preview {
                 let fine = sharp(&seen, (tw, th), (up, c.projected()));
                 let fill = fine < 1. && matches!(c.kind, Kind::Rect | Kind::Line | Kind::Image | Kind::Color);
                 let got = self.layer(c, at, tl, (size.0 * fine, size.1 * fine), k * fine, 1.);
-                got.map(|(px, s, ..)| match fill {
-                    true => (px, s, (tw, th), (s.0 as f64 / tw, s.1 as f64 / th)),
-                    false => (px, s, (s.0 as f64 / fine, s.1 as f64 / fine), (fine, fine)),
+                got.map(|(px, s, _, cut)| match fill {
+                    true => (px, s, cut, (tw, th), (s.0 as f64 / tw, s.1 as f64 / th)),
+                    false => (px, s, cut, (s.0 as f64 / fine, s.1 as f64 / fine), (fine, fine)),
                 })
             };
-            if let Some((px, s, tile, fine)) = got
+            if let Some((px, s, cut, tile, fine)) = got
                 && a > 0.
             {
                 let [now, was] = &mut self.mips;
-                let mips = kept(now, was, Arc::as_ptr(&px) as usize, || Arc::new(Mips::new(px, s, true)));
+                let mips = kept(now, was, Arc::as_ptr(&px) as usize, || Arc::new(Mips::new(px, s, cut, true)));
                 flats.push((*c, i as f64, a, baked, mips, tile, fine, None));
             }
         }
