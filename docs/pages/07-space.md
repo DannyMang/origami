@@ -106,6 +106,7 @@ stack(
 
 - A child keeps its own place while the parent stays where it starts. When the parent moves, the child moves by the same amount.
 - The parent's `scale`, `rotate`, `rotateX` and `rotateY` turn and scale the child about the point the parent is at. Its opacity is not passed on.
+- A camera or light with an [aim](#camera) is placed by its parent but not turned by it: it keeps looking at its aim.
 - A parent can have a parent. That is how to layer one move on top of another: animate each empty over its own stretch of time.
 - On a stack, `parent` is given to every clip inside.
 - An empty does not need to be in the stack. Left out, its keys run on the timeline's clock from 0.
