@@ -162,6 +162,7 @@ pub struct Depth {
     size: (usize, usize),
     up: Vec<(Vec<u16>, usize, usize)>,
     zoom: f64,
+    spread: f64,
 }
 
 fn nearest<T: Copy>(px: &[T], (w, h): (usize, usize), read: impl Fn(T) -> u16) -> (Vec<u16>, usize, usize) {
@@ -180,7 +181,7 @@ fn nearest<T: Copy>(px: &[T], (w, h): (usize, usize), read: impl Fn(T) -> u16) -
 }
 
 impl Depth {
-    pub fn new(own: Arc<Vec<u8>>, (w, h): (usize, usize), zoom: f64) -> Self {
+    pub fn new(own: Arc<Vec<u8>>, (w, h): (usize, usize), zoom: f64, spread: f64) -> Self {
         let mut up = vec![nearest(own.as_chunks().0, (w, h), u16::from_le_bytes)];
         while let Some((px, w, h)) = up.last()
             && (*w).max(*h) > 1
@@ -192,6 +193,7 @@ impl Depth {
             size: (w, h),
             up,
             zoom,
+            spread,
         }
     }
 
@@ -206,7 +208,7 @@ impl Depth {
 
     pub fn span(&self, e: &Eye) -> Option<[usize; 4]> {
         let l = self.up.iter().position(|a| a.1 * a.2 <= 4096)?;
-        let ((px, w, _), (pw, ph), pad) = (&self.up[l], self.size, self.blur(e) as usize + 2);
+        let ((px, w, _), (pw, ph), pad) = (&self.up[l], self.size, (self.blur(e) + self.spread) as usize + 2);
         let full = px.iter().enumerate().filter(|c| *c.1 > 0).map(|c| (c.0 % w, c.0 / w));
         let b = full.fold([usize::MAX, 0, usize::MAX, 0], |b, (x, y)| {
             [b[0].min(x), b[1].max(x + 1), b[2].min(y), b[3].max(y + 1)]
@@ -422,7 +424,7 @@ pub fn cast<'a>(
             .collect(),
         1. / (all as f64).sqrt(),
     );
-    let cap = |d: &Depth| ((d.blur(e) * (0.5 + grain) + 2.).log2().ceil() as usize + 1).min(d.up.len());
+    let cap = |d: &Depth| ((d.blur(e) * (0.5 + grain) + d.spread + 2.).log2().ceil() as usize + 1).min(d.up.len());
     let tops: Vec<usize> = sheets.iter().map(|s| s.depth.map_or(0, cap)).collect();
     let mut hits: Vec<(f64, [f64; 4], &Sheet)> = vec![];
     for (y, row) in (top..).zip(rows.chunks_exact_mut(pw * 4)) {
@@ -635,7 +637,7 @@ mod tests {
     #[test]
     fn pyramids_keep_the_nearest() {
         let far: Vec<u16> = (0..7 * 5).map(|i| (i * 7919 % 251) as u16 * 200).collect();
-        let d = Depth::new(Arc::new(far.iter().flat_map(|v| v.to_le_bytes()).collect()), (7, 5), 1.);
+        let d = Depth::new(Arc::new(far.iter().flat_map(|v| v.to_le_bytes()).collect()), (7, 5), 1., 0.);
         let most = |l: usize, x: usize, y: usize| (0..7 * 5).filter(|i| i % 7 >> l == x && i / 7 >> l == y).map(|i| far[i]).max();
         for (l, (px, w, h)) in d.up.iter().enumerate() {
             assert_eq!((*w, *h), (7usize.div_ceil(2 << l), 5usize.div_ceil(2 << l)));
@@ -655,6 +657,43 @@ mod tests {
             assert_eq!(mips.cover(at, lod), mips.tap(at, ((0., 0.), 1., level))[3] / 255.);
         }
         assert!(mips.cover((-200., 5.), 1.) == 0. && mips.cover((20., 12.), 1.) > 0.);
+    }
+
+    // a blurred 3d model keeps its soft rim past its outline instead of being cut off there in steps
+    #[test]
+    fn blurred_models_keep_their_rim() {
+        let out = |i: usize| ((i % 64) as f64 - 31.5).hypot((i / 64) as f64 - 31.5) - 8.;
+        let px: Vec<u8> = (0..64 * 64)
+            .flat_map(|i| [200, 100, 50, (255. * (1. - out(i).max(0.) / 8.)).max(0.) as u8])
+            .collect();
+        let far: Vec<u8> = (0..64 * 64)
+            .flat_map(|i| if out(i) > 0. { 0u16 } else { 30000 }.to_le_bytes())
+            .collect();
+        let (inked, mips) = (px.chunks(4).filter(|p| p[3] > 0).count(), Mips::new(Arc::new(px), (64, 64), false));
+        let e = Eye {
+            view: [[1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 1., 0.]],
+            zoom: 400.,
+            focus: 400.,
+            iris: 0.,
+            lens: 50.,
+        };
+        let rim = |spread: f64| {
+            let (d, mut px) = (Depth::new(Arc::new(far.clone()), (64, 64), 400., spread), vec![0; 64 * 64 * 4]);
+            let sheet = Sheet {
+                mips: &mips,
+                depth: Some(&d),
+                casts: false,
+                takes: 0,
+                back: [[0.; 3]; 3],
+                span: d.span(&e).unwrap(),
+                alpha: 1.,
+                mul: false,
+            };
+            cast(&mut px, (0, 64), &[sheet], (&[], &[], (32., 32.)), &e, (0, 1, 12), false);
+            px.chunks(4).filter(|p| p[3] > 0).count()
+        };
+        assert!(rim(0.) < inked);
+        assert_eq!(rim(40.), inked);
     }
 
     // a text(' ') rotated in 3d draws nothing instead of crashing

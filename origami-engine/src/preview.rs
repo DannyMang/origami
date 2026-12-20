@@ -642,7 +642,7 @@ pub struct Preview {
     mips: [HashMap<usize, Arc<Mips>>; 2],
     groups: [HashMap<Spot, Held>; 2],
     twins: Vec<(Clip, String, Px)>,
-    depths: [HashMap<usize, Arc<Depth>>; 2],
+    depths: [HashMap<(usize, u64), Arc<Depth>>; 2],
     spare: Vec<Vec<u8>>,
     stamps: HashMap<String, (Option<(u64, SystemTime)>, Option<bool>)>,
     at: f64,
@@ -1472,8 +1472,9 @@ impl Preview {
                             Arc::new(Mips::new(px, (pw, ph), soft))
                         });
                         let zoom = eye(tl, c.start, 0., size, None).zoom;
-                        let depth = kept(deep, deeper, Arc::as_ptr(&far) as usize, || {
-                            Arc::new(Depth::new(far, (pw, ph), zoom))
+                        let spread = fx::reach(&fx::now(&c.fx, i), k).unwrap_or(size.0 + size.1);
+                        let depth = kept(deep, deeper, (Arc::as_ptr(&far) as usize, spread.to_bits()), || {
+                            Arc::new(Depth::new(far, (pw, ph), zoom, spread))
                         });
                         let of = Arc::as_ptr(&depth) as usize;
                         shades.extend(
