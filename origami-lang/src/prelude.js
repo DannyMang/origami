@@ -207,6 +207,7 @@
     follow: (d, path, far) => {
       const p = path?.$
       must(p?.kind === 'path' && p.points.every(q => q.every(v => typeof v === 'number')), 'follow takes a path whose points stay still and how far along it, like camera().follow(trail, keys([0, 0], [4, 1]))')
+      must(d.parent?.kind !== 'model', `${d.label} comes from the model ${d.parent?.label}, which places it, and follow would take the model's place: follow with a ${d.kind} of your own, like ${d.kind}().follow(road, 0.5), or make the model follow the path, which carries ${d.label} with it`)
       must(!d.parent || d.parent[rides], `${d.label} already has a parent, and follow would take its place: parent the path instead, like road.parent(rig)`)
       const share = anim('follow', far), cam = d.kind === 'camera'
       let on

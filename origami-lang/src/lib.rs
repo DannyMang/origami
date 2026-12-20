@@ -4178,6 +4178,18 @@ cat(a, model('room.gltf', { animation: 'Run' }).trim(1, 4).speed(2), model('case
         let c = &t.clips;
         let near = |a: f64, b: f64| (a - b).abs() < 1e-5;
         assert_eq!((c[1].kind, c[1].label.as_str(), c[1].rig.len()), (Kind::Camera, "Cam", 1));
+        let road = "const road = path([[0, 0], [1, 1]], { width: 2 })\n";
+        let e = fails(&dir, &format!("{road}model('room.glb').light('Sun')\n  .follow(road, 0)"));
+        assert!(
+            e.starts_with("line 3: Sun comes from the model room, which places it, and follow would take the model's place: follow with a light of your own"),
+            "{e}"
+        );
+        let t = run(
+            &dir,
+            &format!("{road}const m = model('room.glb').follow(road, 0.5)\nstack(road, m, m.camera()).for(1)"),
+        )
+        .unwrap();
+        assert_eq!(t.clips[2].rig.len(), 3);
         assert!(near(c[1].size, 18. * 36. / 64. / 0.25f64.tan()) && c[1].depth == Some(Val::Fixed(-1.)));
         assert_eq!(
             (&c[1].pos, &c[1].yaw, &c[1].pitch),
