@@ -623,7 +623,9 @@ impl Drop for Decoder {
 fn trace(out: &mut [u8], (w, h): (usize, usize), mut line: Vec<(f64, f64)>, ink: [u8; 3]) {
     line.extend((line.len() > 2).then(|| line[0]));
     let (stroke, mut cover) = (shape::stroke(&line, 0.6, 1., None), vec![0f32; w * h]);
-    spread(&mut cover, w, |top, rows| stroke(rows, [0, top / w, w]));
+    spread(&mut cover, w, |top, rows| {
+        stroke([0, top / w, w, rows.len() / w], &mut |n, v| rows[n] = rows[n].max(v))
+    });
     for (d, v) in out.chunks_exact_mut(4).zip(cover).filter(|x| x.1 > 0.) {
         for i in 0..3 {
             d[i] = (d[i] as f32 + (ink[i] as f32 - d[i] as f32) * v) as u8;
@@ -1220,8 +1222,14 @@ impl Preview {
                         c.wrap,
                         c.radius,
                         c.ends,
-                        shape::outline(c, i),
-                        (c.size, c.closed, c.shown.at(i), c.dash.iter().map(|v| v.at(i)).collect::<Vec<_>>())
+                        c.points.iter().map(|(x, y)| (x.at(i), y.at(i))).collect::<Vec<_>>(),
+                        (
+                            c.size,
+                            c.closed,
+                            c.curve,
+                            c.shown.at(i),
+                            c.dash.iter().map(|v| v.at(i)).collect::<Vec<_>>()
+                        )
                     ),
                 };
                 if fixed && [&self.stills, &self.was.0].iter().any(|m| m.contains_key(&done(&base))) {
