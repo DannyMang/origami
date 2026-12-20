@@ -1474,7 +1474,9 @@ impl Preview {
                             Arc::new(Mips::new(px, (pw, ph), soft))
                         });
                         let zoom = eye(tl, c.start, 0., size, None).zoom;
-                        let spread = fx::reach(&fx::now(&c.fx, i), k).unwrap_or(size.0 + size.1);
+                        let keep = |f: &Fx| !matches!(f, Fx::Noise(..) | Fx::Fractal { .. } | Fx::Roughen { .. });
+                        let grows: Vec<Fx> = fx::now(&c.fx, i).into_iter().filter(keep).collect();
+                        let spread = fx::reach(&grows, k).unwrap_or(size.0 + size.1);
                         let depth = kept(deep, deeper, (Arc::as_ptr(&far) as usize, spread.to_bits()), || {
                             Arc::new(Depth::new(far, (pw, ph), zoom, spread))
                         });
