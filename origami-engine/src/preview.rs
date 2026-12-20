@@ -643,6 +643,7 @@ pub struct Preview {
     mips: [HashMap<usize, Arc<Mips>>; 2],
     groups: [HashMap<Spot, Held>; 2],
     twins: Vec<(Clip, String, Px)>,
+    filmed: Vec<String>,
     depths: [HashMap<usize, Arc<Depth>>; 2],
     spare: Vec<Vec<u8>>,
     stamps: HashMap<String, (Option<(u64, SystemTime)>, Option<bool>)>,
@@ -676,6 +677,7 @@ impl Default for Preview {
             mips: Default::default(),
             groups: Default::default(),
             twins: vec![],
+            filmed: vec![],
             depths: Default::default(),
             spare: vec![],
             stamps: HashMap::new(),
@@ -1718,6 +1720,7 @@ impl Preview {
         let maps: Vec<usize> = lights(tl, c).enumerate().filter(|l| l.1.1).map(|l| l.0).collect();
         let sides = maps.iter().map(|n| (name(&shade(&file, *n)), (SIDE, SIDE)));
         let sides: Vec<(String, (usize, usize))> = [(name(&deep(&file)), size)].into_iter().chain(sides).collect();
+        self.filmed.extend(sides.iter().map(|s| s.0.clone()).chain([name(&file)]));
         let mut flat = Clip {
             kind: Kind::Video,
             src: name(&file),
@@ -1924,7 +1927,11 @@ impl Preview {
         self.spare
             .extend(was.0.into_values().flatten().filter_map(|px| Arc::try_unwrap(px).ok()));
         self.seen = None;
+        self.filmed.clear();
         self.draw(&mut out, tl, t, (pw, ph), k, 0);
+        let reels = films();
+        self.decoders
+            .retain(|(k, _)| !Path::new(&k.0).starts_with(&reels) || self.filmed.contains(&k.0));
         if let Some(e) = self.chart(tl, (pw, ph)) {
             let size = (pw as f64, ph as f64);
             let deep = |c: &&Clip| c.video && c.depth.is_some() && c.kind != Kind::Model && live(c, t);
