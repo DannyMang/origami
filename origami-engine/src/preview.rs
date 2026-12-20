@@ -790,11 +790,15 @@ impl Preview {
     fn gather<'a>(&mut self, tl: &'a Timeline, t: f64, (pw, ph): (usize, usize)) {
         let k = pw as f64 / tl.size.0 as f64;
         let key = |src: &str, tw: usize, th: usize| format!("{src}|{tw}x{th}");
-        let drawn = |c: &&Clip| c.kind == Kind::Image && c.into == 0 && c.video && c.scale.max() > 0.;
         let sized = |c: &'a Clip| {
             let (tw, th, ..) = place(c, (pw as f64, ph as f64), k);
             (c.src.as_str(), tw as usize, th as usize, c.native)
         };
+        let over = |c: &'a Clip| {
+            let (_, tw, th, _) = sized(c);
+            c.depth.is_some() && (tw > pw.max(c.w as usize) || th > ph.max(c.h as usize))
+        };
+        let drawn = |c: &&'a Clip| c.kind == Kind::Image && c.into == 0 && c.video && c.scale.max() > 0. && !over(c);
         let mut new: Vec<_> = tl.clips.iter().filter(drawn).filter(|c| live(c, t)).map(sized).collect();
         new.retain(|(src, tw, th, _)| !self.stills.keys().any(|k| k.starts_with(&key(src, *tw, *th))));
         new.sort();
@@ -1609,7 +1613,11 @@ impl Preview {
                     && c.casts.is_empty()
                     && !grain(c)
                     && kids.iter().all(|m| !matches!(m.kind, Kind::Video | Kind::Model) && !grain(m));
-                let fine = sharp(&seen, (tw, th), (up, c.projected() || small, c.projected()));
+                let most = match c.kind == Kind::Image && c.w > 0 && c.h > 0 && !grain(c) {
+                    true => ((c.w as f64).max(size.0) / tw).min((c.h as f64).max(size.1) / th),
+                    false => f64::INFINITY,
+                };
+                let fine = sharp(&seen, (tw, th), (up, c.projected() || small, c.projected())).min(most);
                 let fill = fine < 1. && matches!(c.kind, Kind::Rect | Kind::Line | Kind::Image | Kind::Color);
                 let (fit, near) = ((size.0 * fine, size.1 * fine), tw * th * fine * fine / (size.0 * size.1));
                 let full = || {
@@ -3293,6 +3301,28 @@ stack(color('#000000'), stack(rect(300, 200, {{ color: '#ff8800' }}).centered().
         let whole = pv.video((key.0.clone(), tw, th, [0, 0, tw, th]), i, (30., 1.)).unwrap();
         assert!(shown.iter().any(|&v| v > 0) && w * h * 3 < tw * th, "{:?}", key.3);
         assert!(*part == lift(&whole, [0, 0, tw, th], [x, y, x + w, y + h]));
+    }
+
+    // a picture in 3d is drawn no bigger than the larger of its file and the frame, over two frames, unless it has grain
+    #[test]
+    fn pictures_in_3d_are_never_drawn_past_their_size() {
+        let dir = scratch("bigpicture");
+        film(&dir.join("a.png"), "testsrc=s=640x360", &["-frames:v", "1"]);
+        let shot = |extra: &str| {
+            let src = format!("settings({{ fps: 30, size: [320, 180] }})\nstack(color('#04050a'), {extra}camera({{ lens: 24 }})).for(1)");
+            let (tl, mut pv) = (crate::tests::script(&dir, &src), Preview::default());
+            let px = pv.frame(&tl, 0., (320, 180));
+            pv.frame(&tl, 1. / 30., (320, 180));
+            let read = pv.stills.iter().chain(&pv.was.0).filter(|s| s.0.contains("a.png"));
+            (px, read.flat_map(|s| s.1).map(|p| p.len()).max())
+        };
+        let map = |fx: &str| {
+            shot(&format!(
+                "image('a.png').scale(8).centered().pos(0.5, 0.5).depth(0.5).rotateX(60){fx}, "
+            ))
+        };
+        let ((none, _), (flat, most), (_, grain)) = (shot(""), map(""), map(".noise(0.2)"));
+        assert!(flat != none && most == Some(640 * 360 * 4) && grain > most, "{most:?} {grain:?}");
     }
 
     // 3d clips behind the camera at every shutter sample, or fully transparent, are not drawn, and the frame stays the same;
