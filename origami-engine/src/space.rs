@@ -133,7 +133,14 @@ fn fit(tl: &Timeline, (w, h): (f64, f64), spin: &Mat) -> ([f64; 3], f64, f64) {
         let (last, own) = (
             ((c.end - c.start) * tl.fps as f64).round().max(1.) - 1.,
             match c.kind {
-                Kind::Camera => shot(w * c.size / 36.).to_vec(),
+                Kind::Camera => {
+                    let zoom = w * c.size / 36.;
+                    let near = (1. - lens / zoom).max(0.);
+                    shot(zoom)[1..]
+                        .iter()
+                        .flat_map(|&(x, y, z)| [(x, y, z), (x * near, y * near, z * near)])
+                        .collect()
+                }
                 Kind::Model => {
                     let m = metre(c, w) / 2.;
                     vec![(-m, -m, 0.), (m, -m, 0.), (m, m, 0.), (-m, m, 0.)]
@@ -481,6 +488,24 @@ mod tests {
                 "{look:?}"
             );
         }
+    }
+
+    // a long lens far back is fitted in the views like a 50 mm lens with the same frame: only the part of its
+    // cone near the frame counts, so the clips stay large
+    #[test]
+    fn long_lenses_keep_the_views_close() {
+        let top = |lens: f64| {
+            let cam = Clip {
+                size: lens,
+                ..clip("camera", &format!(r#","depth":{}"#, -lens / 36.))
+            };
+            let flat = Clip {
+                pos: fixed(0.5, 0.5),
+                ..clip("rect", r#","depth":0.5"#)
+            };
+            eye(&timeline(30, (1920, 1080), 1., vec![flat, cam]), 0., 0., FRAME, Some(Look::Top)).zoom
+        };
+        assert!((top(400.) / top(50.) - 1.).abs() < 1e-9, "{} {}", top(400.), top(50.));
     }
 
     // a camera shows the scene from where it is placed: moving it right slides the picture left,
