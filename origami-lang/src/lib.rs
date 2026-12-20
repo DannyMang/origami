@@ -4227,6 +4227,13 @@ stack(road, rect(10, 10).follow(road, 0.75), camera().follow(road, keys([0, 0], 
             (&Val::Fixed(75.), &Val::Fixed(100.), &Val::Fixed(-10.))
         );
         assert!((tilts[2].pitch.at(0) - 90.).abs() < 1e-9 && (tilts[2].pitch.at(29) - 70.67).abs() < 0.01);
+        let kids = tl("const road = path([[0.2, 0.2], [0.8, 0.2]], { width: 2 }).depth(0.3).rotateX(-90)
+const cam = camera().follow(road, 0.5), low = camera().follow(road, 0.5).rotateX(-15)
+stack(road, cam, low, light({ kind: 'spot' }).parent(cam), text('HUD').depth(0.1).parent(low)).for(1)");
+        assert_eq!(
+            (&kids.clips[3].rig[0].pitch, &kids.clips[4].rig[0].pitch),
+            (&Val::Fixed(90.), &Val::Fixed(75.))
+        );
         let (dot, cam) = (&t.clips[1], &t.clips[2]);
         let j = &dot.rig[0];
         assert_eq!(
