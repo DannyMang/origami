@@ -166,22 +166,20 @@ fn ticks(c: &Clip, fps: f64) -> (i64, i64) {
 }
 
 fn parts(tl: &Timeline) -> Vec<(i64, i64)> {
-    let whole = |c: &&Clip| c.video && (c.kind == Kind::Video || c.fade != (0., 0.));
-    let run = |c: &Clip| {
-        (
-            ticks(c, tl.fps as f64),
-            if c.kind == Kind::Video { c.w as u64 * c.h as u64 } else { 0 },
-        )
-    };
-    let mut runs: Vec<_> = tl.clips.iter().filter(whole).map(run).filter(|(t, _)| t.0 < t.1).collect();
+    let run = |c: &Clip| (ticks(c, tl.fps as f64), c.w as u64 * c.h as u64, c.kind == Kind::Video);
+    let shown = |c: &&Clip| c.video && matches!(c.kind, Kind::Video | Kind::Image);
+    let mut runs: Vec<_> = tl.clips.iter().filter(shown).map(run).filter(|(t, ..)| t.0 < t.1).collect();
     runs.sort();
-    let (mut cuts, mut from, mut reach, mut load) = (vec![], 0, 0, 0);
-    for ((on, off), px) in runs {
-        if on >= reach && load >= 1 << 23 {
+    let (mut cuts, mut from, mut reach, mut load, mut mine) = (vec![], 0, 0, 0, vec![]);
+    for ((on, off), px, film) in runs {
+        let freed: u64 = mine.iter().filter(|m: &&(i64, u64)| m.0 <= on).map(|m| m.1).sum();
+        if on > from && on >= reach && load >= 1 << 23 && freed >= load - freed {
             cuts.push((from, on));
             (from, load) = (on, 0);
+            mine.clear();
         }
-        (reach, load) = (reach.max(off), load + px);
+        (reach, load) = (if film { reach.max(off) } else { reach }, load + px);
+        mine.push((off, px));
     }
     cuts.push((from, i64::MAX));
     cuts
@@ -1361,6 +1359,47 @@ mod tests {
             let (pieces, whole) = (read("pieces.mp4", kind), read("whole.mp4", kind));
             assert!(pieces.len() > 84 * 270 && pieces == whole, "{kind:?}");
         }
+    }
+
+    // a slideshow of large pictures, crossfaded or not and under a faded title, is exported a picture or two at
+    // a time, with the same pictures as exporting it in one go, while pictures that stay up together stay together
+    #[test]
+    fn slideshows_export_in_pieces() {
+        let _tidy = TIDY.read();
+        let dir = scratch("slides");
+        for (i, src) in ["testsrc2", "testsrc", "color=orange"].iter().enumerate() {
+            film(&dir.join(format!("{i}.jpg")), src, &["-frames:v", "1", "-s", "3000x3000"]);
+        }
+        film(&dir.join("s.png"), "color=red", &["-frames:v", "1", "-s", "200x200"]);
+        let src = "settings({ size: [64, 36] })
+            stack(...Array.from({ length: 6 }, (_, i) => image(`${i % 3}.jpg`).at(i * 0.4).for(i % 2 ? 0.4 : 0.6).fade(i % 2 ? 0 : 0.2)),
+              image('2.jpg').for(2.4).fade(0.3), image('0.jpg').at(0.3).for(1.6), text('Title', { size: 12 }).for(2.4).fade(0.5))";
+        let (tl, o) = (script(&dir, src), Opts::default());
+        let (cuts, whole) = (parts(&tl), command(&tl, &dir.join("whole.mp4").to_string_lossy(), &o));
+        let most = cuts.iter().map(|&cut| inputs(&piece(&tl, &o, &dir, cut))).max();
+        assert!(cuts.len() == 3 && most == Some(5) && inputs(&whole) == 9, "{cuts:?} {most:?}");
+        render(&tl, &dir.join("pieces.mp4").to_string_lossy(), &o, |_| {}).unwrap();
+        assert!(status(ffmpeg().args(["-v", "error"]).args(&whole)).unwrap().success());
+        let read = |name: &str| {
+            let args = ["-f", "rawvideo", "-pix_fmt", "yuv420p", "-"];
+            origami_lang::output(ffmpeg().args(["-v", "error", "-i"]).arg(dir.join(name)).args(args))
+                .unwrap()
+                .stdout
+        };
+        let (pieces, whole) = (read("pieces.mp4"), read("whole.mp4"));
+        assert!(pieces.len() == 64 * 36 * 3 / 2 * 72 && pieces == whole, "{}", pieces.len());
+        let together = script(&dir, "stack(image('0.jpg'), image('1.jpg'), image('2.jpg'))");
+        let pile = script(
+            &dir,
+            "stack(Array.from({ length: 6 }, (_, i) => image(`${i % 3}.jpg`).at(i * 0.2).for(2 - i * 0.2)))",
+        );
+        let leak = script(
+            &dir,
+            "stack(...Array.from({ length: 6 }, (_, i) => image(`${i % 3}.jpg`).at(i * 0.2).for(2 - i * 0.2)),
+              ...Array.from({ length: 6 }, (_, i) => image('s.png').at(i * 0.2).for(0.1)))",
+        );
+        let all = [parts(&together), parts(&pile), parts(&leak)];
+        assert!(all.iter().all(|p| p == &[(0, i64::MAX)]), "{all:?}");
     }
 
     // a montage of hundreds of cuts with sound exports with its sound
