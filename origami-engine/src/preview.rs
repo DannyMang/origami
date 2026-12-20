@@ -622,7 +622,7 @@ impl Drop for Decoder {
 
 fn trace(out: &mut [u8], (w, h): (usize, usize), mut line: Vec<(f64, f64)>, ink: [u8; 3]) {
     line.extend((line.len() > 2).then(|| line[0]));
-    let (stroke, mut cover) = (shape::stroke(&line, 0.6, 1., None), vec![0f32; w * h]);
+    let (stroke, mut cover) = (shape::stroke(&line, 0.6, 1., None, false), vec![0f32; w * h]);
     spread(&mut cover, w, |top, rows| {
         stroke([0, top / w, w, rows.len() / w], &mut |n, v| rows[n] = rows[n].max(v))
     });

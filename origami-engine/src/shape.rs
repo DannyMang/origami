@@ -61,7 +61,13 @@ fn fill(near: &[(&(f64, f64), &(f64, f64))], (ox, oy): (usize, usize), line: &mu
     (seen.0.min(seen.1), seen.1)
 }
 
-pub fn stroke(pts: &[(f64, f64)], half: f64, shown: f64, dash: Option<[f64; 3]>) -> impl Fn([usize; 4], &mut dyn FnMut(usize, f32)) + Sync {
+pub fn stroke(
+    pts: &[(f64, f64)],
+    half: f64,
+    shown: f64,
+    dash: Option<[f64; 3]>,
+    closed: bool,
+) -> impl Fn([usize; 4], &mut dyn FnMut(usize, f32)) + Sync {
     let mut far = vec![0.];
     for (a, b) in pts.iter().zip(&pts[1..]) {
         far.push(far[far.len() - 1] + (b.0 - a.0).hypot(b.1 - a.1));
@@ -70,6 +76,7 @@ pub fn stroke(pts: &[(f64, f64)], half: f64, shown: f64, dash: Option<[f64; 3]>)
         far[far.len() - 1] * shown.clamp(0., 1.),
         dash.is_none() && shown >= 1. && pts.first() == pts.last(),
     );
+    let joined = ring && closed;
     let runs: Vec<(f64, f64)> = match dash {
         Some([on, off, slid]) => {
             let (step, first) = (on + off, ((slid - on) / (on + off)).floor() as i64);
@@ -111,7 +118,7 @@ pub fn stroke(pts: &[(f64, f64)], half: f64, shown: f64, dash: Option<[f64; 3]>)
                 };
                 let ((ax, ay), (bx, by)) = (at(from), at(to));
                 let (ex, ey) = (bx - ax, by - ay);
-                let (long, (first, last)) = (ex.hypot(ey).max(1e-9), (from >= far[j], to <= far[j + 1]));
+                let (long, (first, last)) = (ex.hypot(ey).max(1e-9), (!joined && from >= far[j], !joined && to <= far[j + 1]));
                 let (reach, tail, head) = (half + 0.5, if first { -0.5 } else { 0. }, long + if last { 0.5 } else { 0. });
                 let cut = |on: bool, v: f64| if on { 0.5 + v } else { 1. };
                 let most = if ring { 1. } else { to - from };
@@ -266,7 +273,7 @@ pub fn cut(c: &Clip, size: (f64, f64), k: f64, i: usize, part: [usize; 4], [r, g
     };
     let line = (c.kind == Kind::Path && c.size > 0.).then(|| {
         let dash = (c.dash.len() == 3).then(|| [0, 1, 2].map(|n| c.dash[n].at(i) * s));
-        stroke(&pts, half, c.shown.at(i), dash)
+        stroke(&pts, half, c.shown.at(i), dash, c.closed)
     });
     let inked = match &line {
         Some(_) => pts
@@ -349,7 +356,7 @@ mod tests {
     #[test]
     fn wide_dashes_draw_quickly() {
         let (from, mut cover) = (std::time::Instant::now(), vec![0f32; 3000 * 3000]);
-        let line = stroke(&[(0., 0.), (3000., 3000.)], 1500., 1., Some([0.5, 0.5, 0.]));
+        let line = stroke(&[(0., 0.), (3000., 3000.)], 1500., 1., Some([0.5, 0.5, 0.]), false);
         spread(&mut cover, 3000, |top, rows| {
             line([0, top / 3000, 3000, rows.len() / 3000], &mut |n, v| rows[n] = rows[n].max(v))
         });
@@ -361,7 +368,7 @@ mod tests {
     fn huge_dash_offsets_end() {
         let cover = |slid: f64| {
             let mut cover = vec![0f32; 400];
-            stroke(&[(0., 2.), (100., 2.)], 1., 1., Some([12., 8., slid]))([0, 0, 100, 4], &mut |n, v| cover[n] = cover[n].max(v));
+            stroke(&[(0., 2.), (100., 2.)], 1., 1., Some([12., 8., slid]), false)([0, 0, 100, 4], &mut |n, v| cover[n] = cover[n].max(v));
             cover
         };
         assert!(cover(1e300).iter().all(|v| *v == 0.) && cover(30.).iter().any(|v| *v == 1.));
@@ -372,7 +379,7 @@ mod tests {
     fn short_strokes_ink_by_length() {
         let row = |shown: f64, dash: Option<[f64; 3]>| {
             let mut cover = vec![0f32; 800];
-            stroke(&[(10.5, 4.), (90.5, 4.)], 3., shown, dash)([0, 0, 100, 8], &mut |n, v| cover[n] = cover[n].max(v));
+            stroke(&[(10.5, 4.), (90.5, 4.)], 3., shown, dash, false)([0, 0, 100, 8], &mut |n, v| cover[n] = cover[n].max(v));
             cover[400..500].to_vec()
         };
         let sum = |v: Vec<f32>| v.iter().sum::<f32>();
@@ -384,7 +391,7 @@ mod tests {
         };
         assert!(image(&dot, (640., 360.), 1., 0).0.chunks_exact(4).all(|p| p[3] == 0));
         let mut ring = vec![0f32; 400];
-        stroke(&[(50., 2.), (50.2, 2.), (50.1, 2.2), (50., 2.)], 3., 1., None)([0, 0, 100, 4], &mut |n, v| ring[n] = ring[n].max(v));
+        stroke(&[(50., 2.), (50.2, 2.), (50.1, 2.2), (50., 2.)], 3., 1., None, false)([0, 0, 100, 4], &mut |n, v| ring[n] = ring[n].max(v));
         assert_eq!(ring[250], 1.);
     }
 
@@ -546,6 +553,23 @@ mod tests {
         let (px, w, h) = image(&star, (200., 100.), 1., 0);
         let on = |x: usize, y: usize| px[(y * w + x) * 4 + 3];
         assert_eq!((w, h, on(20, 20), on(20, 10), on(27, 8), on(1, 1)), (40, 40, 128, 128, 0, 0));
+    }
+
+    // a closed path() is joined at its first point like at its other corners, so its outline is as even as its points
+    #[test]
+    fn closed_paths_join_at_the_start() {
+        let square = |closed: &str| Clip {
+            size: 40.,
+            ..clip("path", &format!(r#","points":[[0.2,0.2],[0.8,0.2],[0.8,0.8],[0.2,0.8]]{closed}"#))
+        };
+        let (px, w, _) = image(&square(r#","closed":true"#), (640., 360.), 1., 0);
+        let alpha = |x: usize, y: usize| px[(y * w + x) * 4 + 3] as i32;
+        let uneven = (0..px.len() / 4)
+            .map(|n| (alpha(n % w, n / w) - alpha(w - 1 - n % w, n / w)).abs())
+            .max();
+        assert_eq!((uneven, alpha(10, 10)), (Some(0), 128));
+        let (open, w, _) = image(&square(""), (640., 360.), 1., 0);
+        assert_eq!(open[(10 * w + 10) * 4 + 3], 0);
     }
 
     // a colour clip that is scaled and placed sits where a frame-sized rectangle would, instead of filling the frame
