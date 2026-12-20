@@ -727,9 +727,8 @@
     const d = c.end - c.start, n = frames(d)
     if (n > 1e7) throw new Error(lined('a value that moves for over 10 million frames is too long: shorten the clip or lower the fps', v.line))
     if (kid && !within && v[run]) return 0
-    const own = v[same] ?? v, when = !within && !v[run] && __split() ? `${c.start} ${c.end}` : null
-    const box = when && (seen.get(own) ?? seen.set(own, new Map()).get(own))
-    const was = box?.get(when)
+    const own = !within && !v[run] && __split() && (v[same] ?? v), had = own && seen.get(own)
+    const was = had && (had.get ? had.get(`${c.start} ${c.end}`) : had[4] === c.start && had[5] === c.end && had)
     if (was) {
       units += Math.ceil(n / 128)
       if (kid) return 0
@@ -748,7 +747,11 @@
       within--
     }
     const kept = s && __keep(s)
-    if (!rolled) box?.set(when, [kept, s?.[0], s?.[n >> 1], s?.[n - 1]])
+    if (own && !rolled) {
+      const e = [kept, s?.[0], s?.[n >> 1], s?.[n - 1], c.start, c.end]
+      if (!had) seen.set(own, e)
+      else (had.get ? had : seen.set(own, new Map([[`${had[4]} ${had[5]}`, had]])).get(own)).set(`${c.start} ${c.end}`, e)
+    }
     if (!s) return 0
     if (kept === undefined) throw new Error(lined('a function of time must return a number', v.line))
     return kept === false ? v.held?.(s[0]) ?? s[0] : s[jump]?.length ? [v.line, kept, s[jump]] : [v.line, kept]
