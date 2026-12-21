@@ -1098,12 +1098,18 @@ impl Preview {
         self.frames.get(&(key.clone(), k)).cloned()
     }
 
-    fn layer(&mut self, c: &Clip, t: f64, tl: &Timeline, frame: (f64, f64), k: f64, q: f64, view: Option<[f64; 4]>) -> Option<Layer> {
+    fn layer(
+        &mut self,
+        c: &Clip,
+        t: f64,
+        tl: &Timeline,
+        frame: (f64, f64),
+        k: f64,
+        q: f64,
+        some: Option<([usize; 4], [usize; 4])>,
+    ) -> Option<Layer> {
         let ((tw, th, x, y), size) = (place(c, frame, k), (frame.0 as usize, frame.1 as usize));
-        let cut = match view {
-            Some(v) => within(v, (tw as usize, th as usize)),
-            None => part(c, (tw, th, x, y), size),
-        };
+        let (cut, hole) = some.unwrap_or_else(|| (part(c, (tw, th, x, y), size), [0; 4]));
         let (tw, th, fps) = (tw as usize, th as usize, tl.fps);
         let len = cut[2] * cut[3] * 4;
         let i = ((t - c.start) * fps as f64).round() as usize;
@@ -1239,7 +1245,7 @@ impl Preview {
                         format!("{}|{tw}x{th}", c.src)
                     }
                     _ => format!(
-                        "{}|{}|{:?}|{}|{}|{}|{}|{}|{:?}|{:?}|{:?}|{tw}x{th}|{cut:?}",
+                        "{}|{}|{:?}|{}|{}|{}|{}|{}|{:?}|{:?}|{:?}|{tw}x{th}|{cut:?}{hole:?}",
                         c.src,
                         c.color,
                         tone.map(|g| (g, grade::files(g))),
@@ -1260,6 +1266,7 @@ impl Preview {
                 let make = || match c.kind {
                     Kind::Image => still(&c.src, tw, th, c.native).map(Arc::new),
                     Kind::Text | Kind::Color => Some(Arc::new(shape::image(c, frame, k, i).0)),
+                    _ if hole != [0; 4] => Some(Arc::new(shape::rim(c, frame, k, hole, ink()))),
                     _ => (len > 0).then(|| Arc::new(shape::cut(c, frame, k, i, cut, ink()))),
                 };
                 (kept(&mut self.stills, &mut self.was.0, base.clone(), make)?, base)
@@ -1518,7 +1525,7 @@ impl Preview {
                         let ([now, was], [deep, deeper]) = (&mut self.mips, &mut self.depths);
                         let soft = front.iris > 0.;
                         let mips = kept(now, was, Arc::as_ptr(&px) as usize + soft as usize, || {
-                            Arc::new(Mips::new(px, (pw, ph), [0, 0, pw, ph], soft))
+                            Arc::new(Mips::new(px, (pw, ph), [0, 0, pw, ph], [0; 4], soft))
                         });
                         let zoom = eye(tl, c.start, 0., size, None).zoom;
                         let depth = kept(deep, deeper, Arc::as_ptr(&far) as usize, || {
@@ -1586,7 +1593,7 @@ impl Preview {
                     ..(*c).clone()
                 };
                 self.moved(&mut own, &bare, at, tl, (pw, ph), k, i, 1., false);
-                Some((Arc::new(straight(own)), (pw, ph), [0, 0, pw, ph], (tw, th), (1., 1.)))
+                Some((Arc::new(straight(own)), (pw, ph), [0, 0, pw, ph], (tw, th), (1., 1.), [0; 4]))
             } else {
                 let up = matches!(c.kind, Kind::Text | Kind::Rect | Kind::Line | Kind::Path | Kind::Star);
                 let seen = [(0., &front), (-open / 2., &ends[0]), (open / 2., &ends[1])]
@@ -1598,12 +1605,16 @@ impl Preview {
                     && kids.iter().all(|m| !matches!(m.kind, Kind::Video | Kind::Model) && !grain(m));
                 let fine = sharp(&seen, (tw, th), (up, c.projected() || small, c.projected()));
                 let fill = fine < 1. && matches!(c.kind, Kind::Rect | Kind::Line | Kind::Image | Kind::Color);
-                let cut = matches!(c.kind, Kind::Rect | Kind::Line | Kind::Path | Kind::Star)
-                    && tw * th * fine * fine > 8. * size.0 * size.1
+                let (fit, near) = ((size.0 * fine, size.1 * fine), tw * th * fine * fine / (size.0 * size.1));
+                let full = || {
+                    let (w, h, ..) = place(c, fit, k * fine);
+                    (w as usize, h as usize)
+                };
+                let shape = matches!(c.kind, Kind::Rect | Kind::Line | Kind::Path | Kind::Star)
                     && c.fx.is_empty()
-                    && c.casts.is_empty()
-                    && c.grade.as_ref().is_none_or(|g| g.vignette.is_none())
-                    && front.iris == 0.;
+                    && c.grade.as_ref().is_none_or(|g| g.vignette.is_none());
+                let hole = (shape && near > 1.).then(|| shape::hole(c, full(), k * fine)).flatten();
+                let cut = shape && hole.is_none() && near > 8. && c.casts.is_empty() && front.iris == 0.;
                 let sees = |n: f64| {
                     let e = later(n);
                     (mul(&e.view, &turn(n)), e.zoom)
@@ -1626,25 +1637,27 @@ impl Preview {
                 if cut && view.is_none() {
                     self.lately[0].entry(c.id).and_modify(|l| l.1 = true);
                 }
-                let got = match view {
-                    Some(None) => {
-                        let (w, h, ..) = place(c, (size.0 * fine, size.1 * fine), k * fine);
-                        (w as usize * h as usize > 0).then(|| (Arc::new(vec![]), (w as usize, h as usize), (0, 0), [0; 4]))
-                    }
-                    view => self.layer(c, at, tl, (size.0 * fine, size.1 * fine), k * fine, 1., view.flatten()),
+                let some = match view {
+                    Some(v) => v.map(|v| (within(v, full()), [0; 4])),
+                    None => hole.map(|h| ([0, 0, full().0 - h[2], full().1 - h[3]], h)),
                 };
+                let got = match view == Some(None) {
+                    true => (full().0 * full().1 > 0).then(|| (Arc::new(vec![]), full(), (0, 0), [0; 4])),
+                    false => self.layer(c, at, tl, fit, k * fine, 1., some),
+                };
+                let hole = hole.unwrap_or([0; 4]);
                 got.map(|(px, s, _, cut)| match fill {
-                    true => (px, s, cut, (tw, th), (s.0 as f64 / tw, s.1 as f64 / th)),
-                    false => (px, s, cut, (s.0 as f64 / fine, s.1 as f64 / fine), (fine, fine)),
+                    true => (px, s, cut, (tw, th), (s.0 as f64 / tw, s.1 as f64 / th), hole),
+                    false => (px, s, cut, (s.0 as f64 / fine, s.1 as f64 / fine), (fine, fine), hole),
                 })
             };
-            if let Some((px, s, cut, tile, fine)) = got
+            if let Some((px, s, cut, tile, fine, hole)) = got
                 && a > 0.
             {
                 let [now, was] = &mut self.mips;
                 let mips = match px.is_empty() {
-                    true => Arc::new(Mips::new(px, s, cut, true)),
-                    false => kept(now, was, Arc::as_ptr(&px) as usize, || Arc::new(Mips::new(px, s, cut, true))),
+                    true => Arc::new(Mips::new(px, s, cut, hole, true)),
+                    false => kept(now, was, Arc::as_ptr(&px) as usize, || Arc::new(Mips::new(px, s, cut, hole, true))),
                 };
                 flats.push((*c, i as f64, a, baked, mips, tile, fine, None));
             }
@@ -3351,12 +3364,12 @@ stack(stack(rect(60, 40, { color: '#ff8800' })).merge().depth(1).opacity(t => Ma
         };
         let card = |x: f64, casts: &str| {
             shot(format!(
-                "rect(1000, 1000, {{ color: '#ff8800', radius: 300 }}).centered().pos({x}, 0.5).rotateY(40).depth(0.2){casts}"
+                "star(9, 600, 480, {{ color: '#ff8800' }}).centered().pos({x}, 0.5).rotateY(40).depth(0.2){casts}"
             ))
         };
         let floor = |casts: &str| {
             shot(format!(
-                "rect(6000, 600, {{ color: '#ff8800' }}).centered().pos(0.5, 0.55).rotateX(88).depth(0.5){casts}"
+                "path([[-12, -2.3], [13, -2.3], [13, 3.3], [-12, 3.3]], {{ color: '#ff8800' }}).centered().pos(0.5, 0.51).rotateX(89).depth(0.5){casts}"
             ))
         };
         let ((part, kept), (whole, all)) = (card(0.9, ""), card(0.9, ".casts()"));

@@ -1,4 +1,5 @@
 use crate::{
+    cast::HOLE,
     lut::spread,
     text::{self, rgba},
 };
@@ -166,6 +167,24 @@ pub fn image(c: &Clip, size: (f64, f64), k: f64, i: usize) -> (Vec<u8>, usize, u
             (cut(c, size, k, i, [0, 0, tw, th], rgba(&c.color)), tw, th)
         }
     }
+}
+
+pub fn hole(c: &Clip, (tw, th): (usize, usize), k: f64) -> Option<[usize; 4]> {
+    let round = (c.radius * c.scale.max() * k).min(tw as f64 / 2.).min(th as f64 / 2.) + 2.;
+    let from = (round.ceil() as usize).next_multiple_of(HOLE);
+    let gone = |n: usize| ((n as f64 - round).max(0.) as usize / HOLE * HOLE).saturating_sub(from + HOLE);
+    let (wide, high) = (gone(tw), gone(th));
+    (c.kind == Kind::Rect && wide > 0 && high > 0).then_some([from, from, wide, high])
+}
+
+pub fn rim(c: &Clip, size: (f64, f64), k: f64, [x, y, wide, high]: [usize; 4], ink: [u8; 4]) -> Vec<u8> {
+    let (tw, th) = extent(c, size, k);
+    let band = |top: usize, tall: usize| {
+        let [left, right] = [[0, top, x, tall], [x + wide, top, tw - x - wide, tall]].map(|part| cut(c, size, k, 0, part, ink));
+        let rows = left.chunks_exact(x * 4).zip(right.chunks_exact((tw - x - wide) * 4));
+        rows.flat_map(|(l, r)| [l, r].concat()).collect::<Vec<_>>()
+    };
+    [band(0, y), band(y + high, th - y - high)].concat()
 }
 
 pub fn cut(c: &Clip, size: (f64, f64), k: f64, i: usize, part: [usize; 4], [r, g, b, a]: [u8; 4]) -> Vec<u8> {

@@ -274,7 +274,7 @@ mod tests {
     fn shadows_fall_where_they_can() {
         let (mid, mips) = (
             (160., 90.),
-            Mips::new(Arc::new(vec![255; 40 * 30 * 4]), (40, 30), [0, 0, 40, 30], true),
+            Mips::new(Arc::new(vec![255; 40 * 30 * 4]), (40, 30), [0, 0, 40, 30], [0; 4], true),
         );
         let e = Eye {
             view: [[1., 0., 0., -160.], [0., 1., 0., -90.], [0., 0., 1., 400.]],
