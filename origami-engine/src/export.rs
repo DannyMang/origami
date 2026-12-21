@@ -272,7 +272,10 @@ fn graph(
             let lut = c.grade.as_ref().and_then(grade::lut);
             let mask = c.grade.as_ref().and_then(|g| g.vignette.as_ref()).map(|v| {
                 let m = inputs(&ins);
-                let file = temp("vignette.bgra", &grade::mask(v, tw as usize, th as usize));
+                let file = temp(
+                    "vignette.bgra",
+                    &grade::mask(v, (tw as usize, th as usize), [0, 0, tw as usize, th as usize]),
+                );
                 ins.extend(raw(&format!("{tw}x{th}"), &["-i", &file]));
                 m
             });

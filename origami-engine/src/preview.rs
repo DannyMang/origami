@@ -1187,7 +1187,10 @@ impl Preview {
             } else {
                 Arc::new(lift(&raw.0, raw.1, area))
             };
-            let px = c.grade.as_ref().map_or(px.clone(), |g| grade::paint(g, px, (w, h), vec![]));
+            let px = c
+                .grade
+                .as_ref()
+                .map_or(px.clone(), |g| grade::paint(g, px, (w, h), [0, 0, w, h], vec![]));
             let px = fx::paint(&now, px, (w, h), k);
             let window = Some((px.clone(), size, at, [area[0], area[1], w, h]));
             if !still {
@@ -1279,7 +1282,7 @@ impl Preview {
             .map(|g| (g, format!("{base}|{g:?}{:?}", grade::files(g))));
         let px = match &graded {
             Some((g, key)) => kept(&mut self.stills, &mut self.was.0, key.clone(), || {
-                Some(grade::paint(g, px, (cut[2], cut[3]), reuse(&mut self.spare, len)))
+                Some(grade::paint(g, px, (tw, th), cut, reuse(&mut self.spare, len)))
             })?,
             None => px,
         };
@@ -1423,7 +1426,10 @@ impl Preview {
             c.grade.as_ref().map(grade::files)
         );
         let tint = |mut g: Glyph| {
-            g.px = c.grade.as_ref().map_or(g.px.clone(), |x| grade::paint(x, g.px, (g.w, g.h), vec![]));
+            g.px = c
+                .grade
+                .as_ref()
+                .map_or(g.px.clone(), |x| grade::paint(x, g.px, (g.w, g.h), [0, 0, g.w, g.h], vec![]));
             g
         };
         let laid = || {
@@ -1446,7 +1452,7 @@ impl Preview {
             let plate = c
                 .grade
                 .as_ref()
-                .map_or(plate.clone(), |g| grade::paint(g, plate, (*tw, *th), vec![]));
+                .map_or(plate.clone(), |g| grade::paint(g, plate, (*tw, *th), [0, 0, *tw, *th], vec![]));
             used = blit(out, (pw, ph), &plate, (*tw, *th), q, turn, mid, a, mul, [0, 0, *tw, *th]);
         }
         for g in glyphs.iter().filter(|g| g.i < n && g.w > 0) {
@@ -1610,10 +1616,9 @@ impl Preview {
                     let (w, h, ..) = place(c, fit, k * fine);
                     (w as usize, h as usize)
                 };
-                let shape = matches!(c.kind, Kind::Rect | Kind::Line | Kind::Path | Kind::Star)
-                    && c.fx.is_empty()
-                    && c.grade.as_ref().is_none_or(|g| g.vignette.is_none());
-                let hole = (shape && near > 1.).then(|| shape::hole(c, full(), k * fine)).flatten();
+                let shape = matches!(c.kind, Kind::Rect | Kind::Line | Kind::Path | Kind::Star) && c.fx.is_empty();
+                let even = c.grade.as_ref().is_none_or(|g| g.vignette.is_none());
+                let hole = (shape && even && near > 1.).then(|| shape::hole(c, full(), k * fine)).flatten();
                 let cut = shape && hole.is_none() && near > 8. && c.casts.is_empty() && front.iris == 0.;
                 let sees = |n: f64| {
                     let e = later(n);
@@ -3352,7 +3357,8 @@ stack(stack(rect(60, 40, { color: '#ff8800' })).merge().depth(1).opacity(t => Ma
         );
     }
 
-    // a big 3d shape is drawn only where it can reach the frame, and not at all when it is off screen, and looks the same
+    // a big 3d shape is drawn only where it can reach the frame, with or without a vignette, and not at all when it is
+    // off screen, and looks the same
     #[test]
     fn shapes_in_3d_draw_only_what_can_be_seen() {
         let dir = scratch("seenpart");
@@ -3377,6 +3383,13 @@ stack(stack(rect(60, 40, { color: '#ff8800' })).merge().depth(1).opacity(t => Ma
         let ((low, _), (flat, _)) = (floor(""), floor(".casts()"));
         assert!(part == whole && kept > 0 && kept * 2 < all, "{} {kept} {all}", part == whole);
         assert!(gone == none && held == 0 && had > 0, "{held} {had}");
+        let vig = ".vignette({ amount: -2, midpoint: 30, feather: 60 })";
+        let ((dim, shown), (dark, every)) = (card(0.9, vig), card(0.9, &format!("{vig}.casts()")));
+        assert!(
+            dim == dark && dim != part && shown > 0 && shown * 2 < every,
+            "{} {shown} {every}",
+            dim == dark
+        );
         let off = low.iter().zip(&flat).filter(|(a, b)| a != b).count();
         assert!(off == 0 && flat != none, "{off}");
         let sea = |shape: &str, casts: &str| {
@@ -3584,7 +3597,10 @@ stack(stack(rect(60, 40, { color: '#ff8800' })).merge().depth(1).opacity(t => Ma
             let (tl, mut pv) = (timeline(30, (200, 100), 1., vec![]), Preview::default());
             let (plain, ..) = pv.layer(c, 0., &tl, (200., 100.), 1., 1., None).unwrap();
             let (got, (w, h), ..) = pv.layer(&graded, 0., &tl, (200., 100.), 1., 1., None).unwrap();
-            assert_eq!(*got, *grade::paint(graded.grade.as_ref().unwrap(), plain, (w, h), vec![]));
+            assert_eq!(
+                *got,
+                *grade::paint(graded.grade.as_ref().unwrap(), plain, (w, h), [0, 0, w, h], vec![])
+            );
         }
     }
 
