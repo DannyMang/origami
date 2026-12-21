@@ -326,6 +326,9 @@ impl Lamp {
             if t[2] != 0. {
                 let wide = lod.exp2() + c.as_ref().filter(|_| blur > 0.).map_or(0., |c| blur * fine(s, c));
                 clear *= 1. - s.mips.cover((t[0] / t[2], t[1] / t[2]), wide.log2()) * s.alpha;
+                if clear == 0. {
+                    break;
+                }
             }
         }
         let (hid, fill) = (self.dark * (1. - clear), |glow: f64| (FILL / (FILL + facing * glow)).powf(1. / 2.2));
