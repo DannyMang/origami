@@ -1,7 +1,7 @@
 const points = [
   {
     title: "Edit by typing or dragging",
-    body: "We made it possible to edit your entire video on the keyboard (or use your mouse, whatever suits you).",
+    body: "Write your edit as a script, or drag clips on the timeline.",
   },
   {
     title: "Share and reproduce your teammate's work easily",
