@@ -19,6 +19,13 @@
     return fit(k, v, lo, hi, at, most)
   }
   const opts = (k, o, names) => names.forEach(n => fin(`${k} ${n}`, o[n] ?? 0))
+  const apiece = (c, k) => {
+    const n = k[0]?.[1]?.length, one = j => `keys(${k.map(q => `[${[q[0], q[1][j], ...q.slice(2)].map(v => JSON.stringify(v)).join(', ')}]`).join(', ')})`
+    const ok = (n === 2 || n === 3) && (c === 'pos' || c === 'aim') && k.every(q => Array.isArray(q?.[1]) && q[1].length === n && q[1].every(Number.isFinite) && typeof q[2] !== 'function')
+    if (!ok) return `a key holds one number: ${written}`
+    const ks = [...Array(n).keys()].map(one)
+    return `a key holds one number, so ${n === 2 ? 'x and y' : 'x, y and depth'} take keys of their own: ${c === 'pos' && n === 3 ? `pos(${ks[0]}, ${ks[1]}).depth(${ks[2]})` : `${c}(${ks.join(', ')})`}`
+  }
   const gap = (a, b) => {
     let row = [...Array(b.length + 1).keys()]
     for (let i = 1; i <= a.length; i++) row = row.reduce((r, v, j) => [...r, j ? Math.min(v + 1, r[j - 1] + 1, row[j - 1] + (a[i - 1] !== b[j - 1])) : i], [])
@@ -85,6 +92,7 @@
   const asked = (of, p) => within && here() ? unread(of, p) : NaN
   const followed = (of, p) => Object.assign(() => unread(of, p), { of, k: p, [Symbol.toPrimitive]: () => asked(of, p) })
   const anim = (k, v) => {
+    if (v?.apiece) throw new Error(lined(apiece(k, v.apiece), v.line))
     if (v?.of) {
       const { of, k: p } = v, name = spell(of, p)
       if (of.kids || !reads.includes(p) || k.startsWith('each')) throw new Error(lined(`${k} cannot follow ${name} (pos.x, pos.y, depth, scale, rotate, rotateX, rotateY and opacity of one clip can be followed, outside each)`))
@@ -440,6 +448,7 @@
     mul: wire('mul', (a, b) => a * b),
     keys: line(n => (...k) => {
       at = n
+      if (k.some(p => Array.isArray(p?.[1]))) return Object.assign(() => { throw new Error(lined(apiece('', k), n)) }, { apiece: k, line: n })
       const e = []
       let odd, D, T
       for (let i = __plain(k) ? k.length : 0; i < k.length; i++) {

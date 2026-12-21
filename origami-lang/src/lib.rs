@@ -3737,6 +3737,30 @@ stack(caption('a'), caption('b', { width: null }), text('c'), text('d', { width:
         assert_eq!(parts(", { width: 0.01 }").len(), 2);
     }
 
+    // keys that hold x and y together say to give each its own keys, written with the script's own values
+    #[test]
+    fn keys_of_two_values_are_split() {
+        let dir = scratch("keys-apart");
+        assert_eq!(
+            fails(&dir, "rect(10, 10).pos(keys([0, [0.1, 0.2]], [1, [0.5, 0.5], 'slowOut']))"),
+            "line 1: a key holds one number, so x and y take keys of their own: pos(keys([0, 0.1], [1, 0.5, \"slowOut\"]), keys([0, 0.2], [1, 0.5, \"slowOut\"]))"
+        );
+        assert!(fails(&dir, "camera().aim(keys([0, [0.5, 0.5, 0]], [1, [0.6, 0.4, 1]]))").ends_with(
+            "x, y and depth take keys of their own: aim(keys([0, 0.5], [1, 0.6]), keys([0, 0.5], [1, 0.4]), keys([0, 0], [1, 1]))"
+        ));
+        assert!(
+            fails(&dir, "camera()\n  .pos(keys([0, [0.5, 0.5, 0]], [1, [0.5, 0.5, 2]]))")
+                .ends_with("line 2: a key holds one number, so x, y and depth take keys of their own: pos(keys([0, 0.5], [1, 0.5]), keys([0, 0.5], [1, 0.5])).depth(keys([0, 0], [1, 2]))")
+        );
+        for s in [
+            "rect(10, 10).scale(keys([0, [1, 2]], [1, [2, 2]]))",
+            "rect(10, 10).pos(keys([0, [0.1]], [1, 0.5]))",
+            "const k = keys([0, [1, 2]])\nrect(10, 10).rotate(t => k(t))",
+        ] {
+            assert!(fails(&dir, s).contains(": a key holds one number: keys are written"), "{s}");
+        }
+    }
+
     // a second each() keeps the parts of the first, so a letter can take both its word's and its own values
     #[test]
     fn each_calls_keep_every_part() {
