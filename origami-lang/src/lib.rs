@@ -461,10 +461,32 @@ fn used(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
     Ok(sites::used(&arg(args, 0, cx)?, &arg(args, 1, cx)?, at).into())
 }
 
+fn word(c: char) -> bool {
+    c == '_' || c == '$' || c.is_alphanumeric()
+}
+
+fn declared(before: &str) -> bool {
+    let head = before.trim_end_matches([' ', '\t', '*']);
+    before.ends_with(word) || head.strip_suffix("function").is_some_and(|s| !s.ends_with(word))
+}
+
+fn bound(src: &str, name: &str) -> bool {
+    src.match_indices(name).any(|(i, _)| {
+        let (before, after) = (&src[..i], &src[i + name.len()..]);
+        let dot = before.trim_end().ends_with('.') && !before.trim_end().ends_with("...");
+        let next = after.trim_start();
+        !before.ends_with(word)
+            && !after.starts_with(word)
+            && !dot
+            && !next.starts_with(':')
+            && (!next.starts_with('(') || declared(before))
+    })
+}
+
 fn tag(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
     let mut text = |i| arg(args, i, cx);
     let (src, made, bare, called) = (text(0)?, text(1)?, text(2)?, text(3)?);
-    let (mut out, mut line, mut from, mut quote) = (String::new(), 1, 0, None);
+    let (mut out, mut line, mut from, mut quote, mut own) = (String::new(), 1, 0, None, BTreeMap::new());
     for (i, c) in src.match_indices(['(', '\n', '"', '\'', '`']) {
         match (quote, c) {
             (_, "\n") => (line, quote) = (line + 1, quote.filter(|q| *q == "`")),
@@ -483,9 +505,14 @@ fn tag(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
             out += &src[from..at];
             out += &format!("__m({line},\"{name}\"){}", &src[end..i]);
             from = i;
-        } else if !on && (known(&made) || known(&bare)) {
-            out += &src[from..i];
-            out += &format!("[{line}]");
+        } else if !on && (known(&made) || known(&bare)) && !declared(&src[..at]) {
+            if *own.entry(name).or_insert_with(|| bound(&src, name)) {
+                out += &src[from..at];
+                out += &format!("__at({name}, {line}){}", &src[end..i]);
+            } else {
+                out += &src[from..i];
+                out += &format!("[{line}]");
+            }
             from = i;
         }
     }
@@ -2691,6 +2718,33 @@ stack(
         );
     }
 
+    // a script's own function named like one of origami's is called wherever it is declared, and origami's keep
+    // their lines where the name is also the script's own elsewhere
+    #[test]
+    fn own_functions_named_like_builtins_are_called() {
+        let dir = scratch("own-names");
+        for src in [
+            "const mul = (a, b) => a * b\nconst k = mul(2, 3)\ncolor('#000000').for(k)",
+            "function add(a, b) { return a + b }\ncolor('#000000').for(add(2, 4))",
+            "function* rect() { yield 6 }\ncolor('#000000').for(rect().next().value)",
+            "const f = text => text(6)\ncolor('#000000').for(f(x => x))",
+            "const g = () => {\n  const delay = n => n * 2\n  return delay(3)\n}\ncolor('#000000').for(g())",
+            "const $mul = () => 6\ncolor('#000000').for($mul())",
+        ] {
+            assert_eq!(run(&dir, src).map(|t| t.duration).ok(), Some(6.), "{src}");
+        }
+        for src in [
+            "// a title, made with the text function\ntext('Hello').for(2)",
+            "// a title, made with function*\ntext('Hello').for(2)",
+            "/* a title, made with the text function */\ntext('Hello').for(2)",
+        ] {
+            assert_eq!(run(&dir, src).map(|t| t.clips[0].line).ok(), Some(2), "{src}");
+        }
+        assert!(
+            fails(&dir, "const f = rect => rect\nstack(\n  rect(9, 9, { color: 'bleu' }))").starts_with("line 3: \"bleu\" is not a colour")
+        );
+    }
+
     // a script has no way out but the functions origami gives it: nothing that reaches the network, starts a
     // program or writes a file, and a new one fails here until it is listed
     #[test]
@@ -2700,7 +2754,7 @@ const out = ['fetch', 'XMLHttpRequest', 'WebSocket', 'require', 'process', 'Deno
 text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
         assert_eq!(
             tl(src).clips[0].label,
-            "__assigns __claim __d __dots __file __font __give __json __keep __late __lut __measure __model __n __out __plain __prep __probe __ramp __read __sampling __split __src __tag __take __used"
+            "__assigns __at __claim __d __dots __file __font __give __json __keep __late __lut __measure __model __n __out __plain __prep __probe __ramp __read __sampling __split __src __tag __take __used"
         );
     }
 
