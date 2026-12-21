@@ -15,6 +15,7 @@ use crate::{
 use lru::LruCache;
 use origami_lang::{Clip, Fx, Kind, Part, Timeline, Val, ffmpeg, ffprobe, literal, output, picture, start, watch};
 use std::{
+    array,
     collections::{HashMap, HashSet},
     ffi::{c_char, c_void},
     fs,
@@ -42,6 +43,7 @@ type Px = Arc<Vec<u8>>;
 type Layer = (Px, (usize, usize), (i64, i64), [usize; 4]);
 type Laid = Arc<(Vec<Glyph>, usize, usize)>;
 type Held = (Vec<Clip>, Option<(Px, [usize; 4])>, (String, Px, [usize; 4]), Trail);
+type Backdrop = (Vec<Clip>, (usize, usize, u64), Vec<u8>, Trail);
 type Spot = (u32, (usize, usize), u64, Option<(u64, bool, bool, u32)>);
 type Trail = (Vec<[Option<Stamp>; 4]>, bool, HashSet<String>, HashSet<Spot>);
 type Flat3<'a> = (&'a Clip, f64, f64, bool, Arc<Mips>, (f64, f64), (f64, f64), Option<Arc<Depth>>);
@@ -657,6 +659,7 @@ pub struct Preview {
     pub wait: bool,
     pub look: Option<Look>,
     seen: Option<((usize, usize), Eye)>,
+    backdrop: Option<Backdrop>,
     pub halt: Arc<AtomicBool>,
 }
 
@@ -689,6 +692,7 @@ impl Default for Preview {
             wait: false,
             look: None,
             seen: None,
+            backdrop: None,
             halt: Arc::default(),
         }
     }
@@ -1750,6 +1754,22 @@ impl Preview {
         let drawn = |c: &&Clip| c.into == into && c.scale.max() > 0. && (c.kind != Kind::Text || c.size > 0.);
         let (all, mut deep): (Vec<&Clip>, _) = (tl.clips.iter().filter(|c| c.video && live(c, t)).filter(drawn).collect(), 0);
         let (mut used, mut own, mut mask): (_, (Vec<u8>, _), (Vec<&Clip>, Vec<u8>, _)) = ([0; 4], Default::default(), Default::default());
+        let (size, still) = (
+            (pw, ph, k.to_bits()),
+            match into == 0 && self.look.is_none() {
+                true => all.iter().take_while(|c| frozen(c)).count(),
+                false => 0,
+            },
+        );
+        if into == 0
+            && let Some(b) = self.backdrop.take()
+            && b.1 == size
+            && b.0.iter().eq(all[..still].iter().copied())
+        {
+            out.copy_from_slice(&b.2);
+            self.carry(&b.3);
+            (deep, self.backdrop) = (still, Some(b));
+        }
         for (j, c) in all.iter().enumerate() {
             if j < deep || self.look.is_some() && c.depth.is_none() {
                 continue;
@@ -1761,6 +1781,11 @@ impl Preview {
                     false => self.one(out, c, tl, t, (pw, ph), k),
                 };
                 used = join(used, drawn);
+                if j + 1 == still {
+                    let names = self.stills.keys().chain(self.texts.keys()).cloned().collect();
+                    let cast = all[..still].iter().map(|c| (*c).clone()).collect();
+                    self.backdrop = Some((cast, size, out.to_vec(), (vec![], false, names, HashSet::new())));
+                }
                 continue;
             };
             match own.0.is_empty() {
@@ -1874,6 +1899,15 @@ impl Preview {
             y.clamp(0, ph as i64) as usize,
             y.saturating_add(sh as i64).clamp(0, ph as i64) as usize,
         );
+        let mix = |s: u8, d: u8, sa: f64| (s as f64 * sa + d as f64 * (1. - sa)) as u8;
+        let cover = |d: u8, sa: f64| (d as f64 + (255. - d as f64) * sa) as u8;
+        let one = px
+            .first_chunk::<4>()
+            .filter(|s| solid && a < 1. && px.chunks_exact(4).all(|p| p == *s));
+        let flat = one.map(|s| {
+            let blend = |i: usize, d: u8| if i < 3 { mix(s[i], d, a) } else { cover(d, a) };
+            [0, 1, 2, 3].map(|i| array::from_fn::<_, 256, _>(|d| blend(i, d as u8)))
+        });
         let paint = |from: usize, rows: &mut [u8]| {
             for (sy, row) in ((y0 + from / (pw * 4)) as i64 - y..).zip(rows.chunks_exact_mut(pw * 4)) {
                 let dst = &mut row[(x + x0 as i64) as usize * 4..][..(x1 - x0) * 4];
@@ -1882,12 +1916,17 @@ impl Preview {
                     dst.copy_from_slice(src);
                     continue;
                 }
+                if let Some(table) = &flat {
+                    dst.chunks_exact_mut(4)
+                        .for_each(|d| (0..4).for_each(|i| d[i] = table[i][d[i] as usize]));
+                    continue;
+                }
                 for (d, s) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)).filter(|(_, s)| solid || s[3] > 0) {
                     let sa = a * if solid { 1. } else { s[3] as f64 / 255. };
                     for i in 0..3 {
-                        d[i] = (s[i] as f64 * sa + d[i] as f64 * (1. - sa)) as u8;
+                        d[i] = mix(s[i], d[i], sa);
                     }
-                    d[3] = (d[3] as f64 + (255. - d[3] as f64) * sa) as u8;
+                    d[3] = cover(d[3], sa);
                 }
             }
         };
@@ -3074,6 +3113,26 @@ mod tests {
             assert!(px[0] != px[1] && px[1] != px[2] && px[1].chunks_exact(4).all(|p| p == [0, 0, 0, 255]));
             assert_eq!((pv.stills.is_empty(), pv.groups[0].len()), (kept, kept as usize));
         }
+    }
+
+    // still layers under a moving one are drawn once, are drawn again when one of them changes, and every frame
+    // looks the same as one drawn fresh
+    #[test]
+    fn still_layers_are_drawn_once() {
+        let dir = scratch("backdrop");
+        let tl = script(
+            &dir,
+            "settings({ size: [64, 36] })\nstack(color('#203040'), color('#000000').opacity(0.5), cat(rect(9, 9).for(0.5), text('hi', { size: 9 }).for(0.5)), rect(9, 9, { color: '#ff0000' }).pos(keys([0, 0.1], [1, 0.9]), 0.5)).for(1)",
+        );
+        let (mut pv, mut drawn) = (Preview::default(), 0);
+        for (i, w) in (0..30).map(|i| (i, 64)).chain([(29, 32), (3, 32), (3, 64)]) {
+            let (t, size) = (i as f64 / 30., (w, w * 9 / 16));
+            assert!(pv.frame(&tl, t, size) == Preview::default().frame(&tl, t, size), "{t}");
+            let held = pv.backdrop.as_mut().unwrap();
+            assert_eq!((held.0.len(), pv.stills.len()), (3, 4));
+            drawn += held.3.2.insert("seen".into()) as usize;
+        }
+        assert_eq!(drawn, 5);
     }
 
     // a merged group that does not change is drawn once and kept small, and looks the same as one redrawn every frame
