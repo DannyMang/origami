@@ -1402,8 +1402,13 @@ fn finish(out: &str, kept: Vec<Vec<f32>>, files: Vec<(u32, PathBuf)>, measure: M
         .zip(measure(&tl.clips, frame))
         .find(|(c, (w, h))| !c.projected() && (w.max(*h) > 16384. || w * h > 64e6_f64.max(frame.0 * frame.1)))
     {
+        let fix = if c.flat() {
+            ", and a clip that casts a shadow is drawn whole: lower its size or scale, or drop casts()"
+        } else {
+            ": lower its size or scale"
+        };
         bail!(
-            "line {}: {} would be drawn {w:.0}x{h:.0} pixels, over 16384 on a side or 64 million in all: lower its size or scale",
+            "line {}: {} would be drawn {w:.0}x{h:.0} pixels, over 16384 on a side or 64 million in all{fix}",
             c.line,
             c.name()
         );
@@ -3944,6 +3949,11 @@ stack(caption('a'), caption('b', { width: null }), text('c'), text('d', { width:
             let e = fails(&dir, src);
             assert!(e.starts_with(want), "{src}: {e}");
         }
+        assert_eq!(
+            fails(&dir, "text('a')\nline(0, 0, 1, 1, { width: 12000 }).depth(9).casts()"),
+            "line 2: line would be drawn 12000x6000 pixels, over 16384 on a side or 64 million in all, and a clip that casts a shadow is drawn whole: lower its size or scale, or drop casts()"
+        );
+        assert!(fails(&dir, "text('a')\ntext('b', { size: 12000 }).casts()").ends_with("in all: lower its size or scale"));
     }
 
     // a dash too short to see on a path() is raised to half a pixel, with a note

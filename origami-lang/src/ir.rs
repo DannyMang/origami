@@ -310,8 +310,11 @@ impl Clip {
     }
 
     pub fn projected(&self) -> bool {
+        self.casts.is_empty() && self.flat()
+    }
+
+    pub fn flat(&self) -> bool {
         self.depth.is_some()
-            && self.casts.is_empty()
             && matches!(
                 self.kind,
                 Kind::Rect | Kind::Line | Kind::Path | Kind::Star | Kind::Image | Kind::Color
