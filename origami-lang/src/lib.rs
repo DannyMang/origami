@@ -483,6 +483,22 @@ fn bound(src: &str, name: &str) -> bool {
     })
 }
 
+fn method(rest: &str) -> bool {
+    let (mut depth, mut quote) = (0, None);
+    for (j, c) in rest.match_indices(['(', ')', '\n', '"', '\'', '`']) {
+        match (quote, c) {
+            (_, "\n") => quote = quote.filter(|q| *q == "`"),
+            (Some(q), _) if q == c && !rest[..j].ends_with('\\') => quote = None,
+            (None, "\"" | "'" | "`") => quote = Some(c),
+            (None, "(") => depth += 1,
+            (None, ")") if depth == 1 => return rest[j + 1..].trim_start_matches([' ', '\t']).starts_with('{'),
+            (None, ")") => depth -= 1,
+            _ => {}
+        }
+    }
+    false
+}
+
 fn tag(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
     let mut text = |i| arg(args, i, cx);
     let (src, made, bare, called) = (text(0)?, text(1)?, text(2)?, text(3)?);
@@ -501,11 +517,11 @@ fn tag(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
         let at = src[..end].trim_end_matches(|c: char| c.is_ascii_alphanumeric() || c == '_').len();
         let (name, on) = (&src[at..end], src[..at].ends_with('.') && !src[..at].ends_with("..."));
         let known = |l: &String| l.split(' ').any(|n| n == name);
-        if on && known(&called) {
+        if on && known(&called) && !src[..at].strip_suffix("super.").is_some_and(|s| !s.ends_with(word)) {
             out += &src[from..at];
             out += &format!("__m({line},\"{name}\"){}", &src[end..i]);
             from = i;
-        } else if !on && (known(&made) || known(&bare)) && !declared(&src[..at]) {
+        } else if !on && (known(&made) || known(&bare)) && !declared(&src[..at]) && !method(&src[i..]) {
             if *own.entry(name).or_insert_with(|| bound(&src, name)) {
                 out += &src[from..at];
                 out += &format!("__at({name}, {line}){}", &src[end..i]);
@@ -2747,6 +2763,53 @@ stack(
         }
         assert!(
             fails(&dir, "const f = rect => rect\nstack(\n  rect(9, 9, { color: 'bleu' }))").starts_with("line 3: \"bleu\" is not a colour")
+        );
+    }
+
+    // methods named like origami's functions, in an object or a class, are left as they are written, and calls
+    // through a member, this or super reach them
+    #[test]
+    fn methods_named_like_builtins_are_kept() {
+        let dir = scratch("own-methods");
+        let object = "const v = {
+  add(x) { return x + 1 },
+  get rect() { return 3 },
+  set line(x) { this.n = x },
+  async delay() { return 0 },
+  *mul() { yield 1 },
+  scale(k) { return this.add(k) - 1 },
+}
+v.line = 2
+color('#000000').for(v.scale(v.n) + v.rect + v.mul().next().value)";
+        let class = "class V {
+  constructor(x) { this.x = x }
+  add(o) { return new V(this.x + o.x) }
+  mul(k) { return new V(this.x * k) }
+  get rect() { return this.x }
+  set line(x) { this.x = x }
+  static delay(x) { return new V(x) }
+  async stack() { return 0 }
+  *cat() { yield this.x }
+  scale(k) { return this.mul(k) }
+}
+class W extends V {
+  scale(k) { return super.scale(k).add(V.delay(1)) }
+}
+const w = new W(2).scale(2)
+w.line = w.rect + 1
+color('#000000').for([...w.cat()][0])";
+        for src in [
+            object,
+            class,
+            "const V = { add(a, b) { return a + b }, mul(a, k) { return a * k } }\ncolor('#000000').for(V.mul(V.add(1, 2), 2))",
+            "class P { static rect(w) { return w } }\ncolor('#000000').for(P.rect(6))",
+            "const v = { add(x = Math.max(1, 5)) { return x + 1 } }\ncolor('#000000').for(v.add())",
+        ] {
+            assert_eq!(run(&dir, src).map(|t| t.duration).ok(), Some(6.), "{src}");
+        }
+        assert!(
+            fails(&dir, "class V { rect() { return 1 } }\nstack(\n  rect(9, 9, { color: 'bleu' }))")
+                .starts_with("line 3: \"bleu\" is not a colour")
         );
     }
 
