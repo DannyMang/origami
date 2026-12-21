@@ -522,9 +522,9 @@ pub fn film(tl: &Timeline, c: &Clip) -> Film {
     ask(tl, c, false, None, true).unwrap_or(Film::Missing)
 }
 
-pub fn look(tl: &Timeline, c: &Clip, at: f64, wait: bool) -> Film {
+pub fn look(tl: &Timeline, c: &Clip, at: f64, wait: bool, keep: bool) -> Film {
     match (wait, ask(tl, c, false, None, !wait)) {
-        (true, None) => ask(tl, c, true, Some(at), true),
+        (true, None) => ask(tl, c, keep, Some(at), true),
         (_, got) => got,
     }
     .unwrap_or(Film::Missing)
@@ -620,6 +620,21 @@ mod tests {
         let (m, zoom) = view(tl, c, (0., 0.), (1920., 1080.), None);
         let q = m.map(|r| r[0] * p[0] + r[1] * p[1] + r[2] * p[2] + r[3]);
         (zoom * q[0] / q[2] + 960., zoom * q[1] / q[2] + 540., q[2])
+    }
+
+    fn alive(pid: &str) -> bool {
+        origami_lang::output(Command::new("/bin/kill").args(["-0", pid]))
+            .unwrap()
+            .status
+            .success()
+    }
+
+    fn begun(dir: &Path, n: usize) -> bool {
+        let (from, pids) = (Instant::now(), || lines(&dir.join("slow.glb.pids")).len());
+        while pids() < n && from.elapsed() < Duration::from_secs(10) {
+            thread::sleep(Duration::from_millis(20));
+        }
+        pids() == n
     }
 
     fn near(a: (f64, f64, f64), b: (f64, f64, f64)) -> bool {
@@ -813,6 +828,28 @@ stack(color('#0000ff'), model('a.glb'), model('b.glb').rotateY(30)).for(2)";
         assert_eq!(kept(), [false, false]);
     }
 
+    // an export that finds no whole film asks for one moment at a time and stops the moment it no longer shows,
+    // while the moment an agent looks at keeps rendering until it is drawn
+    #[test]
+    fn only_a_look_keeps_its_moment() {
+        let (_one, _tidy, _plugin) = (ONE.lock(), TIDY.read(), *PLUGIN);
+        let dir = scratch("model-moment");
+        fs::write(dir.join("slow.glb"), "x").unwrap();
+        let tl = script(
+            &dir,
+            "settings({ fps: 30, size: [64, 36] })\nstack(color('#0000ff'), model('slow.glb')).for(2)",
+        );
+        let pids = || lines(&dir.join("slow.glb.pids"));
+        let moment = |t: f64, keep: bool| matches!(look(&tl, &tl.clips[1], t, true, keep), Film::Rendering(..));
+        assert!(moment(0.5, false) && begun(&dir, 1) && moment(1.5, false) && begun(&dir, 2));
+        assert!(!alive(&pids()[0]) && alive(&pids()[1]));
+        assert!(moment(1., true) && begun(&dir, 3) && moment(0.2, false));
+        thread::sleep(Duration::from_millis(300));
+        assert!(alive(&pids()[2]) && pids().len() == 3);
+        halt();
+        drop(TURN.lock());
+    }
+
     // a model() is drawn in front of clips farther away and behind nearer ones,
     // and is rendered again for motion blur
     #[test]
@@ -913,25 +950,10 @@ stack(color('#0000ff'), rect(64, 36, {{ color: '#ffffff' }}).depth(0.5), model('
         assert_eq!(said.unwrap_err().to_string(), "line 2: this model has no meshes");
         assert_eq!(lines(&dir.join("fail.glb.runs")).len(), 1);
         let slow = |turn: u32| shot(&dir, &format!("model('slow.glb').rotateY({turn})"));
-        let (pids, alive) = (
-            || lines(&dir.join("slow.glb.pids")),
-            |pid: &str| {
-                origami_lang::output(Command::new("/bin/kill").args(["-0", pid]))
-                    .unwrap()
-                    .status
-                    .success()
-            },
-        );
-        let begun = |n: usize| {
-            let from = Instant::now();
-            while pids().len() < n && from.elapsed() < Duration::from_secs(10) {
-                thread::sleep(Duration::from_millis(20));
-            }
-            pids().len() == n
-        };
-        assert!(matches!(film(&slow(0), &slow(0).clips[1]), Film::Rendering(0, 4)) && begun(1));
+        let pids = || lines(&dir.join("slow.glb.pids"));
+        assert!(matches!(film(&slow(0), &slow(0).clips[1]), Film::Rendering(0, 4)) && begun(&dir, 1));
         let next = slow(40);
-        assert!(matches!(film(&next, &next.clips[1]), Film::Rendering(..)) && begun(2));
+        assert!(matches!(film(&next, &next.clips[1]), Film::Rendering(..)) && begun(&dir, 2));
         assert!(!alive(&pids()[0]) && alive(&pids()[1]));
         halt();
         thread::sleep(Duration::from_millis(200));

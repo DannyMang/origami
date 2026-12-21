@@ -1714,7 +1714,7 @@ impl Preview {
     }
 
     fn film(&mut self, c: &Clip, t: f64, tl: &Timeline, size: (usize, usize), k: f64) -> Option<(Px, Px, Vec<(usize, Px)>)> {
-        let (None, Film::Ready(file)) = (self.look, look(tl, c, t, self.wait)) else {
+        let (None, Film::Ready(file)) = (self.look, look(tl, c, t, self.wait, false)) else {
             return None;
         };
         let name = |f: &Path| f.to_string_lossy().into_owned();

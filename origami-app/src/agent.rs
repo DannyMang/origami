@@ -376,7 +376,7 @@ impl Agent {
             return Err(format!("{t} is outside the video, which is {} s long", tl.duration));
         }
         let models = tl.clips.iter().filter(|c| c.kind == Kind::Model && c.start <= t && t < c.end);
-        let drawn = match models.map(|c| look(&tl, c, t, true)).find(|f| !matches!(f, Film::Ready(_))) {
+        let drawn = match models.map(|c| look(&tl, c, t, true, true)).find(|f| !matches!(f, Film::Ready(_))) {
             None => "",
             Some(Film::Missing) => ", a 3D model is not drawn: the 3D plugin is not installed",
             Some(Film::Failed(_)) => ", a 3D model could not be drawn and shows as an outline",
