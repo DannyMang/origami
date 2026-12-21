@@ -85,6 +85,7 @@ pub fn inked(px: &[u8], n: usize) -> [usize; 4] {
 }
 
 impl Map {
+    #[inline]
     fn hid(&self, p: [f64; 3], soft: f64, slack: f64) -> f64 {
         let (q, n) = (self.to.map(|r| r[0] * p[0] + r[1] * p[1] + r[2] * p[2] + r[3]), self.n as f64);
         let (u, v, grain) = match self.lens {
@@ -211,6 +212,7 @@ impl Lamp {
         )
     }
 
+    #[inline]
     pub fn left(
         &self,
         p: [f64; 3],
@@ -291,6 +293,7 @@ mod tests {
                 span,
                 alpha: 1.,
                 mul: false,
+                nth: 0,
             }
         };
         let turned = |deg: f64, at: [f64; 3]| {

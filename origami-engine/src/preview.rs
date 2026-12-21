@@ -1,5 +1,5 @@
 use crate::{
-    cast::{Depth, Mips, Sheet, cast, halve},
+    cast::{Depth, Mips, Sheet, Shot, cast, halve},
     fx, grade,
     lut::{self, Stamp, bands, spread},
     memo::{films, key, memo},
@@ -30,7 +30,7 @@ use std::{
     ptr,
     sync::{
         Arc, LazyLock, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::AtomicBool,
         mpsc::{self, Receiver, Sender, TryRecvError},
     },
     thread::{self, JoinHandle},
@@ -1587,18 +1587,18 @@ impl Preview {
         let still: Vec<bool> = (0..flats.len())
             .map(|j| calm && all.iter().all(|s| s.0[j] == all[0].0[j]))
             .collect();
-        let (split, whole) = (shots > 1 && still.contains(&true), [0, pw, 0, ph]);
-        let moving: Vec<[usize; 4]> = all
-            .iter()
-            .flat_map(|s| {
-                s.0.iter()
-                    .zip(&still)
-                    .filter(|f| !split || !f.1)
-                    .filter_map(|f| Some(f.0.as_ref()?.1))
-            })
-            .filter(|s| s[0] < s[1] && s[2] < s[3])
-            .collect();
-        let laid = |(j, s): (usize, &Option<(Flat, [usize; 4], f64, bool)>), cut: [usize; 4]| {
+        let area = |keep: bool| {
+            let held = all[0].0.iter().zip(&still).filter(|f| *f.1 == keep);
+            held.filter_map(|f| Some(f.0.as_ref()?.1))
+                .map(|s| (s[1] - s[0]) * (s[3] - s[2]))
+                .sum::<usize>()
+        };
+        let still = if area(true) * 16 < area(false) {
+            vec![false; flats.len()]
+        } else {
+            still
+        };
+        let laid = |(j, s): (usize, &Option<(Flat, [usize; 4], f64, bool)>)| {
             let ((back, span, alpha, mul), f) = ((*s)?, &flats[j]);
             Some(Sheet {
                 mips: &f.4,
@@ -1610,20 +1610,24 @@ impl Preview {
                     _ => 1,
                 },
                 back,
-                span: [span[0].max(cut[0]), span[1].min(cut[1]), span[2].max(cut[2]), span[3].min(cut[3])],
+                span,
                 alpha,
                 mul,
+                nth: j,
             })
         };
-        let quiet: Vec<Sheet> = (all[0].0.iter().enumerate())
-            .filter(|f| split && still[f.0])
-            .filter_map(|f| laid(f, whole))
-            .collect();
+        let quiet: Vec<Sheet> = (all[0].0.iter().enumerate()).filter(|f| still[f.0]).filter_map(laid).collect();
+        let spans = all
+            .iter()
+            .flat_map(|s| &s.0)
+            .filter_map(|f| Some(f.as_ref()?.1))
+            .map(|s| [s[0], s[2], s[1], s[3]]);
+        let mut used = spans.fold([0; 4], join);
         let (all, mid, halt): (Vec<_>, _, _) = (
             all.iter()
                 .map(|(found, e, lamps)| {
-                    let full = found.iter().enumerate().filter(|_| !split).filter_map(|f| laid(f, whole));
-                    (found, full.collect::<Vec<_>>(), e, lamps)
+                    let loose = found.iter().enumerate().filter(|f| !still[f.0]).filter_map(laid);
+                    (loose.collect::<Vec<_>>(), e, lamps)
                 })
                 .collect(),
             (size.0 / 2., size.1 / 2.),
@@ -1631,7 +1635,7 @@ impl Preview {
         );
         let pairs: Vec<_> = all
             .iter()
-            .flat_map(|(_, sheets, e, lamps)| lamps.iter().map(move |l| (sheets, e, l)))
+            .flat_map(|(sheets, e, lamps)| lamps.iter().map(move |l| (sheets, e, l)))
             .collect();
         let mut flat: Vec<Option<Sheds>> = pairs.iter().map(|_| None).collect();
         spread(&mut flat, 1, |from, part| {
@@ -1640,53 +1644,14 @@ impl Preview {
             }
         });
         let mut flat = flat.into_iter().flatten();
-        let sheds: Vec<Vec<Sheds>> = all.iter().map(|s| flat.by_ref().take(s.3.len()).collect()).collect();
-        let spans = all
+        let sheds: Vec<Vec<Sheds>> = all.iter().map(|s| flat.by_ref().take(s.2.len()).collect()).collect();
+        let shots: Vec<Shot> = all
             .iter()
-            .flat_map(|s| s.0)
-            .filter_map(|f| Some(f.as_ref()?.1))
-            .map(|s| [s[0], s[2], s[1], s[3]]);
-        let mut used = spans.fold([0; 4], join);
+            .zip(&sheds)
+            .map(|((sheets, e, lamps), sheds)| (&sheets[..], &lamps[..], &sheds[..], *e))
+            .collect();
         spread(&mut out[used[1] * pw * 4..used[3] * pw * 4], pw * 4, |from, rows| {
-            let (top, n) = (used[1] + from / (pw * 4), all.len());
-            if halt.load(Ordering::Relaxed) {
-                return;
-            }
-            if n == 1 {
-                return cast(rows, (top, pw), &all[0].1, (all[0].3, &sheds[0], mid), all[0].2, (0, 1, taps), lean);
-            }
-            let (end, wide) = (top + rows.len() / (pw * 4), pw * 4);
-            let cut = moving.iter().filter(|s| s[2] < end && s[3] > top).fold([pw, 0, end, top], |r, s| {
-                [r[0].min(s[0]), r[1].max(s[1]), r[2].min(s[2].max(top)), r[3].max(s[3].min(end))]
-            });
-            let ((x0, x1), (y0, y1)) = ((cut[0] * 4, cut[1].max(cut[0]) * 4), (cut[2], cut[3].max(cut[2])));
-            let band = (y0 - top) * wide..(y1 - top) * wide;
-            let base = rows[band.clone()].to_vec();
-            if split {
-                cast(rows, (top, pw), &quiet, (&[], &[], mid), all[0].2, (0, n, taps), lean);
-            }
-            let (mut sum, mut own) = (vec![0u16; base.len()], base.clone());
-            for (i, (found, full, e, lamps)) in all.iter().enumerate().take_while(|_| !halt.load(Ordering::Relaxed)) {
-                for (o, b) in own.chunks_exact_mut(wide).zip(base.chunks_exact(wide)) {
-                    o[x0..x1].copy_from_slice(&b[x0..x1]);
-                }
-                let near: Vec<Sheet> = (found.iter().enumerate())
-                    .filter(|_| split)
-                    .filter_map(|f| laid(f, cut))
-                    .filter(|s| s.span[0] < s.span[1] && s.span[2] < s.span[3])
-                    .collect();
-                let sheets = if split { &near } else { full };
-                cast(&mut own, (y0, pw), sheets, (lamps, &sheds[i], mid), e, (i, n, taps), lean);
-                for (s, o) in sum.chunks_exact_mut(wide).zip(own.chunks_exact(wide)) {
-                    s[x0..x1].iter_mut().zip(&o[x0..x1]).for_each(|(s, p)| *s += *p as u16);
-                }
-            }
-            for (d, s) in rows[band].chunks_exact_mut(wide).zip(sum.chunks_exact(wide)) {
-                d[x0..x1]
-                    .iter_mut()
-                    .zip(&s[x0..x1])
-                    .for_each(|(d, s)| *d = ((*s as usize + n / 2) / n) as u8);
-            }
+            cast(rows, (used[1] + from / (pw * 4), pw), &quiet, &shots, mid, (taps, lean), &halt);
         });
         for (c, i, a) in ghosts {
             let (m, zoom) = view(tl, c, (i, 0.), size, seen);

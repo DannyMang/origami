@@ -3,7 +3,13 @@ use crate::{
     shade::{Lamp, Sheds, near, onto},
     space::{Eye, Flat},
 };
-use std::{cell::OnceCell, sync::Arc};
+use std::{
+    cell::OnceCell,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 pub struct Mips(Vec<(Arc<Vec<u8>>, Vec<Option<bool>>, usize, usize)>);
 
@@ -120,6 +126,7 @@ impl Mips {
         self.tap((u, v), ((0., 0.), 1., lod))[3] / 255.
     }
 
+    #[inline(always)]
     fn flat(&self, (u, v): (f64, f64), (ru, rv): (f64, f64)) -> Option<&[u8]> {
         let l = ((ru.max(rv) * 2.).ceil() as usize).next_power_of_two().trailing_zeros() as usize;
         let ((px, same, w, h), l, (sw, sh)) = (&self.0[l.min(self.0.len() - 1)], l.min(self.0.len() - 1), self.size());
@@ -128,7 +135,15 @@ impl Mips {
         let (at, inked) = (|x: usize, y: usize| &px[(y * w + x) * 4..][..4], (*same.get(y0 * w + x0)?)?);
         let whole = u >= ru && v >= rv && u + ru <= sw && v + rv <= sh && ((x1 + 1) << l) as f64 <= sw && ((y1 + 1) << l) as f64 <= sh;
         let one = self.0.last().is_some_and(|top| top.1.first().is_some_and(Option::is_some));
-        let all = one || (y0..y1 + 1).all(|y| (x0..x1 + 1).all(|x| same[y * w + x] == Some(inked) && (!inked || at(x, y) == at(x0, y0))));
+        let mut all = true;
+        'scan: for y in if one { y0..y0 } else { y0..y1 + 1 } {
+            for x in x0..x1 + 1 {
+                if same[y * w + x] != Some(inked) || (inked && at(x, y) != at(x0, y0)) {
+                    all = false;
+                    break 'scan;
+                }
+            }
+        }
         (all && (!inked || whole)).then(|| at(x0, y0))
     }
 
@@ -226,6 +241,7 @@ impl Depth {
         at(cx, cy).max(at(cx + 1, cy)).max(at(cx, cy + 1)).max(at(cx + 1, cy + 1))
     }
 
+    #[inline]
     pub fn facing(&self, p: [f64; 3], way: [f64; 3], e: &Eye, mid: (f64, f64)) -> f64 {
         let (x, y) = (e.zoom * p[0] / p[2] + mid.0, e.zoom * p[1] / p[2] + mid.1);
         let at = |x: f64, y: f64| {
@@ -259,6 +275,7 @@ pub struct Sheet<'a> {
     pub span: [usize; 4],
     pub alpha: f64,
     pub mul: bool,
+    pub nth: usize,
 }
 
 fn film(
@@ -390,7 +407,7 @@ fn trim(s: &Sheet, e: &Eye, y: usize, (mut lo, mut hi): (usize, usize), grain: f
     (lo, hi)
 }
 
-fn after(hits: &[(f64, [f64; 4], &Sheet)], z: f64) -> usize {
+fn after(hits: &[Hit], z: f64) -> usize {
     hits.iter().rposition(|h| h.0 >= z * (1. - 1e-7)).map_or(0, |i| i + 1)
 }
 
@@ -398,158 +415,343 @@ fn covers(ink: &[f64; 4], s: &Sheet) -> bool {
     ink[3] * s.alpha == 1. && !s.mul && s.takes != 2
 }
 
-pub fn cast<'a>(
+type Hit<'a> = (f64, [f64; 4], &'a Sheet<'a>);
+
+pub type Shot<'a> = (&'a [Sheet<'a>], &'a [Lamp], &'a [Sheds], &'a Eye);
+
+#[inline(always)]
+fn ink(
+    s: &Sheet,
+    e: &Eye,
+    (x, y): (usize, usize),
+    top: usize,
+    iris: &[(f64, f64)],
+    (grain, lean): (f64, bool),
+    hits: &[Hit],
+) -> Result<Option<(f64, [f64; 4])>, ()> {
+    if let Some(d) = s.depth {
+        return Ok(film(s, d, e, (x, y), top, iris, grain, lean).filter(|f| f.1[3] > 0.));
+    }
+    let (b, (sx, sy)) = (&s.back, (x as f64 + 0.5, y as f64 + 0.5));
+    let at = |r: usize| b[r][0] * sx + b[r][1] * sy + b[r][2];
+    let q = [at(0), at(1), at(2)];
+    if q[2] <= 0. || q[2] * e.near() > 1. {
+        return Ok(None);
+    }
+    let (z, (w, h)) = (1. / q[2], s.mips.size());
+    let ((u, v), soft) = ((q[0] * z, q[1] * z), e.soft(z));
+    let ax = ((b[0][0] - u * b[2][0]) * z, (b[1][0] - v * b[2][0]) * z);
+    let ay = ((b[0][1] - u * b[2][1]) * z, (b[1][1] - v * b[2][1]) * z);
+    let ((wide, far), (du, dv)) = (bokeh(soft, grain), (ax.0.abs() + ay.0.abs(), ax.1.abs() + ay.1.abs()));
+    let (ru, rv) = (du * (wide + far) + 1., dv * (wide + far) + 1.);
+    if u < -ru || v < -rv || u > w + ru || v > h + rv {
+        return Ok(None);
+    }
+    let texel = ((ax.0.abs() + ax.1.abs()).max(ay.0.abs() + ay.1.abs()) * wide).max(1.).ceil() as usize;
+    let (pad, lee) = (1.5 * texel.next_power_of_two() as f64, far + wide / 2.);
+    let ink = match s.mips.flat((u, v), (du * lee + pad, dv * lee + pad)) {
+        Some(c) if c[3] == 0 => return Ok(None),
+        Some(c) => {
+            let a = c[3] as f64 / 255.;
+            [c[0] as f64 * a, c[1] as f64 * a, c[2] as f64 * a, a]
+        }
+        None if hits[after(hits, z)..].iter().any(|(_, ink, s)| covers(ink, s)) => return Err(()),
+        None => {
+            let (ax, ay, mut ink) = ((ax.0 * wide, ax.1 * wide), (ay.0 * wide, ay.1 * wide), [0.; 4]);
+            let lens = if soft > 1. { iris } else { &[(0., 0.)] };
+            let most = match (lean, soft > 1.) {
+                (true, _) => 1.,
+                (false, true) => 2.,
+                (false, false) => 8.,
+            };
+            let (reach, ring) = (s.mips.reach(ax, ay, most), far / wide);
+            for (ox, oy) in lens {
+                let (ox, oy) = (ox * ring, oy * ring);
+                let t = s.mips.tap((u + ax.0 * ox + ay.0 * oy, v + ax.1 * ox + ay.1 * oy), reach);
+                (0..4).for_each(|i| ink[i] += t[i]);
+            }
+            ink.map(|v| v / (255. * reach.1 * lens.len() as f64))
+        }
+    };
+    Ok((ink[3] > 0.).then_some((z, ink)))
+}
+
+type Live<'a> = (usize, &'a Sheet<'a>, usize);
+
+fn flick<'a>(live: &mut Vec<Live<'a>>, (sheets, tops): (&'a [Sheet<'a>], &[usize]), i: usize, starts: bool) {
+    let at = live.partition_point(|j| j.0 < i);
+    match starts {
+        true => live.insert(at, (i, &sheets[i], tops[i])),
+        false => drop(live.remove(at)),
+    }
+}
+
+#[inline(always)]
+fn plain<'a>(hits: &mut Vec<Hit<'a>>, live: &[Live<'a>], e: &Eye, at: (usize, usize), iris: &[(f64, f64)], fine: (f64, bool)) {
+    for &(_, s, top) in live {
+        if let Ok(Some((z, ink))) = ink(s, e, at, top, iris, fine, hits) {
+            hits.insert(after(hits, z), (z, ink, s));
+        }
+    }
+}
+
+#[inline(never)]
+fn glow(p: [f64; 3], (own, y): (usize, usize), (sheets, lamps, sheds, e): &Shot, near: &[Near], mid: (f64, f64)) -> [f64; 3] {
+    lamps
+        .iter()
+        .zip(*sheds)
+        .zip(near)
+        .fold([1.; 3], |lit, ((l, (.., falls)), (lod, near, mine))| {
+            let mine = mine[own].get_or_init(|| onto(near, falls[own].as_deref(), y));
+            let left = l.left(p, sheets, own, (*lod, mine), e, mid);
+            [0, 1, 2].map(|i| lit[i] * left[i])
+        })
+}
+
+#[inline(always)]
+fn lay(d: &mut [u8], hits: &[Hit], (x, y): (usize, usize), shot: &Shot, near: &[Near], mid: (f64, f64)) {
+    let (sheets, lamps, _, e) = shot;
+    let under = hits.iter().rposition(|(_, ink, s)| covers(ink, s)).unwrap_or(0);
+    for (z, ink, s) in &hits[under..] {
+        let ink = match lamps.is_empty() || s.takes == 0 {
+            true => *ink,
+            false => {
+                let p = [(x as f64 + 0.5 - mid.0) * z / e.zoom, (y as f64 + 0.5 - mid.1) * z / e.zoom, *z];
+                let own = sheets.iter().position(|o| std::ptr::eq(o, *s)).unwrap_or(0);
+                let lit = glow(p, (own, y), shot, near, mid);
+                match s.takes {
+                    2 => [0., 0., 0., ink[3] * (1. - lit[1])],
+                    _ => [ink[0] * lit[0], ink[1] * lit[1], ink[2] * lit[2], ink[3]],
+                }
+            }
+        };
+        for i in 0..3 {
+            let tone = if s.mul {
+                ink[i] * (d[i] as f64 + 255. - d[3] as f64) / 255.
+            } else {
+                ink[i]
+            };
+            d[i] = (tone * s.alpha + d[i] as f64 * (1. - ink[3] * s.alpha)).round() as u8;
+        }
+        d[3] = (d[3] as f64 + (255. - d[3] as f64) * ink[3] * s.alpha).round() as u8;
+    }
+}
+
+type Near = (f64, Vec<(usize, f64, f64)>, Vec<OnceCell<Vec<(usize, f64, f64)>>>);
+
+#[inline(never)]
+fn pass<'a>(
+    out: &mut [u8],
+    y: usize,
+    edges: &[(usize, usize, usize, bool)],
+    (live, hits): (&mut Vec<Live<'a>>, &mut Vec<Hit<'a>>),
+    shot: &Shot<'a>,
+    (tops, iris): (&[usize], &[(f64, f64)]),
+    near: &[Near],
+    fine: (f64, bool),
+    mid: (f64, f64),
+) {
+    let mut on = edges.iter().peekable();
+    while let Some(&(from, _, i, starts)) = on.next() {
+        flick(live, (shot.0, tops), i, starts);
+        for x in from..on.peek().map_or(from, |e| e.0) {
+            hits.clear();
+            plain(hits, live, shot.3, (x, y), iris, fine);
+            lay(&mut out[x * 4..][..4], hits, (x, y), shot, near, mid);
+        }
+    }
+}
+
+type Memo = (usize, Option<(f64, [f64; 4])>);
+
+#[inline(never)]
+fn sweep<'a>(
+    row: &mut [u8],
+    (y, pw, across): (usize, usize, std::ops::Range<usize>),
+    (live, turns): (&[Vec<Live<'a>>], &[(usize, u32)]),
+    (shots, irises): (&[Shot<'a>], &[Vec<(f64, f64)>]),
+    (memo, hits): (&mut [Memo], &mut Vec<Hit<'a>>),
+    near: &[Vec<Near>],
+    fine: (f64, bool),
+    mid: (f64, f64),
+) {
+    let (fixed, n) = (&live[0], shots.len());
+    for x in across {
+        let d = &mut row[x * 4..][..4];
+        let (base, mut sum) = ([d[0], d[1], d[2], d[3]], [0u32; 2]);
+        for &(k, times) in turns {
+            let (shot, iris, moved, (mut a, mut b)) = (&shots[k - 1], &irises[k - 1], &live[k], (0, 0));
+            d.copy_from_slice(&base);
+            hits.clear();
+            while a < fixed.len() || b < moved.len() {
+                let first = b == moved.len() || a < fixed.len() && fixed[a].1.nth < moved[b].1.nth;
+                let ((i, s, top), e) = if first { (fixed[a], shots[0].3) } else { (moved[b], shot.3) };
+                (a, b) = (a + first as usize, b + !first as usize);
+                let got = match first && memo[i].0 == y * pw + x {
+                    true => Ok(memo[i].1),
+                    false => {
+                        let got = ink(s, e, (x, y), top, iris, fine, hits);
+                        if let (true, Ok(got)) = (first, got) {
+                            memo[i] = (y * pw + x, got);
+                        }
+                        got
+                    }
+                };
+                if let Ok(Some((z, ink))) = got {
+                    hits.insert(after(hits, z), (z, ink, s));
+                }
+            }
+            lay(d, hits, (x, y), shot, &near[k - 1], mid);
+            let v = u32::from_le_bytes([d[0], d[1], d[2], d[3]]);
+            sum = [sum[0] + (v & 0xff00ff) * times, sum[1] + (v >> 8 & 0xff00ff) * times];
+        }
+        let mean = |v: u32| ((v as usize & 0xffff) + n / 2) / n;
+        d.copy_from_slice(&[mean(sum[0]), mean(sum[1]), mean(sum[0] >> 16), mean(sum[1] >> 16)].map(|v| v as u8));
+    }
+}
+
+pub fn cast(
     rows: &mut [u8],
     (top, pw): (usize, usize),
-    sheets: &'a [Sheet],
-    (lamps, sheds, mid): (&[Lamp], &[Sheds], (f64, f64)),
-    e: &Eye,
-    (shot, shots, taps): (usize, usize, usize),
-    lean: bool,
+    still: &[Sheet],
+    shots: &[Shot],
+    mid: (f64, f64),
+    (taps, lean): (usize, bool),
+    halt: &AtomicBool,
 ) {
-    let all = taps * shots;
+    let (n, all) = (shots.len(), taps * shots.len());
     let mut points: Vec<[f64; 3]> = (0..all)
-        .map(|i| match (i as f64 + 0.5, shots) {
+        .map(|i| match (i as f64 + 0.5, n) {
             (i, 1) => [(i * 0.7548776662).fract(), (i * 0.569840291).fract(), 0.],
             (i, _) => [0.8191725134, 0.6710436067, 0.5497004779].map(|a| (i * a).fract()),
         })
         .collect();
     points.sort_by(|a, b| a[2].total_cmp(&b[2]));
-    let (iris, grain): (Vec<(f64, f64)>, _) = (
-        points[shot * taps..][..taps]
-            .iter()
-            .map(|p| (2. * p[0] - 1., 2. * p[1] - 1.))
+    let (irises, grain): (Vec<Vec<(f64, f64)>>, _) = (
+        points
+            .chunks_exact(taps)
+            .map(|c| c.iter().map(|p| (2. * p[0] - 1., 2. * p[1] - 1.)).collect())
             .collect(),
         1. / (all as f64).sqrt(),
     );
-    let cap = |d: &Depth| ((d.blur(e) * (0.5 + grain) + 2.).log2().ceil() as usize + 1).min(d.up.len());
-    let tops: Vec<usize> = sheets.iter().map(|s| s.depth.map_or(0, cap)).collect();
-    let mut hits: Vec<(f64, [f64; 4], &Sheet)> = vec![];
-    for (y, row) in (top..).zip(rows.chunks_exact_mut(pw * 4)) {
-        let near: Vec<_> = sheds
+    let cap = |d: &Depth, e: &Eye| ((d.blur(e) * (0.5 + grain) + 2.).log2().ceil() as usize + 1).min(d.up.len());
+    let lists: Vec<(&[Sheet], &Eye)> = [(still, shots[0].3)].into_iter().chain(shots.iter().map(|s| (s.0, s.3))).collect();
+    let tops: Vec<Vec<usize>> = lists
+        .iter()
+        .map(|(sheets, e)| sheets.iter().map(|s| s.depth.map_or(0, |d| cap(d, e))).collect())
+        .collect();
+    let (mut memo, mut live): (Vec<Memo>, _) = (vec![(usize::MAX, None); still.len()], vec![vec![]; n + 1]);
+    let (mut once, mut sums) = (vec![0u8; pw * 4], vec![0u16; pw * 4]);
+    let mut marks: Vec<usize> = vec![];
+    let (mut hits, mut edges, mut turns): (Vec<Hit>, Vec<(usize, usize, usize, bool)>, Vec<(usize, u32)>) = (vec![], vec![], vec![]);
+    for (y, row) in (top..)
+        .zip(rows.chunks_exact_mut(pw * 4))
+        .take_while(|_| !halt.load(Ordering::Relaxed))
+    {
+        let near: Vec<Vec<_>> = shots
             .iter()
-            .map(|(lod, all, _)| (*lod, near(all, y), vec![OnceCell::new(); sheets.len()]))
+            .map(|(sheets, _, sheds, _)| {
+                let cut = |(lod, all, _): &Sheds| (*lod, near(all, y), vec![OnceCell::new(); sheets.len()]);
+                sheds.iter().map(cut).collect()
+            })
             .collect();
-        let seen = |(s, top): (&'a Sheet, usize)| {
-            let (b, lim) = (&s.back[2], 1. / e.near());
-            let q = b[1] * (y as f64 + 0.5) + b[2];
-            let (a, z) = match (s.depth.is_some(), b[0] == 0.) {
-                (true, _) => (0., f64::MAX),
-                (false, true) => (0., if q > 0. && q * e.near() <= 1. { f64::MAX } else { 0. }),
-                (false, false) => (
-                    (-q / b[0]).min((lim - q) / b[0]).floor() - 1.,
-                    (-q / b[0]).max((lim - q) / b[0]).ceil() + 1.,
-                ),
-            };
-            (s, top, s.span[0].max(a.max(0.) as usize), s.span[1].min(z.max(0.) as usize))
-        };
-        let rows = sheets
-            .iter()
-            .zip(tops.iter().copied())
-            .filter(|s| (s.0.span[2]..s.0.span[3]).contains(&y));
-        let cut = |(s, top, lo, hi): (&'a Sheet, usize, usize, usize)| match s.depth {
-            Some(_) => (s, top, lo, hi),
-            None => {
-                let (lo, hi) = trim(s, e, y, (lo, hi), grain);
-                (s, top, lo, hi)
-            }
-        };
-        let on: Vec<_> = rows.map(seen).map(cut).collect();
-        let mut cuts: Vec<usize> = on.iter().filter(|s| s.2 < s.3).flat_map(|s| [s.2, s.3]).collect();
-        cuts.sort_unstable();
-        cuts.dedup();
-        let (mut live, mut next): (Vec<&(&Sheet, usize, usize, usize)>, _) = (vec![], 0);
-        for x in cuts.first().copied().unwrap_or(0)..cuts.last().copied().unwrap_or(0) {
-            if cuts[next] == x {
-                live.clear();
-                live.extend(on.iter().filter(|s| (s.2..s.3).contains(&x)));
-                next += 1;
-            }
-            hits.clear();
-            for (s, top, ..) in live.iter().copied() {
-                let (b, (sx, sy)) = (&s.back, (x as f64 + 0.5, y as f64 + 0.5));
-                if let Some(d) = s.depth {
-                    if let Some((z, ink)) = film(s, d, e, (x, y), *top, &iris, grain, lean).filter(|f| f.1[3] > 0.) {
-                        hits.insert(after(&hits, z), (z, ink, s));
-                    }
-                    continue;
-                }
-                let q = [0, 1, 2].map(|r| b[r][0] * sx + b[r][1] * sy + b[r][2]);
-                if q[2] <= 0. || q[2] * e.near() > 1. {
-                    continue;
-                }
-                let (z, (w, h)) = (1. / q[2], s.mips.size());
-                let ((u, v), soft) = ((q[0] * z, q[1] * z), e.soft(z));
-                let ax = ((b[0][0] - u * b[2][0]) * z, (b[1][0] - v * b[2][0]) * z);
-                let ay = ((b[0][1] - u * b[2][1]) * z, (b[1][1] - v * b[2][1]) * z);
-                let ((wide, far), (du, dv)) = (bokeh(soft, grain), (ax.0.abs() + ay.0.abs(), ax.1.abs() + ay.1.abs()));
-                let (ru, rv) = (du * (wide + far) + 1., dv * (wide + far) + 1.);
-                if u < -ru || v < -rv || u > w + ru || v > h + rv {
-                    continue;
-                }
-                let texel = ((ax.0.abs() + ax.1.abs()).max(ay.0.abs() + ay.1.abs()) * wide).max(1.).ceil() as usize;
-                let (pad, lee) = (1.5 * texel.next_power_of_two() as f64, far + wide / 2.);
-                let ink = match s.mips.flat((u, v), (du * lee + pad, dv * lee + pad)) {
-                    Some(c) if c[3] == 0 => continue,
-                    Some(c) => {
-                        let a = c[3] as f64 / 255.;
-                        [c[0] as f64 * a, c[1] as f64 * a, c[2] as f64 * a, a]
-                    }
-                    None if hits[after(&hits, z)..].iter().any(|(_, ink, s)| covers(ink, s)) => continue,
-                    None => {
-                        let (ax, ay, mut ink) = ((ax.0 * wide, ax.1 * wide), (ay.0 * wide, ay.1 * wide), [0.; 4]);
-                        let lens = if soft > 1. { &iris[..] } else { &[(0., 0.)] };
-                        let most = match (lean, soft > 1.) {
-                            (true, _) => 1.,
-                            (false, true) => 2.,
-                            (false, false) => 8.,
-                        };
-                        let (reach, ring) = (s.mips.reach(ax, ay, most), far / wide);
-                        for (ox, oy) in lens {
-                            let (ox, oy) = (ox * ring, oy * ring);
-                            let t = s.mips.tap((u + ax.0 * ox + ay.0 * oy, v + ax.1 * ox + ay.1 * oy), reach);
-                            ink = [0, 1, 2, 3].map(|i| ink[i] + t[i]);
-                        }
-                        ink.map(|v| v / (255. * reach.1 * lens.len() as f64))
-                    }
+        edges.clear();
+        marks.clear();
+        for (l, (sheets, e)) in lists.iter().enumerate() {
+            for (i, s) in sheets.iter().enumerate().filter(|s| (s.1.span[2]..s.1.span[3]).contains(&y)) {
+                let (b, lim) = (&s.back[2], 1. / e.near());
+                let q = b[1] * (y as f64 + 0.5) + b[2];
+                let (a, z) = match (s.depth.is_some(), b[0] == 0.) {
+                    (true, _) => (0., f64::MAX),
+                    (false, true) => (0., if q > 0. && q * e.near() <= 1. { f64::MAX } else { 0. }),
+                    (false, false) => (
+                        (-q / b[0]).min((lim - q) / b[0]).floor() - 1.,
+                        (-q / b[0]).max((lim - q) / b[0]).ceil() + 1.,
+                    ),
                 };
-                if ink[3] > 0. {
-                    hits.insert(after(&hits, z), (z, ink, s));
-                }
-            }
-            let d = &mut row[x * 4..][..4];
-            let under = hits.iter().rposition(|(_, ink, s)| covers(ink, s)).unwrap_or(0);
-            for (z, ink, s) in &hits[under..] {
-                let ink = match lamps.is_empty() || s.takes == 0 {
-                    true => *ink,
-                    false => {
-                        let p = [(x as f64 + 0.5 - mid.0) * z / e.zoom, (y as f64 + 0.5 - mid.1) * z / e.zoom, *z];
-                        let own = sheets.iter().position(|o| std::ptr::eq(o, *s)).unwrap_or(0);
-                        let lit = lamps
-                            .iter()
-                            .zip(sheds)
-                            .zip(&near)
-                            .fold([1.; 3], |lit, ((l, (.., falls)), (lod, near, mine))| {
-                                let mine = mine[own].get_or_init(|| onto(near, falls[own].as_deref(), y));
-                                let left = l.left(p, sheets, own, (*lod, mine), e, mid);
-                                [0, 1, 2].map(|i| lit[i] * left[i])
-                            });
-                        match s.takes {
-                            2 => [0., 0., 0., ink[3] * (1. - lit[1])],
-                            _ => [ink[0] * lit[0], ink[1] * lit[1], ink[2] * lit[2], ink[3]],
-                        }
-                    }
+                let ends = (s.span[0].max(a.max(0.) as usize), s.span[1].min(z.max(0.) as usize));
+                let (lo, hi) = match s.depth {
+                    Some(_) => ends,
+                    None => trim(s, e, y, ends, grain),
                 };
-                for i in 0..3 {
-                    let tone = if s.mul {
-                        ink[i] * (d[i] as f64 + 255. - d[3] as f64) / 255.
-                    } else {
-                        ink[i]
-                    };
-                    d[i] = (tone * s.alpha + d[i] as f64 * (1. - ink[3] * s.alpha)).round() as u8;
+                if lo < hi {
+                    edges.extend([(lo, l, i, true), (hi, l, i, false)]);
                 }
-                d[3] = (d[3] as f64 + (255. - d[3] as f64) * ink[3] * s.alpha).round() as u8;
             }
+            marks.push(edges.len());
+        }
+        let (fine, mixed) = ((grain, lean), marks[0] > 0 && marks[0] < edges.len());
+        let own = |l: usize| l.checked_sub(1).map_or(0, |l| marks[l])..marks[l];
+        match mixed {
+            true => edges.sort_unstable_by_key(|e| e.0),
+            false => (0..=n).for_each(|l| edges[own(l)].sort_unstable_by_key(|e| e.0)),
+        }
+        if !mixed && (marks[0] > 0 || n == 1) {
+            let (l, calm) = ((marks[0] == 0) as usize, (still, shots[0].1, shots[0].2, shots[0].3));
+            pass(
+                row,
+                y,
+                &edges,
+                (&mut live[l], &mut hits),
+                if l == 0 { &calm } else { &shots[0] },
+                (&tops[l], &irises[0]),
+                &near[0],
+                fine,
+                mid,
+            );
+            continue;
+        }
+        if !mixed {
+            let ends = edges.iter().fold((pw, 0), |r, e| (r.0.min(e.0), r.1.max(e.0)));
+            let (lo, hi) = (ends.0.min(ends.1) * 4, ends.1 * 4);
+            sums[lo..hi].fill(0);
+            for (k, (shot, iris)) in shots.iter().zip(&irises).enumerate() {
+                once[lo..hi].copy_from_slice(&row[lo..hi]);
+                pass(
+                    &mut once,
+                    y,
+                    &edges[own(k + 1)],
+                    (&mut live[k + 1], &mut hits),
+                    shot,
+                    (&tops[k + 1], iris),
+                    &near[k],
+                    fine,
+                    mid,
+                );
+                sums[lo..hi].iter_mut().zip(&once[lo..hi]).for_each(|(a, v)| *a += *v as u16);
+            }
+            let mean = |(d, a): (&mut u8, &u16)| *d = ((*a as usize + n / 2) / n) as u8;
+            row[lo..hi].iter_mut().zip(&sums[lo..hi]).for_each(mean);
+            continue;
+        }
+        let (mut runs, mut loose) = (edges.chunk_by(|a, b| a.0 == b.0).peekable(), 0);
+        while let Some(run) = runs.next() {
+            for &(_, l, i, starts) in run {
+                flick(&mut live[l], (lists[l].0, &tops[l]), i, starts);
+                if l > 0 {
+                    loose = if starts { loose + 1 } else { loose - 1 };
+                }
+            }
+            let ends = runs.peek().map_or(run[0].0, |next| next[0].0);
+            if loose == 0 && live[0].is_empty() {
+                continue;
+            }
+            turns.clear();
+            turns.extend((1..=n).filter(|k| !live[*k].is_empty()).map(|k| (k, 1)));
+            if turns.len() < n {
+                let rest = (1..=n).find(|k| live[*k].is_empty()).unwrap_or(1);
+                turns.push((rest, (n - turns.len()) as u32));
+            }
+            sweep(
+                row,
+                (y, pw, run[0].0..ends),
+                (&live, &turns),
+                (shots, &irises),
+                (&mut memo, &mut hits),
+                &near,
+                fine,
+                mid,
+            );
         }
     }
 }
@@ -607,6 +809,7 @@ mod tests {
                         span,
                         alpha: 1.,
                         mul: false,
+                        nth: 0,
                     },
                     &back,
                 );
@@ -655,6 +858,56 @@ mod tests {
             assert_eq!(mips.cover(at, lod), mips.tap(at, ((0., 0.), 1., level))[3] / 255.);
         }
         assert!(mips.cover((-200., 5.), 1.) == 0. && mips.cover((20., 12.), 1.) > 0.);
+    }
+
+    // under motion blur, a clip that holds still between two moving ones is drawn once and gives the same picture as drawing it again for every moment
+    #[test]
+    fn still_clips_blur_like_moving_ones() {
+        let e = Eye {
+            view: [[1., 0., 0., -160.], [0., 1., 0., -90.], [0., 0., 1., 400.]],
+            zoom: 400.,
+            focus: 400.,
+            iris: 0.,
+            lens: 50.,
+        };
+        let inks =
+            [[250, 40, 30, 255], [20, 200, 90, 128], [30, 60, 240, 200]].map(|c| Mips::new(Arc::new(c.repeat(40 * 30)), (40, 30), true));
+        let sheet = |nth: usize, deg: f64, at: [f64; 3]| {
+            let (s, c) = deg.to_radians().sin_cos();
+            let world = [[c * 4., 0., s, at[0]], [0., 4., 0., at[1]], [-s * 4., 0., c, at[2]]];
+            let (back, span) = crate::space::plane(&world, &e, (320, 180), (40., 30.)).unwrap();
+            Sheet {
+                mips: &inks[nth],
+                depth: None,
+                casts: false,
+                takes: 0,
+                back,
+                span,
+                alpha: 0.8,
+                mul: false,
+                nth,
+            }
+        };
+        let pose = |k: f64| {
+            [
+                sheet(0, 10. * k, [60. + 12. * k, 30., 40.]),
+                sheet(1, 20., [90., 10., 0.]),
+                sheet(2, -15. * k, [150. - 9. * k, 50., -40.]),
+            ]
+        };
+        let draw = |still: &[Sheet], lists: &[Vec<Sheet>]| {
+            let (mut px, halt) = ([7, 9, 11, 255].repeat(320 * 180), AtomicBool::new(false));
+            let shots: Vec<Shot> = lists.iter().map(|l| (&l[..], &[][..], &[][..], &e)).collect();
+            cast(&mut px, (0, 320), still, &shots, (160., 90.), (4, false), &halt);
+            px
+        };
+        let apart = |k: f64| {
+            let [a, _, b] = pose(k);
+            vec![a, b]
+        };
+        let ([_, held, _], moments) = (pose(0.), [0., 1., 2., 3.]);
+        let (once, again) = (draw(&[held], &moments.map(apart)), draw(&[], &moments.map(|k| pose(k).into())));
+        assert!(once == again && once.chunks(4).any(|p| p != [7, 9, 11, 255]));
     }
 
     // a text(' ') rotated in 3d draws nothing instead of crashing
