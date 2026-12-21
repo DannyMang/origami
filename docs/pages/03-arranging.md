@@ -81,6 +81,7 @@ clip.matte(title, "alphaInverted")   // the clip everywhere except the title's l
 ```
 
 - Any clip can be a matte: text, a shape, an image, a video, or a `stack` of them. It can move and animate like any clip.
+- A matte cuts where it is drawn, in the frame. It does not follow the depth, parent or turns of the clip it cuts: to cut a clip in 3D, give the matte the same ones, as in [Mattes in 3D](space.html#mattes-in-3d).
 - A matte that is a [merged group](#merge), or that has a matte of its own, cuts with its whole finished picture: its scale, place, effects and own matte included.
 - The matte starts when its clip starts, and its keys count from there. `at` and `shift` on the matte move it later or earlier from there.
 - A matte with no length of its own, such as text or a shape, lasts as long as the clip. One with its own length ends then, or where the clip ends if that comes first: a matte never makes the video longer. While the matte is not there, before it starts or after it ends, the clip is hidden, or shows in full with an inverted mode.

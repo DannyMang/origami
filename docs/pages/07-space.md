@@ -36,6 +36,8 @@ stack(
 
 Either one puts the clip at depth 0 when it has no depth. `rotate` is applied first, then `rotateY`, then `rotateX`.
 
+Positive `rotateY` brings the clip's right edge toward the camera and sends its left edge away. Positive `rotateX` brings its top edge toward the camera. `rotate` is clockwise, as on a flat clip.
+
 ## camera
 
 `camera()` in the stack looks at the clips that have a depth. It takes `pos`, `depth`, `rotate`, `rotateX`, `rotateY` and `parent` like a clip, so it can move.
@@ -63,6 +65,7 @@ stack(
 | `focus` | the distance from the camera that is sharp, in frame widths. Takes keys | `lens / 36` |
 
 - A camera starts at depth `-lens / 36`, in the middle of the frame, where depth 0 fills the frame exactly. Its `pos` is the point it looks from.
+- A camera turns the other way from what it sees. Positive `rotateY` turns it to look right, positive `rotateX` to look up, and positive `rotate` rolls it clockwise, which turns the picture counter-clockwise.
 - Without a camera, the picture is seen through a 50 mm lens from that same resting place.
 - With several cameras, the last one in the stack that is running at that moment is used. `at` and `for` cut between them.
 - The blur grows with distance from `focus`, so a floor is sharp where it crosses the focus distance and soft nearer and farther.
@@ -110,6 +113,20 @@ stack(
 - On a stack, `parent` is given to every clip inside.
 - An empty does not need to be in the stack. Left out, its keys run on the timeline's clock from 0.
 - A clip with a parent is in 3D, at depth 0 unless it has a depth.
+
+## Mattes in 3D
+
+A [matte](arranging.html#matte) is drawn where it is placed and cuts the finished picture, like a track matte in After Effects. It does not take the depth, parent or turns of the clip it cuts, so a flat matte on a turning clip cuts an upright shape that stays put in the frame. To cut a clip in 3D, place the matte the same way: the same parent, depth and turns.
+
+```origami
+settings({ size: [640, 360] })
+const hinge = empty().pos(0.5, 0.5).rotateY(keys([0, -40], [3, 40, "slowInSlowOut"]))
+stack(
+  color("#203040"),
+  rect(420, 260, { color: "#d8ccb4" }).parent(hinge)
+    .matte(rect(120, 160).pos(0.62, 0.5).centered().parent(hinge), "alphaInverted"),
+).for(3)
+```
 
 ## Motion blur
 

@@ -87,7 +87,7 @@ stack(
 )
 ```
 
-A caption wraps at `width: 0.9`, nine tenths of the frame's width, unless you give another width. `width: null` turns wrapping off and keeps it on the rows you typed. A caption's top edge stays where it is, 0.84 of the way down the frame, so more rows grow downwards: at the default size on a 1920x1080 frame three rows fit and a fourth runs past the bottom edge. For long captions give a smaller `size`, or move them up with `.pos(0.5, 0.7)`.
+A caption wraps at `width: 0.9`, nine tenths of the frame's width, unless you give another width. `width: null` turns wrapping off and keeps it on the rows you typed. A caption's top edge stays where it is, 0.84 of the way down the frame, so more rows grow downwards: at the default size on a 1920x1080 frame three rows fit and a fourth runs past the bottom edge. For long captions give a smaller `size`, or move them up with `.pos(null, 0.7)`, which keeps them centered across the frame.
 
 ## captions
 
