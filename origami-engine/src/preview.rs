@@ -78,6 +78,8 @@ unsafe extern "C" {
 
 static AV1: LazyLock<bool> = LazyLock::new(|| unsafe { VTIsHardwareDecodeSupported(u32::from_be_bytes(*b"av01")) } != 0);
 
+const CHUNKS: [(i64, u64, u64); 3] = [(i64::MAX, 139, 33), (2, 53, 13), (1, 41, 9)];
+
 static RAM: LazyLock<u64> = LazyLock::new(|| {
     let (mut ram, mut size) = (u64::MAX, size_of::<u64>());
     unsafe { sysctlbyname(c"hw.memsize".as_ptr(), (&raw mut ram).cast(), &mut size, ptr::null(), 0) };
@@ -569,6 +571,13 @@ fn bare(c: &Clip) -> Clip {
     }
 }
 
+fn chunk(tl: &Timeline, t: f64, px: u64, room: u64) -> i64 {
+    let models = tl.clips.iter().filter(|c| c.kind == Kind::Model && c.video && live(c, t));
+    let (films, sides) = models.fold((0, 0), |(f, s), c| (f + 1, s + lights(tl, c).filter(|l| l.1).count() as u64));
+    let need = |c: &&(i64, u64, u64)| films * px * c.1 + sides * (SIDE * SIDE) as u64 * c.2;
+    CHUNKS.iter().find(|c| need(c) <= room).map_or(1, |c| c.0)
+}
+
 fn showing(tl: &Timeline, t: f64) -> usize {
     let films = |c: &Clip| match c.kind {
         Kind::Video => 1,
@@ -653,6 +662,7 @@ pub struct Preview {
     pub room: usize,
     most: usize,
     shown: usize,
+    chunk: i64,
     pub fast: bool,
     pub live: bool,
     pub rough: bool,
@@ -687,6 +697,7 @@ impl Default for Preview {
             room,
             most,
             shown: 0,
+            chunk: i64::MAX,
             fast: false,
             live: false,
             rough: false,
@@ -923,8 +934,14 @@ impl Preview {
                 let (seek, cut) = seek(&key.0, at);
                 let cores = thread::available_parallelism().map_or(1, usize::from);
                 let share = (self.shown > 2 && from == k).then(|| (cores / (self.shown - 1)).max(1).to_string());
-                let end = if self.once { k + 1 } else { i64::MAX };
-                let stop = self.once.then(|| (end - from).to_string());
+                let film = Path::new(&key.0).starts_with(films());
+                let end = match (self.once, film) {
+                    (true, _) => k + 1,
+                    (false, true) => from.saturating_add(self.chunk),
+                    (false, false) => i64::MAX,
+                };
+                let stop = (end < i64::MAX).then(|| (end - from).to_string());
+                let to = (film && end < i64::MAX).then(|| ((end as f64 - 0.5) * d / n + start).to_string());
                 let (grid, pix) = match far(&key.0) {
                     true => (format!("scale={}:{}:flags=neighbor", key.1, key.2), "gray16le"),
                     false => (sized(&key.0, down, key.1, key.2), "bgra"),
@@ -949,6 +966,7 @@ impl Preview {
                         .args(lead)
                         .args(lean(&key.0))
                         .args(seek)
+                        .args(to.iter().flat_map(|t| ["-to", t.as_str()]))
                         .args(["-i", &key.0])
                         .args(stop.iter().flat_map(|n| ["-frames:v", n.as_str()]))
                         .args(out)
@@ -957,6 +975,7 @@ impl Preview {
                         .stderr(Stdio::null()),
                 )
                 .ok()?;
+                self.decoders.retain(|(o, d)| o != key || d.next < d.end);
                 let back = |d: &Decoder| d.feed.as_ref().is_some_and(|f| f.2);
                 let idle = self.decoders.iter().filter(|(_, d)| !back(d)).count();
                 let mut over = idle.saturating_sub(self.most.max(self.shown) - 1);
@@ -1089,7 +1108,11 @@ impl Preview {
             }
             d.next += 1;
         }
+        let on = (!self.once && d.next == d.end).then_some(d.end);
         self.decoders.push((key.clone(), d));
+        if let Some(from) = on {
+            self.decoder(key, from, from, rate);
+        }
         self.frames.get(&(key.clone(), k)).cloned()
     }
 
@@ -1917,7 +1940,7 @@ impl Preview {
         let ink = if self.look.is_some() { 30 } else { 0 };
         let mut out = [ink, ink, ink, 255].repeat(pw * ph);
         (self.rough, self.back) = (false, !self.fast && t < self.at && self.at - t < 5. / tl.fps as f64);
-        self.shown = showing(tl, t);
+        (self.shown, self.chunk) = (showing(tl, t), chunk(tl, t, (pw * ph) as u64, *RAM / 3));
         let played = self.live && self.at < t && t < self.at + 0.25;
         self.at = t;
         let was = std::mem::replace(&mut self.was, (std::mem::take(&mut self.stills), std::mem::take(&mut self.texts)));
@@ -3557,6 +3580,14 @@ mod tests {
         let seen = [(10, 5), (10, 30), (50, 5), (50, 30)].map(|(x, y)| [2, 1, 0].map(|c| px[(y * 64 + x) * 4 + c] > 128));
         let (t, f) = (true, false);
         assert_eq!(seen, [[f, t, f], [t, f, f], [f, f, t], [t, t, f]]);
+    }
+
+    // a model's films are read in short runs only when they would not fit in memory at the size being drawn
+    #[test]
+    fn short_runs_follow_the_drawn_size() {
+        let tl = timeline(30, (3840, 2160), 1., vec![clip("model", "")]);
+        let runs = [(1920, 1080), (2560, 1440), (3840, 2160)].map(|(w, h)| chunk(&tl, 0.5, w * h, 139 * 1920 * 1080));
+        assert_eq!(runs, [i64::MAX, 2, 1]);
     }
 
     // an export of overlapping slow-motion videos keeps enough frames in memory to never reopen a video
