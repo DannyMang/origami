@@ -32,7 +32,7 @@ pub struct Lamp {
     pub maps: Vec<Map>,
 }
 
-pub type Shed = (usize, Vec<[f64; 2]>);
+pub type Shed = (usize, Vec<[f64; 2]>, [f64; 4]);
 
 pub type Ends = Vec<Option<[[f64; 3]; 4]>>;
 
@@ -59,20 +59,33 @@ fn span(all: &[[f64; 2]], y: usize) -> Option<(f64, f64)> {
     (x0 <= x1).then_some((x0 - 2., x1 + 2.))
 }
 
+fn bounds(all: &[[f64; 2]]) -> [f64; 4] {
+    all.iter().fold([f64::MAX, f64::MIN, f64::MAX, f64::MIN], |b, p| {
+        [b[0].min(p[0]), b[1].max(p[0]), b[2].min(p[1]), b[3].max(p[1])]
+    })
+}
+
 pub fn near(sheds: &[Shed], y: usize) -> Vec<(usize, f64, f64)> {
-    sheds.iter().filter_map(|(i, all)| span(all, y).map(|(a, b)| (*i, a, b))).collect()
+    let rows = |s: &&Shed| s.2[2] <= y as f64 + 3. && s.2[3] >= y as f64 - 2.;
+    sheds
+        .iter()
+        .filter(rows)
+        .filter_map(|(i, all, _)| span(all, y).map(|(a, b)| (*i, a, b)))
+        .collect()
 }
 
 pub fn onto(near: &[(usize, f64, f64)], falls: Option<&[(usize, Option<[[f64; 2]; 4]>)]>, y: usize) -> Vec<(usize, f64, f64)> {
     let Some(falls) = falls else {
         return near.to_vec();
     };
-    let cut = |&(i, a, b): &(usize, f64, f64)| match falls.binary_search_by_key(&i, |f| f.0).map(|k| &falls[k].1) {
-        Ok(Some(fall)) => span(fall, y).map(|(c, d)| (i, a.max(c), b.min(d))),
-        Ok(None) => Some((i, a, b)),
-        Err(_) => None,
+    let cut = |(i, fall): &(usize, Option<[[f64; 2]; 4]>)| {
+        let (i, a, b) = near[near.binary_search_by_key(i, |n| n.0).ok()?];
+        match fall {
+            Some(fall) => span(fall, y).map(|(c, d)| (i, a.max(c), b.min(d))),
+            None => Some((i, a, b)),
+        }
     };
-    near.iter().filter_map(cut).collect()
+    falls.iter().filter_map(cut).collect()
 }
 
 pub fn inked(px: &[u8], n: usize) -> [usize; 4] {
@@ -253,11 +266,18 @@ impl Lamp {
             .collect();
         let most = reach.iter().copied().fold(0., f64::max);
         let pad = |i: usize, b: f64| 3. * (lod.exp2() + ends[i].as_ref().filter(|_| b > 0.).map_or(0., |c| b * fine(&sheets[i], c))) + 1.;
-        let shed = |(i, s): (usize, &Sheet)| (i, self.shed(s, pad(i, most), e, mid).unwrap_or_default());
-        let meets = |f: &[[f64; 2]; 4], s: [usize; 4]| {
-            let b = f.iter().fold([f64::MAX, f64::MIN, f64::MAX, f64::MIN], |b, p| {
-                [b[0].min(p[0]), b[1].max(p[0]), b[2].min(p[1]), b[3].max(p[1])]
-            });
+        let shed = |(i, s): (usize, &Sheet)| {
+            let all = self.shed(s, pad(i, most), e, mid).unwrap_or_default();
+            let whole = [f64::MIN, f64::MAX, f64::MIN, f64::MAX];
+            let around = if all.is_empty() { whole } else { bounds(&all) };
+            (i, all, around)
+        };
+        let sheds: Vec<Shed> = sheets.iter().enumerate().filter(casts).map(shed).collect();
+        let mut hull = vec![None; sheets.len()];
+        for (i, _, around) in &sheds {
+            hull[*i] = Some(*around);
+        }
+        let meets = |b: [f64; 4], s: [usize; 4]| {
             b[1] + 3. >= s[0] as f64 && b[0] - 3. <= s[1] as f64 && b[3] + 4. >= s[2] as f64 && b[2] - 4. <= s[3] as f64
         };
         let mut room = 32 * sheets.len();
@@ -266,21 +286,17 @@ impl Lamp {
                 true => sheets
                     .iter()
                     .enumerate()
-                    .filter(|c| c.0 != o && casts(c))
+                    .filter(|c| c.0 != o && hull[c.0].is_some_and(|b| meets(b, r.span)))
                     .map(|(i, c)| (i, r.depth.is_none().then(|| self.fall(r, c, pad(i, reach[o]), e, mid)).flatten()))
-                    .filter(|(_, f)| f.as_ref().is_none_or(|f| meets(f, r.span)))
+                    .filter(|(_, f)| f.as_ref().is_none_or(|f| meets(bounds(f), r.span)))
                     .collect(),
                 false => vec![],
             };
             room = room.checked_sub(kept.len())?;
             Some(kept)
         };
-        (
-            lod,
-            sheets.iter().enumerate().filter(casts).map(shed).collect(),
-            sheets.iter().enumerate().map(onto).collect(),
-            ends,
-        )
+        let falls = sheets.iter().enumerate().map(onto).collect();
+        (lod, sheds, falls, ends)
     }
 
     pub fn left(

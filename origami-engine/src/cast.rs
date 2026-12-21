@@ -3,10 +3,9 @@ use crate::{
     shade::{Lamp, Sheds, near, onto},
     space::{Eye, Flat},
 };
-use std::{
-    cell::OnceCell,
-    sync::{Arc, OnceLock},
-};
+use std::sync::{Arc, OnceLock};
+
+const STEP: usize = 16;
 
 pub struct Mips(Vec<(Arc<Vec<u8>>, Vec<Option<bool>>, usize, usize)>);
 
@@ -441,10 +440,7 @@ pub fn cast<'a>(
     let tops: Vec<usize> = sheets.iter().map(|s| s.depth.map_or(0, cap)).collect();
     let mut hits: Vec<(f64, [f64; 4], &Sheet)> = vec![];
     for (y, row) in (top..).zip(rows.chunks_exact_mut(pw * 4)) {
-        let near: Vec<_> = sheds
-            .iter()
-            .map(|(lod, all, ..)| (*lod, near(all, y), vec![OnceCell::new(); sheets.len()]))
-            .collect();
+        let mut near: Vec<_> = sheds.iter().map(|(_, all, ..)| (near(all, y), vec![None; sheets.len()])).collect();
         let seen = |(s, top): (&'a Sheet, usize)| {
             let (b, lim) = (&s.back[2], 1. / e.near());
             let q = b[1] * (y as f64 + 0.5) + b[2];
@@ -539,16 +535,24 @@ pub fn cast<'a>(
                     true => *ink,
                     false => {
                         let p = [(x as f64 + 0.5 - mid.0) * z / e.zoom, (y as f64 + 0.5 - mid.1) * z / e.zoom, *z];
-                        let own = sheets.iter().position(|o| std::ptr::eq(o, *s)).unwrap_or(0);
-                        let lit = lamps
-                            .iter()
-                            .zip(sheds)
-                            .zip(&near)
-                            .fold([1.; 3], |lit, ((l, (.., falls, ends)), (lod, near, mine))| {
-                                let mine = mine[own].get_or_init(|| onto(near, falls[own].as_deref(), y));
-                                let left = l.left(p, sheets, own, (*lod, mine, ends), e, mid);
-                                [0, 1, 2].map(|i| lit[i] * left[i])
-                            });
+                        let own = sheets.element_offset(s).unwrap_or(0);
+                        let lit =
+                            lamps
+                                .iter()
+                                .zip(sheds)
+                                .zip(&mut near)
+                                .fold([1.; 3], |lit, ((l, (lod, _, falls, ends)), (near, mine))| {
+                                    let (row, from, some) =
+                                        mine[own].get_or_insert_with(|| (onto(near, falls[own].as_deref(), y), usize::MAX, vec![]));
+                                    if *from != x / STEP {
+                                        *from = x / STEP;
+                                        let (a, b) = ((*from * STEP) as f64, ((*from + 1) * STEP) as f64);
+                                        some.clear();
+                                        some.extend(row.iter().filter(|n| n.1 <= b && n.2 >= a));
+                                    }
+                                    let left = l.left(p, sheets, own, (*lod, some, ends), e, mid);
+                                    [0, 1, 2].map(|i| lit[i] * left[i])
+                                });
                         match s.takes {
                             2 => [0., 0., 0., ink[3] * (1. - lit[1])],
                             _ => [ink[0] * lit[0], ink[1] * lit[1], ink[2] * lit[2], ink[3]],
