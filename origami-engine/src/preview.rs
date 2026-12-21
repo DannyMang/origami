@@ -18,7 +18,7 @@ use std::{
     collections::{HashMap, HashSet},
     ffi::{c_char, c_void},
     fs,
-    hash::Hash,
+    hash::{DefaultHasher, Hash, Hasher},
     io::{BufReader, Read},
     num::NonZeroUsize,
     os::{
@@ -1210,7 +1210,7 @@ impl Preview {
                         format!("{}|{tw}x{th}", c.src)
                     }
                     _ => format!(
-                        "{}|{}|{:?}|{}|{}|{}|{}|{}|{:?}|{:?}|{:?}|{tw}x{th}|{cut:?}",
+                        "{}|{}|{:?}|{}|{}|{}|{}|{}|{:?}|{}|{:x}|{:?}|{tw}x{th}|{cut:?}",
                         c.src,
                         c.color,
                         tone.map(|g| (g, grade::files(g))),
@@ -1220,7 +1220,15 @@ impl Preview {
                         c.wrap,
                         c.radius,
                         c.ends,
-                        shape::outline(c, i),
+                        c.curve,
+                        c.points
+                            .iter()
+                            .fold(DefaultHasher::new(), |mut h, (x, y)| {
+                                h.write_u64(x.at(i).to_bits());
+                                h.write_u64(y.at(i).to_bits());
+                                h
+                            })
+                            .finish(),
                         (c.size, c.closed, c.shown.at(i), c.dash.iter().map(|v| v.at(i)).collect::<Vec<_>>())
                     ),
                 };
