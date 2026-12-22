@@ -76,19 +76,38 @@ fn fetch(px: &[u8], (w, h): (usize, usize), (u, v): (f64, f64), m: f64) -> [f64;
     if x < -1 || y < -1 || x >= w as i64 || y >= h as i64 {
         return [0.; 4];
     }
-    let at = |sx: i64, sy: i64, part: f64| {
-        if sx < 0 || sy < 0 || sx >= w as i64 || sy >= h as i64 {
-            return [0.; 4];
-        }
-        let s = &px[(sy as usize * w + sx as usize) * 4..][..4];
+    let ink = |s: &[u8], part: f64| {
         if s[3] == 0 && part.is_finite() {
             return [0.; 4];
         }
         let part = part * m * s[3] as f64;
         [s[0] as f64 * part, s[1] as f64 * part, s[2] as f64 * part, part]
     };
-    let (a, b) = (at(x, y, (1. - fx) * (1. - fy)), at(x + 1, y, fx * (1. - fy)));
-    let (c, d) = (at(x, y + 1, (1. - fx) * fy), at(x + 1, y + 1, fx * fy));
+    let at = |sx: i64, sy: i64, part: f64| match sx < 0 || sy < 0 || sx >= w as i64 || sy >= h as i64 {
+        true => [0.; 4],
+        false => ink(&px[(sy as usize * w + sx as usize) * 4..][..4], part),
+    };
+    let parts = [(1. - fx) * (1. - fy), fx * (1. - fy), (1. - fx) * fy, fx * fy];
+    let [a, b, c, d] = match x >= 0 && y >= 0 && x + 1 < w as i64 && y + 1 < h as i64 {
+        true => {
+            let (top, low) = (
+                &px[(y as usize * w + x as usize) * 4..][..8],
+                &px[((y as usize + 1) * w + x as usize) * 4..][..8],
+            );
+            [
+                ink(&top[..4], parts[0]),
+                ink(&top[4..], parts[1]),
+                ink(&low[..4], parts[2]),
+                ink(&low[4..], parts[3]),
+            ]
+        }
+        false => [
+            at(x, y, parts[0]),
+            at(x + 1, y, parts[1]),
+            at(x, y + 1, parts[2]),
+            at(x + 1, y + 1, parts[3]),
+        ],
+    };
     [0, 1, 2, 3].map(|i| a[i] + b[i] + (c[i] + d[i]))
 }
 
