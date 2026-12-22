@@ -3,10 +3,10 @@ use crate::{
     fx, grade,
     lut::{self, Stamp, bands, spread},
     memo::{films, key, memo},
-    model::{Film, SIDE, deep, film, lights, lit, shade, view},
+    model::{Film, SIDE, deep, lights, lit, look, shade, view},
     pixels::{blit, crop, join, lift, meet, nudge, shows, spin, straight, wipe},
     place::{alpha, frozen, grown, live, part, place, plain, seat, steady},
-    shade::{Lamp, Lens, Map, Sheds, inked},
+    shade::{Lamp, Lens, Map, Sheds, Up, inked, up},
     shape,
     space::{Eye, Flat, Look, drift, eye, flip, framed, frustum, inverse, mul, plane, pose, sharp},
     text::{self, Glyph, rgba},
@@ -440,7 +440,7 @@ pub fn peaks(path: &str) -> Vec<f32> {
     peaks.into_iter().map(|p| p / top).collect()
 }
 
-fn held(c: &Clip, t: f64) -> f64 {
+pub fn held(c: &Clip, t: f64) -> f64 {
     if c.step > 0. {
         c.start + ((t - c.start) * c.step + 1e-6).floor() / c.step
     } else {
@@ -646,8 +646,9 @@ pub struct Preview {
     mips: [HashMap<usize, Arc<Mips>>; 2],
     groups: [HashMap<Spot, Held>; 2],
     twins: Vec<(Clip, String, Px)>,
-    depths: [HashMap<usize, Arc<Depth>>; 2],
     carved: [HashMap<u64, (Arc<Mips>, Arc<Mips>)>; 2],
+    depths: [HashMap<(usize, u64), Arc<Depth>>; 2],
+    ups: [HashMap<usize, (Px, Arc<Up>)>; 2],
     spare: Vec<Vec<u8>>,
     stamps: HashMap<String, (Option<(u64, SystemTime)>, Option<bool>)>,
     at: f64,
@@ -682,6 +683,7 @@ impl Default for Preview {
             twins: vec![],
             depths: Default::default(),
             carved: Default::default(),
+            ups: Default::default(),
             spare: vec![],
             stamps: HashMap::new(),
             at: -1.,
@@ -1498,21 +1500,28 @@ impl Preview {
             if c.kind == Kind::Model {
                 match self.film(c, at, tl, (pw, ph), k) {
                     Some((px, far, maps)) if a > 0. => {
-                        let ([now, was], [deep, deeper]) = (&mut self.mips, &mut self.depths);
+                        let ([now, was], [deep, deeper], [ups, upper]) = (&mut self.mips, &mut self.depths, &mut self.ups);
                         let soft = front.iris > 0.;
                         let mips = kept(now, was, Arc::as_ptr(&px) as usize + soft as usize, || {
                             Arc::new(Mips::new(px, (pw, ph), soft))
                         });
                         let zoom = eye(tl, c.start, 0., size, None).zoom;
-                        let depth = kept(deep, deeper, Arc::as_ptr(&far) as usize, || {
-                            Arc::new(Depth::new(far, (pw, ph), zoom))
+                        let keep = |f: &Fx| !matches!(f, Fx::Noise(..) | Fx::Fractal { .. } | Fx::Roughen { .. });
+                        let grows: Vec<Fx> = fx::now(&c.fx, i).into_iter().filter(keep).collect();
+                        let spread = fx::reach(&grows, k).unwrap_or(size.0 + size.1);
+                        let depth = kept(deep, deeper, (Arc::as_ptr(&far) as usize, spread.to_bits()), || {
+                            Arc::new(Depth::new(far, (pw, ph), zoom, spread))
                         });
                         let of = Arc::as_ptr(&depth) as usize;
                         if c.matte.is_none() {
-                            shades.extend(
-                                maps.into_iter()
-                                    .filter_map(|(n, px)| Some((*c, i as f64, lights(tl, c).nth(n)?.0, inked(&px, SIDE), px, of))),
-                            );
+                            shades.extend(maps.into_iter().filter_map(|(n, px)| {
+                                let l = lights(tl, c).nth(n)?.0;
+                                let up = match l.diffusion > 0. || soft {
+                                    true => kept(ups, upper, Arc::as_ptr(&px) as usize, || (px.clone(), Arc::new(up(&px, SIDE)))).1,
+                                    false => Arc::default(),
+                                };
+                                Some((*c, i as f64, l, inked(&px, SIDE), px, of, up))
+                            }));
                         }
                         flats.push((*c, i as f64, a, baked, mips, size, (1., 1.), Some(depth)));
                     }
@@ -1640,10 +1649,11 @@ impl Preview {
         let lamp = |l: &Clip, e: &Eye, ahead: f64| {
             let m = mul(&e.view, &pose(l, ((t - l.start) * fps).round() + ahead, size, (0., 0.), false));
             let (long, back) = ((0..3).map(|r| m[r][2].powi(2)).sum::<f64>().sqrt().max(1e-9), inverse(&e.view));
-            let maps = shades.iter().filter(|s| ptr::eq(s.2, l)).map(|(c, i, _, span, px, of)| {
+            let maps = shades.iter().filter(|s| ptr::eq(s.2, l)).map(|(c, i, _, span, px, of, up)| {
                 let (to, ends) = lit(tl, c, l, (*i, 0.), size);
                 Map {
                     px: px.clone(),
+                    up: up.clone(),
                     n: SIDE,
                     of: *of,
                     span: *span,
@@ -1660,6 +1670,11 @@ impl Preview {
                 dark: l.darkness,
                 glow: [2, 1, 0].map(|i| (rgba(&l.color)[i] as f64 / 255.).powf(2.2) * l.power),
                 soft: l.diffusion * k,
+                cone: (l.lamp == "spot").then(|| {
+                    let inner = if l.inner > 0. { l.inner.min(l.size) } else { l.size * 0.8 };
+                    let edge = (l.size.to_radians() / 2.).cos();
+                    (edge, (inner.to_radians() / 2.).cos().max(edge + 1e-4))
+                }),
                 maps: maps.collect(),
             }
         };
@@ -1822,7 +1837,7 @@ impl Preview {
     }
 
     fn film(&mut self, c: &Clip, t: f64, tl: &Timeline, size: (usize, usize), k: f64) -> Option<(Px, Px, Vec<(usize, Px)>)> {
-        let (None, Film::Ready(file)) = (self.look, film(tl, c)) else {
+        let (None, Film::Ready(file)) = (self.look, look(tl, c, t, self.wait, false)) else {
             return None;
         };
         let name = |f: &Path| f.to_string_lossy().into_owned();
@@ -2032,6 +2047,7 @@ impl Preview {
         self.groups[1] = std::mem::take(&mut self.groups[0]);
         self.depths[1] = std::mem::take(&mut self.depths[0]);
         self.carved[1] = std::mem::take(&mut self.carved[0]);
+        self.ups[1] = std::mem::take(&mut self.ups[0]);
         self.spare
             .extend(was.0.into_values().flatten().filter_map(|px| Arc::try_unwrap(px).ok()));
         self.seen = None;

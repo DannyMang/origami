@@ -4,7 +4,9 @@ use crate::{
     shade::{Lamp, Sheds, near, onto},
     space::{Eye, Flat},
 };
-use std::{cell::OnceCell, sync::Arc};
+use std::sync::{Arc, OnceLock};
+
+const STEP: usize = 16;
 
 pub struct Mips(Vec<(Arc<Vec<u8>>, Vec<Option<bool>>, usize, usize)>);
 
@@ -190,6 +192,8 @@ pub struct Depth {
     size: (usize, usize),
     up: Vec<(Vec<u16>, usize, usize)>,
     zoom: f64,
+    spread: f64,
+    back: OnceLock<u16>,
 }
 
 fn nearest<T: Copy>(px: &[T], (w, h): (usize, usize), read: impl Fn(T) -> u16) -> (Vec<u16>, usize, usize) {
@@ -208,7 +212,7 @@ fn nearest<T: Copy>(px: &[T], (w, h): (usize, usize), read: impl Fn(T) -> u16) -
 }
 
 impl Depth {
-    pub fn new(own: Arc<Vec<u8>>, (w, h): (usize, usize), zoom: f64) -> Self {
+    pub fn new(own: Arc<Vec<u8>>, (w, h): (usize, usize), zoom: f64, spread: f64) -> Self {
         let mut up = vec![nearest(own.as_chunks().0, (w, h), u16::from_le_bytes)];
         while let Some((px, w, h)) = up.last()
             && (*w).max(*h) > 1
@@ -220,7 +224,17 @@ impl Depth {
             size: (w, h),
             up,
             zoom,
+            spread,
+            back: OnceLock::new(),
         }
+    }
+
+    pub fn range(&self) -> [f64; 2] {
+        let back = self.back.get_or_init(|| {
+            let all = self.own.as_chunks().0.iter().map(|b| u16::from_le_bytes(*b));
+            all.filter(|v| *v > 0).min().unwrap_or(0)
+        });
+        [self.far(self.up[self.up.len() - 1].0[0]), self.far(*back)]
     }
 
     fn far(&self, v: u16) -> f64 {
@@ -234,7 +248,7 @@ impl Depth {
 
     pub fn span(&self, e: &Eye) -> Option<[usize; 4]> {
         let l = self.up.iter().position(|a| a.1 * a.2 <= 4096)?;
-        let ((px, w, _), (pw, ph), pad) = (&self.up[l], self.size, self.blur(e) as usize + 2);
+        let ((px, w, _), (pw, ph), pad) = (&self.up[l], self.size, (self.blur(e) + self.spread) as usize + 2);
         let full = px.iter().enumerate().filter(|c| *c.1 > 0).map(|c| (c.0 % w, c.0 / w));
         let b = full.fold([usize::MAX, 0, usize::MAX, 0], |b, (x, y)| {
             [b[0].min(x), b[1].max(x + 1), b[2].min(y), b[3].max(y + 1)]
@@ -497,14 +511,11 @@ pub fn cast<'a>(
             .collect(),
         1. / (all as f64).sqrt(),
     );
-    let cap = |d: &Depth| ((d.blur(e) * (0.5 + grain) + 2.).log2().ceil() as usize + 1).min(d.up.len());
+    let cap = |d: &Depth| ((d.blur(e) * (0.5 + grain) + d.spread + 2.).log2().ceil() as usize + 1).min(d.up.len());
     let tops: Vec<usize> = sheets.iter().map(|s| s.depth.map_or(0, cap)).collect();
     let mut hits: Vec<(f64, [f64; 4], &Sheet, usize)> = vec![];
     for (y, row) in (top..).zip(rows.chunks_exact_mut(pw * 4)) {
-        let near: Vec<_> = sheds
-            .iter()
-            .map(|(lod, all, _)| (*lod, near(all, y), vec![OnceCell::new(); sheets.len()]))
-            .collect();
+        let mut near: Vec<_> = sheds.iter().map(|(_, all, ..)| (near(all, y), vec![None; sheets.len()])).collect();
         let seen = |(s, n): (&'a Sheet, usize)| {
             let (b, lim) = (&s.back[2], 1. / e.near());
             let q = b[1] * (y as f64 + 0.5) + b[2];
@@ -621,16 +632,24 @@ pub fn cast<'a>(
                     true => *ink,
                     false => {
                         let p = [(x as f64 + 0.5 - mid.0) * z / e.zoom, (y as f64 + 0.5 - mid.1) * z / e.zoom, *z];
-                        let own = sheets.iter().position(|o| std::ptr::eq(o, *s)).unwrap_or(0);
-                        let lit = lamps
-                            .iter()
-                            .zip(sheds)
-                            .zip(&near)
-                            .fold([1.; 3], |lit, ((l, (.., falls)), (lod, near, mine))| {
-                                let mine = mine[own].get_or_init(|| onto(near, falls[own].as_deref(), y));
-                                let left = l.left(p, sheets, own, (*lod, mine), e, mid);
-                                [0, 1, 2].map(|i| lit[i] * left[i])
-                            });
+                        let own = sheets.element_offset(s).unwrap_or(0);
+                        let lit =
+                            lamps
+                                .iter()
+                                .zip(sheds)
+                                .zip(&mut near)
+                                .fold([1.; 3], |lit, ((l, (lod, _, falls, ends)), (near, mine))| {
+                                    let (row, from, some) =
+                                        mine[own].get_or_insert_with(|| (onto(near, falls[own].as_deref(), y), usize::MAX, vec![]));
+                                    if *from != x / STEP {
+                                        *from = x / STEP;
+                                        let (a, b) = ((*from * STEP) as f64, ((*from + 1) * STEP) as f64);
+                                        some.clear();
+                                        some.extend(row.iter().filter(|n| n.1 <= b && n.2 >= a));
+                                    }
+                                    let left = l.left(p, sheets, own, (*lod, some, ends), e, mid);
+                                    [0, 1, 2].map(|i| lit[i] * left[i])
+                                });
                         match s.takes {
                             2 => [0., 0., 0., ink[3] * (1. - lit[1])],
                             _ => [ink[0] * lit[0], ink[1] * lit[1], ink[2] * lit[2], ink[3]],
@@ -797,7 +816,7 @@ mod tests {
     #[test]
     fn pyramids_keep_the_nearest() {
         let far: Vec<u16> = (0..7 * 5).map(|i| (i * 7919 % 251) as u16 * 200).collect();
-        let d = Depth::new(Arc::new(far.iter().flat_map(|v| v.to_le_bytes()).collect()), (7, 5), 1.);
+        let d = Depth::new(Arc::new(far.iter().flat_map(|v| v.to_le_bytes()).collect()), (7, 5), 1., 0.);
         let most = |l: usize, x: usize, y: usize| (0..7 * 5).filter(|i| i % 7 >> l == x && i / 7 >> l == y).map(|i| far[i]).max();
         for (l, (px, w, h)) in d.up.iter().enumerate() {
             assert_eq!((*w, *h), (7usize.div_ceil(2 << l), 5usize.div_ceil(2 << l)));
@@ -817,6 +836,44 @@ mod tests {
             assert_eq!(mips.cover(at, lod), mips.tap(at, ((0., 0.), 1., level))[3] / 255.);
         }
         assert!(mips.cover((-200., 5.), 1.) == 0. && mips.cover((20., 12.), 1.) > 0.);
+    }
+
+    // a blurred 3d model keeps its soft rim past its outline instead of being cut off there in steps
+    #[test]
+    fn blurred_models_keep_their_rim() {
+        let out = |i: usize| ((i % 64) as f64 - 31.5).hypot((i / 64) as f64 - 31.5) - 8.;
+        let px: Vec<u8> = (0..64 * 64)
+            .flat_map(|i| [200, 100, 50, (255. * (1. - out(i).max(0.) / 8.)).max(0.) as u8])
+            .collect();
+        let far: Vec<u8> = (0..64 * 64)
+            .flat_map(|i| if out(i) > 0. { 0u16 } else { 30000 }.to_le_bytes())
+            .collect();
+        let (inked, mips) = (px.chunks(4).filter(|p| p[3] > 0).count(), Mips::new(Arc::new(px), (64, 64), false));
+        let e = Eye {
+            view: [[1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 1., 0.]],
+            zoom: 400.,
+            focus: 400.,
+            iris: 0.,
+            lens: 50.,
+        };
+        let rim = |spread: f64| {
+            let (d, mut px) = (Depth::new(Arc::new(far.clone()), (64, 64), 400., spread), vec![0; 64 * 64 * 4]);
+            let sheet = Sheet {
+                mips: &mips,
+                depth: Some(&d),
+                casts: false,
+                takes: 0,
+                back: [[0.; 3]; 3],
+                span: d.span(&e).unwrap(),
+                alpha: 1.,
+                mul: false,
+                cut: None,
+            };
+            cast(&mut px, (0, 64), &[sheet], (&[], &[], (32., 32.)), &e, (0, 1, 12), false);
+            px.chunks(4).filter(|p| p[3] > 0).count()
+        };
+        assert!(rim(0.) < inked);
+        assert_eq!(rim(40.), inked);
     }
 
     // a text(' ') rotated in 3d, or matted under an aperture, draws nothing instead of crashing

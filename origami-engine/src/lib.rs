@@ -22,7 +22,7 @@ pub use cli::cli;
 pub use export::{Codec, Opts, guard, halt, render, shell, sized};
 pub use memo::{forget, remembered};
 pub use mic::{Mic, inputs};
-pub use model::{Film, film, plugin, wait};
+pub use model::{Film, film, look, plugin, wait};
 pub use origami_lang::NEEDS;
 pub use place::{footprint, place, seat};
 pub use preview::{Preview, near, peaks, thumb, warm};
