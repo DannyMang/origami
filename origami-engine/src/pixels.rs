@@ -82,6 +82,16 @@ pub fn blit(
         let end = (x - x0 + (n as f64 * k).ceil() as usize + 2).min(cols.len());
         cols[x - x0..end].partition_point(|c| *c < (part[0] + s as usize + n) as f64 - 1.)
     };
+    let first = cols.first().filter(|_| k == 1. && cols.iter().all(|u| u.fract() == 0.));
+    let lay = |d: &mut [u8], sum: [f64; 4]| {
+        let (under, back) = (1. - sum[3] * a, 255. - d[3] as f64);
+        for i in 0..3 {
+            let was = d[i] as f64;
+            let ink = if mul { sum[i] * (was + 255. - d[3] as f64) / 255. } else { sum[i] };
+            d[i] = (ink * a + was * under) as u8;
+        }
+        d[3] = (d[3] as f64 + back * sum[3] * a) as u8;
+    };
     let paint = |from: usize, rows: &mut [u8]| {
         for (y, row) in (y0 + from / (pw * 4)..).zip(rows.chunks_exact_mut(pw * 4)) {
             let dy = y as f64 + 0.5 - cy;
@@ -91,6 +101,27 @@ pub fn blit(
             } else {
                 inked(flat).unwrap_or((x0, x0))
             };
+            if let Some(&u) = first
+                && flat.fract() == 0.
+            {
+                let (left, sy) = (x0 as i64 + part[0] as i64 - u as i64, flat as i64 - part[1] as i64);
+                let (lo, hi) = (left.max(lo as i64), (left + part[2] as i64).min(hi as i64));
+                if lo < hi && (0..part[3] as i64).contains(&sy) {
+                    let s = &src[(sy as usize * part[2] + (lo - left) as usize) * 4..];
+                    let d = &mut row[lo as usize * 4..hi as usize * 4];
+                    for (d, s) in d.chunks_exact_mut(4).zip(s.chunks_exact(4)) {
+                        match s[3] {
+                            0 => {}
+                            255 if a == 1. && !mul => d.copy_from_slice(s),
+                            _ => {
+                                let m = s[3] as f64 / 255.;
+                                lay(d, [s[0] as f64 * m, s[1] as f64 * m, s[2] as f64 * m, m]);
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
             let (mut x, mut gap) = (lo, 0);
             while x < hi {
                 let (u, v) = match cols.get(x - x0) {
@@ -107,15 +138,7 @@ pub fn blit(
                     continue;
                 }
                 gap = 0;
-                for i in 0..3 {
-                    let ink = if mul {
-                        sum[i] * (d[i] as f64 + 255. - d[3] as f64) / 255.
-                    } else {
-                        sum[i]
-                    };
-                    d[i] = (ink * a + d[i] as f64 * (1. - sum[3] * a)) as u8;
-                }
-                d[3] = (d[3] as f64 + (255. - d[3] as f64) * sum[3] * a) as u8;
+                lay(d, sum);
             }
         }
     };

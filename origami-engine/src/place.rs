@@ -59,23 +59,23 @@ pub fn part(c: &Clip, (tw, th, x, y): (f64, f64, f64, f64), (pw, ph): (usize, us
             || c.depth.is_some()
             || !c.fx.is_empty()
             || c.grade.as_ref().is_some_and(|g| g.vignette.is_some())
-            || c.rotate != Val::Fixed(0.)
-            || ![Some(&c.scale), c.pos.0.as_ref(), c.pos.1.as_ref()]
+            || c.kind == Kind::Video && c.rotate != Val::Fixed(0.)
+            || ![Some(&c.scale), c.pos.0.as_ref(), c.pos.1.as_ref(), Some(&c.rotate)]
                 .iter()
                 .flatten()
                 .all(|v| matches!(v, Val::Fixed(_))),
         if c.kind == Kind::Video { (16., 2) } else { (2., 1) },
     );
-    let cut = |x: f64, tw: f64, pw: usize| {
-        let from = if whole {
-            0
-        } else {
-            (-pad - x).max(0.).min(tw) as usize / step * step
-        } as f64;
-        let to = if whole { tw } else { (pw as f64 + pad - x).max(from).min(tw) };
+    let (sin, cos) = c.rotate.at(0).to_radians().sin_cos();
+    let ends = [-pad, pw as f64 + pad].map(|a| [-pad, ph as f64 + pad].map(|b| (a - x - tw / 2., b - y - th / 2.)));
+    let cut = |[p, q]: [f64; 2], tw: f64| {
+        let turned = ends.as_flattened().iter().map(|&(dx, dy)| dx * p + dy * q + tw / 2.);
+        let (lo, hi) = turned.fold((f64::MAX, f64::MIN), |r, u| (r.0.min(u), r.1.max(u)));
+        let from = if whole { 0 } else { lo.max(0.).min(tw) as usize / step * step } as f64;
+        let to = if whole { tw } else { hi.max(from).min(tw) };
         (from as usize, to as usize - from as usize)
     };
-    let ((left, wide), (top, high)) = (cut(x, tw, pw), cut(y, th, ph));
+    let ((left, wide), (top, high)) = (cut([cos, sin], tw), cut([-sin, cos], th));
     match c.kind == Kind::Video && (wide < 2 || high < 2) {
         true => [0, 0, tw as usize, th as usize],
         false => [left, top, wide, high],

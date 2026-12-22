@@ -367,9 +367,37 @@ fn file(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
 
 pub type Table = (usize, bool, Vec<[f32; 3]>);
 
+fn decimal(word: &[u8]) -> Option<f32> {
+    let (neg, digits) = word.strip_prefix(b"-").map_or((false, word), |d| (true, d));
+    let (mut m, mut tail, mut dot) = (0u32, 0, false);
+    for &b in digits {
+        match b {
+            b'0'..=b'9' if m < 1 << 20 && tail < 10 => (m, tail) = (m * 10 + u32::from(b - b'0'), tail + usize::from(dot)),
+            b'.' if !dot => dot = true,
+            _ => return None,
+        }
+    }
+    let v = m as f32 / [1., 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10][tail];
+    (digits.len() > usize::from(dot)).then_some(if neg { -v } else { v })
+}
+
+fn row(line: &str) -> Option<[f32; 3]> {
+    let mut words = line
+        .as_bytes()
+        .split(|b| *b == b' ' || *b == b'\t')
+        .filter(|w| !w.is_empty())
+        .map(decimal);
+    let row = [words.next()??, words.next()??, words.next()??];
+    words.next().is_none().then_some(row)
+}
+
 pub fn table(text: &str) -> Option<Table> {
     let (mut n, mut cube, mut t) = (0, true, vec![]);
     for line in text.lines().map(str::trim) {
+        if let Some(row) = row(line) {
+            t.push(row);
+            continue;
+        }
         let mut words = line.split_whitespace();
         let (Some(head), rest) = (words.next(), words.flat_map(str::parse::<f32>).collect::<Vec<_>>()) else {
             continue;
@@ -1597,6 +1625,27 @@ mod tests {
             let want = format!("line 2: {call}(\"a.cube\"): not a .cube file with a 0 to 1 domain");
             assert_eq!(look(text, call), Err(want));
         }
+    }
+
+    // a look file's rows read the same however their numbers are written: signs, missing or extra zeros,
+    // long fractions, exponents, tabs and Windows line ends
+    #[test]
+    fn table_rows_read_every_spelling() {
+        let rows = [
+            "0 0.5 -0",
+            ".5\t5. -.25",
+            "0.123456789012 1048576.5 3e-1",
+            "1 1 1  \r",
+            "\t0.0625000 0.99999994 1.0000001",
+            "-0.000 16777217 0.1",
+        ];
+        let text = format!("LUT_1D_SIZE 6\n{}\n", rows.join("\n"));
+        let bits = |v: Vec<[f32; 3]>| v.into_iter().flatten().map(f32::to_bits).collect::<Vec<_>>();
+        let want = rows.iter().map(|r| {
+            let v: Vec<f32> = r.split_whitespace().map(|w| w.parse().unwrap()).collect();
+            [v[0], v[1], v[2]]
+        });
+        assert_eq!(table(&text).map(|t| bits(t.2)), Some(bits(want.collect())));
     }
 
     // keys() gives the right value on every frame: between keys, before the first, after the last, and for

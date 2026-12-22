@@ -38,29 +38,34 @@ fn fractal(x: f64, y: f64, seed: i64, gain: f64, ratio: f64, memo: &mut [Corners
 pub fn taps(px: &[u8], [left, top, w, h]: [usize; 4], u: f64, v: f64) -> [f64; 4] {
     let ((ux, vy), mut sum) = ((u.floor(), v.floor()), [0.; 4]);
     let (fx, fy) = (u - ux, v - vy);
-    let mut tap = |ox: i64, oy: i64, m: f64| {
-        let (sx, sy) = (ux as i64 + ox - left as i64, vy as i64 + oy - top as i64);
-        if sx < 0 || sy < 0 || sx >= w as i64 || sy >= h as i64 {
-            return;
-        }
-        let s = &px[(sy as usize * w + sx as usize) * 4..][..4];
+    let (x, y) = (ux as i64 - left as i64, vy as i64 - top as i64);
+    let mut tap = |s: &[u8], m: f64| {
         let m = m * s[3] as f64 / 255.;
-        for i in 0..3 {
-            sum[i] += s[i] as f64 * m;
+        let ink = [s[0] as f64, s[1] as f64, s[2] as f64, 1.];
+        for i in 0..4 {
+            sum[i] += ink[i] * m;
         }
-        sum[3] += m;
     };
-    match fx == 0. && fy == 0. {
-        true => tap(0, 0, 1.),
-        false => {
-            for (ox, oy, m) in [
-                (0, 0, (1. - fx) * (1. - fy)),
-                (1, 0, fx * (1. - fy)),
-                (0, 1, (1. - fx) * fy),
-                (1, 1, fx * fy),
-            ] {
-                tap(ox, oy, m);
-            }
+    let one = fx == 0. && fy == 0.;
+    if !one && x >= 0 && y >= 0 && x < w as i64 - 1 && y < h as i64 - 1 {
+        let i = (y as usize * w + x as usize) * 4;
+        let (up, low) = (&px[i..][..8], &px[i + w * 4..][..8]);
+        tap(&up[..4], (1. - fx) * (1. - fy));
+        tap(&up[4..], fx * (1. - fy));
+        tap(&low[..4], (1. - fx) * fy);
+        tap(&low[4..], fx * fy);
+        return sum;
+    }
+    let ways = [
+        (0, 0, (1. - fx) * (1. - fy)),
+        (1, 0, fx * (1. - fy)),
+        (0, 1, (1. - fx) * fy),
+        (1, 1, fx * fy),
+    ];
+    for &(ox, oy, m) in &ways[..if one { 1 } else { 4 }] {
+        let (sx, sy) = (x.saturating_add(ox), y.saturating_add(oy));
+        if sx >= 0 && sy >= 0 && sx < w as i64 && sy < h as i64 {
+            tap(&px[(sy as usize * w + sx as usize) * 4..][..4], m);
         }
     }
     sum
@@ -121,7 +126,10 @@ fn down(mut rows: Vec<&mut [f32]>, r: usize, n: f32) {
 }
 
 fn blur(px: &[u8], w: usize, r: usize) -> Vec<u8> {
-    let pre = |p: &[u8]| [0, 1, 2, 3].map(|i| if i < 3 { p[i] as f32 * p[3] as f32 / 255. } else { p[3] as f32 });
+    let pre = |p: &[u8]| {
+        let a = p[3] as f32;
+        [p[0] as f32 * a / 255., p[1] as f32 * a / 255., p[2] as f32 * a / 255., a]
+    };
     let (mut a, n, cols) = (
         vec![0.; px.len()],
         (2 * r + 1) as f32,
@@ -134,22 +142,16 @@ fn blur(px: &[u8], w: usize, r: usize) -> Vec<u8> {
     });
     for _ in 0..3 {
         spread(&mut a, w * 4, |_, rows| {
-            let mut src = vec![0.; (w + 3 * r + 1) * 4];
-            let step = |sum: &mut [f32; 4], (add, old): (&[f32], &[f32])| {
-                for c in 0..4 {
-                    sum[c] += add[c] - old[c];
-                }
-            };
+            let mut src = vec![[0.; 4]; w + 3 * r + 1];
+            let step = |sum: [f32; 4], (add, old): (&[f32; 4], &[f32; 4])| [0, 1, 2, 3].map(|c| sum[c] + (add[c] - old[c]));
             for row in rows.chunks_exact_mut(w * 4) {
-                let mut sum = [0.; 4];
-                src[(2 * r + 1) * 4..][..w * 4].copy_from_slice(row);
-                let mut pairs = src[(2 * r + 1) * 4..].chunks_exact(4).zip(src.chunks_exact(4));
-                pairs.by_ref().take(r).for_each(|p| step(&mut sum, p));
-                for (d, p) in row.chunks_exact_mut(4).zip(pairs) {
-                    step(&mut sum, p);
-                    for c in 0..4 {
-                        d[c] = sum[c] / n;
-                    }
+                let row = row.as_chunks_mut::<4>().0;
+                src[2 * r + 1..][..w].copy_from_slice(row);
+                let mut pairs = src[2 * r + 1..].iter().zip(&src);
+                let mut sum = pairs.by_ref().take(r).fold([0.; 4], step);
+                for (d, p) in row.iter_mut().zip(pairs) {
+                    sum = step(sum, p);
+                    *d = sum.map(|v| v / n);
                 }
             }
         });
@@ -165,8 +167,8 @@ fn blur(px: &[u8], w: usize, r: usize) -> Vec<u8> {
         thread::scope(|s| parts.into_iter().for_each(|rows| drop(s.spawn(move || down(rows, r, n)))));
     }
     let post = |p: &[f32]| {
-        let un = |v: f32| if p[3] > 0. { v * 255. / p[3] } else { v }.min(255.) as u8;
-        [un(p[0]), un(p[1]), un(p[2]), p[3].min(255.) as u8]
+        let (k, a) = if p[3] > 0. { (255., p[3]) } else { (1., 1.) };
+        [p[0] * k / a, p[1] * k / a, p[2] * k / a, p[3]].map(|v| v.min(255.) as u8)
     };
     let mut out = vec![0; px.len()];
     spread(&mut out, 4, |from, part| {
