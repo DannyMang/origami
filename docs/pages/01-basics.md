@@ -85,7 +85,7 @@ origami ir edit.js
 
 - `render` exports the video at the timeline's size, as H.264 with sound. A frame wider or taller than 4096 pixels is saved as HEVC. It writes over `out.mp4` if it is there.
 - `render --dry-run` exports nothing and prints the ffmpeg command instead.
-- `frame` saves one picture, at a time in seconds. `--view=top`, `front`, `side` or `free` saves one of the [3D views](space.html#views) instead of the camera's.
+- `frame` saves one picture, at a time in seconds. A time between two frames saves the nearer one, as the playhead shows it. `--view=top`, `front`, `side` or `free` saves one of the [3D views](space.html#views) instead of the camera's.
 - `ir` prints the timeline the script makes, as JSON: every clip with its start, end and values.
 - `render` and `frame` refuse to write over a file the script reads.
 

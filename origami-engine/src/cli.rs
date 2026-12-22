@@ -41,11 +41,12 @@ pub fn cli() -> Result<()> {
             let mut preview = Preview::default();
             preview.look = look.into_iter().find(|l| flag(l.0)).map(|l| l.1);
             preview.wait = true;
-            let t: f64 = t.parse()?;
+            let (fps, t) = (tl.fps as f64, t.parse::<f64>()?);
+            let at = (t * fps).round().min((tl.duration * fps - 1e-6).ceil() - 1.).max(0.) / fps;
             if preview.look.is_none() {
-                wait(&tl, (t, t), |_, _| {})?;
+                wait(&tl, (at, at), |_, _| {})?;
             }
-            let px = preview.frame(&tl, t, (tl.size.0 as usize, tl.size.1 as usize));
+            let px = preview.frame(&tl, at, (tl.size.0 as usize, tl.size.1 as usize));
             if origami_lang::lost() != calm {
                 bail!("could not draw the frame at {t} seconds: reading the media took too long while the Mac was busy: try again");
             }
