@@ -134,6 +134,17 @@ pub fn frozen(c: &Clip) -> bool {
         && c.vals().all(|v| fixed(v.1))
 }
 
+pub fn drifts(c: &Clip) -> bool {
+    let varies = |v: &Val| matches!(v, Val::Frames(_, s, _) if s.iter().any(|x| *x != s[0]));
+    c.kind == Kind::Text
+        && c.background.is_empty()
+        && c.fx.is_empty()
+        && c.grade.is_none()
+        && c.rotate == Val::Fixed(0.)
+        && matches!(c.scale, Val::Fixed(_))
+        && [&c.pos.0, &c.pos.1].into_iter().flatten().any(varies)
+}
+
 pub fn live(c: &Clip, t: f64) -> bool {
     c.start <= t + 1e-6 && t + 1e-6 < c.end
 }
