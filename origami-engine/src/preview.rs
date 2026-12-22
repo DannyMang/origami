@@ -1558,6 +1558,11 @@ impl Preview {
                 dark: l.darkness,
                 glow: [2, 1, 0].map(|i| (rgba(&l.color)[i] as f64 / 255.).powf(2.2) * l.power),
                 soft: l.diffusion * k,
+                cone: (l.lamp == "spot").then(|| {
+                    let inner = if l.inner > 0. { l.inner.min(l.size) } else { l.size * 0.8 };
+                    let edge = (l.size.to_radians() / 2.).cos();
+                    (edge, (inner.to_radians() / 2.).cos().max(edge + 1e-4))
+                }),
                 maps: maps.collect(),
             }
         };
