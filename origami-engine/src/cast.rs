@@ -8,7 +8,36 @@ use std::sync::{Arc, OnceLock};
 
 const STEP: usize = 16;
 
-pub struct Mips(Vec<(Arc<Vec<u8>>, Vec<Option<bool>>, usize, usize)>);
+type Level = (Arc<Vec<u8>>, Vec<Option<bool>>, (usize, usize), [usize; 4], [usize; 4]);
+
+pub struct Mips(Vec<Level>, bool);
+
+const CLEAR: [u8; 4] = [0; 4];
+pub const HOLE: usize = 32;
+
+fn slip(x: i64, from: usize, gone: usize) -> i64 {
+    (x - gone as i64).max(x.min(from as i64))
+}
+
+fn past(u: f64, from: usize, gone: usize) -> usize {
+    let x = u.floor() as i64;
+    (x - slip(x, from, gone)) as usize
+}
+
+fn spot(l: &Level, x: usize, y: usize) -> Option<usize> {
+    let ([x0, y0, w, h], [p, q, r, s]) = (l.3, l.4);
+    let (x, y) = (slip(x as i64, p, r) as usize, slip(y as i64, q, s) as usize);
+    let (dx, dy) = (x.wrapping_sub(x0), y.wrapping_sub(y0));
+    (dx < w && dy < h).then_some(dy * w + dx)
+}
+
+fn texel(l: &Level, x: usize, y: usize) -> &[u8] {
+    spot(l, x, y).map_or(&CLEAR, |i| &l.0[i * 4..][..4])
+}
+
+fn flag(l: &Level, x: usize, y: usize) -> Option<bool> {
+    spot(l, x, y).map_or(Some(false), |i| l.1[i])
+}
 
 fn even(base: &[u8], wide: usize, l: usize, was: &[Option<bool>], (w, h): (usize, usize)) -> Vec<Option<bool>> {
     let nw = w.div_ceil(2);
@@ -38,7 +67,68 @@ fn even(base: &[u8], wide: usize, l: usize, was: &[Option<bool>], (w, h): (usize
     out
 }
 
-pub(crate) fn halve(px: &[u8], (w, h): (usize, usize)) -> (Vec<u8>, usize, usize) {
+fn alike<'a>(
+    at: impl Fn(usize, usize) -> &'a [u8] + Sync,
+    was: impl Fn(usize, usize) -> bool + Sync,
+    (w, h): (usize, usize),
+    to: [usize; 4],
+) -> Vec<Option<bool>> {
+    let (nw, mut out) = (to[2], vec![None; to[2] * to[3]]);
+    let fill = |from: usize, rows: &mut [Option<bool>]| {
+        for (y, row) in (to[1] + from / nw.max(1)..).zip(rows.chunks_exact_mut(nw.max(1))) {
+            for (x, f) in (to[0]..).zip(row.iter_mut()) {
+                let (one, kids) = (
+                    at(x * 2, y * 2),
+                    [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(ox, oy)| (x * 2 + ox, y * 2 + oy)),
+                );
+                let mut kids = kids.iter().filter(|k| k.0 < w && k.1 < h);
+                let same = kids.all(|&(kx, ky)| {
+                    let s = at(kx, ky);
+                    was(kx, ky) && s[3] == one[3] && (s[3] == 0 || s == one)
+                });
+                *f = same.then_some(one[3] > 0);
+            }
+        }
+    };
+    match out.len() < 1 << 14 {
+        true => fill(0, &mut out),
+        false => spread(&mut out, nw, fill),
+    }
+    out
+}
+
+fn shrink(px: &[u8], [x0, y0, w, h]: [usize; 4]) -> (Vec<u8>, [usize; 4]) {
+    let to = [x0 / 2, y0 / 2, (x0 + w).div_ceil(2) - x0 / 2, (y0 + h).div_ceil(2) - y0 / 2];
+    let nw = to[2];
+    let mut out = vec![0; nw * to[3] * 4];
+    let fill = |from: usize, rows: &mut [u8]| {
+        for (y, row) in (to[1] + from / (nw * 4).max(1)..).zip(rows.chunks_exact_mut((nw * 4).max(1))) {
+            for (x, d) in (to[0]..).zip(row.chunks_exact_mut(4)) {
+                let mut sum = [0u32; 4];
+                for (sx, sy) in [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(ox, oy)| (x * 2 + ox, y * 2 + oy)) {
+                    let (dx, dy) = (sx.wrapping_sub(x0), sy.wrapping_sub(y0));
+                    if dx < w && dy < h {
+                        let s = &px[(dy * w + dx) * 4..][..4];
+                        for i in 0..3 {
+                            sum[i] += s[i] as u32 * s[3] as u32;
+                        }
+                        sum[3] += s[3] as u32;
+                    }
+                }
+                if sum[3] > 0 {
+                    d.copy_from_slice(&[0, 1, 2, 3].map(|i| if i < 3 { sum[i] / sum[3] } else { (sum[3] + 2) / 4 } as u8));
+                }
+            }
+        }
+    };
+    match out.len() < 1 << 16 {
+        true => fill(0, &mut out),
+        false => spread(&mut out, nw * 4, fill),
+    }
+    (out, to)
+}
+
+pub(crate) fn halve(px: &[u8], (w, h): (usize, usize)) -> Vec<u8> {
     let (nw, nh) = (w.div_ceil(2), h.div_ceil(2));
     let mut out = vec![0; nw * nh * 4];
     let fill = |from: usize, rows: &mut [u8]| {
@@ -64,12 +154,13 @@ pub(crate) fn halve(px: &[u8], (w, h): (usize, usize)) -> (Vec<u8>, usize, usize
         true => fill(0, &mut out),
         false => spread(&mut out, nw * 4, fill),
     }
-    (out, nw, nh)
+    out
 }
 
-fn fetch(px: &[u8], (w, h): (usize, usize), (u, v): (f64, f64), m: f64) -> [f64; 4] {
+#[inline(always)]
+fn fetch(px: &[u8], (w, h): (usize, usize), (u, v): (f64, f64), (x0, y0): (usize, usize), m: f64) -> [f64; 4] {
     let (ux, vy) = (u.floor(), v.floor());
-    let ((fx, fy), (x, y)) = ((u - ux, v - vy), (ux as i64, vy as i64));
+    let ((fx, fy), (x, y)) = ((u - ux, v - vy), (ux as i64 - x0 as i64, vy as i64 - y0 as i64));
     if x < -1 || y < -1 || x >= w as i64 || y >= h as i64 {
         return [0.; 4];
     }
@@ -89,33 +180,71 @@ fn fetch(px: &[u8], (w, h): (usize, usize), (u, v): (f64, f64), m: f64) -> [f64;
     [0, 1, 2, 3].map(|i| a[i] + b[i] + (c[i] + d[i]))
 }
 
+fn tuck(low: Vec<Level>, (w, h): (usize, usize), hole: [usize; 4]) -> Vec<Level> {
+    let steps = HOLE.trailing_zeros() as usize;
+    let at = |(l, (px, same, _, at, _)): (usize, Level)| (px, same, (w.div_ceil(1 << l), h.div_ceil(1 << l)), at, hole.map(|v| v >> l));
+    let mut all: Vec<Level> = low.into_iter().take(steps + 1).enumerate().map(at).collect();
+    if let Some(top) = all.pop() {
+        let (w, h) = top.2;
+        let (px, same) = (0..w * h)
+            .map(|i| (texel(&top, i % w, i / w).as_chunks::<4>().0[0], flag(&top, i % w, i / w)))
+            .unzip::<_, _, Vec<_>, Vec<_>>();
+        all.push((Arc::new(px.into_flattened()), same, (w, h), [0, 0, w, h], [0; 4]));
+    }
+    all
+}
+
 impl Mips {
-    pub fn new(px: Arc<Vec<u8>>, (w, h): (usize, usize), deep: bool) -> Self {
-        let mut all = vec![(px.clone(), vec![], w, h)];
-        while let Some((low, was, lw, lh)) = all.last()
+    pub fn new(px: Arc<Vec<u8>>, (w, h): (usize, usize), [x, y, cw, ch]: [usize; 4], hole: [usize; 4], deep: bool) -> Self {
+        let whole = [x, y, cw, ch] == [0, 0, w, h];
+        let mut all = match hole == [0; 4] {
+            true => vec![(px.clone(), vec![], (w, h), [x, y, cw, ch], hole)],
+            false => tuck(Self::new(px.clone(), (cw, ch), [0, 0, cw, ch], [0; 4], true).0, (w, h), hole),
+        };
+        while let Some((low, was, (lw, lh), at, _)) = all.last()
             && deep
             && (*lw).max(*lh) > 1
             && (*lw).min(*lh) > 0
         {
-            let (same, (small, nw, nh)) = (even(&px, w, all.len() - 1, was, (*lw, *lh)), halve(low, (*lw, *lh)));
-            all.push((Arc::new(small), same, nw, nh));
+            let (l, size, half) = (all.len() - 1, (*lw, *lh), (lw.div_ceil(2), lh.div_ceil(2)));
+            let ((small, to), same) = match whole {
+                true => ((halve(low, size), [0, 0, half.0, half.1]), even(&px, w, l, was, size)),
+                false => {
+                    let (small, to) = shrink(low, *at);
+                    let same = alike(
+                        |a, b| texel(&all[0], a << l, b << l),
+                        |a, b| l == 0 || flag(&all[l], a, b).is_some(),
+                        size,
+                        to,
+                    );
+                    ((small, to), same)
+                }
+            };
+            all.push((Arc::new(small), same, half, to, [0; 4]));
         }
-        Self(all)
+        Self(all, whole)
     }
 
     pub fn size(&self) -> (f64, f64) {
-        (self.0[0].2 as f64, self.0[0].3 as f64)
+        let (w, h) = self.0[0].2;
+        (w as f64, h as f64)
+    }
+
+    fn ink(&self) -> [f64; 4] {
+        let ([x, y, w, h], [_, _, r, s]) = (self.0[0].3, self.0[0].4);
+        [x, y, x + w + r, y + h + s].map(|v| v as f64)
     }
 
     pub fn cut(&self, key: impl Fn(f64, f64) -> f64 + Sync) -> Self {
-        let (px, _, w, h) = &self.0[0];
-        let mut own = px.to_vec();
+        let (w, h) = self.0[0].2;
+        let mut own = vec![0; w * h * 4];
         spread(&mut own, w * 4, |from, rows| {
             for (i, d) in (from / 4..).zip(rows.chunks_exact_mut(4)) {
+                d.copy_from_slice(texel(&self.0[0], i % w, i / w));
                 d[3] = (d[3] as f64 * key((i % w) as f64 + 0.5, (i / w) as f64 + 0.5)).round() as u8;
             }
         });
-        Self::new(Arc::new(own), (*w, *h), true)
+        Self::new(Arc::new(own), (w, h), [0, 0, w, h], [0; 4], true)
     }
 
     fn blank(&self, [[u0, u1], [v0, v1]]: [[f64; 2]; 2]) -> (usize, usize) {
@@ -124,42 +253,84 @@ impl Mips {
             return (1, 1);
         }
         let l = ((u1 - u0).min(v1 - v0) / 2.).log2().ceil().min(top as f64) as usize;
-        let (_, same, lw, lh) = &self.0[l];
+        let (level, (lw, lh)) = (&self.0[l], self.0[l].2);
         let cell = |a: f64, n: usize| ((a.max(0.) as usize) >> l).min(n - 1);
-        let ((x0, x1), (y0, y1)) = ((cell(u0, *lw), cell(u1, *lw)), (cell(v0, *lh), cell(v1, *lh)));
-        let cells = (y0..y1 + 1).flat_map(|y| (x0..x1 + 1).map(move |x| y * lw + x));
+        let ((x0, x1), (y0, y1)) = ((cell(u0, lw), cell(u1, lw)), (cell(v0, lh), cell(v1, lh)));
+        let cells = (y0..y1 + 1).flat_map(|y| (x0..x1 + 1).map(move |x| (x, y)));
         (
-            cells.filter(|i| same.get(*i) == Some(&Some(false))).count(),
+            cells.filter(|&(x, y)| l > 0 && flag(level, x, y) == Some(false)).count(),
             (x1 - x0 + 1) * (y1 - y0 + 1),
         )
     }
 
     fn dot(&self, x: usize, y: usize) -> [f64; 4] {
-        let (px, _, w, _) = &self.0[0];
-        let s = &px[(y * w + x) * 4..][..4];
+        let (px, _, (w, _), ..) = &self.0[0];
+        let s = if self.1 {
+            &px[(y * w + x) * 4..][..4]
+        } else {
+            texel(&self.0[0], x, y)
+        };
         let a = s[3] as f64 / 255.;
         [s[0] as f64 * a, s[1] as f64 * a, s[2] as f64 * a, a]
     }
 
     pub fn cover(&self, (u, v): (f64, f64), lod: f64) -> f64 {
         let lod = lod.min(self.0.len() as f64 - 1.);
-        let ((_, _, w, h), k) = (&self.0[lod as usize], 1. / (1u64 << lod as usize) as f64);
-        if u * k < -2. || v * k < -2. || u * k > *w as f64 + 2. || v * k > *h as f64 + 2. {
+        let ((w, h), k) = (self.0[lod as usize].2, 1. / (1u64 << lod as usize) as f64);
+        if u * k < -2. || v * k < -2. || u * k > w as f64 + 2. || v * k > h as f64 + 2. {
             return 0.;
         }
         self.tap((u, v), ((0., 0.), 1., lod))[3] / 255.
     }
 
-    fn flat(&self, (u, v): (f64, f64), (ru, rv): (f64, f64)) -> Option<&[u8]> {
+    fn flat(&self, at: (f64, f64), reach: (f64, f64)) -> Option<&[u8]> {
+        match (self.1, self.0[0].4[2]) {
+            (true, _) => self.flat_in::<false>(at, reach),
+            (false, 0) => self.flat_in::<true>(at, reach),
+            _ => self.flat_by(at, reach),
+        }
+    }
+
+    #[inline(always)]
+    fn flat_in<const CUT: bool>(&self, (u, v): (f64, f64), (ru, rv): (f64, f64)) -> Option<&[u8]> {
         let l = ((ru.max(rv) * 2.).ceil() as usize).next_power_of_two().trailing_zeros() as usize;
-        let ((px, same, w, h), l, (sw, sh)) = (&self.0[l.min(self.0.len() - 1)], l.min(self.0.len() - 1), self.size());
+        let ((px, same, (w, h), [ox, oy, cw, ch], _), l, (sw, sh)) =
+            (&self.0[l.min(self.0.len() - 1)], l.min(self.0.len() - 1), self.size());
         let edge = |a: f64, n: usize| ((a.max(0.) as usize) >> l).min(n.saturating_sub(1));
         let ((x0, x1), (y0, y1)) = ((edge(u - ru, *w), edge(u + ru, *w)), (edge(v - rv, *h), edge(v + rv, *h)));
-        let (at, inked) = (|x: usize, y: usize| &px[(y * w + x) * 4..][..4], (*same.get(y0 * w + x0)?)?);
+        if CUT && l > 0 && (x1 < *ox || y1 < *oy || x0 >= ox + cw || y0 >= oy + ch) {
+            return Some(&CLEAR);
+        }
+        if CUT && (x0 < *ox || y0 < *oy || x1 >= ox + cw || y1 >= oy + ch) {
+            return self.flat_by((u, v), (ru, rv));
+        }
+        let (wide, (ox, oy)) = if CUT { (cw, (*ox, *oy)) } else { (w, (0, 0)) };
+        let spot = |x: usize, y: usize| (y - oy) * wide + x - ox;
+        let (at, inked) = (|x: usize, y: usize| &px[spot(x, y) * 4..][..4], (*same.get(spot(x0, y0))?)?);
         let whole = u >= ru && v >= rv && u + ru <= sw && v + rv <= sh && ((x1 + 1) << l) as f64 <= sw && ((y1 + 1) << l) as f64 <= sh;
         let one = self.0.last().is_some_and(|top| top.1.first().is_some_and(Option::is_some));
-        let all = one || (y0..y1 + 1).all(|y| (x0..x1 + 1).all(|x| same[y * w + x] == Some(inked) && (!inked || at(x, y) == at(x0, y0))));
+        let all = one || (y0..y1 + 1).all(|y| (x0..x1 + 1).all(|x| same[spot(x, y)] == Some(inked) && (!inked || at(x, y) == at(x0, y0))));
         (all && (!inked || whole)).then(|| at(x0, y0))
+    }
+
+    #[inline(never)]
+    fn flat_by(&self, (u, v): (f64, f64), (ru, rv): (f64, f64)) -> Option<&[u8]> {
+        let l = ((ru.max(rv) * 2.).ceil() as usize).next_power_of_two().trailing_zeros() as usize;
+        let (l, (sw, sh), top) = (l.min(self.0.len() - 1), self.size(), self.0.len() - 1);
+        let (level, (w, h)) = (&self.0[l], self.0[l].2);
+        let edge = |a: f64, n: usize| ((a.max(0.) as usize) >> l).min(n.saturating_sub(1));
+        let ((x0, x1), (y0, y1)) = ((edge(u - ru, w), edge(u + ru, w)), (edge(v - rv, h), edge(v + rv, h)));
+        let [p, q, r, s] = self.0[0].4;
+        if l > 0 && p <= x0 << l && (x1 + 1) << l <= p + r && q <= y0 << l && (y1 + 1) << l <= q + s {
+            return Some(texel(level, x0, y0));
+        }
+        let inked = (l > 0).then(|| flag(level, x0, y0)).flatten()?;
+        let whole = u >= ru && v >= rv && u + ru <= sw && v + rv <= sh && ((x1 + 1) << l) as f64 <= sw && ((y1 + 1) << l) as f64 <= sh;
+        let one = top > 0 && flag(&self.0[top], 0, 0).is_some();
+        let first = texel(level, x0, y0);
+        let same = |x: usize, y: usize| flag(level, x, y) == Some(inked) && (!inked || texel(level, x, y) == first);
+        let all = one || (y0..y1 + 1).all(|y| (x0..x1 + 1).all(|x| same(x, y)));
+        (all && (!inked || whole)).then_some(first)
     }
 
     fn reach(&self, ax: (f64, f64), ay: (f64, f64), most: f64) -> ((f64, f64), f64, f64) {
@@ -170,15 +341,30 @@ impl Mips {
         (long, n, if most > 2. { lod } else { lod.round() })
     }
 
-    fn tap(&self, (u, v): (f64, f64), (long, n, lod): ((f64, f64), f64, f64)) -> [f64; 4] {
+    fn tap(&self, at: (f64, f64), reach: ((f64, f64), f64, f64)) -> [f64; 4] {
+        match (self.1, self.0[0].4[2]) {
+            (true, _) => self.taps::<false, false>(at, reach),
+            (false, 0) => self.taps::<true, false>(at, reach),
+            _ => self.taps::<true, true>(at, reach),
+        }
+    }
+
+    #[inline(never)]
+    fn taps<const CUT: bool, const HOLED: bool>(&self, (u, v): (f64, f64), (long, n, lod): ((f64, f64), f64, f64)) -> [f64; 4] {
         let mut sum = [0.; 4];
         for j in 0..n as usize {
             let s = (j as f64 + 0.5) / n - 0.5;
             let (pu, pv) = (u + long.0 * s, v + long.1 * s);
             for (l, m) in [(lod as usize, 1. - lod.fract()), (lod as usize + 1, lod.fract())] {
                 if m > 0. {
-                    let ((px, _, w, h), k) = (&self.0[l], 1. / (1u64 << l) as f64);
-                    let t = fetch(px, (*w, *h), (pu * k - 0.5, pv * k - 0.5), m);
+                    let ((px, _, _, [x0, y0, w, h], hole), k) = (&self.0[l], 1. / (1u64 << l) as f64);
+                    let at = (pu * k - 0.5, pv * k - 0.5);
+                    let from = match (CUT, HOLED) {
+                        (false, _) => (0, 0),
+                        (true, false) => (*x0, *y0),
+                        (true, true) => (past(at.0, hole[0], hole[2]), past(at.1, hole[1], hole[3])),
+                    };
+                    let t = fetch(px, (*w, *h), at, from, m);
                     sum = [0, 1, 2, 3].map(|i| sum[i] + t[i]);
                 }
             }
@@ -417,11 +603,21 @@ fn may(s: &Sheet, e: &Eye, y: f64, (t0, t1): (f64, f64), grain: f64) -> bool {
         let size = (k * t0 + c).abs().max((k * t1 + c).abs()) * q(t0).abs().max(q(t1).abs()) + p;
         most + p + 1e-6 * size < 0.
     };
+    let edges = |[x0, y0, x1, y1]: [f64; 4], (pu, pv): (f64, f64)| {
+        out((g[0] - x0 * g[2], o[0] - x0 * o[2]), pu)
+            || out((x1 * g[2] - g[0], x1 * o[2] - o[0]), pu)
+            || out((g[1] - y0 * g[2], o[1] - y0 * o[2]), pv)
+            || out((y1 * g[2] - g[1], y1 * o[2] - o[1]), pv)
+    };
     let (pu, pv) = (pad(0), pad(1));
-    !(out((g[0] + g[2], o[0] + o[2]), pu)
-        || out(((w + 1.) * g[2] - g[0], (w + 1.) * o[2] - o[0]), pu)
-        || out((g[1] + g[2], o[1] + o[2]), pv)
-        || out(((h + 1.) * g[2] - g[1], (h + 1.) * o[2] - o[1]), pv))
+    if s.mips.1 {
+        return !(out((g[0] + g[2], o[0] + o[2]), pu)
+            || out(((w + 1.) * g[2] - g[0], (w + 1.) * o[2] - o[0]), pu)
+            || out((g[1] + g[2], o[1] + o[2]), pv)
+            || out(((h + 1.) * g[2] - g[1], (h + 1.) * o[2] - o[1]), pv));
+    }
+    let ([x0, y0, x1, y1], far) = (s.mips.ink(), pu.max(pv) * 16.);
+    !(edges([-1., -1., w + 1., h + 1.], (pu, pv)) || edges([x0 - 8., y0 - 8., x1 + 8., y1 + 8.], (far, far)))
 }
 
 fn trim(s: &Sheet, e: &Eye, y: usize, (mut lo, mut hi): (usize, usize), grain: f64) -> (usize, usize) {
@@ -680,13 +876,13 @@ mod tests {
         let px: Vec<u8> = (0..64 * 64)
             .flat_map(|i| if i % 64 < 32 { [9, 8, 7, 255] } else { [0; 4] })
             .collect();
-        let mips = Mips::new(Arc::new(px), (64, 64), true);
+        let mips = Mips::new(Arc::new(px), (64, 64), [0, 0, 64, 64], [0; 4], true);
         assert_eq!(mips.flat((16., 32.), (4., 4.)), Some(&[9, 8, 7, 255][..]));
         assert_eq!(mips.flat((48., 32.), (4., 4.)).map(|c| c[3]), Some(0));
         assert_eq!(mips.flat((62., 32.), (4., 4.)).map(|c| c[3]), Some(0));
         assert_eq!(mips.flat((32., 32.), (4., 4.)), None);
         assert_eq!(mips.flat((2., 32.), (4., 4.)), None);
-        let one = Mips::new(Arc::new([9, 8, 7, 255].repeat(37 * 23)), (37, 23), true);
+        let one = Mips::new(Arc::new([9, 8, 7, 255].repeat(37 * 23)), (37, 23), [0, 0, 37, 23], [0; 4], true);
         assert_eq!(one.flat((18., 11.), (4., 4.)), Some(&[9, 8, 7, 255][..]));
         assert_eq!(one.flat((35., 11.), (4., 4.)), None);
     }
@@ -694,7 +890,11 @@ mod tests {
     // the ends of a row that cannot touch a turned picture are skipped, and no pixel that can touch it is
     #[test]
     fn rows_skip_only_empty_space() {
-        let (mips, mut kept, mut skipped) = (Mips::new(Arc::new(vec![255; 40 * 30 * 4]), (40, 30), true), 0, 0);
+        let (mips, mut kept, mut skipped) = (
+            Mips::new(Arc::new(vec![255; 40 * 30 * 4]), (40, 30), [0, 0, 40, 30], [0; 4], true),
+            0,
+            0,
+        );
         for (iris, grain) in [(0., 1.), (60., 0.5), (300., 0.25)] {
             let e = Eye {
                 view: [[1., 0., 0., -160.], [0., 1., 0., -90.], [0., 0., 1., 400.]],
@@ -757,8 +957,14 @@ mod tests {
                 _ => [200, 120, 40, 255],
             })
             .collect();
-        let mips = Mips::new(Arc::new(px), (256, 192), true);
-        let full = Mips(mips.0.iter().map(|(p, f, w, h)| (p.clone(), vec![None; f.len()], *w, *h)).collect());
+        let mips = Mips::new(Arc::new(px), (256, 192), [0, 0, 256, 192], [0; 4], true);
+        let full = Mips(
+            mips.0
+                .iter()
+                .map(|(p, f, size, at, hole)| (p.clone(), vec![None; f.len()], *size, *at, *hole))
+                .collect(),
+            true,
+        );
         let (mut seen, mut skipped) = (0, 0);
         for (iris, grain) in [(0., 1.), (60., 0.5), (300., 0.25)] {
             let e = Eye {
@@ -812,6 +1018,91 @@ mod tests {
         assert!(skipped * 5 > seen, "{seen} {skipped}");
     }
 
+    // a picture kept only where it drew has the same levels and draws in 3d exactly like the whole picture with
+    // clear pixels around it, and so does a rect kept without most of its even middle, sharp or blurred, near or
+    // far, square on or turned away
+    #[test]
+    fn drawn_parts_draw_like_the_whole() {
+        let (w, h, [x0, y0, cw, ch]) = (61, 37, [13, 7, 21, 17]);
+        let ink = |x: usize, y: usize| match (x0..x0 + cw).contains(&x) && (y0..y0 + ch).contains(&y) {
+            true => [(x * 7) as u8, (y * 11) as u8, 90, if (x + y) % 5 == 0 { 0 } else { 255 - x as u8 }],
+            false => [0; 4],
+        };
+        let all = (0..h).flat_map(|y| (0..w).flat_map(move |x| ink(x, y))).collect();
+        let part = (y0..y0 + ch).flat_map(|y| (x0..x0 + cw).flat_map(move |x| ink(x, y))).collect();
+        let some = (
+            Mips::new(Arc::new(all), (w, h), [0, 0, w, h], [0; 4], true),
+            Mips::new(Arc::new(part), (w, h), [x0, y0, cw, ch], [0; 4], true),
+        );
+        let plate = |radius: f64| {
+            let c = origami_lang::Clip {
+                w: 241,
+                h: 170,
+                radius,
+                ..crate::tests::clip("rect", "")
+            };
+            let (size, ink) = ((640., 360.), [255, 136, 0, 204]);
+            let (w, h) = crate::shape::extent(&c, size, 1.3);
+            let hole = crate::shape::hole(&c, (w, h), 1.3).unwrap();
+            let (all, rim) = (
+                crate::shape::cut(&c, size, 1.3, 0, [0, 0, w, h], ink),
+                crate::shape::rim(&c, size, 1.3, hole, ink),
+            );
+            assert!(rim.len() * 4 < all.len());
+            (
+                Mips::new(Arc::new(all), (w, h), [0, 0, w, h], [0; 4], true),
+                Mips::new(Arc::new(rim), (w, h), [0, 0, w - hole[2], h - hole[3]], hole, true),
+            )
+        };
+        let pairs = [some, plate(0.), plate(9.5)];
+        for (whole, kept) in &pairs {
+            assert_eq!(whole.0.len(), kept.0.len());
+            for (l, (a, b)) in whole.0.iter().zip(&kept.0).enumerate() {
+                let at = (0..a.2.1).flat_map(|y| (0..a.2.0).map(move |x| (x, y)));
+                assert!(a.2 == b.2 && at.clone().all(|(x, y)| texel(a, x, y) == texel(b, x, y)), "{l}");
+                assert!(l == 0 || at.clone().all(|(x, y)| flag(a, x, y) == flag(b, x, y)), "{l}");
+            }
+        }
+        for (iris, (whole, kept)) in [0., 60., 300.].into_iter().flat_map(|iris| pairs.iter().map(move |p| (iris, p))) {
+            let e = Eye {
+                view: [[1., 0., 0., -160.], [0., 1., 0., -90.], [0., 0., 1., 400.]],
+                zoom: 400.,
+                focus: 400.,
+                iris,
+                lens: 50.,
+            };
+            for (deg, at, size) in [
+                (0., [60., 40., 0.], 4.),
+                (50., [200., 90., -60.], 4.),
+                (-70., [120., 20., 150.], 2.),
+                (85., [100., 90., -300.], 4.),
+                (20., [150., 70., 600.], 0.5),
+            ] {
+                let ((s, c), (w, h)) = (f64::to_radians(deg).sin_cos(), whole.size());
+                let size = size * 61. / w;
+                let world = [[c * size, 0., s, at[0]], [0., size, 0., at[1]], [-s * size, 0., c, at[2]]];
+                let (back, span) = crate::space::plane(&world, &e, (320, 180), (w, h)).unwrap();
+                let draw = |mips: &Mips| {
+                    let mut rows: Vec<u8> = (0..320 * 180 * 4).map(|i| (i % 251) as u8).collect();
+                    let sheet = Sheet {
+                        mips,
+                        depth: None,
+                        casts: false,
+                        takes: 0,
+                        back,
+                        span,
+                        alpha: 1.,
+                        mul: false,
+                        cut: None,
+                    };
+                    cast(&mut rows, (0, 320), &[sheet], (&[], &[], (160., 90.)), &e, (0, 1, 12), false);
+                    rows
+                };
+                assert!(draw(whole) == draw(kept), "{iris} {deg}");
+            }
+        }
+    }
+
     // when a 3d model is looked at coarsely, each area counts as being as close as its closest point
     #[test]
     fn pyramids_keep_the_nearest() {
@@ -829,7 +1120,7 @@ mod tests {
     #[test]
     fn shadows_end_at_the_picture() {
         let px: Vec<u8> = (0..48 * 32).flat_map(|i| [9, 8, 7, (i * 5 % 256) as u8]).collect();
-        let mips = Mips::new(Arc::new(px), (48, 32), true);
+        let mips = Mips::new(Arc::new(px), (48, 32), [0, 0, 48, 32], [0; 4], true);
         for (i, lod) in (0..90 * 70 * 4).zip([0., 1., 3., 8.].into_iter().cycle()) {
             let at = ((i % 90) as f64 * 1.3 - 40., (i / 90 % 70) as f64 * 1.3 - 40.);
             let level = f64::min(lod, mips.0.len() as f64 - 1.);
@@ -848,7 +1139,10 @@ mod tests {
         let far: Vec<u8> = (0..64 * 64)
             .flat_map(|i| if out(i) > 0. { 0u16 } else { 30000 }.to_le_bytes())
             .collect();
-        let (inked, mips) = (px.chunks(4).filter(|p| p[3] > 0).count(), Mips::new(Arc::new(px), (64, 64), false));
+        let (inked, mips) = (
+            px.chunks(4).filter(|p| p[3] > 0).count(),
+            Mips::new(Arc::new(px), (64, 64), [0, 0, 64, 64], [0; 4], false),
+        );
         let e = Eye {
             view: [[1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 1., 0.]],
             zoom: 400.,
@@ -901,8 +1195,8 @@ mod tests {
             lens: 50.,
         };
         let s = 1. / 400.;
-        let pages =
-            [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]].map(|c: [u8; 4]| Mips::new(Arc::new(c.repeat(64 * 36)), (64, 36), true));
+        let pages = [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]]
+            .map(|c: [u8; 4]| Mips::new(Arc::new(c.repeat(64 * 36)), (64, 36), [0, 0, 64, 36], [0; 4], true));
         let sheets: Vec<_> = (pages.iter().zip([1.6e-4, 0.8e-4, 0.]))
             .map(|(mips, a)| Sheet {
                 mips,

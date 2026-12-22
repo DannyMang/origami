@@ -54,22 +54,45 @@ pub fn place(c: &Clip, (w, h): (f64, f64), k: f64) -> (f64, f64, f64, f64) {
 }
 
 pub fn part(c: &Clip, (tw, th, x, y): (f64, f64, f64, f64), (pw, ph): (usize, usize)) -> [usize; 4] {
-    let whole = !matches!(c.kind, Kind::Rect | Kind::Line | Kind::Path | Kind::Star)
-        || c.depth.is_some()
-        || !c.fx.is_empty()
-        || c.grade.as_ref().is_some_and(|g| g.vignette.is_some())
-        || c.rotate != Val::Fixed(0.)
-        || ![Some(&c.scale), c.pos.0.as_ref(), c.pos.1.as_ref()]
-            .iter()
-            .flatten()
-            .all(|v| matches!(v, Val::Fixed(_)));
+    let (whole, (pad, step)) = (
+        !matches!(c.kind, Kind::Rect | Kind::Line | Kind::Path | Kind::Star | Kind::Video)
+            || c.depth.is_some()
+            || !c.fx.is_empty()
+            || c.grade.as_ref().is_some_and(|g| g.vignette.is_some())
+            || c.rotate != Val::Fixed(0.)
+            || ![Some(&c.scale), c.pos.0.as_ref(), c.pos.1.as_ref()]
+                .iter()
+                .flatten()
+                .all(|v| matches!(v, Val::Fixed(_))),
+        if c.kind == Kind::Video { (16., 2) } else { (2., 1) },
+    );
     let cut = |x: f64, tw: f64, pw: usize| {
-        let from = if whole { 0. } else { (-2. - x).max(0.).min(tw) };
-        let to = if whole { tw } else { (pw as f64 + 2. - x).max(from).min(tw) };
+        let from = if whole {
+            0
+        } else {
+            (-pad - x).max(0.).min(tw) as usize / step * step
+        } as f64;
+        let to = if whole { tw } else { (pw as f64 + pad - x).max(from).min(tw) };
         (from as usize, to as usize - from as usize)
     };
     let ((left, wide), (top, high)) = (cut(x, tw, pw), cut(y, th, ph));
-    [left, top, wide, high]
+    match c.kind == Kind::Video && (wide < 2 || high < 2) {
+        true => [0, 0, tw as usize, th as usize],
+        false => [left, top, wide, high],
+    }
+}
+
+pub fn within([x0, y0, x1, y1]: [f64; 4], (tw, th): (usize, usize)) -> [usize; 4] {
+    let span = |a: f64, b: f64, n: usize| {
+        let lo = ((a * n as f64).max(0.) as usize).saturating_sub(16) / 128 * 128;
+        let hi = (((b * n as f64).ceil().max(0.) as usize + 16).div_ceil(128) * 128).min(n);
+        (lo.min(hi), hi.saturating_sub(lo))
+    };
+    let ((left, wide), (top, high)) = (span(x0, x1, tw), span(y0, y1, th));
+    match wide * high * 2 > tw * th {
+        true => [0, 0, tw, th],
+        false => [left, top, wide, high],
+    }
 }
 
 pub fn footprint(all: &[Clip], size: (f64, f64)) -> Vec<(f64, f64)> {

@@ -408,7 +408,10 @@ mod tests {
     // skipping clips whose shadow cannot reach a spot or cannot land on the lit clip gives exactly the same lighting as checking every clip
     #[test]
     fn shadows_fall_where_they_can() {
-        let (mid, mips) = ((160., 90.), Mips::new(Arc::new(vec![255; 40 * 30 * 4]), (40, 30), true));
+        let (mid, mips) = (
+            (160., 90.),
+            Mips::new(Arc::new(vec![255; 40 * 30 * 4]), (40, 30), [0, 0, 40, 30], [0; 4], true),
+        );
         let e = Eye {
             view: [[1., 0., 0., -160.], [0., 1., 0., -90.], [0., 0., 1., 400.]],
             zoom: 400.,
@@ -504,7 +507,10 @@ mod tests {
     // whose shadow cannot fall inside it
     #[test]
     fn spots_shadow_inside_their_cone() {
-        let (mid, mips) = ((160., 90.), Mips::new(Arc::new(vec![255; 40 * 30 * 4]), (40, 30), true));
+        let (mid, mips) = (
+            (160., 90.),
+            Mips::new(Arc::new(vec![255; 40 * 30 * 4]), (40, 30), [0, 0, 40, 30], [0; 4], true),
+        );
         let e = Eye {
             view: [[1., 0., 0., -160.], [0., 1., 0., -90.], [0., 0., 1., 400.]],
             zoom: 400.,
@@ -550,7 +556,10 @@ mod tests {
     // a clip that lies wholly behind another, as seen from the light, casts nothing on it, so a lit wall stays clean where the roof meets it
     #[test]
     fn faces_behind_cast_nothing() {
-        let (mid, mips) = ((160., 90.), Mips::new(Arc::new(vec![255; 40 * 30 * 4]), (40, 30), true));
+        let (mid, mips) = (
+            (160., 90.),
+            Mips::new(Arc::new(vec![255; 40 * 30 * 4]), (40, 30), [0, 0, 40, 30], [0; 4], true),
+        );
         let e = Eye {
             view: [[1., 0., 0., -160.], [0., 1., 0., -90.], [0., 0., 1., 400.]],
             zoom: 400.,
@@ -606,7 +615,10 @@ mod tests {
     // a shadow on a clip out of focus is as soft as the clip, and stays sharp on one in focus
     #[test]
     fn shadows_blur_with_what_they_fall_on() {
-        let (mid, mips) = ((160., 90.), Mips::new(Arc::new(vec![255; 40 * 30 * 4]), (40, 30), true));
+        let (mid, mips) = (
+            (160., 90.),
+            Mips::new(Arc::new(vec![255; 40 * 30 * 4]), (40, 30), [0, 0, 40, 30], [0; 4], true),
+        );
         let sharp = Eye {
             view: [[1., 0., 0., -160.], [0., 1., 0., -90.], [0., 0., 1., 400.]],
             zoom: 400.,
