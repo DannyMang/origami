@@ -1567,13 +1567,19 @@ impl Preview {
             (flats.iter().map(sheet).collect::<Vec<_>>(), e, lamps)
         };
         let poses: Vec<_> = (0..5).map(|q| shot((q as f64 / 4. - 0.5) * open)).collect();
+        let plain = !self.live && poses.iter().all(|(_, e, lamps)| e.iris == 0. && lamps.is_empty());
         let moved = (0..flats.len()).filter_map(|j| {
             let path: Vec<Flat> = poses.iter().filter_map(|s| Some(s.0[j]?.0)).collect();
-            (path.len() > 1).then(|| drift(&path, size))
+            (path.len() > 1).then(|| drift(&path, size, plain.then(|| flats[j].4.size())))
         });
         let shots = match poses.iter().all(|s| s.0 == poses[0].0) {
             true => 1,
-            false => (moved.fold(0., f64::max) / gap).ceil().clamp(least, most) as usize,
+            false => moved
+                .map(|(across, own)| {
+                    let asked = (across / gap).ceil().clamp(least, most);
+                    own.map_or(asked, |own| asked.min((own * 2.).ceil().max(8.)))
+                })
+                .fold(least, f64::max) as usize,
         };
         let all: Vec<_> = (0..shots).map(|n| shot(((n as f64 + 0.5) / shots as f64 - 0.5) * open)).collect();
         let taps = match (self.live, shots > 1) {
