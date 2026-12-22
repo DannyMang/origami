@@ -48,11 +48,12 @@ pub fn cli() -> Result<()> {
                 let long = (tl.duration * 1e3).round() / 1e3;
                 bail!("{t} s is outside the timeline, which is {long} s long");
             }
-            let t = t.min(tl.duration - 1. / tl.fps as f64).max(0.);
+            let fps = tl.fps as f64;
+            let at = (t * fps).round().min((tl.duration * fps - 1e-6).ceil() - 1.).max(0.) / fps;
             if preview.look.is_none() {
-                wait(&tl, (t, t), |_, _| {})?;
+                wait(&tl, (at, at), |_, _| {})?;
             }
-            let px = preview.frame(&tl, t, (tl.size.0 as usize, tl.size.1 as usize));
+            let px = preview.frame(&tl, at, (tl.size.0 as usize, tl.size.1 as usize));
             if origami_lang::lost() != calm {
                 bail!("could not draw the frame at {t} seconds: reading the media took too long while the Mac was busy: try again");
             }

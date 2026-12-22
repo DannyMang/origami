@@ -519,8 +519,8 @@ fn tag(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
         let known = |l: &String| l.split(' ').any(|n| n == name);
         if on && known(&called) && !src[..at].strip_suffix("super.").is_some_and(|s| !s.ends_with(word)) {
             out += &src[from..at];
-            out += &format!("__m({line},\"{name}\"){}", &src[end..i]);
-            from = i;
+            out += &format!("__m({line},\"{name}\",{}", &src[end..i]);
+            from = i + 1;
         } else if !on && (known(&made) || known(&bare)) && !declared(&src[..at]) && !method(&src[i..]) {
             if *own.entry(name).or_insert_with(|| bound(&src, name)) {
                 out += &src[from..at];
@@ -1967,6 +1967,8 @@ stack(a, b, text('c').for(1).at(1).scale(delay(b.scale, 0.5)))");
         ] {
             assert_eq!(says(read), format!("line 3: {want}"));
         }
+        let arm = "const dot = rect(10, 10).pos(0.2, 0.5)\nconst arm = path([[t => dot.pos.x * 1, 0.4], [0.8, 0.6]], { width: 4 })\nstack(dot, rect(20, 20).parent(arm)).for(2)";
+        assert!(fails(&dir, arm).starts_with("line 2: dot.pos.x cannot be read inside a function"));
     }
 
     // keys read from a script with the time alone give their value, and keys timed from the end or by a
@@ -2336,6 +2338,60 @@ text('a').for(2).pos(t => k(t), (t, d) => half(t, d)).opacity(k(0.5))");
                 2,
                 "scale takes one number, a function of time or keys, which sizes the clip across and down alike",
             ),
+            ("rect(100, 100)\n  .rotateX(30, 20)", 2, "rotateX takes one value, not 2"),
+            ("rect(9, 9).casts(true, 'soft')", 1, "casts takes one value, not 2"),
+            ("stack(rect(9, 9))\n  .pos(0.5, 0.5, 0.2)", 2, "pos takes two values, not 3"),
+            ("text('a')\n  .mute(1)", 2, "mute takes no value, not 1"),
+            (
+                "rect(9, 9)\n  .rotatY(30)",
+                2,
+                "rotatY is not a clip method: did you mean rotate or rotateY?",
+            ),
+            (
+                "rect(9, 9).depht(1).parnet(empty())",
+                1,
+                "depht is not a clip method: did you mean depth?",
+            ),
+            ("rect(9, 9).parnet(empty())", 1, "parnet is not a clip method: did you mean parent?"),
+            ("rect(9, 9)\n  .rotateZ(30)", 2, "rotateZ is not a clip method: use rotate"),
+            (
+                "rect(9, 9).orientation(30)",
+                1,
+                "orientation is not a clip method: use rotateX and rotateY",
+            ),
+            ("camera()\n  .pointAt(0.5, 0.5, 0)", 2, "pointAt is not a clip method: use aim"),
+            (
+                "camera().orbit(30)",
+                1,
+                "orbit is not a clip method: use aim, with the camera parented to a turning empty()",
+            ),
+            ("rect(9, 9).depth(0.2).shadow(true)", 1, "shadow is not a clip method: use casts"),
+            ("rect(9, 9).mask(text('a'))", 1, "mask is not a clip method: use matte"),
+            (
+                "var card = rect(9, 9)\ncard.parnet(empty())",
+                2,
+                "parnet is not a clip method: did you mean parent?",
+            ),
+            (
+                "text('a').for(Math.flor(1.5))",
+                1,
+                "flor is not available on Math: did you mean floor?",
+            ),
+            (
+                "const c = '#ff8800'\ntext(c.substr(1, 2)).for(1)",
+                2,
+                "substr is not available on strings: use slice",
+            ),
+            (
+                "text('#ff8800'.substr(1, 2)).for(1)",
+                1,
+                "substr is not available on strings: use slice",
+            ),
+            (
+                "const a = [1, 2]\ntext('a').for(a.flatt().length)",
+                2,
+                "flatt is not available on arrays: did you mean flat?",
+            ),
             (
                 "const a = rect(100, 100)\na.matte(rect(50, 50))\n  .matte(rect(20, 20))",
                 3,
@@ -2446,7 +2502,7 @@ text('a').for(2).pos(t => k(t), (t, d) => half(t, d)).opacity(k(0.5))");
         assert_eq!(tl(&fine).clips.len(), 1);
         let grow = "keys([0, 1], [1, 0, 'overshootOut'])";
         let edges = format!(
-            "const m = text('m').for(1)\nstack(rect(9, 9).scale(0), text('n').scale(-1).parent(empty().scale(-1)), ...[0.5, 1].map(m.scale), text('a').scale({grow}).opacity({grow}), text('b').opacity(0).opacity(1).speed(2000).speed(0.5)).for(1)"
+            "const m = text('m').for(1)\nstack(rect(9, 9).scale(0), text('n').scale(-1).parent(empty().scale(-1)), ...[0.5, 1].map(m.scale), ...[10, 20].map(m.rotateX), text('a').scale({grow}).opacity({grow}), text('b').opacity(0).opacity(1).speed(2000).speed(0.5)).for(1)"
         );
         assert!(run(&scratch("slip"), &edges).is_ok());
     }
@@ -2883,8 +2939,8 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
         let dir = scratch("inherited");
         let unknown =
             |name: &str| format!("line 2: {name} is not a clip method: check the spelling, or the script may need a newer Origami");
-        assert_eq!(fails(&dir, "text('z')\ntext('a').for(2).nope(1)"), unknown("nope"));
-        assert_eq!(fails(&dir, "text('z')\ntext('a').nope().nada()"), unknown("nope"));
+        assert_eq!(fails(&dir, "text('z')\ntext('a').for(2).wiggle(1)"), unknown("wiggle"));
+        assert_eq!(fails(&dir, "text('z')\ntext('a').wiggle().nada()"), unknown("wiggle"));
         for name in [
             "valueOf",
             "toString",
@@ -3707,14 +3763,109 @@ stack(trail, text('a').for(90).pos(trail.pos.x, trail.pos.y).parent(trail), text
         assert_eq!((t.clips.len(), last.rig[0].x.at(150), last.opacity.at(150)), (400, 0.5, 0.5));
     }
 
-    // a clip that follows another reads it where the timeline places it, even when the script looked at
-    // the value earlier
+    // dozens of clips riding one long curved path open in time
+    #[test]
+    fn riders_on_one_path_stay_fast() {
+        let t = tl(
+            "const road = path(Array.from({ length: 100 }, (_, i) => [i / 99, 0.5 + 0.2 * Math.sin(i / 5)]), { width: 4, curve: true })
+stack(road, ...Array.from({ length: 40 }, (_, i) => rect(20, 20).follow(road, i / 40))).for(6)",
+        );
+        let j = &t.clips[1].rig[0];
+        assert_eq!((t.clips.len(), &j.x, &j.y), (41, &Val::Fixed(0.), &Val::Fixed(0.5)));
+    }
+
+    // thousands of clips with a still empty of their own each open in time
+    #[test]
+    fn clips_with_their_own_empties_stay_fast() {
+        let t = tl("stack(...Array.from({ length: 2000 }, (_, i) => rect(20, 20).parent(empty().pos(0.5, 0.5).rotateY(i)))).for(8)");
+        let j = &t.clips[1999].rig[0];
+        assert_eq!((t.clips.len(), &j.x, &j.yaw), (2000, &Val::Fixed(0.5), &Val::Fixed(1999.)));
+    }
+
+    // thousands of clips on one turning empty open in time, each turning with it from its own start
+    #[test]
+    fn clips_on_one_turning_empty_stay_fast() {
+        let t = tl(
+            "const spin = empty().rotateY(t => t * 20)\nstack(...Array.from({ length: 2000 }, () => rect(20, 20).parent(spin)), rect(20, 20).at(1).parent(spin)).for(60)",
+        );
+        let yaw = |i: usize| &t.clips[i].rig[0].yaw;
+        assert_eq!((t.clips.len(), yaw(0), yaw(0).at(30), yaw(2000).at(0)), (2001, yaw(1999), 20., 20.));
+    }
+
+    // a child that starts between two frames, even half a frame in, turns with its parent on every frame
+    #[test]
+    fn children_between_frames_turn_with_their_parent() {
+        let t = tl(
+            "const e = empty().pos(0.5, 0.5).rotate(keys([2.06, 0], [2.51, 90]))\nconst bar = () => rect(300, 6).parent(e)\nstack(bar(), ...[1.45, 1.95, 1.98, 2.05].map(s => bar().at(s).for(2))).for(4)",
+        );
+        let turn = |c: &Clip, f: f64| c.rig[0].rotate.at((f - (c.start * 30. + 1e-6).round()) as usize);
+        assert!((62..=80).all(|f| t.clips[1..].iter().all(|c| turn(c, f as f64) == turn(&t.clips[0], f as f64))));
+        assert!((turn(&t.clips[0], 68.) - 41.33).abs() < 0.01);
+    }
+
+    // children that start before, during and after their parent, in any order, turn with it on every frame, and
+    // hold its first and last turn outside it
+    #[test]
+    fn children_starting_anywhere_turn_with_their_parent() {
+        let t = tl(
+            "const e = rect(9, 9).rotate(t => t * 30).at(1).for(1)\nstack(...[1.5, 0, 3, 0.95, 1.2].map(s => rect(9, 9).parent(e).at(s).for(2)), e)",
+        );
+        let first = |c: &Clip| (c.start * 30. + 1e-6).round() as i32;
+        let turn = |c: &Clip, i: i32| c.rig[0].rotate.at(i as usize);
+        let kids = &t.clips[..5];
+        assert!(
+            kids.iter()
+                .all(|c| (0..60).all(|i| turn(c, i) == (first(c) + i - 30).clamp(0, 29) as f64))
+        );
+    }
+
+    // thousands of clips that start one after another on one empty open in time, whether it is still or turning
+    #[test]
+    fn staggered_clips_on_one_empty_stay_fast() {
+        for turn in ["20", "t => t * 20"] {
+            let t = tl(&format!(
+                "const e = empty().rotateY({turn}), low = empty().parent(e)\nstack(...Array.from({{ length: 2000 }}, (_, i) => rect(20, 20).parent(low).at(i / 100).for(40)))"
+            ));
+            let yaw = t.clips[1000].rig[1].yaw.at(30);
+            assert_eq!((t.clips.len(), yaw), (2000, if turn == "20" { 20. } else { 220. }));
+        }
+    }
+
+    // a method gives a new clip and leaves the one it was called on as it was, whatever is called on either later
+    #[test]
+    fn methods_leave_their_clip_alone() {
+        let t = tl(
+            "const a = rect(9, 9), b = a.pos(0.1, 0.2).scale(2), c = b.scale(3).fade(1).pos(0.3, 0.4), d = stack(a, b).opacity(0.5)\nstack(a, b, c, d, a.speed(2).for(1)).for(4)",
+        );
+        let seen = |c: &Clip| (c.pos.0.clone(), c.scale.clone(), c.fade.0, c.opacity.clone(), c.speed);
+        let made = |x: Option<f64>, scale, fade, opacity, speed| (x.map(Val::Fixed), Val::Fixed(scale), fade, Val::Fixed(opacity), speed);
+        assert_eq!(
+            t.clips.iter().map(seen).collect::<Vec<_>>(),
+            [
+                made(None, 1., 0., 1., 1.),
+                made(Some(0.1), 2., 0., 1., 1.),
+                made(Some(0.3), 6., 1., 1., 1.),
+                made(None, 1., 0., 0.5, 1.),
+                made(Some(0.1), 2., 0., 0.5, 1.),
+                made(None, 1., 0., 1., 2.),
+            ]
+        );
+    }
+
+    // a clip that follows another reads it where the timeline places it, and a clip on a path rides it
+    // measured on the final frame, even when the script looked at the value earlier
     #[test]
     fn early_readings_do_not_stick() {
         let t = tl(
             "const lead = text('a').at(1).for(2).opacity(keys([0, 0], [2, 1]))\nconst peek = add(lead.opacity, 0)(0, 0, 0)\nstack(lead, text('b' + peek).for(3).opacity(lead.opacity))",
         );
         assert_eq!((t.clips[1].opacity.at(15), t.clips[1].opacity.at(60)), (0., 0.5));
+        let road = "const road = path([[0.1, 0.1], [0.9, 0.9], [0.1, 0.9]], { width: 4 })\n";
+        let ride = "stack(road, rect(20, 20).follow(road, 0.5)).for(2)";
+        let peek = "const peek = add(rect(20, 20).follow(road, 0.5).pos.x, 0)(0, 0, 0)\n";
+        let (late, once) = (tl(&format!("{road}{peek}{ride}")), tl(&format!("{road}{ride}")));
+        assert_eq!(late.clips[1].rig, once.clips[1].rig);
+        assert!(matches!(&once.clips[1].rig[0].x, Val::Fixed(x) if (x - 0.8486).abs() < 1e-4));
     }
 
     // captions() shows every subtitle at its times, even with windows line endings, extra blank lines or

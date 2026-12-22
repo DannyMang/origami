@@ -138,6 +138,25 @@ pub fn live(c: &Clip, t: f64) -> bool {
     c.start <= t + 1e-6 && t + 1e-6 < c.end
 }
 
+pub fn opens(c: &Clip, fps: f64) -> f64 {
+    (c.start * fps + 1e-6).round()
+}
+
+pub fn nth(c: &Clip, t: f64, fps: f64) -> f64 {
+    match c.step > 0. {
+        true => ((t - c.start) * fps).round(),
+        false => (t * fps + 1e-6).round() - opens(c, fps),
+    }
+}
+
+pub fn held(c: &Clip, t: f64) -> f64 {
+    if c.step > 0. {
+        c.start + ((t - c.start) * c.step + 1e-6).floor() / c.step
+    } else {
+        t
+    }
+}
+
 pub fn alpha(c: &Clip, t: f64) -> f64 {
     let side = |d: f64, f: f64| if f > 0. { d / f } else { 1. };
     side(t - c.start, c.fade.0).min(side(c.end - t, c.fade.1)).clamp(0., 1.)

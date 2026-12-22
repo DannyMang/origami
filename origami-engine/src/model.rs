@@ -1,7 +1,7 @@
 use crate::{
     memo::{self, films, home},
-    place::live,
-    preview::{held, known, probe},
+    place::{held, live, nth, opens},
+    preview::{known, probe},
     space::{Eye, Mat, eye, inverse, mul, pose},
     text::rgba,
 };
@@ -167,7 +167,7 @@ fn ball(c: &Clip) -> ([f64; 3], f64) {
 
 pub fn lit(tl: &Timeline, c: &Clip, l: &Clip, (f, ahead): (f64, f64), (w, h): (f64, f64)) -> (Mat, [f64; 3]) {
     let (lamp, (mid, far)) = (
-        pose(l, f + (c.start - l.start) * tl.fps as f64 + ahead, (w, h), (0., 0.), false),
+        pose(l, nth(l, when(tl, c, f), tl.fps as f64) + ahead, (w, h), (0., 0.), false),
         ball(c),
     );
     if l.lamp != "parallel" {
@@ -183,6 +183,10 @@ pub fn lit(tl: &Timeline, c: &Clip, l: &Clip, (f, ahead): (f64, f64), (w, h): (f
         [turned[0][i], turned[1][i], turned[2][i], -back]
     });
     (rows, [2. * far, far, 3. * far])
+}
+
+fn when(tl: &Timeline, c: &Clip, f: f64) -> f64 {
+    (opens(c, tl.fps as f64) + f) / tl.fps as f64
 }
 
 fn frames(tl: &Timeline, c: &Clip) -> usize {
@@ -202,7 +206,7 @@ fn world(c: &Clip, f: f64, (w, h): (f64, f64)) -> Mat {
 }
 
 pub fn view(tl: &Timeline, c: &Clip, (f, ahead): (f64, f64), size: (f64, f64), seen: Option<Eye>) -> (Mat, f64) {
-    let e = seen.unwrap_or_else(|| eye(tl, c.start + f / tl.fps as f64, ahead, size, None));
+    let e = seen.unwrap_or_else(|| eye(tl, when(tl, c, f), ahead, size, None));
     (mul(&e.view, &world(c, f + ahead, size)), e.zoom)
 }
 
@@ -238,7 +242,7 @@ fn job(tl: &Timeline, c: &Clip) -> Value {
             .collect();
         let color = rgba(&l.color).map(|v| (v as f64 / 255.).powf(2.2));
         let mut lamp = json!({ "kind": l.lamp, "color": color[..3], "power": l.power, "cone": l.size, "views": views });
-        let lit = |k: usize| live(l, c.start + k.min(n.saturating_sub(2)) as f64 / fps);
+        let lit = |k: usize| live(l, when(tl, c, k.min(n.saturating_sub(2)) as f64));
         if !(0..n).all(lit) {
             lamp["powers"] = (0..n).map(|k| if lit(k) { l.power } else { 0. }).collect();
         }
@@ -431,7 +435,7 @@ fn render(tool: Option<PathBuf>, key: u64, run: u64, mut job: Value, all: &[Path
 }
 
 fn still(tl: &Timeline, c: &Clip, at: f64) -> (u64, usize) {
-    let k = (((held(c, at) - c.start) * tl.fps as f64).round().max(0.) as usize).min(frames(tl, c) - 1);
+    let k = (nth(c, held(c, at), tl.fps as f64).max(0.) as usize).min(frames(tl, c) - 1);
     let mut h = DefaultHasher::new();
     (key(tl, c), k).hash(&mut h);
     (h.finish(), k)

@@ -317,4 +317,76 @@ stack(shot, tag, keyed, both, note)";
         let most = if cfg!(debug_assertions) { 2. } else { 0.2 };
         assert!(crate::tests::spent() - at < most);
     }
+
+    // the box around a clip with its own frame rate stays where the clip is drawn until its next picture
+    #[gpui::test]
+    fn stepped_boxes_hold(cx: &mut gpui::TestAppContext) {
+        for flat in ["", ".depth(0)"] {
+            let src = format!("stack(rect(90, 90).centered().pos(keys([0, 0], [1, 1]), 0.5).fps(10).for(2){flat})");
+            let (view, cx) = crate::tests::window(cx, "stepped-box", &src);
+            view.update(cx, |o, _| {
+                let mut left = |f: f64| {
+                    o.t = f / 30.;
+                    let c = &o.tl.clips[0];
+                    o.deep(c).map_or_else(|| o.quad(c).0.0 - o.quad(c).1.0 / 2., |q| q[0].0)
+                };
+                let at = [3., 4., 5., 6.].map(&mut left);
+                assert!((at[0] - (192. - 45.)).abs() < 0.01 && at[1] == at[0] && at[2] == at[0], "{at:?}");
+                assert!((at[3] - at[0] - 192.).abs() < 0.01, "{at:?}");
+            });
+        }
+    }
+
+    // on a clip with its own frame rate the value shown is the one drawn, and a drag or a new key changes the picture
+    // that is held, while a clip without one is keyed at the playhead
+    #[gpui::test]
+    fn stepped_clips_are_edited_where_they_hold(cx: &mut gpui::TestAppContext) {
+        let edits: [(&str, [f64; 5]); 3] = [
+            ("", [30., 31., 32., 34., 35.]),
+            (".fps(10)", [30., 30., 30., 33., 33.]),
+            (".fps(12)", [30., 30., 30., 33., 35.]),
+        ];
+        for (step, holds) in edits {
+            for flat in ["", ".depth(0)"] {
+                let (chain, line) = (format!("0.5){step}.for(3){flat})"), "stack(rect(90, 90).centered().pos(");
+                let src = format!("{line}keys([0, 0.1], [1, 0.5], [2, 0.9]), {chain}");
+                let (view, cx) = crate::tests::window(cx, "stepped-edit", &src);
+                view.update(cx, |o, _| {
+                    let read = |o: &mut Origami| {
+                        std::fs::write(&o.script, o.lines.join("\n")).unwrap();
+                        o.tl = std::sync::Arc::new(origami_lang::eval(&o.script, false, origami_engine::footprint).unwrap());
+                    };
+                    let x = |o: &Origami| {
+                        let c = &o.tl.clips[0];
+                        o.deep(c).map_or_else(|| o.quad(c).0.0, |q| (q[0].0 + q[1].0) / 2.) / 1920.
+                    };
+                    o.sel = Some(o.tl.clips[0].z);
+                    for (f, hold) in [30., 31., 32., 34., 35.].into_iter().zip(holds) {
+                        o.t = f / 30.;
+                        let (was, c) = (x(o), o.tl.clips[0].clone());
+                        let now = o.rows(&c).iter().find(|r| r.name == "x").unwrap().now;
+                        assert!((now - was).abs() < 1e-3, "{src} at {f}: {now} {was}");
+                        for pull in [Pull::Place([Some(now), None], [0.1; 2]), Pull::Field("x", now)] {
+                            o.seize(point(px(0.), px(0.)), [0.01; 3], pull);
+                            o.slide(point(px(10.), px(0.)));
+                            read(o);
+                            assert!((x(o) - was - 0.1).abs() < 1e-3, "{} at {f}", o.lines[0]);
+                            o.lines = vec![src.clone()];
+                            read(o);
+                        }
+                        if f > 30. {
+                            o.pin("x");
+                            let at = (hold / 30. * 1e3_f64).round() / 1e3;
+                            match hold == 30. {
+                                true => assert_eq!(o.lines[0], format!("{line}keys([0, 0.1], [2, 0.9]), {chain}")),
+                                false => assert!(o.lines[0].contains(&format!("[1, 0.5], [{at}, ")), "{}", o.lines[0]),
+                            }
+                            o.lines = vec![src.clone()];
+                            read(o);
+                        }
+                    }
+                });
+            }
+        }
+    }
 }

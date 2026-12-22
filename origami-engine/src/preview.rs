@@ -5,7 +5,7 @@ use crate::{
     memo::{films, key, memo},
     model::{Film, SIDE, deep, lights, lit, look, shade, view},
     pixels::{blit, crop, join, lift, meet, nudge, shows, spin, straight, wipe},
-    place::{alpha, frozen, grown, live, part, place, plain, seat, steady, within},
+    place::{alpha, frozen, grown, held, live, nth, part, place, plain, seat, steady, within},
     shade::{Lamp, Lens, Map, Sheds, Up, inked, up},
     shape,
     space::{Eye, Flat, Look, ahead, drift, eye, flip, framed, frustum, inverse, mul, plane, pose, sharp, window},
@@ -443,14 +443,6 @@ pub fn peaks(path: &str) -> Vec<f32> {
     let _ = ff.wait();
     let top = peaks.iter().fold(1., |m: f32, &p| m.max(p));
     peaks.into_iter().map(|p| p / top).collect()
-}
-
-pub fn held(c: &Clip, t: f64) -> f64 {
-    if c.step > 0. {
-        c.start + ((t - c.start) * c.step + 1e-6).floor() / c.step
-    } else {
-        t
-    }
 }
 
 fn reach(src: &str) -> i64 {
@@ -1126,7 +1118,7 @@ impl Preview {
         let (cut, hole) = some.unwrap_or_else(|| (part(c, (tw, th, x, y), size), [0; 4]));
         let (tw, th, fps) = (tw as usize, th as usize, tl.fps);
         let len = cut[2] * cut[3] * 4;
-        let i = ((t - c.start) * fps as f64).round() as usize;
+        let i = nth(c, t, fps as f64) as usize;
         if c.kind == Kind::Group {
             let cast = || tl.clips.iter().filter(|m| m.into == c.id && m.video && live(m, t));
             let flat = cast().all(frozen);
@@ -1560,7 +1552,7 @@ impl Preview {
         let (mut eyes, mut stirred): (Option<Vec<(f64, Eye)>>, bool) = (None, false);
         for c in run {
             let at = held(c, t);
-            let i = ((at - c.start) * fps).round() as usize;
+            let i = nth(c, at, fps) as usize;
             let a = (alpha(c, at) * c.opacity.at(i)).clamp(0., 1.);
             let baked = c.kind == Kind::Text && !(c.parts.is_empty() && c.shown == Val::Fixed(1.));
             if c.kind == Kind::Model {
@@ -1746,7 +1738,7 @@ impl Preview {
                         depth.is_some() || ahead.iter().all(|&a| fits(a, s, s))
                     }),
                     Some(_) => {
-                        let ((tw, th, ..), j) = (place(m, size, k), ((held(m, t) - m.start) * fps).round());
+                        let ((tw, th, ..), j) = (place(m, size, k), nth(m, held(m, t), fps));
                         let side = |a: f64| plane(&pose(m, j + a, size, (tw, th), false), &see(a), (pw, ph), (tw, th)).and_then(|p| flip(&p.0));
                         let at = |a: f64, u: (f64, f64)| to(&side(a)?, u);
                         [(0., 0.), (tw, 0.), (0., th), (tw, th)].iter().all(|&u| ahead.iter().all(|&a| fits(a, at(0., u), at(a, u))))
@@ -1801,7 +1793,7 @@ impl Preview {
             self.blank.push(mask.1);
         }
         let lamp = |l: &Clip, e: &Eye, ahead: f64| {
-            let m = mul(&e.view, &pose(l, ((t - l.start) * fps).round() + ahead, size, (0., 0.), false));
+            let m = mul(&e.view, &pose(l, nth(l, t, fps) + ahead, size, (0., 0.), false));
             let (long, back) = ((0..3).map(|r| m[r][2].powi(2)).sum::<f64>().sqrt().max(1e-9), inverse(&e.view));
             let maps = shades.iter().filter(|s| ptr::eq(s.2, l)).map(|(c, i, _, span, px, of, up)| {
                 let (to, ends) = lit(tl, c, l, (*i, 0.), size);
@@ -2140,7 +2132,7 @@ impl Preview {
 
     fn one(&mut self, out: &mut [u8], c: &Clip, tl: &Timeline, t: f64, (pw, ph): (usize, usize), k: f64) -> [usize; 4] {
         let t = held(c, t);
-        let i = ((t - c.start) * tl.fps as f64).round() as usize;
+        let i = nth(c, t, tl.fps as f64) as usize;
         let solid = c.kind == Kind::Video && !probe(&c.src).1.starts_with("premultiply") || c.kind == Kind::Color && rgba(&c.src)[3] == 255;
         let a = (alpha(c, t) * c.opacity.at(i)).clamp(0., 1.);
         if !plain(c) {
