@@ -38,6 +38,7 @@ What changed in each version of Origami. The launch screen shows the version you
 - Closing a window while its export runs stops the export, also when another window stays open.
 - With "Reload when the script changes on disk" off, a change on disk asks which code to keep. Before, it was merged into unsaved code.
 - A clip copied in one window pastes in another, with the files and values it names.
+- Clips, and letters animated with `each`, that zoom to less than 0.6 of their largest size keep small text, thin lines and photo detail together instead of breaking into dots that flicker. A `scale` that never changes is drawn as before.
 - Playback started inside a sound's fade-out is as quiet as the export there. Before, it started at full level.
 - The Editor docs are split in two: Editor, and Shortcuts and settings.
 

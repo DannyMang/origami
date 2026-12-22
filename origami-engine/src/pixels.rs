@@ -10,10 +10,216 @@ pub fn spin((x, y): (f64, f64), k: f64, deg: f64) -> (f64, f64) {
 }
 
 fn lit(row: &[u8]) -> Option<(usize, usize)> {
-    let any = |b: &[u8]| b.chunks_exact(4).fold(0, |m, p| m | u32::from_le_bytes([p[0], p[1], p[2], p[3]])) >> 24 > 0;
+    let any = |b: &[u8]| b.chunks_exact(4).fold(0, |m, p| m | pixel(p)) >> 24 > 0;
     let (a, z) = (row.chunks(64).position(any)?, row.chunks(64).rposition(any)?);
     let at = |n: usize| row[n * 64..].chunks_exact(4).take(16);
     Some((a * 16 + at(a).position(|p| p[3] > 0)?, z * 16 + at(z).rposition(|p| p[3] > 0)?))
+}
+
+const ODD: u32 = 0x00ff00ff;
+const WIDE: u64 = 0x00ff00ff_00ff00ff;
+const HALF: u64 = 0x00800080_00800080;
+const SOLID: u64 = 0xff000000_ff000000;
+
+pub type Level = (Vec<u8>, usize, usize);
+
+fn pixel(p: &[u8]) -> u32 {
+    u32::from_le_bytes(*p.first_chunk().unwrap())
+}
+
+fn wide(p: &[u8]) -> u64 {
+    u64::from_le_bytes(*p.first_chunk().unwrap())
+}
+
+fn soak(p: u32) -> u32 {
+    let part = |v: u32| {
+        let v = (v & ODD) * (p >> 24) + 0x00800080;
+        v + (v >> 8 & ODD)
+    };
+    part(p) >> 8 & ODD | part(p >> 8 | 0xff << 16) & !ODD
+}
+
+fn split(p: u32) -> u64 {
+    (p & ODD) as u64 | ((p >> 8 & ODD) as u64) << 32
+}
+
+fn packed(v: u64) -> u32 {
+    v as u32 | ((v >> 32) as u32) << 8
+}
+
+fn fade(v: u64, m: u32) -> u64 {
+    let v = v * m as u64 + HALF;
+    (v + (v >> 8 & WIDE)) >> 8 & WIDE
+}
+
+fn mix(a: u64, b: u64, m: u64) -> u64 {
+    (a * (256 - m) + b * m + HALF) >> 8 & WIDE
+}
+
+struct Step<'a> {
+    px: &'a [u8],
+    w: usize,
+    h: usize,
+    by: f64,
+    straight: bool,
+}
+
+impl Step<'_> {
+    fn to(&self, v: f64) -> f64 {
+        (v + 0.5) * self.by - 0.5
+    }
+
+    #[inline(always)]
+    fn tap(&self, u: i64, v: i64) -> u64 {
+        let ((x, y), [fx, fy]) = (((u >> 32) as usize, (v >> 32) as usize), [u, v].map(|v| (v >> 24 & 255) as u64));
+        let (mut a, mut b) = if x < self.w - 1 && y < self.h - 1 {
+            let at = (y * self.w + x) * 4;
+            (wide(&self.px[at..at + 8]), wide(&self.px[at + self.w * 4..][..8]))
+        } else {
+            self.rim(x, y)
+        };
+        if self.straight && a & b & SOLID != SOLID {
+            let both = |v: u64| soak(v as u32) as u64 | (soak((v >> 32) as u32) as u64) << 32;
+            (a, b) = (both(a), both(b));
+        }
+        if a | b == 0 {
+            return 0;
+        }
+        let (even, odd) = (mix(a & WIDE, b & WIDE, fy), mix(a >> 8 & WIDE, b >> 8 & WIDE, fy));
+        mix(even as u32 as u64 | odd << 32, even >> 32 | odd >> 32 << 32, fx)
+    }
+
+    #[inline(never)]
+    fn rim(&self, x: usize, y: usize) -> (u64, u64) {
+        let at = |x: usize, y: usize| match x < self.w && y < self.h {
+            true => pixel(&self.px[(y * self.w + x) * 4..]) as u64,
+            false => 0,
+        };
+        let (r, low) = (x.wrapping_add(1), y.wrapping_add(1));
+        (at(x, y) | at(r, y) << 32, at(x, low) | at(r, low) << 32)
+    }
+}
+
+pub struct Small<'a> {
+    first: Step<'a>,
+    last: Step<'a>,
+    mix: u64,
+}
+
+pub fn halvings(k: f64) -> (usize, u64) {
+    let n = (-(k * 1.25).log2()).floor().clamp(0., 16.) as usize;
+    match ((0.6 - k * (1 << n) as f64) * 1280.).round().clamp(0., 256.) as u64 {
+        256 => (n + 1, 0),
+        mix => (n, mix),
+    }
+}
+
+impl<'a> Small<'a> {
+    pub fn new(px: &'a [u8], (w, h): (usize, usize), levels: &'a mut Vec<Level>, k: f64) -> Option<Self> {
+        let (n, mix) = halvings(k);
+        let last = n + (mix > 0) as usize;
+        if last == 0 || px.is_empty() {
+            return None;
+        }
+        levels.resize(levels.len().max(last), Level::default());
+        for i in n.max(1)..=last {
+            if levels[i - 1].0.is_empty() {
+                levels[i - 1] = match (1..i).rev().find(|&i| !levels[i - 1].0.is_empty()) {
+                    Some(from) => halve(&levels[from - 1].0, (levels[from - 1].1, levels[from - 1].2), i - from, false),
+                    None => halve(px, (w, h), i, true),
+                };
+            }
+        }
+        let step = |n: usize| {
+            let (px, w, h) = match n {
+                0 => (px, w, h),
+                _ => (&levels[n - 1].0[..], levels[n - 1].1, levels[n - 1].2),
+            };
+            Step {
+                px,
+                w,
+                h,
+                by: 1. / (1 << n) as f64,
+                straight: n == 0,
+            }
+        };
+        Some(Self {
+            first: step(n),
+            last: step(last),
+            mix: if mix > 0 { mix } else { 256 },
+        })
+    }
+
+    fn row(&self, (u, v): (f64, f64), (du, dv): (f64, f64), skip: usize, a: f64, mul: bool, row: &mut [u8]) {
+        let fixed = |v: f64| (v * (1u64 << 32) as f64) as i64;
+        let from = |s: &Step| {
+            let [u, v, du, dv] = [s.to(u), s.to(v), du * s.by, dv * s.by].map(fixed);
+            [u + du * skip as i64, v + dv * skip as i64, du, dv]
+        };
+        let ([mut u, mut v, du, dv], [mut x, mut y, dx, dy]) = (from(&self.first), from(&self.last));
+        let a = (a * 256.).round() as u64;
+        for d in row.chunks_exact_mut(4) {
+            let mut ink = self.last.tap(x, y);
+            if self.mix < 256 && ink > 0 {
+                ink = mix(self.first.tap(u, v), ink, self.mix);
+            }
+            (u, v, x, y) = (u + du, v + dv, x + dx, y + dy);
+            if ink == 0 {
+                continue;
+            }
+            ink = mix(0, ink, a);
+            let under = split(pixel(d));
+            if mul {
+                let clear = 255 - (under >> 48);
+                let part = |by: u32| (ink >> by & 255) * ((under >> by & 255) + clear) / 255 << by;
+                ink = part(0) | part(16) | part(32) | ink >> 48 << 48;
+            }
+            d.copy_from_slice(&packed(ink + fade(under, 255 - (ink >> 48) as u32)).to_le_bytes());
+        }
+    }
+}
+
+fn halve(px: &[u8], (w, h): (usize, usize), times: usize, straight: bool) -> Level {
+    let (nw, nh) = (w.div_ceil(1 << times), h.div_ceil(1 << times));
+    let mut out = vec![0; nw * nh * 4];
+    let fill = |from: usize, rows: &mut [u8]| {
+        let pair = |n: usize| [(); 2].map(|_| vec![0; w.div_ceil(1 << n) * 8]);
+        let mut pairs: Vec<_> = (1..=times).map(pair).collect();
+        for (y, row) in (from / (nw * 4)..).zip(rows.chunks_exact_mut(nw * 4)) {
+            halved(px, w, straight, y, &mut pairs, row);
+        }
+    };
+    match w * h < 1 << 19 {
+        true => fill(0, &mut out),
+        false => spread(&mut out, nw * 4, fill),
+    }
+    (out, nw, nh)
+}
+
+fn halved(px: &[u8], w: usize, straight: bool, y: usize, pairs: &mut [[Vec<u8>; 2]], row: &mut [u8]) {
+    let Some((pair, pairs)) = pairs.split_last_mut() else {
+        match px.get(y * w * 4..(y + 1) * w * 4) {
+            Some(from) => row[..w * 4].copy_from_slice(from),
+            None => row.fill(0),
+        }
+        let row = row[..w * 4].as_chunks_mut().0;
+        if straight && row.iter().fold(!0, |a, p| a & pixel(p)) >> 24 < 255 {
+            row.iter_mut().for_each(|p| *p = soak(pixel(p)).to_le_bytes());
+        }
+        return;
+    };
+    for (y, row) in (y * 2..).zip(&mut *pair) {
+        halved(px, w, straight, y, pairs, row);
+    }
+    let [a, b] = pair.each_ref().map(|line| line.as_chunks::<8>().0);
+    for ((d, a), b) in row.as_chunks_mut().0.iter_mut().zip(a).zip(b) {
+        let [a, b] = [a, b].map(|v| wide(v));
+        let part = |by: u32| {
+            let v = (a >> by & WIDE) + (b >> by & WIDE);
+            (v as u32 + (v >> 32) as u32 + 0x00020002) >> 2 & ODD
+        };
+        *d = (part(0) | part(8) << 8).to_le_bytes();
+    }
 }
 
 fn lay(d: &mut [u8], sum: [f64; 4], a: f64, mul: bool) {
@@ -110,7 +316,7 @@ pub fn blit(
     mul: bool,
     part: [usize; 4],
 ) -> [usize; 4] {
-    under(out, size, src, from, k, deg, at, a, mul, part, &[])
+    under(out, size, src, from, k, deg, at, a, mul, part, &[], None)
 }
 
 pub fn under(
@@ -125,6 +331,7 @@ pub fn under(
     mul: bool,
     part: [usize; 4],
     skip: &[(usize, usize)],
+    small: Option<Small>,
 ) -> [usize; 4] {
     if !(k > 0. && a > 0.) || out.is_empty() {
         return [0; 4];
@@ -144,11 +351,18 @@ pub fn under(
         false => vec![],
     };
     let inked = |v: f64| {
-        let rows = [0, 1].map(|o| v.floor() as i64 + o - part[1] as i64);
-        let rows = rows.into_iter().filter(|r| (0..part[3] as i64).contains(r));
-        let rows = rows.filter_map(|r| lit(&src[r as usize * part[2] * 4..][..part[2] * 4]));
+        let ((px, w, h), by, row) = match &small {
+            Some(s) => (
+                (s.last.px, s.last.w, s.last.h),
+                s.last.by,
+                s.last.to(v - part[1] as f64).floor() as i64,
+            ),
+            None => ((src, part[2], part[3]), 1., v.floor() as i64 - part[1] as i64),
+        };
+        let rows = [row, row + 1].into_iter().filter(|r| (0..h as i64).contains(r));
+        let rows = rows.filter_map(|r| lit(&px[r as usize * w * 4..][..w * 4]));
         let (first, last) = rows.reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))?;
-        let at = |u: usize| x0 + cols.partition_point(|c| *c < (part[0] + u) as f64 - 1.);
+        let at = |u: usize| x0 + cols.partition_point(|c| *c < part[0] as f64 + (u as f64 - 0.5) / by - 0.5);
         Some((at(first), at(last + 2)))
     };
     let edge = |c: f64, b: f64, from: usize, n: usize| match b.abs() > 1e-9 {
@@ -191,8 +405,14 @@ pub fn under(
             } else {
                 inked(flat).unwrap_or((x0, x0))
             };
-            let (s0, s1) = skip.get(y).copied().unwrap_or_default();
+            let ((s0, s1), left) = (skip.get(y).copied().unwrap_or_default(), lo);
             for (lo, hi) in [(lo, hi.min(s0)), (lo.max(s1), hi)] {
+                if let Some(s) = &small {
+                    let v = uv(left as f64 + 0.5 - cx, dy);
+                    let at = (v.0 - part[0] as f64, v.1 - part[1] as f64);
+                    s.row(at, (cos / k, -sin / k), lo - left, a, mul, &mut row[lo * 4..hi.max(lo) * 4]);
+                    continue;
+                }
                 if let Some(&u) = first
                     && flat.fract() == 0.
                 {
@@ -372,20 +592,22 @@ mod tests {
             };
             let cover = solid(src, (60, 60), at(11), part, (128, 128));
             let draw = |skip: &[(usize, usize)]| {
-                let mut out = vec![9; 128 * 128 * 4];
+                let (mut out, mut levels) = (vec![9; 128 * 128 * 4], vec![]);
+                let k = [1., 0.2, 1.125, 0.3, 1.25, 0.45, 1.375, 0.55][n % 8];
                 let (turn, a) = ((n % 3) as f64 * 20., if n % 5 == 0 { 1. } else { 0.6 });
                 under(
                     &mut out,
                     (128, 128),
                     &low,
                     (90, 90),
-                    1. + (n % 4) as f64 / 8.,
+                    k,
                     turn,
                     at(5),
                     a,
                     n % 7 == 0,
                     [0, 0, 90, 90],
                     skip,
+                    Small::new(&low, (90, 90), &mut levels, k),
                 );
                 blit(&mut out, (128, 128), src, (60, 60), 1., 0., at(11), 1., false, part);
                 out
@@ -464,6 +686,50 @@ mod tests {
         let (far, mut out) = ((-f64::MAX, -2.201539143458306e292), back(12));
         blit(&mut out, (4, 3), &cut, (7, 7), f64::MAX, -180., far, 0.8, false, [1, 0, 3, 7]);
         assert!(out == slow(&band, (7, 7), (4, 3), f64::MAX, -180., far) && out != back(12));
+    }
+
+    // a layer drawn well under its size keeps its flat colours and its share of thin lines, turned or not, changes
+    // little by little as it shrinks, and near its size is left to the plain way of drawing
+    #[test]
+    fn small_layers_average_what_they_cover() {
+        let (w, h) = (301, 201);
+        let lined: Vec<u8> = (0..w * h)
+            .flat_map(|i| [40, 80, 120, if (i % w + i / w * 3) % 10 == 0 { 255 } else { 0 }])
+            .collect();
+        let drawn = |src: &[u8], k: f64, deg: f64| {
+            let (mut out, mut levels) = ([200; 4].repeat(320 * 240), vec![]);
+            let small = Small::new(src, (w, h), &mut levels, k);
+            assert_eq!(small.is_some(), k < 0.599);
+            under(
+                &mut out,
+                (320, 240),
+                src,
+                (w, h),
+                k,
+                deg,
+                (160.3, 120.6),
+                1.,
+                false,
+                [0, 0, w, h],
+                &[],
+                small,
+            );
+            out
+        };
+        let mid = |out: &[u8]| out[(120 * 320 + 160) * 4..][..4].to_vec();
+        for deg in [0., 33.] {
+            assert_eq!(mid(&drawn(&[255; 4].repeat(w * h), 0.3, deg)), [255; 4]);
+            for n in 26..=119 {
+                let next = drawn(&lined, n as f64 / 200., deg);
+                let ink: f64 = next.chunks_exact(4).map(|p| (200. - p[0] as f64) / 160.).sum();
+                let whole = (w * h) as f64 / 10. * (n as f64 / 200.).powi(2);
+                assert!((ink / whole - 1.).abs() < 0.08, "{n} {deg} {}", ink / whole);
+            }
+        }
+        for k in [0.6, 0.4, 0.3, 0.2, 0.15] {
+            let (a, b) = (drawn(&lined, k + 1e-6, 0.), drawn(&lined, k - 1e-6, 0.));
+            assert!(a.iter().zip(&b).all(|(a, b)| a.abs_diff(*b) < 3), "{k}");
+        }
     }
 
     // a layer placed on whole pixels keeps its exact colours, blends where it is half see-through,
