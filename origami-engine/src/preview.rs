@@ -5,7 +5,7 @@ use crate::{
     memo::{films, key, memo},
     model::{Film, SIDE, deep, film, lights, lit, shade, view},
     pixels::{blit, crop, join, lift, meet, nudge, spin, straight, wipe},
-    place::{alpha, frozen, grown, live, part, place, plain, seat, steady},
+    place::{alpha, drifts, frozen, grown, live, part, place, plain, seat, steady},
     shade::{Lamp, Lens, Map, Sheds, inked},
     shape,
     space::{Eye, Flat, Look, drift, eye, framed, frustum, inverse, mul, plane, pose, sharp},
@@ -1350,6 +1350,20 @@ impl Preview {
             }
             false => seat(c, (w, h), (tw as f64, th as f64), i as f64),
         };
+        let key = || {
+            format!(
+                "{}|{}|{}|{}|{}|{}|{}|{:?}{:?}",
+                c.src,
+                c.color,
+                c.font,
+                c.background,
+                c.align,
+                c.wrap,
+                c.size * c.scale.max() * k,
+                c.grade,
+                c.grade.as_ref().map(grade::files)
+            )
+        };
         if c.kind != Kind::Text || c.parts.is_empty() && c.shown == Val::Fixed(1.) {
             let small = self.live && c.kind != Kind::Group && c.fx.iter().any(|f| matches!(f, Fx::Blur(_)));
             let Some((px, (sw, sh), _, cut)) = self.layer(c, t, tl, (w, h), k, if small { q } else { 1. }) else {
@@ -1362,18 +1376,42 @@ impl Preview {
                 }
                 false => (sw, sh),
             };
-            return blit(
-                out,
-                (pw, ph),
-                &px,
-                (sw, sh),
-                q * tw as f64 / sw as f64,
-                turn,
-                mid(tw, th),
-                a,
-                mul,
-                cut,
-            );
+            let at = mid(tw, th);
+            if drifts(c) {
+                let key = format!("{}|fine", key());
+                if let Some(text) = self.was.1.remove(&key) {
+                    self.texts.insert(key.clone(), text);
+                }
+                let split = |v: f64| {
+                    let v = (v * 256.).round() / 256.;
+                    (v.floor(), v - v.floor())
+                };
+                let ((x, mx), (y, my)) = (split(at.0 - tw as f64 / 2.), split(at.1 - th as f64 / 2.));
+                if mx + my > 0. {
+                    let fine = kept(&mut self.texts, &mut self.was.1, key.clone(), || Arc::new(text::fine(c, k)));
+                    if !fine.0.is_empty() {
+                        let shows = |v: f64, n: f64, size: f64| {
+                            let from = (-v).clamp(0., n);
+                            (from as usize, ((size - v).clamp(from, n) - from) as usize)
+                        };
+                        let (sw, sh) = (tw + 1, th + 1);
+                        let ((left, wide), (top, high)) = (shows(x, sw as f64, w), shows(y, sh as f64, h));
+                        if wide * high == 0 {
+                            return [0; 4];
+                        }
+                        let cut = [left, top, wide, high];
+                        let spare = &mut self.spare;
+                        let make = || Some(Arc::new(text::shifted(c, &fine, cut, [mx, my], reuse(spare, wide * high * 4))));
+                        let name = format!("{key}|{mx}|{my}|{cut:?}");
+                        let Some(px) = kept(&mut self.stills, &mut self.was.0, name, make) else {
+                            return [0; 4];
+                        };
+                        let at = (x + sw as f64 / 2., y + sh as f64 / 2.);
+                        return blit(out, (pw, ph), &px, (sw, sh), 1., 0., at, a, mul, cut);
+                    }
+                }
+            }
+            return blit(out, (pw, ph), &px, (sw, sh), q * tw as f64 / sw as f64, turn, at, a, mul, cut);
         }
         if !c.fx.is_empty() {
             let mut own = vec![0; out.len()];
@@ -1386,18 +1424,6 @@ impl Preview {
             let px = fx::paint(&fx::now(&c.fx, i), Arc::new(straight(own)), (pw, ph), k);
             return blit(out, (pw, ph), &px, (pw, ph), 1., 0., (w / 2., h / 2.), a, mul, [0, 0, pw, ph]);
         }
-        let key = format!(
-            "{}|{}|{}|{}|{}|{}|{}|{:?}{:?}",
-            c.src,
-            c.color,
-            c.font,
-            c.background,
-            c.align,
-            c.wrap,
-            c.size * c.scale.max() * k,
-            c.grade,
-            c.grade.as_ref().map(grade::files)
-        );
         let tint = |mut g: Glyph| {
             g.px = c.grade.as_ref().map_or(g.px.clone(), |x| grade::paint(x, g.px, (g.w, g.h), vec![]));
             g
@@ -1406,7 +1432,7 @@ impl Preview {
             let (glyphs, tw, th) = text::glyphs(c, k, true);
             Arc::new((glyphs.into_iter().map(tint).collect(), tw, th))
         };
-        let text = kept(&mut self.texts, &mut self.was.1, key, laid);
+        let text = kept(&mut self.texts, &mut self.was.1, key(), laid);
         let (glyphs, tw, th) = &*text;
         let (mid, n) = (mid(*tw, *th), (c.shown.at(i) * c.src.chars().count() as f64).round() as usize);
         let own = |p: &Part| {
@@ -3085,6 +3111,37 @@ mod tests {
             pv.decoder(&(format!("/none/{i}.mp4"), 64, 36), 0, 0, (30., 1.));
         }
         assert_eq!(pv.decoders.len(), 4);
+    }
+
+    // text is drawn from its outlines at its exact place for its whole life when only its position moves between
+    // pixels, and not when it is still, moves in whole pixels, or its size or angle changes
+    #[test]
+    fn only_drifting_text_is_drawn_between_pixels() {
+        let dir = scratch("drift");
+        let fine = |how: &str| {
+            let src = format!("settings({{ size: [64, 40] }})\nstack(color('#203040'), text('hi', {{ size: 20 }}){how}).for(1)");
+            let (tl, mut pv) = (script(&dir, &src), Preview::default());
+            let texts = (0..12).map(|i| {
+                let t = i as f64 / 30.;
+                assert!(
+                    pv.frame(&tl, t, (64, 40)) == Preview::default().frame(&tl, t, (64, 40)),
+                    "{how} {t}"
+                );
+                pv.texts.len()
+            });
+            texts.max().unwrap()
+        };
+        let slow = "(t, d, T) => 0.1 + T / 10";
+        assert_eq!(fine(&format!(".pos({slow}, 0.2)")), 1);
+        for how in [
+            ".pos(0.111, 0.222).blend('multiply')".into(),
+            ".pos(() => 0.111, 0.222)".into(),
+            ".pos((t, d, T) => (5 + Math.round(T * 30)) / 64, 0.2)".into(),
+            format!(".pos({slow}, 0.2).scale((t, d, T) => 1 + Math.sin(T * 9) / 9)"),
+            format!(".pos({slow}, 0.2).rotate((t, d, T) => Math.max(0, 5 - T * 30))"),
+        ] {
+            assert_eq!(fine(&how), 0, "{how}");
+        }
     }
 
     // a group of clips that do not move is drawn once and reused, and always looks the same as drawing it fresh
