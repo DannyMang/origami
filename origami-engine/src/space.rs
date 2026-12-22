@@ -1,6 +1,6 @@
 use crate::{
     model::metre,
-    place::{grown, live, nth, place, seat},
+    place::{grown, held, live, nth, place, seat},
 };
 use origami_lang::{Clip, Joint, Kind, Timeline, Val};
 
@@ -218,7 +218,7 @@ pub fn corners(tl: &Timeline, c: &Clip, t: f64, size: (f64, f64), k: f64, look: 
 
 pub fn framed(e: &Eye, tl: &Timeline, c: &Clip, t: f64, size: (f64, f64), k: f64) -> Option<[(f64, f64); 4]> {
     let (tw, th, ..) = place(c, size, k);
-    let world = pose(c, nth(c, t, tl.fps as f64), size, (tw, th), false);
+    let world = pose(c, nth(c, held(c, t), tl.fps as f64), size, (tw, th), false);
     let [a, b, d, f] = [(0., 0.), (tw, 0.), (tw, th), (0., th)].map(|p| spot(e, &world, p, size));
     Some([a?, b?, d?, f?])
 }

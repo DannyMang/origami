@@ -126,6 +126,14 @@ pub fn nth(c: &Clip, t: f64, fps: f64) -> f64 {
     }
 }
 
+pub fn held(c: &Clip, t: f64) -> f64 {
+    if c.step > 0. {
+        c.start + ((t - c.start) * c.step + 1e-6).floor() / c.step
+    } else {
+        t
+    }
+}
+
 pub fn alpha(c: &Clip, t: f64) -> f64 {
     let side = |d: f64, f: f64| if f > 0. { d / f } else { 1. };
     side(t - c.start, c.fade.0).min(side(c.end - t, c.fade.1)).clamp(0., 1.)

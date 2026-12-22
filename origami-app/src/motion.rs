@@ -6,7 +6,7 @@ use crate::{
     stage::{drag, rest},
 };
 use gpui::{Pixels, Point};
-use origami_engine::{nth, place, tone};
+use origami_engine::{held, nth, place, tone};
 use origami_lang::{Clip, Kind, Val};
 use std::mem;
 
@@ -549,7 +549,7 @@ impl Origami {
     }
 
     pub fn frame(&self, c: &Clip) -> f64 {
-        nth(c, self.t, self.fps()).clamp(0., ((c.end - c.start) * self.fps()).round())
+        nth(c, held(c, self.t), self.fps()).clamp(0., ((c.end - c.start) * self.fps()).round())
     }
 
     fn centre(&self, c: &Clip, name: &str) -> f64 {
@@ -1315,6 +1315,18 @@ stack(shot, title.at(1), tag, twin, text(\"inline\"))";
             for (t, f) in [(1., 0.), (44. / 30., 0.), (45. / 30., 1.), (60. / 30., 16.), (3., 30.)] {
                 o.t = t;
                 assert_eq!(o.frame(&c), f, "at {t}");
+            }
+        });
+    }
+
+    // moving the playhead to a clip that starts half a frame in shows its first frame
+    #[gpui::test]
+    fn seeks_to_the_frame_a_clip_opens_on(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = crate::tests::window(cx, "half-seek", "stack(rect(9, 9).at(1.45).for(1))");
+        view.update(cx, |o, _| {
+            for (to, f) in [(1.45, 44.), (1.95, 59.), (2.05, 62.), (1.44, 43.), (-1., 0.), (9., 73.)] {
+                o.seek(to);
+                assert_eq!(o.t, f / 30., "to {to}");
             }
         });
     }

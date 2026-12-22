@@ -5,7 +5,7 @@ use crate::{
     memo::{films, key, memo},
     model::{Film, SIDE, deep, film, lights, lit, shade, view},
     pixels::{blit, crop, join, lift, meet, nudge, spin, straight, wipe},
-    place::{alpha, frozen, grown, live, nth, part, place, plain, seat, steady},
+    place::{alpha, frozen, grown, held, live, nth, part, place, plain, seat, steady},
     shade::{Lamp, Lens, Map, Sheds, inked},
     shape,
     space::{Eye, Flat, Look, drift, eye, framed, frustum, inverse, mul, plane, pose, sharp},
@@ -436,14 +436,6 @@ pub fn peaks(path: &str) -> Vec<f32> {
     let _ = ff.wait();
     let top = peaks.iter().fold(1., |m: f32, &p| m.max(p));
     peaks.into_iter().map(|p| p / top).collect()
-}
-
-fn held(c: &Clip, t: f64) -> f64 {
-    if c.step > 0. {
-        c.start + ((t - c.start) * c.step + 1e-6).floor() / c.step
-    } else {
-        t
-    }
 }
 
 fn reach(src: &str) -> i64 {

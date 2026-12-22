@@ -281,7 +281,7 @@ impl Origami {
     }
 
     fn seek(&mut self, t: f64) {
-        self.t = (t.max(0.).min(self.end()) * self.fps()).round() / self.fps();
+        self.t = (t.max(0.).min(self.end()) * self.fps() + 1e-6).round() / self.fps();
         self.sel = self.sel.filter(|_| self.motion || self.web);
         self.sought = (!self.scrubbing).then(Instant::now);
         match self.scrubbing {

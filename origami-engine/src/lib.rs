@@ -24,7 +24,7 @@ pub use memo::{forget, remembered};
 pub use mic::{Mic, inputs};
 pub use model::{Film, film, plugin, wait};
 pub use origami_lang::NEEDS;
-pub use place::{footprint, nth, place, seat};
+pub use place::{footprint, held, nth, opens, place, seat};
 pub use preview::{Preview, near, peaks, thumb, warm};
 pub use space::{Look, corners};
 pub use text::{fontless, glyphs, tone};
