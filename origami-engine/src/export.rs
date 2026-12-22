@@ -269,7 +269,7 @@ fn graph(
         let (tw, th, x, y) = place(c, size, k);
         let solid =
             c.kind == Kind::Color && text::rgba(&c.src)[3] == 255 && c.fade == (0., 0.) && (tw, th, x, y) == (size.0, size.1, 0., 0.);
-        let (video, mut cut, mut ahead) = (video && tw >= 1. && th >= 1., String::new(), String::new());
+        let (video, mut cut, mut pick, mut ahead) = (video && tw >= 1. && th >= 1., String::new(), String::new(), String::new());
         let layer = match c.kind {
             Kind::Image if video && c.native => picture(&c.src, tw as usize, th as usize).map(|px| ("image", px)),
             Kind::Text | Kind::Rect | Kind::Line | Kind::Path | Kind::Star | Kind::Color if video && !solid => {
@@ -303,11 +303,15 @@ fn graph(
                     cut = format!("trim=start={}:duration={},", lead - 2e-5, len * c.speed);
                 }
                 let span = len * c.speed + (lead + slack + from - at);
+                let tb = rate(&c.src, tl.fps as f64).2;
+                let pts = |x: f64| tick(us(&x.to_string()) + us(&zero(&c.src)), tb);
+                pick = match slack > 0. && !whole && tb > 0. {
+                    true => format!("trim=start_pts={}:duration={},", pts(at) - pts(at - lead), len * c.speed),
+                    false => cut.clone(),
+                };
                 match run {
                     Some((r, _, first)) if r[0] != i => {
-                        let (tb, zero) = (rate(&c.src, tl.fps as f64).2, us(&zero(&c.src)));
-                        let pts = |x: f64| tick(us(&x.to_string()) + zero, tb);
-                        cut = format!("trim=start_pts={}:duration={span},", pts(at) - pts(*first));
+                        pick = format!("trim=start_pts={}:duration={span},", pts(at) - pts(*first));
                     }
                     _ => {
                         if !whole {
@@ -316,7 +320,7 @@ fn graph(
                         let (fr, fd, _) = rate(&c.src, tl.fps as f64);
                         let read = run.map_or(span, |r| r.1 - r.2 + 2. * fd / fr);
                         if let Some((r, ..)) = run {
-                            cut = format!("trim=duration={span},");
+                            pick = format!("trim=duration={span},");
                             f.push(format!(
                                 "[{n}:v]split={}{}",
                                 r.len(),
@@ -371,7 +375,7 @@ fn graph(
                     };
                     let at = c.start + skip;
                     let input = run.map_or(format!("[{n}:v]"), |_| format!("[x{i}]"));
-                    let mut s = format!("{input}{flat}{cut}{pad}setpts=(PTS-STARTPTS)/{pace}+{at}/TB+1e-6,scale={tw}:{th}{fine}");
+                    let mut s = format!("{input}{flat}{pick}{pad}setpts=(PTS-STARTPTS)/{pace}+{at}/TB+1e-6,scale={tw}:{th}{fine}");
                     if lut.is_some() || mask.is_some() {
                         s += ",format=bgra";
                     }
@@ -402,10 +406,17 @@ fn graph(
             b0 += 1;
         }
         if part.is_none() && c.audio && c.gain > 0. {
+            let pad = (c.speed / 2.).ceil();
+            let pace = match c.speed > 2. && !cut.is_empty() && !flat(&c.src).is_empty() {
+                true => format!(
+                    "aresample=first_pts=-{pad}:min_comp=0,{},atrim=start_sample={pad},asetpts=PTS-STARTPTS",
+                    tempo(c.speed)
+                ),
+                false => tempo(c.speed),
+            };
             let mut s = format!(
-                "[{n}:a]{ahead}{}asetpts=PTS-STARTPTS,{},volume='{}*if(eq(nb_channels,1),sqrt(2),1)',aresample=48000,aformat=channel_layouts=stereo",
+                "[{n}:a]{ahead}{}asetpts=PTS-STARTPTS,{pace},volume='{}*if(eq(nb_channels,1),sqrt(2),1)',aresample=48000,aformat=channel_layouts=stereo",
                 cut.replace("trim", "atrim"),
-                tempo(c.speed),
                 c.gain
             );
             if c.fade.0 > skip {

@@ -243,6 +243,8 @@ pub fn probe(path: &str) -> Info {
             (false, true) => 16,
             _ => 0,
         };
+        let clean = stamps.is_sorted_by(|a, b| a.0 < b.0);
+        let early = ts || codec == "hevc" && late > 0 && clean && open(&scan(path, "%+#512"));
         let (lead, down) = flags(codec, pix, codec == "av1" && *AV1);
         let start = first.parse().ok().filter(|f: &f64| f.is_finite()).map_or(0., |f| f - zero);
         let stamps = if ts || !vfr { vec![] } else { stamps };
@@ -251,7 +253,7 @@ pub fn probe(path: &str) -> Info {
             (true, Some(a), Some(b)) if tb > 0. && n > 0. => (b - a) / tb + d / n,
             _ => num(dur),
         };
-        let info = (lead, down, n, d, dur, tb, late, start, stamps.into(), ts);
+        let info = (lead, down, n, d, dur, tb, late, start, stamps.into(), early);
         (info, if text.is_empty() { AGAIN } else { u32::MAX })
     };
     let known = || {
@@ -3030,6 +3032,63 @@ mod tests {
                 })
                 .collect();
             assert!(px.len() == frames * 64 * 36 && wrong.is_empty(), "{file} {trim} {wrong:?}");
+        }
+    }
+
+    // a clip cut just before a keyframe of an HEVC file with open groups, where that picture is stored after the
+    // keyframe, starts on it in the preview and in an export, also with sound at 8 times the speed, and a file with
+    // closed groups is read as before
+    #[test]
+    fn open_groups_start_on_their_frame() {
+        let _tidy = TIDY.read();
+        let dir = scratch("open-gop");
+        let src = "color=black:s=320x180:r=30:d=3,format=yuv420p,geq=lum='16+2*N':cb=128:cr=128";
+        let codec = [
+            "-c:v",
+            "hevc_videotoolbox",
+            "-allow_sw",
+            "1",
+            "-tag:v",
+            "hvc1",
+            "-b:v",
+            "3M",
+            "-bf",
+            "2",
+            "-g",
+            "30",
+        ];
+        for (file, more, marked) in [("open.mp4", &[][..], true), ("closed.mp4", &["-flags", "+cgop"], false)] {
+            let path = dir.join(file).to_string_lossy().to_string();
+            let inputs = ["-v", "error", "-f", "lavfi", "-i", src, "-f", "lavfi", "-i", "sine=r=48000:d=3"];
+            let args = [&inputs, &codec[..], more, &[&path]].concat();
+            if !origami_lang::status(ffmpeg().args(args)).unwrap().success() {
+                return;
+            }
+            assert_eq!(
+                (lead(&path) > 0., sealed(&path, 1., 3.), sealed(&path, 0., 0.5)),
+                (marked, !marked, true)
+            );
+            let script = format!("settings({{ size: [64, 36] }})\nvideo('{file}').trim(1.966667, 2.1)");
+            fs::write(dir.join("edit.js"), script).unwrap();
+            let tl = origami_lang::eval(&dir.join("edit.js"), true, crate::footprint).unwrap();
+            let out = dir.join("out.mp4").to_string_lossy().to_string();
+            crate::render(&tl, &out, &Default::default(), |_| {}).unwrap();
+            let args = ["-v", "error", "-i", &out, "-f", "rawvideo", "-pix_fmt", "gray", "-"];
+            let px = output(ffmpeg().args(args)).unwrap().stdout;
+            let made: Vec<u8> = px.chunks(64 * 36).map(|f| f[18 * 64 + 32]).collect();
+            let shown = (0..4).map(|k| Preview::default().frame(&tl, k as f64 / 30., (64, 36))[(18 * 64 + 32) * 4]);
+            let frames = |lums: Vec<u8>| lums.iter().map(|l| (*l as f64 * 219. / 510.).round() as i64).collect::<Vec<_>>();
+            assert_eq!(
+                (frames(made), frames(shown.collect())),
+                (vec![59, 60, 61, 62], vec![59, 60, 61, 62]),
+                "{file}"
+            );
+            if marked {
+                let script = format!("settings({{ size: [64, 36] }})\nvideo('{file}').trim(2.133333, 2.4).speed(8)");
+                fs::write(dir.join("edit.js"), script).unwrap();
+                let tl = origami_lang::eval(&dir.join("edit.js"), true, crate::footprint).unwrap();
+                crate::render(&tl, &out, &Default::default(), |_| {}).unwrap();
+            }
         }
     }
 
