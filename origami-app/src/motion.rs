@@ -6,7 +6,7 @@ use crate::{
     stage::{drag, rest},
 };
 use gpui::{Pixels, Point};
-use origami_engine::{place, tone};
+use origami_engine::{nth, place, tone};
 use origami_lang::{Clip, Kind, Val};
 use std::mem;
 
@@ -549,7 +549,7 @@ impl Origami {
     }
 
     pub fn frame(&self, c: &Clip) -> f64 {
-        ((self.t - c.start).clamp(0., c.end - c.start) * self.fps()).round()
+        nth(c, self.t, self.fps()).clamp(0., ((c.end - c.start) * self.fps()).round())
     }
 
     fn centre(&self, c: &Clip, name: &str) -> f64 {
@@ -1304,5 +1304,18 @@ stack(shot, title.at(1), tag, twin, text(\"inline\"))";
             (28., Val::Fixed(1.), Val::Fixed(1.5))
         );
         assert_eq!((note.size, note.pos.1.clone(), note.home), (60., Some(Val::Fixed(0.7)), 10));
+    }
+
+    // a clip that starts half a frame in counts its frames from the whole frame it is first drawn on
+    #[gpui::test]
+    fn counts_frames_as_they_are_drawn(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = crate::tests::window(cx, "half-frame", "stack(rect(9, 9).at(1.45).for(1))");
+        view.update(cx, |o, _| {
+            let c = o.tl.clips[0].clone();
+            for (t, f) in [(1., 0.), (44. / 30., 0.), (45. / 30., 1.), (60. / 30., 16.), (3., 30.)] {
+                o.t = t;
+                assert_eq!(o.frame(&c), f, "at {t}");
+            }
+        });
     }
 }

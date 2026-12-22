@@ -1,6 +1,6 @@
 use crate::{
     model::metre,
-    place::{grown, live, place, seat},
+    place::{grown, live, nth, place, seat},
 };
 use origami_lang::{Clip, Joint, Kind, Timeline, Val};
 
@@ -196,7 +196,7 @@ pub fn eye(tl: &Timeline, t: f64, ahead: f64, (w, h): (f64, f64), look: Option<L
             lens: 0.,
         };
     };
-    let f = ((t - c.start) * tl.fps as f64).round() + ahead;
+    let f = nth(c, t, tl.fps as f64) + ahead;
     Eye {
         view: inverse(&pose(c, f, (w, h), (0., 0.), false)),
         zoom,
@@ -218,7 +218,7 @@ pub fn corners(tl: &Timeline, c: &Clip, t: f64, size: (f64, f64), k: f64, look: 
 
 pub fn framed(e: &Eye, tl: &Timeline, c: &Clip, t: f64, size: (f64, f64), k: f64) -> Option<[(f64, f64); 4]> {
     let (tw, th, ..) = place(c, size, k);
-    let world = pose(c, ((t - c.start) * tl.fps as f64).round(), size, (tw, th), false);
+    let world = pose(c, nth(c, t, tl.fps as f64), size, (tw, th), false);
     let [a, b, d, f] = [(0., 0.), (tw, 0.), (tw, th), (0., th)].map(|p| spot(e, &world, p, size));
     Some([a?, b?, d?, f?])
 }
@@ -523,6 +523,24 @@ mod tests {
         });
         assert!(open.iris == 100. && open.focus == 3840. && open.soft(3840.) == 0.);
         assert!((open.soft(7680.) - 3.832).abs() < 1e-2);
+    }
+
+    // a clip that starts half a frame off the grid shows each of its frames once, one per frame of the timeline
+    #[test]
+    fn clips_half_a_frame_in_show_each_frame_once() {
+        for start in [0.35, 1.45, 1.95, 2.05] {
+            let c = Clip {
+                start,
+                end: start + 2.,
+                ..clip("rect", "")
+            };
+            let shown: Vec<f64> = (0..200)
+                .map(|f| f as f64 / 30.)
+                .filter(|t| live(&c, *t))
+                .map(|t| nth(&c, t, 30.))
+                .collect();
+            assert_eq!(shown, (0..60).map(f64::from).collect::<Vec<_>>(), "{start}");
+        }
     }
 
     // depth of field blur is as strong as after effects makes it, and doubling the aperture doubles the blur

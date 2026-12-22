@@ -151,11 +151,12 @@
     must(found, `${stem(d.src)} has no ${what}${name == null ? '' : ` called ${name}`}: it has ${told[list].map(x => x.name).join(', ') || 'none'}`)
     return { ...found, bounds: told.bounds, fps: S.fps }
   }
+  const nearest = T => Math.round(T * S.fps + 1e-6)
   const ridden = (d, { poses, bounds: [lo, hi], fps }) => {
     const long = Math.max(...hi.map((v, i) => v - lo[i])) || 1, unit = d.size || 0.5, deg = 180 / Math.PI
     const mid = ['x', 'y', 'depth'].map(k => { let f; return T => (f ??= read(d, k, true))(T) })
     const born = () => (Q.get(d.id) ?? { start: 0 }).start
-    const now = T => poses[Math.min(Math.max(Math.round((d.in + (T - born()) * d.speed) * fps), 0), poses.length - 1)]
+    const now = T => poses[Math.min(Math.max(Math.round(d.in * fps + (nearest(T) - nearest(born())) * d.speed), 0), poses.length - 1)]
     const off = (T, i) => (d.size ? now(T)[i * 4 + 3] : (now(T)[i * 4 + 3] - (lo[i] + hi[i]) / 2) / long) * unit
     const put = f => anim('model', (t, n, T) => f(T))
     return {
@@ -849,11 +850,15 @@
       centre ??= middle()
       return own == null ? mid ? centre : centre - half(j) : !mid === !d.mid ? own : mid ? own + half(j) : own - half(j)
     }
-    const seek = T => {
-      const j = Math.min(Math.max(Math.round((T - s.start) * S.fps), 0), frames(n) - 1)
+    const shown = F => {
+      const j = Math.min(Math.max(F - nearest(s.start), 0), frames(n) - 1)
       return seen[j] ??= look(j)
     }
-    return Object.assign(seek, { steady, all: (n, from, lag = []) => runs[[n, from, lag]] ??= Array.from({ length: n }, (_, i) => seek(lag.reduce((T, s) => T - s, from + i / S.fps))) })
+    const walk = (n, from, lag) => {
+      const F = nearest(from) - lag.reduce((a, b) => a + b, 0) * S.fps
+      return Array.from({ length: n }, (_, i) => shown(Math.round(F + i + 1e-6)))
+    }
+    return Object.assign(T => shown(nearest(T)), { steady, all: (n, from, lag = []) => runs[[n, from, lag]] ??= walk(n, from, lag) })
   }
   globalThis.__out = r => {
     if (!r || !r.$) throw new Error(`line ${tail()}: script must end with a clip`)

@@ -3584,6 +3584,17 @@ stack(road, ...Array.from({ length: 40 }, (_, i) => rect(20, 20).follow(road, i 
         assert_eq!((t.clips.len(), yaw(0), yaw(0).at(30), yaw(2000).at(0)), (2001, yaw(1999), 20., 20.));
     }
 
+    // a child that starts between two frames, even half a frame in, turns with its parent on every frame
+    #[test]
+    fn children_between_frames_turn_with_their_parent() {
+        let t = tl(
+            "const e = empty().pos(0.5, 0.5).rotate(keys([2.06, 0], [2.51, 90]))\nconst bar = () => rect(300, 6).parent(e)\nstack(bar(), ...[1.45, 1.95, 1.98, 2.05].map(s => bar().at(s).for(2))).for(4)",
+        );
+        let turn = |c: &Clip, f: f64| c.rig[0].rotate.at((f - (c.start * 30. + 1e-6).round()) as usize);
+        assert!((62..=80).all(|f| t.clips[1..].iter().all(|c| turn(c, f as f64) == turn(&t.clips[0], f as f64))));
+        assert!((turn(&t.clips[0], 68.) - 41.33).abs() < 0.01);
+    }
+
     // a clip that follows another reads it where the timeline places it, and a clip on a path rides it
     // measured on the final frame, even when the script looked at the value earlier
     #[test]
