@@ -117,7 +117,10 @@ fn asking(path: &str, show: &str) -> Command {
 }
 
 fn ask(path: &str, show: &str) -> String {
-    let mut cmd = asking(path, show);
+    told(asking(path, show), path)
+}
+
+fn told(mut cmd: Command, path: &str) -> String {
     memo(key(&cmd, path), || {
         let (text, ok) = output(&mut cmd).map_or_else(|_| (vec![], false), |o| (o.stdout, o.status.success()));
         (String::from_utf8_lossy(&text).into(), ok && !text.is_empty())
@@ -179,6 +182,31 @@ fn soft(path: &str) -> bool {
         }
         hard
     })
+}
+
+fn scan(path: &str, span: &str) -> Vec<(f64, bool)> {
+    let mut cmd = asking(path, "packet=pts,flags");
+    cmd.args(["-read_intervals", span]);
+    let told = told(cmd, path);
+    let told = told.lines().filter_map(|l| l.split_once(','));
+    told.map(|(pts, flags)| (pts.parse().unwrap_or(f64::NAN), flags.starts_with('K')))
+        .collect()
+}
+
+fn open(packets: &[(f64, bool)]) -> bool {
+    let mut top = f64::MIN;
+    packets.iter().any(|&(pts, key)| {
+        top = if key { pts } else { top };
+        pts < top
+    })
+}
+
+pub fn sealed(src: &str, from: f64, to: f64) -> bool {
+    let ((_, _, n, d, _, tb, ..), zero) = (probe(src), zero(src).trim().parse().unwrap_or(0.));
+    let mut packets = scan(src, &format!("{}%{}", zero + from.max(0.), zero + to));
+    let closed = !open(&packets);
+    packets.sort_by(|a, b| a.0.total_cmp(&b.0));
+    closed && packets.len() > 1 && packets.windows(2).all(|w| (w[1].0 - w[0].0 - tb * d / n).abs() <= 1.)
 }
 
 pub fn probe(path: &str) -> Info {
@@ -358,6 +386,10 @@ pub fn flat(src: &str) -> String {
         Some(("hevc", pix)) if !pix.is_empty() => format!("format={pix},"),
         _ => String::new(),
     }
+}
+
+pub fn zero(src: &str) -> String {
+    ask(src, "format=start_time")
 }
 
 pub fn last(src: &str) -> Option<(f64, f64)> {
@@ -587,9 +619,9 @@ fn showing(tl: &Timeline, t: f64) -> usize {
     tl.clips.iter().filter(|c| c.video && live(c, t)).map(films).sum::<usize>() + 1
 }
 
-fn rate(src: &str, fps: f64) -> (f64, f64, f64) {
-    match probe(src) {
-        (_, _, n, d, _, tb, ..) if n > 0. && d > 0. => (n, d, tb),
+pub fn rate(src: &str, fps: f64) -> (f64, f64, f64) {
+    match Path::new(src).is_file().then(|| probe(src)) {
+        Some((_, _, n, d, _, tb, ..)) if n > 0. && d > 0. => (n, d, tb),
         _ => (fps, 1., 0.),
     }
 }

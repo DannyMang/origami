@@ -1,5 +1,5 @@
 use crate::place::{place, plain};
-use crate::preview::{Preview, exact, flat, head, last, lead, learn, recheck, warm};
+use crate::preview::{Preview, exact, flat, head, last, lead, learn, probe, rate, recheck, sealed, warm, zero};
 use crate::{
     grade,
     lut::Lut,
@@ -149,6 +149,17 @@ pub(crate) fn hold(tl: &Timeline, (w, h): (usize, usize), k: f64) -> usize {
     ((peak + most) as usize).min((peak as usize).max(1 << 26))
 }
 
+fn us(s: &str) -> i64 {
+    let (sign, s) = s.trim().strip_prefix('-').map_or((1, s.trim()), |s| (-1, s));
+    let (whole, part) = s.split_once('.').unwrap_or((s, ""));
+    sign * (whole.parse::<i64>().unwrap_or(0) * 1_000_000 + format!("{part:0<6.6}").parse::<i64>().unwrap_or(0))
+}
+
+fn tick(us: i64, tb: f64) -> i64 {
+    let x = us as i128 * tb as i128;
+    ((x.abs() + 500_000) / 1_000_000 * x.signum()) as i64
+}
+
 fn own(a: &[&str]) -> Vec<String> {
     a.iter().map(|s| s.to_string()).collect()
 }
@@ -163,6 +174,33 @@ fn inputs(a: &[String]) -> usize {
 
 fn ticks(c: &Clip, fps: f64) -> (i64, i64) {
     (((c.start - 1e-6) * fps).ceil() as i64, ((c.end - 1e-6) * fps).ceil() as i64)
+}
+
+fn reads(tl: &Timeline, clips: impl Iterator<Item = (usize, f64)>) -> Vec<(Vec<usize>, f64, f64)> {
+    let mut reads: Vec<(Vec<usize>, f64, f64)> = vec![];
+    for (i, at) in clips {
+        let (c, (n, d, tb)) = (&tl.clips[i], rate(&tl.clips[i].src, tl.fps as f64));
+        if tb <= 0. || last(&c.src).is_some_and(|(top, _)| at > top + 1e-6) || lead(&c.src) > 0. || at < head(&c.src) {
+            continue;
+        }
+        let on = reads.iter().rposition(|r| tl.clips[r.0[0]].src == c.src).filter(|&j| {
+            let (r, last, first) = &reads[j];
+            c.start >= tl.clips[r[r.len() - 1]].end - 1e-6 && (last - 1e-6..=last + 0.5).contains(&at) && (last - first) * n / d <= 16.
+        });
+        let end = c.src_in + (c.end - c.start) * c.speed;
+        match on {
+            Some(j) => {
+                reads[j].0.push(i);
+                reads[j].1 = end;
+            }
+            None => reads.push((vec![i], end, at)),
+        }
+    }
+    reads.retain(|(r, last, first)| {
+        let src = &tl.clips[r[0]].src;
+        r.len() > 1 && (probe(src).6 == 0 || sealed(src, first - 1., last + 1.))
+    });
+    reads
 }
 
 fn parts(tl: &Timeline) -> Vec<(i64, i64)> {
@@ -204,12 +242,25 @@ fn graph(
             on.max(a) < off.min(b)
         })
     };
+    let skip = |c: &Clip| match part {
+        Some(_) if c.kind == Kind::Video || c.fade != (0., 0.) => 0.,
+        Some(_) => (from - c.start - 0.1).max(0.),
+        None => (from - c.start).max(0.),
+    };
+    let shown = |c: &&Clip| {
+        let (tw, th, ..) = place(c, size, k);
+        c.kind == Kind::Video && video && c.video && tw >= 1. && th >= 1. && (part.is_some() || !c.audio || c.gain <= 0.)
+    };
+    let runs = reads(
+        tl,
+        tl.clips
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.end > from && seen(c) && shown(c))
+            .map(|(i, c)| (i, c.src_in + skip(c) * c.speed)),
+    );
     for (i, c) in tl.clips.iter().enumerate().filter(|(_, c)| c.end > from && seen(c)) {
-        let skip = match part {
-            Some(_) if c.kind == Kind::Video || c.fade != (0., 0.) => 0.,
-            Some(_) => (from - c.start - 0.1).max(0.),
-            None => (from - c.start).max(0.),
-        };
+        let (skip, run) = (skip(c), runs.iter().find(|r| r.0.contains(&i)));
         let (len, on) = (
             c.end - c.start - skip,
             format!("enable='gte(t+1e-6,{})*lt(t+1e-6,{})'", c.start, c.end),
@@ -234,8 +285,8 @@ fn graph(
             }
             (None, Kind::Image) if video => ins.extend(own(&[&["-protocol_whitelist", "file"], literal(&c.src), &["-i", &c.src]].concat())),
             (None, Kind::Video | Kind::Sound) if video && c.video || part.is_none() && c.audio && c.gain > 0. => {
-                if video && c.video {
-                    films.push((ins.len(), c.start, c.end));
+                if video && c.video && run.is_none_or(|r| r.0[0] == i) {
+                    films.push((ins.len(), c.start, run.map_or(c.end, |r| tl.clips[r.0[r.0.len() - 1]].end)));
                 }
                 let from = c.src_in + skip * c.speed;
                 let at = match last(&c.src) {
@@ -251,17 +302,30 @@ fn graph(
                 if slack > 0. || whole {
                     cut = format!("trim=start={}:duration={},", lead - 2e-5, len * c.speed);
                 }
-                if !whole {
-                    ins.extend(own(&["-ss", &(at - lead).to_string()]));
+                let span = len * c.speed + (lead + slack + from - at);
+                match run {
+                    Some((r, _, first)) if r[0] != i => {
+                        let (tb, zero) = (rate(&c.src, tl.fps as f64).2, us(&zero(&c.src)));
+                        let pts = |x: f64| tick(us(&x.to_string()) + zero, tb);
+                        cut = format!("trim=start_pts={}:duration={span},", pts(at) - pts(*first));
+                    }
+                    _ => {
+                        if !whole {
+                            ins.extend(own(&["-ss", &(at - lead).to_string()]));
+                        }
+                        let (fr, fd, _) = rate(&c.src, tl.fps as f64);
+                        let read = run.map_or(span, |r| r.1 - r.2 + 2. * fd / fr);
+                        if let Some((r, ..)) = run {
+                            cut = format!("trim=duration={span},");
+                            f.push(format!(
+                                "[{n}:v]split={}{}",
+                                r.len(),
+                                r.iter().map(|j| format!("[x{j}]")).collect::<String>()
+                            ));
+                        }
+                        ins.extend(own(&["-t", &read.to_string(), "-protocol_whitelist", "file", "-i", &c.src]))
+                    }
                 }
-                ins.extend(own(&[
-                    "-t",
-                    &(len * c.speed + (lead + slack + from - at)).to_string(),
-                    "-protocol_whitelist",
-                    "file",
-                    "-i",
-                    &c.src,
-                ]))
             }
             _ => {}
         }
@@ -306,7 +370,8 @@ fn graph(
                         _ => (String::new(), String::new(), 1., ""),
                     };
                     let at = c.start + skip;
-                    let mut s = format!("[{n}:v]{flat}{cut}{pad}setpts=(PTS-STARTPTS)/{pace}+{at}/TB+1e-6,scale={tw}:{th}{fine}");
+                    let input = run.map_or(format!("[{n}:v]"), |_| format!("[x{i}]"));
+                    let mut s = format!("{input}{flat}{cut}{pad}setpts=(PTS-STARTPTS)/{pace}+{at}/TB+1e-6,scale={tw}:{th}{fine}");
                     if lut.is_some() || mask.is_some() {
                         s += ",format=bgra";
                     }
