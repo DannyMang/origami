@@ -44,6 +44,6 @@ fn frames_and_exports_wait_for_models() {
         ran(&home, "fail.glb", &["frame", "0", "bad.png"]),
         "Error: line 2: this model has no meshes"
     );
-    assert_eq!(fs::read_to_string(dir.join("case.glb.runs")).unwrap(), "run\n");
+    assert_eq!(fs::read_to_string(dir.join("case.glb.runs")).unwrap(), "run\nrun\n");
     let _ = fs::remove_dir_all(&dir);
 }
