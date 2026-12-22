@@ -384,7 +384,7 @@ pub fn flat(src: &str) -> String {
     } else {
         String::new()
     };
-    match told.trim().split_once(',') {
+    match told.lines().next().unwrap_or_default().split_once(',') {
         Some(("hevc", pix)) if !pix.is_empty() => format!("format={pix},"),
         _ => String::new(),
     }
@@ -3002,6 +3002,10 @@ mod tests {
                 "a.ts",
                 &["-c:v", "h264_videotoolbox", "-allow_sw", "1", "-bf", "3", "-g", "24", "-c:a", "aac"][..],
             ),
+            (
+                "h.ts",
+                &["-c:v", "hevc_videotoolbox", "-allow_sw", "1", "-bf", "2", "-g", "24", "-c:a", "aac"],
+            ),
             ("a.mpg", &["-c:v", "mpeg1video", "-q:v", "3", "-g", "12", "-bf", "2", "-c:a", "ac3"]),
         ] {
             film(
@@ -3012,6 +3016,7 @@ mod tests {
         }
         for (file, fps, trim, frames) in [
             ("a.ts", 30, "trim(0.72, 2.2)", 44),
+            ("h.ts", 30, "trim(0.72, 2.2)", 44),
             ("a.mpg", 30, "trim(2.5)", 45),
             ("a.mpg", 24, "trim(0.72, 2.2)", 36),
         ] {
