@@ -1210,11 +1210,12 @@ impl Preview {
                         format!("{}|{tw}x{th}", c.src)
                     }
                     _ => format!(
-                        "{}|{}|{:?}|{}|{}|{}|{}|{}|{:?}|{:?}|{:?}|{tw}x{th}|{cut:?}",
+                        "{}|{}|{:?}|{}|{}|{}|{}|{}|{}|{:?}|{:?}|{:?}|{tw}x{th}|{cut:?}",
                         c.src,
                         c.color,
                         tone.map(|g| (g, grade::files(g))),
                         c.font,
+                        c.face,
                         c.background,
                         c.align,
                         c.wrap,
@@ -1375,10 +1376,11 @@ impl Preview {
             return blit(out, (pw, ph), &px, (pw, ph), 1., 0., (w / 2., h / 2.), a, mul, [0, 0, pw, ph]);
         }
         let key = format!(
-            "{}|{}|{}|{}|{}|{}|{}|{:?}{:?}",
+            "{}|{}|{}|{}|{}|{}|{}|{}|{:?}{:?}",
             c.src,
             c.color,
             c.font,
+            c.face,
             c.background,
             c.align,
             c.wrap,

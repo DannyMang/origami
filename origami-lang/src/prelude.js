@@ -1,7 +1,7 @@
 (() => {
   const T = t => typeof t === 'number' ? t : /^\s*-/.test(t) ? -T(String(t).replace('-', '')) : String(t).split(':').reduce((a, x) => a * 60 + +x, 0)
   const S = { fps: 30, size: null, preview: 'auto', proxy: true, shutter: 0 }
-  let L = {}, code = '', at = 0, N = 0, P = [], Q = new Map(), D = 0, W = [1, 1], note, nested = [0, 0]
+  let L = {}, F = new Map(), code = '', at = 0, N = 0, P = [], Q = new Map(), D = 0, W = [1, 1], note, nested = [0, 0]
   const M = new Map(), R = new Map(), V = new Map(), U = new Map(), reads = ['x', 'y', 'scale', 'rotate', 'opacity', 'depth', 'rotateX', 'rotateY'], even = n => Math.round(n / 2) * 2
   const digits = /^\d+$/, hue = /^#?([\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/i, share = /^[\d.]+%$/, written = 'keys are written keys([0, 0], ["50%", 1], [-0.5, 0])', named = /(?:const|let|var)\s+(\w+)\s*=/, made = 'video sound image model text captions caption color', bare = 'keys rect line path star camera light empty add mul cat stack settings delay bezier'
   const DAY = 86400, run = Symbol(), calm = Symbol(), late = Symbol(), wait = Symbol(), same = Symbol(), jump = Symbol()
@@ -388,6 +388,11 @@
     must(kind === 'sound' ? m.audio : kind === 'image' ? m.video && m.dur <= 0.04 : m.video || m.audio, `${kind}("${p}") cannot be read as ${kind === 'image' ? 'a still image' : kind}`)
     return { kind, src: m.path, w: m.w, h: m.h, native: m.native, label: stem(p), ...pick(m) }
   })
+  const typeface = name => {
+    const key = String(name)
+    if (!F.has(key)) F.set(key, __font(key, 'font', at).split('\0'))
+    return F.get(key)
+  }
   const words = (k, size, pos, wide) => leaf((s, o = {}) => {
     must(s != null && (s.$ || !['object', 'function'].includes(typeof s)), `${k} is written ${k}("hello", { size: 72, color: "#ffffff" })`)
     if (typeof o !== 'object') throw new Error(lined(`options are written { size: 72, color: "#ffffff" }`))
@@ -396,10 +401,13 @@
     must(wrap == null || typeof wrap === 'number' && wrap > 0 && wrap <= 4, 'width is a share of the frame\'s width, like 0.8')
     if (!['left', 'center', 'right'].includes(o.align ?? 'center')) throw new Error(lined(`align is "left", "center" or "right"`))
     must(Number.isFinite(o.size ?? size) && (o.size ?? size) >= 0, 'size takes a number, 0 or more')
-    return {
-      kind: 'text', src: String(s), video: true, audio: false, size: o.size ?? size, color: paint(o.color ?? '#ffffff'), font: o.font == null ? '' : __font(o.font, 'font', at), pos, label: String(s),
+    const font = o.font == null ? undefined : typeface(o.font)
+    const out = {
+      kind: 'text', src: String(s), video: true, audio: false, size: o.size ?? size, color: paint(o.color ?? '#ffffff'), font: font ? font[0] : '', pos, label: String(s),
       background: o.background == null ? o.background : paint(o.background), align: o.align, wrap,
     }
+    if (font?.[1]) out.face = +font[1]
+    return out
   })
   const shape = (kind, n, how, names, make) => leaf((...a) => {
     const o = a[n] ?? {}
@@ -653,6 +661,7 @@
   }
   globalThis.__prep = src => {
     L = {}
+    F = new Map()
     __assigns(src).forEach(([n, s]) => {
       const m = s.match(named)
       if (m) L[n] = m[1]
@@ -775,7 +784,7 @@
   const ir = (c, z) => ({
     line: c.line, kind: c.kind, src: unless(c.src, ''), w: unless(c.kind === 'group' ? W[0] : c.w ?? 0, 0), h: unless(c.kind === 'group' ? W[1] : c.h ?? 0, 0), id: unless(c.id, 0), into: unless(c.into, 0), start: unless(c.start, 0), end: c.end, src_in: unless(c.in, 0), speed: unless(c.speed, 1), z: unless(z, 0),
     scale: unless(sample(c, c.scale), 1), pos: c.pos?.map(v => v == null ? null : sample(c, v)), gain: unless(c.gain, 1), fade: zeros(c.fade.map(f => Math.min(f, c.end - c.start))), label: c.label, home: unless(c.home, 0), total: unless(c.total ?? 0, 0),
-    video: unless(c.video, true), audio: unless(c.audio, false), size: unless(c.fov ? 18 * W[1] / W[0] / Math.tan(c.fov / 2) : c.size ?? 0, 0), color: unless(c.color ?? '', ''), font: unless(c.font ?? '', ''), grade: c.grade,
+    video: unless(c.video, true), audio: unless(c.audio, false), size: unless(c.fov ? 18 * W[1] / W[0] / Math.tan(c.fov / 2) : c.size ?? 0, 0), color: unless(c.color ?? '', ''), font: unless(c.font ?? '', ''), face: c.face, grade: c.grade,
     radius: unless(c.radius ?? 0, 0), ends: zeros(c.ends ?? [0, 0, 0, 0]), background: unless(c.background ?? '', ''), align: unless(c.align ?? '', ''), wrap: unless((c.wrap ?? 0) * W[0], 0),
     opacity: unless(sample(c, c.opacity), 1), rotate: unless(sample(c, c.rotate), 0), shown: unless(sample(c, c.shown), 1),
     parts: c.parts?.map(p => Object.fromEntries(Object.entries(p).map(([k, v]) => [k, sample(c, v)]))),

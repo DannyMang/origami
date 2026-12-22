@@ -1,5 +1,6 @@
 mod disk;
 mod error;
+mod fonts;
 mod grade;
 mod ir;
 mod kin;
@@ -18,13 +19,14 @@ use boa_engine::{
 };
 pub use disk::{load, save};
 pub use error::Error;
+pub use fonts::fonts;
 pub use grade::{Curves, Grade, Secondary, Vignette, Wheels};
 pub use ir::{Clip, Fx, Joint, Kind, Part, Timeline, Val};
 pub use picture::picture;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet},
     env, fs,
     io::{self, Read, Seek, SeekFrom, Write},
@@ -111,37 +113,7 @@ fn cube(dir: &Path, name: &str) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-const FACES: [&str; 3] = ["ttf", "otf", "ttc"];
 pub const LIGHTS: usize = 8;
-
-fn bare(name: &str) -> bool {
-    !name.contains('/') && Path::new(name).extension().is_none()
-}
-
-fn installed() -> impl Iterator<Item = PathBuf> {
-    let home = PathBuf::from(std::env::var("HOME").unwrap_or_default()).join("Library/Fonts");
-    let system = ["/System/Library/Fonts", "/System/Library/Fonts/Supplemental", "/Library/Fonts"].map(PathBuf::from);
-    [home].into_iter().chain(system)
-}
-
-fn face(dir: &Path, name: &str) -> Option<PathBuf> {
-    if !bare(name) {
-        return find(dir, name);
-    }
-    let places = [dir.to_path_buf(), dir.join("fonts")].into_iter().chain(installed());
-    let files = places.flat_map(|p| FACES.map(|e| p.join(format!("{name}.{e}"))));
-    files.into_iter().find(|p| p.is_file())
-}
-
-pub fn fonts() -> Vec<String> {
-    let files = installed().flat_map(|p| inside(&p));
-    let typed = files.filter(|p| p.extension().is_some_and(|e| FACES.iter().any(|f| e == *f)));
-    let stems = typed.filter_map(|p| Some(p.file_stem()?.to_str()?.to_string()));
-    let mut out: Vec<String> = stems.filter(|n| bare(n) && !n.starts_with('.')).collect();
-    out.sort_by_key(|n| (n.to_lowercase(), n.clone()));
-    out.dedup();
-    out
-}
 
 fn stat(path: &Path) -> Result<(u64, u64)> {
     let meta = fs::metadata(path)?;
@@ -175,12 +147,16 @@ fn png(path: &Path) -> Option<(u32, u32)> {
     }
 }
 
-fn scan(path: &Path, prev: Option<&Media>, relock: bool, rel: &str) -> Result<Media> {
-    let ((size, mtime), mut hash, mut file) = (stat(path)?, Sha256::new(), fs::File::open(path)?);
+fn busy() {
     BUSY.store(true, Relaxed);
     if SERVING.load(Relaxed) {
         let _ = send(&mut io::stdout().lock(), &[]);
     }
+}
+
+fn scan(path: &Path, prev: Option<&Media>, relock: bool, rel: &str) -> Result<Media> {
+    let ((size, mtime), mut hash, mut file) = (stat(path)?, Sha256::new(), fs::File::open(path)?);
+    busy();
     hash.update(size.to_le_bytes());
     for at in [0, size.saturating_sub(1 << 20)] {
         file.seek(SeekFrom::Start(at))?;
@@ -300,13 +276,17 @@ fn media(path: &Path, old: &Lock, new: &mut Lock, relock: bool, rel: &str) -> Re
     )
 }
 
-type Find = fn(&Path, &str) -> Option<PathBuf>;
-
 fn arg(args: &[JsValue], i: usize, cx: &mut Context) -> JsResult<String> {
     Ok(args.get_or_undefined(i).to_string(cx)?.to_std_string_escaped())
 }
 
-fn host(args: &[JsValue], cx: &mut Context, name: &str, find: Find, f: impl FnOnce(&str, &Path) -> Result<String>) -> JsResult<JsValue> {
+fn host(
+    args: &[JsValue],
+    cx: &mut Context,
+    name: &str,
+    find: impl Fn(&Path, &str) -> Option<PathBuf>,
+    f: impl FnOnce(&str, &Path) -> Result<String>,
+) -> JsResult<JsValue> {
     let path = arg(args, 0, cx)?;
     let call = args
         .get(1)
@@ -321,7 +301,12 @@ fn host(args: &[JsValue], cx: &mut Context, name: &str, find: Find, f: impl FnOn
             READ.with_borrow_mut(|r| r.push((line, file.clone())));
             reading(&file, || f(&path, &file)).map_err(|e| anyhow!("line {line}: {call}(\"{path}\"): {e}"))
         }
-        None => Err(Error::Missing { call, path, line }.into()),
+        None => {
+            let near = Some(&path)
+                .filter(|p| call == "font" && fonts::bare(p))
+                .and_then(|p| fonts::close(p));
+            Err(Error::Missing { call, path, line, near }.into())
+        }
     };
     let fail = |e: anyhow::Error| {
         let message = e.to_string();
@@ -402,7 +387,19 @@ fn lut(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
 }
 
 fn font(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
-    host(args, cx, "__font", face, |_, path| Ok(path.to_string_lossy().into()))
+    let at = Cell::new(0);
+    let face = |dir: &Path, name: &str| {
+        let (path, face) = fonts::face(dir, name)?;
+        at.set(face);
+        Some(path)
+    };
+    host(args, cx, "__font", face, |_, path| {
+        let path = path.to_string_lossy();
+        Ok(match at.get() {
+            0 => path.into(),
+            n => format!("{path}\0{n}"),
+        })
+    })
 }
 
 fn extent(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
@@ -4263,12 +4260,17 @@ stack(caption('a'), caption('b', { width: null }), text('c'), text('d', { width:
         );
     }
 
-    // every font the app lists can be used in a script by that name, and each is listed once
+    // every font the app lists can be used in a script by that name, and each is listed once, by the name of the
+    // style it draws: the file Avenir Next draws Avenir Next Bold
     #[test]
     fn listed_fonts_resolve() {
         let all = fonts();
-        assert!(all.contains(&"Menlo".to_string()) && all.iter().all(|n| face(Path::new("/nowhere"), n).is_some()));
-        assert!(all.windows(2).all(|w| w[0] != w[1]));
+        let listed = |name: &str| all.iter().any(|f| f.0 == name);
+        assert!(listed("Menlo") && listed("Avenir Next Bold") && !listed("Avenir Next"));
+        assert!(all.windows(2).all(|w| w[0].0 != w[1].0));
+        for (name, path, at) in all {
+            assert_eq!(fonts::face(Path::new("/nowhere"), &name), Some((path, at)), "{name}");
+        }
     }
 
     // a camera focuses no nearer than 1/64 of its resting distance, the nearest place it draws, and an aperture

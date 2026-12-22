@@ -45,6 +45,9 @@ text("summer 2026", { size: 96, color: "#ffcc00" }).for(3)
 
 `font` takes a .ttf, .otf or .ttc file, or the name of an installed font. Works on `caption` too.
 
+- A family's name, such as `"Gill Sans"`, gives its regular style. For another style write its full name: `"Gill Sans Bold"`. Capitals do not matter.
+- The name of the font's file works too, and comes first. `"Avenir Next"` is a file whose first style is Bold, so for the regular one write `"Avenir Next Regular"`.
+
 Text is drawn left to right in Latin, Cyrillic, Greek, Chinese, Japanese and Korean. Right-to-left writing such as Arabic and Hebrew is not joined or reordered yet, and emoji show as empty boxes.
 
 Text supports Latin, Cyrillic, Greek, Chinese, Japanese and Korean. Arabic, Hebrew, Indic scripts and emoji are not supported yet.
