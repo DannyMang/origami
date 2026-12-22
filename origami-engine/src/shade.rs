@@ -126,6 +126,7 @@ pub fn up(px: &[u8], n: usize) -> Up {
 }
 
 impl Map {
+    #[inline]
     fn hid(&self, p: [f64; 3], soft: f64, slack: f64) -> f64 {
         let (q, n) = (self.to.map(|r| r[0] * p[0] + r[1] * p[1] + r[2] * p[2] + r[3]), self.n as f64);
         let (u, v, grain) = match self.lens {
@@ -236,7 +237,7 @@ impl Lamp {
     }
 
     pub fn sheds(&self, sheets: &[Sheet], e: &Eye, mid: (f64, f64)) -> Sheds {
-        let (lod, casts) = (self.soft.max(1.).log2().round(), |s: &(usize, &Sheet)| {
+        let (base, casts) = (self.soft.max(1.).log2().round().exp2(), |s: &(usize, &Sheet)| {
             s.1.casts && s.1.depth.is_none()
         });
         let ends: Ends = sheets
@@ -266,7 +267,7 @@ impl Lamp {
             })
             .collect();
         let most = reach.iter().copied().fold(0., f64::max);
-        let pad = |i: usize, b: f64| 3. * (lod.exp2() + ends[i].as_ref().filter(|_| b > 0.).map_or(0., |c| b * fine(&sheets[i], c))) + 1.;
+        let pad = |i: usize, b: f64| 3. * (base + ends[i].as_ref().filter(|_| b > 0.).map_or(0., |c| b * fine(&sheets[i], c))) + 1.;
         let lit = |i: usize| {
             let (Some((edge, _)), Some(at), Some(c)) = (self.cone, self.at, &ends[i]) else {
                 return true;
@@ -320,15 +321,16 @@ impl Lamp {
             Some(kept)
         };
         let falls = sheets.iter().enumerate().map(onto).collect();
-        (lod, sheds, falls, ends)
+        (base, sheds, falls, ends)
     }
 
+    #[inline(never)]
     pub fn left(
         &self,
         p: [f64; 3],
         sheets: &[Sheet],
         own: usize,
-        (lod, near, ends): (f64, &[(usize, f64, f64)], &Ends),
+        (base, near, ends): (f64, &[(usize, f64, f64)], &Ends),
         e: &Eye,
         mid: (f64, f64),
     ) -> [f64; 3] {
@@ -369,7 +371,7 @@ impl Lamp {
             let h = [e.zoom * q[0] + mid.0 * q[2], e.zoom * q[1] + mid.1 * q[2], q[2]];
             let t = b.map(|r| r[0] * h[0] + r[1] * h[1] + r[2] * h[2]);
             if t[2] != 0. {
-                let wide = lod.exp2() + c.as_ref().filter(|_| blur > 0.).map_or(0., |c| blur * fine(s, c));
+                let wide = base + c.as_ref().filter(|_| blur > 0.).map_or(0., |c| blur * fine(s, c));
                 clear *= 1. - s.mips.cover((t[0] / t[2], t[1] / t[2]), wide.log2()) * s.alpha;
                 if clear == 0. {
                     break;
@@ -431,6 +433,7 @@ mod tests {
                 alpha: 1.,
                 mul: false,
                 cut: None,
+                nth: 0,
             }
         };
         let turned = |deg: f64, at: [f64; 3]| {
@@ -470,15 +473,15 @@ mod tests {
                     cone,
                     maps: vec![],
                 };
-                let (lod, sheds, mine, ends) = lamp.sheds(&sheets, e, mid);
+                let (base, sheds, mine, ends) = lamp.sheds(&sheets, e, mid);
                 cut += (sheds.len() < 4) as usize;
                 let every = [0, 1, 2, 3].map(|i| (i, f64::MIN, f64::MAX));
                 for i in (0..107 * 60 * 5).filter(|_| sharp) {
                     let ((x, y), z) = ((i % 107 * 3, i / 107 % 60 * 3), [150., 380., 420., 700., 3000.][i / 6420]);
                     let p = [(x as f64 + 0.5 - mid.0) * z / e.zoom, (y as f64 + 0.5 - mid.1) * z / e.zoom, z];
                     let some = super::near(&sheds, y);
-                    let left = lamp.left(p, &sheets, i % 4, (lod, &some, &ends), e, mid);
-                    assert_eq!(left, lamp.left(p, &sheets, i % 4, (lod, &every, &ends), e, mid));
+                    let left = lamp.left(p, &sheets, i % 4, (base, &some, &ends), e, mid);
+                    assert_eq!(left, lamp.left(p, &sheets, i % 4, (base, &every, &ends), e, mid));
                     (dark, near) = (dark + (left[0] < 1.) as usize, near + some.len());
                 }
                 for (own, i) in (0..6).flat_map(|o| (0..160 * 90).map(move |i| (o, i))) {
@@ -493,8 +496,8 @@ mod tests {
                     let wide = super::near(&sheds, y);
                     let some = onto(&wide, mine[own].as_deref(), y);
                     assert_eq!(onto(&wide, None, y), wide);
-                    let left = lamp.left(p, &sheets, own, (lod, &some, &ends), e, mid);
-                    assert_eq!(left, lamp.left(p, &sheets, own, (lod, &every, &ends), e, mid));
+                    let left = lamp.left(p, &sheets, own, (base, &some, &ends), e, mid);
+                    assert_eq!(left, lamp.left(p, &sheets, own, (base, &every, &ends), e, mid));
                     (lit, few, many) = (lit + (left[0] < 1.) as usize, few + some.len(), many + wide.len());
                 }
             }
@@ -528,6 +531,7 @@ mod tests {
             alpha: 1.,
             mul: false,
             cut: None,
+            nth: 0,
         };
         let sheets = [
             sheet([[1., 0., 0., 60.], [0., 1., 0., 40.], [0., 0., 1., 0.]], true),
@@ -544,8 +548,8 @@ mod tests {
                 cone: Some(((deg / 2.).to_radians().cos(), (deg * 0.4).to_radians().cos())),
                 maps: vec![],
             };
-            let (lod, sheds, mine, ends) = lamp.sheds(&sheets, &e, mid);
-            let left = lamp.left([-80., -35., 800.], &sheets, 1, (lod, &[(0, f64::MIN, f64::MAX)], &ends), &e, mid);
+            let (base, sheds, mine, ends) = lamp.sheds(&sheets, &e, mid);
+            let left = lamp.left([-80., -35., 800.], &sheets, 1, (base, &[(0, f64::MIN, f64::MAX)], &ends), &e, mid);
             (left[0], sheds.len() + mine[1].as_ref().map_or(0, Vec::len))
         };
         assert_eq!(shadow(10.), (1., 0));
@@ -577,6 +581,7 @@ mod tests {
             alpha: 1.,
             mul: false,
             cut: None,
+            nth: 0,
         };
         let sheets = [
             sheet([[1., 0., 0., 140.], [0., 1., 0., 120.], [0., 0., 1., 0.]]),
@@ -592,14 +597,14 @@ mod tests {
                 cone: None,
                 maps: vec![],
             };
-            let (lod, _, _, ends) = lamp.sheds(&sheets, &e, mid);
+            let (base, _, _, ends) = lamp.sheds(&sheets, &e, mid);
             (1..40)
                 .map(|d| {
                     lamp.left(
                         [0., 30. + d as f64 / 4., 400.],
                         &sheets,
                         0,
-                        (lod, &[(1, f64::MIN, f64::MAX)], &ends),
+                        (base, &[(1, f64::MIN, f64::MAX)], &ends),
                         &e,
                         mid,
                     )[0]
@@ -636,6 +641,7 @@ mod tests {
             alpha: 1.,
             mul: false,
             cut: None,
+            nth: 0,
         };
         let sheets = [
             sheet([[1., 0., 0., 60.], [0., 1., 0., 40.], [0., 0., 1., 0.]], true),
@@ -651,8 +657,17 @@ mod tests {
             maps: vec![],
         };
         let edge = |e: &Eye| {
-            let (lod, _, _, ends) = lamp.sheds(&sheets, e, mid);
-            let left = |x: f64| lamp.left([x - 160., -35., 800.], &sheets, 1, (lod, &[(0, f64::MIN, f64::MAX)], &ends), e, mid)[0];
+            let (base, _, _, ends) = lamp.sheds(&sheets, e, mid);
+            let left = |x: f64| {
+                lamp.left(
+                    [x - 160., -35., 800.],
+                    &sheets,
+                    1,
+                    (base, &[(0, f64::MIN, f64::MAX)], &ends),
+                    e,
+                    mid,
+                )[0]
+            };
             (0..160)
                 .map(|x| left(80. + x as f64 / 4.))
                 .filter(|l| *l > 0.05 && *l < 0.95)

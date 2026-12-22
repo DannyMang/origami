@@ -323,19 +323,25 @@ pub fn ahead(m: &Mat, e: &Eye, (pw, ph): (f64, f64), edge: f64) -> usize {
     })
 }
 
-pub fn drift(path: &[Flat], (w, h): (f64, f64)) -> f64 {
+pub fn drift(path: &[Flat], (w, h): (f64, f64), clip: Option<(f64, f64)>) -> (f64, Option<f64>) {
     let at = |m: &Flat, x: f64, y: f64| {
         let q = m.map(|r| r[0] * x + r[1] * y + r[2]);
         (q[2] > 0.).then(|| (q[0] / q[2], q[1] / q[2]))
     };
+    let run = |seen: &[(f64, f64)]| seen.windows(2).map(|s| (s[1].0 - s[0].0).hypot(s[1].1 - s[0].1)).sum::<f64>();
     let moved = |(x, y): (f64, f64)| {
         let (a, seen) = (&path[0], path.iter().map(|m| at(m, x, y)).collect::<Option<Vec<_>>>()?);
         let ((u, v), right, down) = (seen[0], at(a, x + 1., y)?, at(a, x, y + 1.)?);
         let grain = (right.0 - u).hypot(right.1 - v).max((down.0 - u).hypot(down.1 - v));
-        Some(seen.windows(2).map(|s| (s[1].0 - s[0].0).hypot(s[1].1 - s[0].1)).sum::<f64>() / grain.max(1e-9))
+        Some(run(&seen) / grain.max(1e-9))
     };
+    let fore: Option<Vec<Flat>> = path.iter().map(flip).collect();
+    let own = |(u, v): (f64, f64)| Some(run(&fore.as_ref()?.iter().map(|m| at(m, u, v)).collect::<Option<Vec<_>>>()?));
     let spots = [(0.5, 0.5), (0.1, 0.1), (0.9, 0.1), (0.1, 0.9), (0.9, 0.9)];
-    spots.iter().filter_map(|p| moved((p.0 * w, p.1 * h))).fold(0., f64::max)
+    let ends = [(0.5, 0.5), (0., 0.), (1., 0.), (0., 1.), (1., 1.)];
+    let across = spots.iter().filter_map(|p| moved((p.0 * w, p.1 * h))).fold(0., f64::max);
+    let within = clip.and_then(|(sw, sh)| ends.iter().map(|p| own((p.0 * sw, p.1 * sh))).collect::<Option<Vec<f64>>>());
+    (across, within.map(|all| all.into_iter().fold(0., f64::max)))
 }
 
 pub fn plane(world: &Mat, e: &Eye, (pw, ph): (usize, usize), (sw, sh): (f64, f64)) -> Option<(Flat, [usize; 4])> {
@@ -498,13 +504,15 @@ mod tests {
                 .0
         };
         let (ends, arc) = (
-            drift(&[turned(0.), turned(360.)], FRAME),
-            drift(&[0., 90., 180., 270., 360.].map(turned), FRAME),
+            drift(&[turned(0.), turned(360.)], FRAME, None).0,
+            [Some((400., 40.)), None].map(|clip| drift(&[0., 90., 180., 270., 360.].map(turned), FRAME, clip)),
         );
+        let wide = [768f64.hypot(432.), 200f64.hypot(20.)].map(|r| 4. * r * 2f64.sqrt());
         assert!(
-            ends < 1e-6 && (arc - 4. * 768f64.hypot(432.) * 2f64.sqrt()).abs() < 1e-3,
-            "{ends} {arc}"
+            ends < 1e-6 && (arc[0].0 - wide[0]).abs() < 1e-3 && arc[0].1.is_some_and(|own| (own - wide[1]).abs() < 1e-3),
+            "{ends} {arc:?}"
         );
+        assert_eq!(arc[1], (arc[0].0, None));
     }
 
     // a far layer scaled up to keep its framing is drawn at about the size it shows rather than its own size,
