@@ -10,7 +10,7 @@ use crate::{
     shape,
     space::{Eye, Flat, Look, ahead, drift, eye, flip, framed, frustum, inverse, mul, plane, pose, sharp, window},
     text::{self, Glyph, rgba},
-    timing::{index, seam, stamp},
+    timing::{index, seam, stamp, us},
 };
 use lru::LruCache;
 use origami_lang::{Clip, Fx, Kind, Timeline, Val, ffmpeg, ffprobe, literal, output, picture, start, watch};
@@ -80,6 +80,8 @@ unsafe extern "C" {
 
 static AV1: LazyLock<bool> = LazyLock::new(|| unsafe { VTIsHardwareDecodeSupported(u32::from_be_bytes(*b"av01")) } != 0);
 
+const CHUNKS: [(i64, u64, u64); 3] = [(i64::MAX, 139, 33), (2, 53, 13), (1, 41, 9)];
+
 static RAM: LazyLock<u64> = LazyLock::new(|| {
     let (mut ram, mut size) = (u64::MAX, size_of::<u64>());
     unsafe { sysctlbyname(c"hw.memsize".as_ptr(), (&raw mut ram).cast(), &mut size, ptr::null(), 0) };
@@ -122,7 +124,10 @@ fn asking(path: &str, show: &str) -> Command {
 }
 
 fn ask(path: &str, show: &str) -> String {
-    let mut cmd = asking(path, show);
+    told(asking(path, show), path)
+}
+
+fn told(mut cmd: Command, path: &str) -> String {
     memo(key(&cmd, path), || {
         let (text, ok) = output(&mut cmd).map_or_else(|_| (vec![], false), |o| (o.stdout, o.status.success()));
         (String::from_utf8_lossy(&text).into(), ok && !text.is_empty())
@@ -186,6 +191,31 @@ fn soft(path: &str) -> bool {
     })
 }
 
+fn scan(path: &str, span: &str) -> Vec<(f64, bool)> {
+    let mut cmd = asking(path, "packet=pts,flags");
+    cmd.args(["-read_intervals", span]);
+    let told = told(cmd, path);
+    let told = told.lines().filter_map(|l| l.split_once(','));
+    told.map(|(pts, flags)| (pts.parse().unwrap_or(f64::NAN), flags.starts_with('K')))
+        .collect()
+}
+
+fn open(packets: &[(f64, bool)]) -> bool {
+    let mut top = f64::MIN;
+    packets.iter().any(|&(pts, key)| {
+        top = if key { pts } else { top };
+        pts < top
+    })
+}
+
+pub fn sealed(src: &str, from: f64, to: f64) -> bool {
+    let ((_, _, n, d, _, tb, ..), zero) = (probe(src), zero(src).trim().parse().unwrap_or(0.));
+    let mut packets = scan(src, &format!("{}%{}", zero + from.max(0.), zero + to));
+    let closed = !open(&packets);
+    packets.sort_by(|a, b| a.0.total_cmp(&b.0));
+    closed && packets.len() > 1 && packets.windows(2).all(|w| (w[1].0 - w[0].0 - tb * d / n).abs() <= 1.)
+}
+
 pub fn probe(path: &str) -> Info {
     let make = || {
         let show = "stream=codec_name,has_b_frames,pix_fmt,r_frame_rate,avg_frame_rate,time_base,start_time,duration:format=format_name,start_time";
@@ -220,6 +250,8 @@ pub fn probe(path: &str) -> Info {
             (false, true) => 16,
             _ => 0,
         };
+        let clean = stamps.is_sorted_by(|a, b| a.0 < b.0);
+        let early = ts || codec == "hevc" && late > 0 && clean && open(&scan(path, "%+#512"));
         let (lead, down) = flags(codec, pix, codec == "av1" && *AV1);
         let start = first.parse().ok().filter(|f: &f64| f.is_finite()).map_or(0., |f| f - zero);
         let stamps = if ts || !vfr { vec![] } else { stamps };
@@ -228,7 +260,7 @@ pub fn probe(path: &str) -> Info {
             (true, Some(a), Some(b)) if tb > 0. && n > 0. => (b - a) / tb + d / n,
             _ => num(dur),
         };
-        let info = (lead, down, n, d, dur, tb, late, start, stamps.into(), ts);
+        let info = (lead, down, n, d, dur, tb, late, start, stamps.into(), early);
         (info, if text.is_empty() { AGAIN } else { u32::MAX })
     };
     let known = || {
@@ -359,10 +391,14 @@ pub fn flat(src: &str) -> String {
     } else {
         String::new()
     };
-    match told.trim().split_once(',') {
+    match told.lines().next().unwrap_or_default().split_once(',') {
         Some(("hevc", pix)) if !pix.is_empty() => format!("format={pix},"),
         _ => String::new(),
     }
+}
+
+pub fn zero(src: &str) -> String {
+    ask(src, "format=start_time")
 }
 
 pub fn last(src: &str) -> Option<(f64, f64)> {
@@ -568,6 +604,13 @@ fn bare(c: &Clip) -> Clip {
     }
 }
 
+fn chunk(tl: &Timeline, t: f64, px: u64, room: u64) -> i64 {
+    let models = tl.clips.iter().filter(|c| c.kind == Kind::Model && c.video && live(c, t));
+    let (films, sides) = models.fold((0, 0), |(f, s), c| (f + 1, s + lights(tl, c).filter(|l| l.1).count() as u64));
+    let need = |c: &&(i64, u64, u64)| films * px * c.1 + sides * (SIDE * SIDE) as u64 * c.2;
+    CHUNKS.iter().find(|c| need(c) <= room).map_or(1, |c| c.0)
+}
+
 fn showing(tl: &Timeline, t: f64) -> usize {
     let films = |c: &Clip| match c.kind {
         Kind::Video => 1,
@@ -577,9 +620,9 @@ fn showing(tl: &Timeline, t: f64) -> usize {
     tl.clips.iter().filter(|c| c.video && live(c, t)).map(films).sum::<usize>() + 1
 }
 
-fn rate(src: &str, fps: f64) -> (f64, f64, f64) {
-    match probe(src) {
-        (_, _, n, d, _, tb, ..) if n > 0. && d > 0. => (n, d, tb),
+pub fn rate(src: &str, fps: f64) -> (f64, f64, f64) {
+    match Path::new(src).is_file().then(|| probe(src)) {
+        Some((_, _, n, d, _, tb, ..)) if n > 0. && d > 0. => (n, d, tb),
         _ => (fps, 1., 0.),
     }
 }
@@ -588,6 +631,7 @@ struct Decoder {
     child: Option<Child>,
     out: Option<UnixStream>,
     next: i64,
+    end: i64,
     feed: Option<(Receiver<Vec<u8>>, Sender<Vec<u8>>, bool)>,
 }
 
@@ -644,6 +688,7 @@ pub struct Preview {
     groups: [HashMap<Spot, Held>; 2],
     lately: [HashMap<u32, (u8, bool)>; 2],
     twins: Vec<(Clip, String, Px)>,
+    filmed: Vec<String>,
     carved: [HashMap<u64, (Arc<Mips>, Arc<Mips>)>; 2],
     depths: [HashMap<(usize, u64), Arc<Depth>>; 2],
     ups: [HashMap<usize, (Px, Arc<Up>)>; 2],
@@ -656,10 +701,12 @@ pub struct Preview {
     pub room: usize,
     most: usize,
     shown: usize,
+    chunk: i64,
     pub fast: bool,
     pub live: bool,
     pub rough: bool,
     pub wait: bool,
+    pub once: bool,
     pub look: Option<Look>,
     seen: Option<((usize, usize), Eye)>,
     pinhole: bool,
@@ -681,6 +728,7 @@ impl Default for Preview {
             groups: Default::default(),
             lately: Default::default(),
             twins: vec![],
+            filmed: vec![],
             depths: Default::default(),
             carved: Default::default(),
             ups: Default::default(),
@@ -693,10 +741,12 @@ impl Default for Preview {
             room,
             most,
             shown: 0,
+            chunk: i64::MAX,
             fast: false,
             live: false,
             rough: false,
             wait: false,
+            once: false,
             look: None,
             seen: None,
             pinhole: false,
@@ -729,12 +779,13 @@ impl Preview {
         let src_in = match (late > 0 && !ts, stamps.is_empty()) {
             (true, true) => ((lands(&src, c.src_in, start) - start) * n / d).round() * d / n,
             (true, false) => lands(&src, c.src_in, start) - start,
-            _ => (c.src_in - start).max(0.),
+            _ if start == 0. => c.src_in,
+            _ => (us(c.src_in) - start * 1e6).round().max(0.) / 1e6,
         };
         let i = match stamps.is_empty() {
             true if src_in == c.src_in => index(c, t, fps, (n, d, tb), probe(&c.src).4),
             true => index(&Clip { src_in, ..c.clone() }, t, fps, (n, d, tb), probe(&c.src).4),
-            false => stamp(&Clip { src_in, ..c.clone() }, t, fps, tb, &stamps),
+            false => stamp(&Clip { src_in, ..c.clone() }, t, fps, (n, d, tb), &stamps),
         };
         ((src, tw, th, cut), i, (n, d))
     }
@@ -769,7 +820,7 @@ impl Preview {
     fn near(&self, key: &Key, k: i64) -> Option<usize> {
         self.decoders
             .iter()
-            .position(|(o, d)| o == key && d.next <= k && k <= d.next + reach(&key.0))
+            .position(|(o, d)| o == key && d.next <= k && k <= d.next + reach(&key.0) && k < d.end)
     }
 
     fn onward(&self, key: &Key, k: i64) -> Option<usize> {
@@ -906,7 +957,7 @@ impl Preview {
 
     fn lap(&self, key: &Key, k: i64) -> i64 {
         let back = self.decoders.iter().any(|(o, d)| o == key && k < d.next && d.next <= k + 60);
-        if back { self.block(key) } else { 0 }
+        if back && !self.once { self.block(key) } else { 0 }
     }
 
     fn decoder(&mut self, key: &Key, k: i64, from: i64, (n, d): (f64, f64)) -> Option<()> {
@@ -932,6 +983,14 @@ impl Preview {
                 let (seek, cut) = seek(&key.0, at);
                 let cores = thread::available_parallelism().map_or(1, usize::from);
                 let share = (self.shown > 2 && from == k).then(|| (cores / (self.shown - 1)).max(1).to_string());
+                let film = Path::new(&key.0).starts_with(films());
+                let end = match (self.once, film) {
+                    (true, _) => k + 1,
+                    (false, true) => from.saturating_add(self.chunk),
+                    (false, false) => i64::MAX,
+                };
+                let stop = (end < i64::MAX).then(|| (end - from).to_string());
+                let to = (film && end < i64::MAX).then(|| ((end as f64 - 0.5) * d / n + start).to_string());
                 let (grid, pix) = match far(&key.0) {
                     true => (format!("scale={}:{}:flags=neighbor", key.1, key.2), "gray16le"),
                     false => match key.3 == [0, 0, key.1, key.2] {
@@ -962,13 +1021,16 @@ impl Preview {
                         .args(lead)
                         .args(lean(&key.0))
                         .args(seek)
+                        .args(to.iter().flat_map(|t| ["-to", t.as_str()]))
                         .args(["-i", &key.0])
+                        .args(stop.iter().flat_map(|n| ["-frames:v", n.as_str()]))
                         .args(out)
                         .stdin(Stdio::null())
                         .stdout(OwnedFd::from(theirs))
                         .stderr(Stdio::null()),
                 )
                 .ok()?;
+                self.decoders.retain(|(o, d)| o != key || d.next < d.end);
                 let back = |d: &Decoder| d.feed.as_ref().is_some_and(|f| f.2);
                 let idle = self.decoders.iter().filter(|(_, d)| !back(d)).count();
                 let mut over = idle.saturating_sub(self.most.max(self.shown) - 1);
@@ -983,6 +1045,7 @@ impl Preview {
                         child: Some(child),
                         out: Some(ours),
                         next: from,
+                        end,
                         feed: None,
                     },
                 )
@@ -1083,7 +1146,7 @@ impl Preview {
                 recycle(&mut self.spare, give, len);
             }
             let Some(px) = d.feed.as_ref().and_then(|f| f.0.recv().ok()) else {
-                let ended = d.feed.as_ref().is_some_and(|f| f.2);
+                let ended = d.feed.as_ref().is_some_and(|f| f.2) || d.next == d.end;
                 let died = !ended && d.child.take().is_some_and(|mut c| c.wait().is_ok_and(|s| !s.success()));
                 if died && soft(&key.0) {
                     self.decoders.retain(|(o, _)| o.0 != key.0);
@@ -1100,7 +1163,11 @@ impl Preview {
             }
             d.next += 1;
         }
+        let on = (!self.once && d.next == d.end).then_some(d.end);
         self.decoders.push((key.clone(), d));
+        if let Some(from) = on {
+            self.decoder(key, from, from, rate);
+        }
         self.frames.get(&(key.clone(), k)).cloned()
     }
 
@@ -1990,6 +2057,7 @@ impl Preview {
         let maps: Vec<usize> = lights(tl, c).enumerate().filter(|l| l.1.1).map(|l| l.0).collect();
         let sides = maps.iter().map(|n| (name(&shade(&file, *n)), (SIDE, SIDE)));
         let sides: Vec<(String, (usize, usize))> = [(name(&deep(&file)), size)].into_iter().chain(sides).collect();
+        self.filmed.extend(sides.iter().map(|s| s.0.clone()).chain([name(&file)]));
         let mut flat = Clip {
             kind: Kind::Video,
             src: name(&file),
@@ -2188,7 +2256,7 @@ impl Preview {
         let ink = if self.look.is_some() { 30 } else { 0 };
         let mut out = [ink, ink, ink, 255].repeat(pw * ph);
         (self.rough, self.back) = (false, !self.fast && t < self.at && self.at - t < 5. / tl.fps as f64);
-        self.shown = showing(tl, t);
+        (self.shown, self.chunk) = (showing(tl, t), chunk(tl, t, (pw * ph) as u64, *RAM / 3));
         let played = self.live && self.at < t && t < self.at + 0.25;
         self.at = t;
         let was = std::mem::replace(&mut self.was, (std::mem::take(&mut self.stills), std::mem::take(&mut self.texts)));
@@ -2201,7 +2269,11 @@ impl Preview {
         self.spare
             .extend(was.0.into_values().flatten().filter_map(|px| Arc::try_unwrap(px).ok()));
         self.seen = None;
+        self.filmed.clear();
         self.draw(&mut out, tl, t, (pw, ph), k, 0);
+        let reels = films();
+        self.decoders
+            .retain(|(k, _)| !Path::new(&k.0).starts_with(&reels) || self.filmed.contains(&k.0));
         if let Some(e) = self.chart(tl, (pw, ph)) {
             let size = (pw as f64, ph as f64);
             let deep = |c: &&Clip| c.video && c.depth.is_some() && c.kind != Kind::Model && live(c, t);
@@ -2214,7 +2286,8 @@ impl Preview {
                 trace(&mut out, (pw, ph), line, ink);
             }
         }
-        let soon = |c: &&Clip| c.kind == Kind::Video && t < c.start && c.start < t + 1.;
+        let once = self.once;
+        let soon = |c: &&Clip| !once && c.kind == Kind::Video && t < c.start && c.start < t + 1.;
         let next = tl.clips.iter().filter(soon).map(|c| c.start).fold(f64::MAX, f64::min);
         for c in tl.clips.iter().filter(soon).filter(|c| c.start == next) {
             let (key, first, rate) = Self::cell(c, c.start, tl.fps, seen(c, (pw, ph), k), self.fast);
@@ -2659,6 +2732,40 @@ mod tests {
         assert!(
             thumb(&twin, 0., 64, 36, false).is_some_and(|px| Some(px) == thumb(&dir.join("low.mp4").to_string_lossy(), 0., 64, 36, false))
         );
+    }
+
+    // a single still reads only up to the frame it shows, also from a file it draws twice, so its decoders
+    // stop instead of reading ahead, and it shows the same pictures as the preview, also for a later frame
+    #[test]
+    fn stills_read_only_their_frame() {
+        let file = scratch("still-frame").join("a.mp4");
+        film(&file, "testsrc2=s=320x180:r=30:d=3", &[]);
+        let first = Clip {
+            src: file.to_string_lossy().into(),
+            w: 320,
+            h: 180,
+            end: 2.,
+            ..clip("video", "")
+        };
+        let again = Clip {
+            src_in: 0.1,
+            opacity: Val::Fixed(0.5),
+            ..first.clone()
+        };
+        let tl = timeline(30, (320, 180), 2., vec![first, again]);
+        let mut pv = Preview::default();
+        (pv.wait, pv.once) = (true, true);
+        assert!(pv.frame(&tl, 1., (320, 180)) == Preview::default().frame(&tl, 1., (320, 180)));
+        let from = std::time::Instant::now();
+        let running = |pv: &mut Preview| {
+            let all = pv.decoders.iter_mut().flat_map(|(_, d)| d.child.as_mut());
+            all.map(|c| c.try_wait().unwrap().is_none()).filter(|&r| r).count()
+        };
+        while running(&mut pv) > 0 && from.elapsed() < std::time::Duration::from_secs(10) {
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!((pv.decoders.len(), running(&mut pv)), (2, 0));
+        assert!(pv.frame(&tl, 1.5, (320, 180)) == Preview::default().frame(&tl, 1.5, (320, 180)));
     }
 
     // a video that is open but not being played holds only a little memory
@@ -3140,6 +3247,32 @@ mod tests {
         (0..301).for_each(|_| drop(probe(&path)));
         assert!(shown(&mut pv) == shown(&mut Preview::default()));
     }
+
+    // a cut in a file whose video starts after its sound shows the same frame in the preview as in the export
+    #[test]
+    fn late_videos_match_export() {
+        let _tidy = TIDY.read();
+        let dir = scratch("late-video");
+        let [base, late] = ["base.mp4", "late.mp4"].map(|f| dir.join(f).to_string_lossy().to_string());
+        let src = "color=black:s=64x36:r=30:d=5,format=yuv420p,geq=lum='16+8*mod(N,25)':cb=128:cr=128";
+        film(Path::new(&base), src, &["-c:v", "mpeg4", "-q:v", "2", "-g", "12"]);
+        let args = ["-v", "error", "-itsoffset", "0.7", "-i", &base, "-f", "lavfi", "-i", "sine=d=6"];
+        let args = [&args[..], &["-c:v", "copy", &late]].concat();
+        assert!(origami_lang::status(ffmpeg().args(args)).unwrap().success());
+        let script = "settings({ size: [64, 36] })\nvideo('late.mp4').trim(4.1667, 4.9).speed(3)";
+        fs::write(dir.join("edit.js"), script).unwrap();
+        let tl = origami_lang::eval(&dir.join("edit.js"), true, crate::footprint).unwrap();
+        let out = dir.join("out.mp4").to_string_lossy().to_string();
+        crate::render(&tl, &out, &Default::default(), |_| {}).unwrap();
+        let args = ["-v", "error", "-i", &out, "-f", "rawvideo", "-pix_fmt", "gray", "-"];
+        let px = output(ffmpeg().args(args)).unwrap().stdout;
+        let frame = |lum: u8| (lum as f64 * 219. / 255. / 8.).round() as i64;
+        let made: Vec<i64> = px.chunks(64 * 36).map(|f| frame(f[18 * 64 + 32])).collect();
+        let shown = |k| frame(Preview::default().frame(&tl, k as f64 / 30., (64, 36))[(18 * 64 + 32) * 4]);
+        assert_eq!(made[0], 5);
+        assert_eq!(made, (0..made.len()).map(shown).collect::<Vec<_>>());
+    }
+
     // .ts and .mpg videos show the same frames in the preview as in the export, including when trimmed
     #[test]
     fn transport_streams_match_export() {
@@ -3152,6 +3285,10 @@ mod tests {
                 "a.ts",
                 &["-c:v", "h264_videotoolbox", "-allow_sw", "1", "-bf", "3", "-g", "24", "-c:a", "aac"][..],
             ),
+            (
+                "h.ts",
+                &["-c:v", "hevc_videotoolbox", "-allow_sw", "1", "-bf", "2", "-g", "24", "-c:a", "aac"],
+            ),
             ("a.mpg", &["-c:v", "mpeg1video", "-q:v", "3", "-g", "12", "-bf", "2", "-c:a", "ac3"]),
         ] {
             film(
@@ -3162,6 +3299,7 @@ mod tests {
         }
         for (file, fps, trim, frames) in [
             ("a.ts", 30, "trim(0.72, 2.2)", 44),
+            ("h.ts", 30, "trim(0.72, 2.2)", 44),
             ("a.mpg", 30, "trim(2.5)", 45),
             ("a.mpg", 24, "trim(0.72, 2.2)", 36),
         ] {
@@ -3182,6 +3320,63 @@ mod tests {
                 })
                 .collect();
             assert!(px.len() == frames * 64 * 36 && wrong.is_empty(), "{file} {trim} {wrong:?}");
+        }
+    }
+
+    // a clip cut just before a keyframe of an HEVC file with open groups, where that picture is stored after the
+    // keyframe, starts on it in the preview and in an export, also with sound at 8 times the speed, and a file with
+    // closed groups is read as before
+    #[test]
+    fn open_groups_start_on_their_frame() {
+        let _tidy = TIDY.read();
+        let dir = scratch("open-gop");
+        let src = "color=black:s=320x180:r=30:d=3,format=yuv420p,geq=lum='16+2*N':cb=128:cr=128";
+        let codec = [
+            "-c:v",
+            "hevc_videotoolbox",
+            "-allow_sw",
+            "1",
+            "-tag:v",
+            "hvc1",
+            "-b:v",
+            "3M",
+            "-bf",
+            "2",
+            "-g",
+            "30",
+        ];
+        for (file, more, marked) in [("open.mp4", &[][..], true), ("closed.mp4", &["-flags", "+cgop"], false)] {
+            let path = dir.join(file).to_string_lossy().to_string();
+            let inputs = ["-v", "error", "-f", "lavfi", "-i", src, "-f", "lavfi", "-i", "sine=r=48000:d=3"];
+            let args = [&inputs, &codec[..], more, &[&path]].concat();
+            if !origami_lang::status(ffmpeg().args(args)).unwrap().success() {
+                return;
+            }
+            assert_eq!(
+                (lead(&path) > 0., sealed(&path, 1., 3.), sealed(&path, 0., 0.5)),
+                (marked, !marked, true)
+            );
+            let script = format!("settings({{ size: [64, 36] }})\nvideo('{file}').trim(1.966667, 2.1)");
+            fs::write(dir.join("edit.js"), script).unwrap();
+            let tl = origami_lang::eval(&dir.join("edit.js"), true, crate::footprint).unwrap();
+            let out = dir.join("out.mp4").to_string_lossy().to_string();
+            crate::render(&tl, &out, &Default::default(), |_| {}).unwrap();
+            let args = ["-v", "error", "-i", &out, "-f", "rawvideo", "-pix_fmt", "gray", "-"];
+            let px = output(ffmpeg().args(args)).unwrap().stdout;
+            let made: Vec<u8> = px.chunks(64 * 36).map(|f| f[18 * 64 + 32]).collect();
+            let shown = (0..4).map(|k| Preview::default().frame(&tl, k as f64 / 30., (64, 36))[(18 * 64 + 32) * 4]);
+            let frames = |lums: Vec<u8>| lums.iter().map(|l| (*l as f64 * 219. / 510.).round() as i64).collect::<Vec<_>>();
+            assert_eq!(
+                (frames(made), frames(shown.collect())),
+                (vec![59, 60, 61, 62], vec![59, 60, 61, 62]),
+                "{file}"
+            );
+            if marked {
+                let script = format!("settings({{ size: [64, 36] }})\nvideo('{file}').trim(2.133333, 2.4).speed(8)");
+                fs::write(dir.join("edit.js"), script).unwrap();
+                let tl = origami_lang::eval(&dir.join("edit.js"), true, crate::footprint).unwrap();
+                crate::render(&tl, &out, &Default::default(), |_| {}).unwrap();
+            }
         }
     }
 
@@ -4056,6 +4251,14 @@ stack(stack(rect(60, 40, { color: '#ff8800' })).merge().depth(1).opacity(t => Ma
         let seen = [(10, 5), (10, 30), (50, 5), (50, 30)].map(|(x, y)| [2, 1, 0].map(|c| px[(y * 64 + x) * 4 + c] > 128));
         let (t, f) = (true, false);
         assert_eq!(seen, [[f, t, f], [t, f, f], [f, f, t], [t, t, f]]);
+    }
+
+    // a model's films are read in short runs only when they would not fit in memory at the size being drawn
+    #[test]
+    fn short_runs_follow_the_drawn_size() {
+        let tl = timeline(30, (3840, 2160), 1., vec![clip("model", "")]);
+        let runs = [(1920, 1080), (2560, 1440), (3840, 2160)].map(|(w, h)| chunk(&tl, 0.5, w * h, 139 * 1920 * 1080));
+        assert_eq!(runs, [i64::MAX, 2, 1]);
     }
 
     // an export of overlapping slow-motion videos keeps enough frames in memory to never reopen a video

@@ -40,7 +40,7 @@ pub fn cli() -> Result<()> {
             ];
             let mut preview = Preview::default();
             preview.look = look.into_iter().find(|l| flag(l.0)).map(|l| l.1);
-            preview.wait = true;
+            (preview.wait, preview.once) = (true, true);
             let t: f64 = t
                 .parse()
                 .map_err(|_| anyhow!("the time {t:?} is not a number: origami frame takes it in seconds, like 1 or 1.5"))?;
