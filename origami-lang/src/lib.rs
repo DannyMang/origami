@@ -3595,6 +3595,34 @@ stack(road, ...Array.from({ length: 40 }, (_, i) => rect(20, 20).follow(road, i 
         assert!((turn(&t.clips[0], 68.) - 41.33).abs() < 0.01);
     }
 
+    // children that start before, during and after their parent, in any order, turn with it on every frame, and
+    // hold its first and last turn outside it
+    #[test]
+    fn children_starting_anywhere_turn_with_their_parent() {
+        let t = tl(
+            "const e = rect(9, 9).rotate(t => t * 30).at(1).for(1)\nstack(...[1.5, 0, 3, 0.95, 1.2].map(s => rect(9, 9).parent(e).at(s).for(2)), e)",
+        );
+        let first = |c: &Clip| (c.start * 30. + 1e-6).round() as i32;
+        let turn = |c: &Clip, i: i32| c.rig[0].rotate.at(i as usize);
+        let kids = &t.clips[..5];
+        assert!(
+            kids.iter()
+                .all(|c| (0..60).all(|i| turn(c, i) == (first(c) + i - 30).clamp(0, 29) as f64))
+        );
+    }
+
+    // thousands of clips that start one after another on one empty open in time, whether it is still or turning
+    #[test]
+    fn staggered_clips_on_one_empty_stay_fast() {
+        for turn in ["20", "t => t * 20"] {
+            let t = tl(&format!(
+                "const e = empty().rotateY({turn}), low = empty().parent(e)\nstack(...Array.from({{ length: 2000 }}, (_, i) => rect(20, 20).parent(low).at(i / 100).for(40)))"
+            ));
+            let yaw = t.clips[1000].rig[1].yaw.at(30);
+            assert_eq!((t.clips.len(), yaw), (2000, if turn == "20" { 20. } else { 220. }));
+        }
+    }
+
     // a clip that follows another reads it where the timeline places it, and a clip on a path rides it
     // measured on the final frame, even when the script looked at the value earlier
     #[test]

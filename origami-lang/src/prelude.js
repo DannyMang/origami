@@ -794,15 +794,15 @@
   })
   const joints = new Map()
   const rig = c => {
-    const out = [], when = `${c.start} ${c.end}`
+    const out = [], when = `${nearest(c.start)} ${frames(c.end - c.start)}`
     for (let p = c.parent; p; p = p.parent) {
-      const box = joints.get(p) ?? joints.set(p, new Map()).get(p), was = box.get(when)
+      const box = joints.get(p) ?? joints.set(p, new Map()).get(p), was = box.get('still') ?? box.get(when)
       if (was) {
         const [j, moves] = was
         out.push(moves.length ? { ...j, ...Object.fromEntries(moves.map(k => [k, [j[k][0], __keep(j[k][1])]])) } : j)
         continue
       }
-      const [x, y, z, scale, rotate, pitch, yaw] = ['x', 'y', 'depth', 'scale', 'rotate', 'rotateX', 'rotateY'].map(k => read(p, k, true))
+      const seeks = ['x', 'y', 'depth', 'scale', 'rotate', 'rotateX', 'rotateY'].map(k => read(p, k, true)), [x, y, z, scale, rotate, pitch, yaw] = seeks
       const from = (Q.get(p.id) ?? { start: 0 }).start, held = f => {
         within++
         const v = f.steady && f(from)
@@ -810,7 +810,7 @@
         return Number.isFinite(v) ? v : sample(c, Object.assign((t, d, T) => f(T), { line: p.line, [run]: (n, d, from) => f.all(n, from) }))
       }
       const j = { x: held(x), y: held(y), z: held(z), at: [x(from), y(from), z(from)], scale: held(scale), rotate: held(rotate), pitch: held(pitch), yaw: held(yaw) }
-      box.set(when, [j, Object.keys(j).filter(k => k !== 'at' && Array.isArray(j[k]))])
+      box.set(seeks.every(f => f.steady) ? 'still' : when, [j, Object.keys(j).filter(k => k !== 'at' && Array.isArray(j[k]))])
       out.push(j)
     }
     return out.length ? out : undefined
@@ -824,7 +824,7 @@
     const get = (v, j) => num(v, j / S.fps, n, s.start + j / S.fps)
     const i = ['x', 'y'].indexOf(k), v = i < 0 ? d[k] : d.pos?.[i], eager = v?.[calm] === true || v?.[calm] === 'drawn' && (s.video || s.gain > 0)
     const flat = ['empty', 'camera', 'model', 'light'].includes(d.kind), steady = typeof v !== 'function' && (i < 0 || flat || typeof d.scale !== 'function')
-    let all, centre
+    let all, centre, known = [0, 0]
     const middle = () => {
       const across = d.kind === 'path' ? trace(d, 12).map(q => q[i]) : [0.5]
       return d.kind === 'line' ? (d.ends[i] + d.ends[i + 2]) / 2 : (Math.min(...across) + Math.max(...across)) / 2
@@ -854,7 +854,17 @@
       const j = Math.min(Math.max(F - nearest(s.start), 0), frames(n) - 1)
       return seen[j] ??= look(j)
     }
+    const slice = (count, first) => {
+      const near = f => Math.min(Math.max(f, 0), frames(n) - 1), a = near(first), b = near(first + count - 1)
+      if (a < known[0] || b >= known[1]) {
+        for (let j = a; j <= b; j++) seen[j] ??= look(j)
+        known = a <= known[1] && b >= known[0] ? [Math.min(a, known[0]), Math.max(b + 1, known[1])] : [a, b + 1]
+      }
+      const early = Math.min(Math.max(-first, 0), count - 1)
+      return Array(early).fill(seen[a]).concat(seen.slice(a, b + 1), Array(count - early - (b - a + 1)).fill(seen[b]))
+    }
     const walk = (n, from, lag) => {
+      if (!lag.length) return slice(n, nearest(from) - nearest(s.start))
       const F = nearest(from) - lag.reduce((a, b) => a + b, 0) * S.fps
       return Array.from({ length: n }, (_, i) => shown(Math.round(F + i + 1e-6)))
     }
