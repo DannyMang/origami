@@ -14,11 +14,18 @@
     return x
   }
   const held = (k, v, lo, hi, most) => typeof v === 'function' ? Object.assign(v, { held: x => fit(k, x, lo, hi, v.line, most) }) : fit(k, v, lo, hi, at, most)
-  const fin = (k, v, lo, hi) => {
+  const fin = (k, v, lo, hi, most) => {
     if (!Number.isFinite(v)) throw new Error(lined(`${k} takes a number`))
-    return fit(k, v, lo, hi)
+    return fit(k, v, lo, hi, at, most)
   }
   const opts = (k, o, names) => names.forEach(n => fin(`${k} ${n}`, o[n] ?? 0))
+  const apiece = (c, k) => {
+    const n = k[0]?.[1]?.length, one = j => `keys(${k.map(q => `[${[q[0], q[1][j], ...q.slice(2)].map(v => JSON.stringify(v)).join(', ')}]`).join(', ')})`
+    const ok = (n === 2 || n === 3) && (c === 'pos' || c === 'aim') && k.every(q => Array.isArray(q?.[1]) && q[1].length === n && q[1].every(Number.isFinite) && typeof q[2] !== 'function')
+    if (!ok) return `a key holds one number: ${written}`
+    const ks = [...Array(n).keys()].map(one)
+    return `a key holds one number, so ${n === 2 ? 'x and y' : 'x, y and depth'} take keys of their own: ${c === 'pos' && n === 3 ? `pos(${ks[0]}, ${ks[1]}).depth(${ks[2]})` : `${c}(${ks.join(', ')})`}`
+  }
   const gap = (a, b) => {
     let row = [...Array(b.length + 1).keys()]
     for (let i = 1; i <= a.length; i++) row = row.reduce((r, v, j) => [...r, j ? Math.min(v + 1, r[j - 1] + 1, row[j - 1] + (a[i - 1] !== b[j - 1])) : i], [])
@@ -85,6 +92,7 @@
   const asked = (of, p) => within && here() ? unread(of, p) : NaN
   const followed = (of, p) => Object.assign(() => unread(of, p), { of, k: p, [Symbol.toPrimitive]: () => asked(of, p) })
   const anim = (k, v) => {
+    if (v?.apiece) throw new Error(lined(apiece(k, v.apiece), v.line))
     if (v?.of) {
       const { of, k: p } = v, name = spell(of, p)
       if (of.kids || !reads.includes(p) || k.startsWith('each')) throw new Error(lined(`${k} cannot follow ${name} (pos.x, pos.y, depth, scale, rotate, rotateX, rotateY and opacity of one clip can be followed, outside each)`))
@@ -133,9 +141,10 @@
     must(o && typeof o === 'object' && ['parallel', 'spot', 'point'].includes(o.kind ?? 'parallel'), 'light is written light({ kind: "spot", color: "#ffffff", power: 1, cone: 45, inner: 30, shadow: true }), with kind "parallel", "spot" or "point"')
     picks('light', o, ['kind', 'color', 'power', 'cone', 'inner', 'shadow', 'darkness', 'diffusion'])
     must(!o.shadow || o.kind !== 'point', 'a point light casts no shadows: make it a spot')
+    const cone = o.kind === 'spot' ? fin('cone', o.cone ?? 45, 1, 170) : 0
     return {
-      kind: 'light', lamp: o.kind ?? 'parallel', color: paint(o.color ?? '#ffffff'), power: fin('power', o.power ?? 1, 0), size: o.kind === 'spot' ? fin('cone', o.cone ?? 45, 1, 170) : 0,
-      shadow: !!o.shadow, darkness: fin('darkness', o.darkness ?? 1, 0, 1), diffusion: fin('diffusion', o.diffusion ?? 0, 0), inner: fin('inner', o.inner ?? 0, 0, 170),
+      kind: 'light', lamp: o.kind ?? 'parallel', color: paint(o.color ?? '#ffffff'), power: fin('power', o.power ?? 1, 0), size: cone,
+      shadow: !!o.shadow, darkness: fin('darkness', o.darkness ?? 1, 0, 1), diffusion: fin('diffusion', o.diffusion ?? 0, 0), inner: fin('inner', o.inner ?? 0, 0, cone || 170, cone ? 'width of the cone' : undefined),
     }
   }
   const inside = (d, list, what, name) => {
@@ -161,11 +170,15 @@
     __proto__: null,
     trim: (d, a, b) => {
       must(!d.kids, 'trim works on one clip, not a stack or cat: trim the clips inside')
-      const top = d.total ? Math.ceil(d.total * 1e3) / 1e3 : DAY, s = span('trim', a), e = b == null ? d.out : span('trim', b), i = Math.max(0, s)
-      must(b == null || e > i, `trim(${s}, ${e}) ends at or before its start: write the start first, like trim(1, 4)`)
-      must(s < top, `trim starts ${s} seconds in, but ${d.label} is only ${top} seconds long`)
-      if (e != null) must(e > i, `trim(${s}) starts at or after where ${d.label} ends, ${secs(e)} in`)
-      return { ...d, in: i, out: e == null ? null : Math.min(e, top), cut: true }
+      const top = d.total ? Math.ceil(d.total * 1e3) / 1e3 : DAY, early = span('trim', a), e = b == null ? d.out : span('trim', b), gap = Math.ceil(-early * 1e3 - 1e-6) / 1e3
+      const back = !d.total ? 'start it at 0 or later' : gap <= d.total ? `for its last ${secs(gap)}, write trim(${+(d.total - gap).toFixed(3)})` : `${d.label} is only ${secs(d.total)} long`
+      must(early > -1e-6, `trim starts ${secs(gap)} before ${d.label} begins: ${back}`)
+      const s = Math.max(0, early)
+      must(b == null || e > s, `trim(${s}, ${e}) ends at or before its start: write the start first, like trim(1, 4)`)
+      must(s < top, `trim starts ${secs(s)} in, but ${d.label} is only ${secs(top)} long`)
+      if (b != null && e > top + 0.05) note ??= lined(`trim ends ${secs(e)} in, but ${d.label} is only ${secs(top)} long: it plays to its end, so leave the end out`)
+      if (e != null) must(e > s, `trim(${s}) starts at or after where ${d.label} ends, ${secs(e)} in`)
+      return { ...d, in: s, out: e == null ? null : Math.min(e, top), cut: true }
     },
     for: (d, s) => d.loop > 1 ? { ...d, cap: [span('for', s, true), at] } : { ...d, dur: span('for', s, true), held: at },
     at: (d, t) => ({ ...d, at: span('at', t) }),
@@ -243,11 +256,11 @@
       let to = 0, past = 0
       return {
         ...d,
-        parts: m.map((w, i) => {
+        parts: [...d.parts ?? [], ...m.map((w, i) => {
           const o = picks('each', f(i, m.length), ['opacity', 'x', 'y', 'scale', 'rotate']), from = to + n(d.src.slice(past, w.index)), v = (k, z) => anim(`each ${k}`, o[k] ?? z)
           ;[to, past] = [from + n(w[0]), w.index + w[0].length]
           return { from, to, opacity: anim('each opacity', fit('each opacity', o.opacity ?? 1, 0, 1)), x: v('x', 0), y: v('y', 0), scale: v('scale', 1), rotate: v('rotate', 0) }
-        }),
+        })],
       }
     },
     blend: (d, m) => {
@@ -343,6 +356,7 @@
     if (n && vets[k]) vets[k](a[0], a[1])
     if (!d.kids && d.kind !== 'text' && (k === 'each' || k === 'shown' && !(d.kind === 'path' && d.size))) throw new Error(lined(k === 'shown' ? 'shown is for text, caption and a path with a width' : 'each is for text and caption'))
     if (n && (d.kind === 'sound' || d.kind === 'video' && !d.video) && !heard.includes(k)) throw new Error(lined(`${d.label} is a sound, with no picture for ${k}: a sound takes ${heard.join(', ')}`))
+    if (n && (d.kind === 'light' || d.kind === 'camera') && (k === 'casts' || k === 'accepts')) throw new Error(lined(`${k} goes on a clip or a model, not on a ${d.kind}: shadows come from light({ shadow: true })`))
     const o = d.kids && (d.kind ? loud : deep).includes(k) ? { ...d, kids: d.kids.map(c => work(c.$, k, 0, a)) } : ops[k](d, ...a)
     o.line = n || d.line
     return clip(o)
@@ -434,6 +448,7 @@
     mul: wire('mul', (a, b) => a * b),
     keys: line(n => (...k) => {
       at = n
+      if (k.some(p => Array.isArray(p?.[1]))) return Object.assign(() => { throw new Error(lined(apiece('', k), n)) }, { apiece: k, line: n })
       const e = []
       let odd, D, T
       for (let i = __plain(k) ? k.length : 0; i < k.length; i++) {
@@ -560,12 +575,13 @@
     camera: leaf((o = {}) => {
       must(typeof o === 'object', 'camera is written camera({ lens: 35, aperture: 300, focus: 1.2 })')
       picks('camera', o, ['lens', 'aperture', 'focus'])
-      const lens = fin('lens', o.lens ?? 50, 1, 1000)
-      return { kind: 'camera', src: '', video: false, audio: false, label: 'camera', size: lens, depth: -lens / 36, aperture: fin('aperture', o.aperture ?? 0, 0), focus: o.focus == null ? null : anim('focus', o.focus) }
+      const lens = fin('lens', o.lens ?? 50, 1, 1000), aperture = fin('aperture', o.aperture ?? 0, 0)
+      if (aperture > 16384) note ??= lined(`aperture ${aperture} is over 16384, wider than any picture: everything out of focus blurs away`)
+      return { kind: 'camera', src: '', video: false, audio: false, label: 'camera', size: lens, depth: -lens / 36, aperture, focus: o.focus == null ? null : held('focus', anim('focus', o.focus), Math.round(lens / 36 / 64 * 1e4) / 1e4) }
     }),
     model: leaf((p, o = {}) => {
       must(!/\.blend$/i.test(p), 'model() reads .glb, .gltf, .fbx and .obj files: export this one from Blender as glTF')
-      must(typeof p === 'string' && /\.(glb|gltf|fbx|obj)$/i.test(p) && typeof o === 'object', 'model is written model("case.glb", { light: "studio.exr", unit: 1 }), with a .glb, .gltf, .fbx or .obj file')
+      must(typeof p === 'string' && /\.(glb|gltf|fbx|obj)$/i.test(p) && typeof o === 'object', 'model is written model("case.glb", { light: "studio.exr", unit: 1 }), the file named with its extension: .glb, .gltf, .fbx or .obj')
       picks('model', o, ['light', 'unit', 'animation'])
       must(o.animation === undefined || typeof o.animation === 'string' && o.animation, 'animation takes the name of one of the model\'s animations, like "Run"')
       must(o.unit === undefined || o.unit > 0 && o.unit <= 1e6, 'unit takes a number above 0, the frame widths one metre spans')
@@ -678,6 +694,7 @@
   }
   globalThis.__n = nil(() => "TypeError: cannot convert 'null' or 'undefined' to object")
   globalThis.__d = nil(v => `TypeError: Cannot destructure '${v}' value`)
+  globalThis.__at = (f, n) => f[n] ?? f
   const frames = d => Math.max(1, Math.ceil(d * S.fps - 1e-6))
   const far = [], seen = new Map()
   let within = 0, units = 0, kid = false, took = false, checked = 0, rolled = false
@@ -833,8 +850,15 @@
     if (kid) return ''
     __sampling(0)
     while (took && checked < far.length) check()
+    for (const c of P) {
+      if (note != null || c.kind !== 'model' || !(c.in > 0)) continue
+      try {
+        const a = JSON.parse(__model(c.src, 'model', 0, S.fps, c.animation ?? '')).animations.find(x => !c.animation || x.name === c.animation)
+        if (a && c.in >= a.seconds) note = lined(`trim starts ${c.in} seconds in, but the animation of ${c.label} ends at ${a.seconds} seconds: it holds its last pose`, c.line)
+      } catch {}
+    }
     const tl = { fps: S.fps, size: W, duration: D, preview: S.preview, proxy: S.proxy, shutter: S.shutter, note, clips }
     return __json(tl) ?? JSON.stringify(tl)
   }
-  for (const k of ['__prep', '__late', '__out', '__n', '__d', '__used', '__probe', '__read', '__file', '__model', '__lut', '__font', '__measure', '__assigns', '__tag', '__plain', '__dots', '__ramp', '__keep', '__json', '__claim', '__give', '__take', '__sampling', '__split']) Object.defineProperty(globalThis, k, { writable: false, configurable: false })
+  for (const k of ['__prep', '__late', '__out', '__n', '__d', '__at', '__used', '__probe', '__read', '__file', '__model', '__lut', '__font', '__measure', '__assigns', '__tag', '__plain', '__dots', '__ramp', '__keep', '__json', '__claim', '__give', '__take', '__sampling', '__split']) Object.defineProperty(globalThis, k, { writable: false, configurable: false })
 })()

@@ -13,7 +13,7 @@ use crate::{
     timing::{index, seam, stamp},
 };
 use lru::LruCache;
-use origami_lang::{Clip, Fx, Kind, Part, Timeline, Val, ffmpeg, ffprobe, literal, output, picture, start, watch};
+use origami_lang::{Clip, Fx, Kind, Timeline, Val, ffmpeg, ffprobe, literal, output, picture, start, watch};
 use std::{
     collections::{HashMap, HashSet},
     ffi::{c_char, c_void},
@@ -1397,13 +1397,26 @@ impl Preview {
         let text = kept(&mut self.texts, &mut self.was.1, key, laid);
         let (glyphs, tw, th) = &*text;
         let (mid, n) = (mid(*tw, *th), (c.shown.at(i) * c.src.chars().count() as f64).round() as usize);
-        let own = |p: &Part| {
-            let of = glyphs.iter().filter(|g| (p.from..p.to).contains(&g.i) && g.w > 0);
-            let b = of.fold((usize::MAX, usize::MAX, 0, 0), |b, g| {
-                (b.0.min(g.x), b.1.min(g.y), b.2.max(g.x + g.w), b.3.max(g.y + g.h))
-            });
-            ((b.0 + b.2) as f64 / 2., (b.1 + b.3) as f64 / 2.)
+        let mut held: Vec<_> = c
+            .parts
+            .iter()
+            .enumerate()
+            .flat_map(|(j, p)| (p.from..p.to).map(move |ch| (ch, p.to - p.from, j)))
+            .collect();
+        held.sort_unstable();
+        let of = |ch: usize| {
+            held[held.partition_point(|h| h.0 < ch)..]
+                .iter()
+                .take_while(move |h| h.0 == ch)
+                .map(|h| h.2)
         };
+        let mut boxes = vec![(usize::MAX, usize::MAX, 0, 0); c.parts.len()];
+        for g in glyphs.iter().filter(|g| g.w > 0) {
+            for j in of(g.i) {
+                let b = boxes[j];
+                boxes[j] = (b.0.min(g.x), b.1.min(g.y), b.2.max(g.x + g.w), b.3.max(g.y + g.h));
+            }
+        }
         let mut used = [0; 4];
         if !c.background.is_empty() {
             let plate = Arc::new(text::flat(&c.background, tw * th));
@@ -1414,18 +1427,17 @@ impl Preview {
             used = blit(out, (pw, ph), &plate, (*tw, *th), q, turn, mid, a, mul, [0, 0, *tw, *th]);
         }
         for g in glyphs.iter().filter(|g| g.i < n && g.w > 0) {
-            let (ps, pr, pa, (dx, dy), pc) = match c.parts.iter().find(|p| (p.from..p.to).contains(&g.i)) {
-                Some(p) => (
-                    p.scale.at(i),
-                    p.rotate.at(i),
-                    p.opacity.at(i),
-                    (p.x.at(i) * w, p.y.at(i) * h),
-                    own(p),
-                ),
-                None => (1., 0., 1., (0., 0.), (0., 0.)),
-            };
-            let v = spin((g.x as f64 + g.w as f64 / 2. - pc.0, g.y as f64 + g.h as f64 / 2. - pc.1), ps, pr);
-            let u = spin((pc.0 + v.0 - *tw as f64 / 2., pc.1 + v.1 - *th as f64 / 2.), q, turn);
+            let mut at = (g.x as f64 + g.w as f64 / 2., g.y as f64 + g.h as f64 / 2.);
+            let (mut ps, mut pr, mut pa, mut dx, mut dy) = (1., 0., 1., 0., 0.);
+            for j in of(g.i) {
+                let (p, b) = (&c.parts[j], boxes[j]);
+                let pc = ((b.0 + b.2) as f64 / 2., (b.1 + b.3) as f64 / 2.);
+                let v = spin((at.0 - pc.0, at.1 - pc.1), p.scale.at(i), p.rotate.at(i));
+                at = (pc.0 + v.0, pc.1 + v.1);
+                (ps, pr, pa) = (ps * p.scale.at(i), pr + p.rotate.at(i), pa * p.opacity.at(i));
+                (dx, dy) = (dx + p.x.at(i) * w, dy + p.y.at(i) * h);
+            }
+            let u = spin((at.0 - *tw as f64 / 2., at.1 - *th as f64 / 2.), q, turn);
             let drawn = blit(
                 out,
                 (pw, ph),
@@ -3356,6 +3368,47 @@ mod tests {
                 assert!(near, "{size} {w} {more}");
             }
         }
+    }
+
+    // each() calls stack whatever their order: a letter takes every part it is in, the smallest first, with x, y
+    // and rotate added and scale and opacity multiplied, and a word turned whole stays turned whole
+    #[test]
+    fn each_calls_stack() {
+        let dir = scratch("each-stack");
+        let frame = |more: &str| {
+            let src = format!("settings({{ size: [320, 180] }})\ntext('Kinetic art\\nand bold steel', {{ size: 24 }}){more}.for(1)");
+            Preview::default().frame(&script(&dir, &src), 0., (320, 180))
+        };
+        for (a, b) in [
+            (
+                ".each('word', i => ({ y: 0.25 * i })).each('word', () => ({ y: 0.125 }))",
+                ".each('word', i => ({ y: 0.25 * i + 0.125 }))",
+            ),
+            (
+                ".each('char', () => ({ opacity: 0.5 })).each('word', () => ({ opacity: 0.5 }))",
+                ".each('char', () => ({ opacity: 0.25 }))",
+            ),
+            (
+                ".each('word', () => ({ rotate: 90, scale: 2 })).each('char', () => ({}))",
+                ".each('word', () => ({ rotate: 90, scale: 2 }))",
+            ),
+            (
+                ".each('line', () => ({ rotate: 30 })).each('word', () => ({})).each('char', () => ({}))",
+                ".each('line', () => ({ rotate: 30 }))",
+            ),
+            (
+                ".each('line', () => ({ y: 0.0625 })).each('word', () => ({ y: 0.0625 })).each('char', () => ({ y: 0.0625 }))",
+                ".each('char', () => ({ y: 0.1875 }))",
+            ),
+            (
+                ".each('char', () => ({ rotate: 90 })).each('word', () => ({ rotate: 90 }))",
+                ".each('word', () => ({ rotate: 90 })).each('char', () => ({ rotate: 90 }))",
+            ),
+        ] {
+            assert!(frame(a) == frame(b), "{a}");
+        }
+        let turned = frame(".each('word', () => ({ rotate: 90 })).each('char', () => ({ rotate: 90 }))");
+        assert!(turned != frame(".each('word', () => ({ rotate: 180 }))") && turned != frame(""));
     }
 
     // changing only the width of a text redraws it with its new rows, whether it is shown whole or
