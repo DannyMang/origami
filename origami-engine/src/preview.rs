@@ -15,10 +15,10 @@ use crate::{
 use lru::LruCache;
 use origami_lang::{Clip, Fx, Kind, Part, Timeline, Val, ffmpeg, ffprobe, literal, output, picture, start, watch};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     ffi::{c_char, c_void},
     fs,
-    hash::Hash,
+    hash::{DefaultHasher, Hash, Hasher},
     io::{BufReader, Read},
     num::NonZeroUsize,
     os::{
@@ -39,6 +39,7 @@ use std::{
 
 type Key = (String, usize, usize);
 type Px = Arc<Vec<u8>>;
+type Copied = ((u64, (usize, usize), u64), Vec<(usize, u32)>, (Px, [usize; 4]), Trail);
 type Layer = (Px, (usize, usize), (i64, i64), [usize; 4]);
 type Laid = Arc<(Vec<Glyph>, usize, usize)>;
 type Held = (Vec<Clip>, Option<(Px, [usize; 4])>, (String, Px, [usize; 4]), Trail);
@@ -540,6 +541,60 @@ fn inside(tl: &Timeline, id: u32, t: f64) -> Vec<&Clip> {
     }
 }
 
+fn same(a: &Clip, b: &Clip) -> bool {
+    let id = |m: u32| b.matte.as_ref().map_or(m, |b| b.0);
+    Clip {
+        id: b.id,
+        into: b.into,
+        z: b.z,
+        matte: a.matte.as_ref().map(|m| (id(m.0), m.1.clone())),
+        ..a.clone()
+    } == *b
+}
+
+struct Kin {
+    cast: BTreeMap<u32, Vec<usize>>,
+    marks: HashMap<u32, u64>,
+    like: HashMap<u64, Vec<(usize, u32)>>,
+}
+
+fn kin(tl: &Timeline, t: f64) -> Kin {
+    let on = || tl.clips.iter().enumerate().filter(|(_, c)| c.video && live(c, t));
+    let (mut cast, mut marks, mut like) = (BTreeMap::<u32, Vec<usize>>::new(), HashMap::new(), HashMap::<u64, Vec<_>>::new());
+    for (n, c) in on().filter(|(_, c)| c.into > 0) {
+        cast.entry(c.into).or_default().push(n);
+    }
+    for (id, all) in cast.iter().rev() {
+        let mut h = DefaultHasher::new();
+        for c in all.iter().map(|n| &tl.clips[*n]) {
+            let i = ((t - c.start) * tl.fps as f64).round() as usize;
+            let within = [Some(c.id), c.matte.as_ref().map(|m| m.0)].map(|id| id.and_then(|id| marks.get(&id)));
+            (std::mem::discriminant(&c.kind), c.line, c.w, c.h, &c.src, &c.color, within).hash(&mut h);
+            let ends = [c.start, c.end, c.src_in, c.speed, c.size, c.radius].into_iter().chain(c.ends);
+            let points = c.points.iter().flat_map(|p| [&p.0, &p.1]);
+            let vals = c.vals().map(|v| v.1).chain(points).map(|v| v.at(i));
+            ends.chain(vals).for_each(|v| v.to_bits().hash(&mut h));
+        }
+        marks.insert(*id, h.finish());
+    }
+    for (n, c) in on().filter(|(_, c)| c.kind == Kind::Group && c.scale.max() > 0.) {
+        if let Some(mark) = marks.get(&c.id) {
+            like.entry(*mark).or_default().push((n, c.id));
+        }
+    }
+    Kin { cast, marks, like }
+}
+
+fn alike(tl: &Timeline, cast: &BTreeMap<u32, Vec<usize>>, a: u32, b: u32) -> bool {
+    let [a, b] = [a, b].map(|id| cast.get(&id).map_or(&[][..], |all| all));
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(a, b)| {
+            let (a, b) = (&tl.clips[*a], &tl.clips[*b]);
+            let cut = |(m, n): (&(u32, String), &(u32, String))| alike(tl, cast, m.0, n.0);
+            same(a, b) && (a.kind != Kind::Group || alike(tl, cast, a.id, b.id)) && a.matte.as_ref().zip(b.matte.as_ref()).is_none_or(cut)
+        })
+}
+
 fn dated(c: &Clip) -> [Option<Stamp>; 4] {
     let [cube, look] = c.grade.as_ref().map_or([None; 2], grade::files);
     match c.kind {
@@ -638,6 +693,9 @@ pub struct Preview {
     stills: HashMap<String, Option<Px>>,
     soon: HashMap<String, JoinHandle<Option<Px>>>,
     texts: HashMap<String, Laid>,
+    copies: Vec<Copied>,
+    kin: HashMap<u64, Kin>,
+    most_held: usize,
     was: (HashMap<String, Option<Px>>, HashMap<String, Laid>),
     mips: [HashMap<usize, Arc<Mips>>; 2],
     groups: [HashMap<Spot, Held>; 2],
@@ -670,6 +728,9 @@ impl Default for Preview {
             stills: HashMap::new(),
             soon: HashMap::new(),
             texts: HashMap::new(),
+            copies: vec![],
+            kin: HashMap::new(),
+            most_held: 0,
             was: Default::default(),
             mips: Default::default(),
             groups: Default::default(),
@@ -1120,6 +1181,9 @@ impl Preview {
                 }
                 old => old.and_then(|o| Some((o.1?, o.3))),
             };
+            let spot = (t.to_bits(), size, k.to_bits());
+            let raw = raw.or_else(|| self.copied(tl, c.id, spot, &files));
+            let (fresh, held) = (raw.is_none(), self.copies.len());
             let (raw, trail) = raw.unwrap_or_else(|| {
                 let (mut px, calm) = (vec![0; size.0 * size.1 * 4], std::mem::take(&mut self.rough));
                 let names = |pv: &Self| pv.stills.keys().chain(pv.texts.keys()).cloned().collect::<HashSet<_>>();
@@ -1130,6 +1194,11 @@ impl Preview {
                 let px = if drawn == whole { px } else { lift(&px, whole, drawn) };
                 ((Arc::new(straight(px)), drawn), (files, rough, &names(self) - &had, spots))
             });
+            let uses = if fresh { self.uses(tl, c.id, t) } else { vec![] };
+            if !uses.is_empty() {
+                self.copies.truncate(held);
+                self.hold((spot, uses, raw.clone(), trail.clone()));
+            }
             self.rough |= trail.1;
             let edge = fx::reach(&now, k).filter(|_| c.depth.is_none() && c.grade.as_ref().is_none_or(|g| g.vignette.is_none()));
             let ([x0, y0, x1, y1], (pw, ph)) = (raw.1, (size.0 as f64, size.1 as f64));
@@ -1299,6 +1368,47 @@ impl Preview {
             }
         };
         (px.len() >= len).then_some((px, (tw, th), (x as i64, y as i64), cut))
+    }
+
+    fn copied(
+        &mut self,
+        tl: &Timeline,
+        id: u32,
+        spot: (u64, (usize, usize), u64),
+        files: &[[Option<Stamp>; 4]],
+    ) -> Option<((Px, [usize; 4]), Trail)> {
+        let kin = self.kin.entry(spot.0).or_insert_with(|| kin(tl, f64::from_bits(spot.0)));
+        if let Some(like) = kin.marks.get(&id).and_then(|m| kin.like.get_mut(m)) {
+            like.retain(|g| g.1 != id);
+        }
+        let mut found = None;
+        self.copies.retain_mut(|(at, uses, raw, trail)| {
+            if let Some(n) = uses.iter().position(|g| g.1 == id) {
+                uses.remove(n);
+                if *at == spot {
+                    found = Some((raw.clone(), (files.to_vec(), trail.1, trail.2.clone(), trail.3.clone())));
+                }
+            }
+            !uses.is_empty()
+        });
+        found
+    }
+
+    fn uses(&self, tl: &Timeline, id: u32, t: f64) -> Vec<(usize, u32)> {
+        let Some(kin) = self.kin.get(&t.to_bits()) else {
+            return vec![];
+        };
+        let like = kin.marks.get(&id).and_then(|m| kin.like.get(m));
+        let near = like.into_iter().flatten().take(8);
+        near.filter(|g| alike(tl, &kin.cast, id, g.1)).copied().collect()
+    }
+
+    fn hold(&mut self, copy: Copied) {
+        self.copies.push(copy);
+        while self.copies.iter().map(|c| c.2.0.len()).sum::<usize>() > self.most_held {
+            let last = (0..self.copies.len()).max_by_key(|n| self.copies[*n].1[0].0);
+            last.map(|n| self.copies.remove(n));
+        }
     }
 
     fn carry(&mut self, (_, _, names, spots): &Trail) {
@@ -1911,6 +2021,7 @@ impl Preview {
             near(tl, t);
         }
         self.gather(tl, t, (pw, ph));
+        self.most_held = pw * ph * 4;
         let ink = if self.look.is_some() { 30 } else { 0 };
         let mut out = [ink, ink, ink, 255].repeat(pw * ph);
         (self.rough, self.back) = (false, !self.fast && t < self.at && self.at - t < 5. / tl.fps as f64);
@@ -1964,6 +2075,8 @@ impl Preview {
         }
         self.spare.clear();
         self.twins.clear();
+        self.copies.clear();
+        self.kin.clear();
         out
     }
 }
@@ -3217,6 +3330,91 @@ mod tests {
         thread::sleep(std::time::Duration::from_millis(20));
         fs::copy(&take, &file).unwrap();
         assert!(blue(&mut pv, 2));
+    }
+
+    // a merged group used again in the same frame is drawn once, and every use looks the same as drawing it alone
+    #[test]
+    fn copies_of_a_group_are_drawn_once() {
+        let place = |id: u32, more: &str| Clip {
+            id,
+            w: 64,
+            h: 36,
+            ..clip("group", more)
+        };
+        let cast = |id: u32, ink: &str, cut: bool| {
+            let dot = Clip {
+                into: id,
+                w: 12,
+                h: 8,
+                color: ink.into(),
+                pos: (Some(Val::Frames(1, vec![0.2, 0.4, 0.6], vec![])), None),
+                ..clip("rect", "")
+            };
+            let cutout = Clip {
+                matte: cut.then(|| (id + 2, "alpha".into())),
+                opacity: Val::Fixed(0.5),
+                ..dot.clone()
+            };
+            let hole = Clip {
+                into: id + 2,
+                h: 3,
+                ..dot.clone()
+            };
+            let inner = Clip {
+                into: id,
+                ..place(id + 1, r#","fx":[{"blur":2}]"#)
+            };
+            let deep = Clip {
+                into: id + 1,
+                rotate: Val::Fixed(30.),
+                ..dot.clone()
+            };
+            vec![dot, inner, deep, cutout, hole]
+        };
+        let blurred = place(20, r#","fx":[{"blur":3}]"#);
+        let tl = |ink: &str, cut: bool| {
+            let all = [
+                vec![place(10, "")],
+                cast(10, "#00ff00", true),
+                vec![blurred.clone()],
+                cast(20, ink, cut),
+            ];
+            timeline(30, (64, 36), 1., all.concat())
+        };
+        let split = |ink: &str, cut: bool| {
+            let mut tl = tl(ink, cut);
+            tl.clips.iter_mut().filter(|c| c.into == 20).for_each(|c| c.total += 1.);
+            tl
+        };
+        for (ink, cut, shared) in [("#00ff00", true, true), ("#ff0000", true, false), ("#00ff00", false, false)] {
+            for (tl, shared) in [(tl(ink, cut), shared), (split(ink, cut), false)] {
+                assert_eq!(alike(&tl, &kin(&tl, 0.).cast, 10, 20), shared);
+            }
+            assert!(!shared || kin(&tl(ink, cut), 0.).like.values().any(|g| g.iter().map(|g| g.1).eq([10, 20])));
+            let (mut pv, mut apart) = (Preview::default(), Preview::default());
+            let px = [0, 1, 2].map(|i| pv.frame(&tl(ink, cut), i as f64 / 30., (64, 36)));
+            assert!((0..3).all(|i| px[i] == apart.frame(&split(ink, cut), i as f64 / 30., (64, 36))));
+            assert!(px[0] != px[1] && px[1] != px[2] && pv.copies.is_empty());
+        }
+    }
+
+    // pictures of merged groups kept for later in the frame stay under a limit, and those used again soonest are kept
+    #[test]
+    fn held_copies_stay_under_a_limit() {
+        let mut pv = Preview {
+            most_held: 8,
+            ..Default::default()
+        };
+        let copy = |next: usize, len: usize| ((0, (1, 1), 0), vec![(next, 7)], (Arc::new(vec![0; len]), [0; 4]), Trail::default());
+        let mut left = |next: usize, len: usize| {
+            pv.hold(copy(next, len));
+            pv.copies.iter().map(|c| c.1[0].0).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            [left(9, 4), left(5, 4), left(7, 4), left(8, 4)],
+            [vec![9], vec![9, 5], vec![5, 7], vec![5, 7]]
+        );
+        assert!(left(1, 9).is_empty());
     }
 
     // while playing, a blurred clip shown small is blurred at that small size, close to the exact still picture
