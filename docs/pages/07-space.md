@@ -71,7 +71,7 @@ stack(
 - The blur grows with distance from `focus`, so a floor is sharp where it crosses the focus distance and soft nearer and farther.
 - The blur is as strong as After Effects makes it for the same lens, aperture and distances on a 1920 wide composition, and keeps its share of the frame at other sizes. It is square, like After Effects' default Fast Rectangle iris.
 
-`aim(x, y, depth)` points the camera at a place, like the point of interest of a two-node camera in After Effects: x and y are shares of the frame, depth is in frame widths, and each takes a number, a function of time, keys or a [followed](motion.html#connections) value. The camera keeps that place in the middle of the frame wherever it moves, and its own rotations turn it from there.
+`aim(x, y, depth)` points the camera at a place, like the point of interest of a two-node camera in After Effects: x and y are shares of the frame, depth is in frame widths, and each takes a number, a function of time, keys or a [followed](motion.html#connections) value. The camera keeps that place in the middle of the frame wherever it moves, and its own rotations turn it from there. A [parent](#parent) or a followed path carries the camera but not the place it aims at, which stays put.
 
 ```origami
 settings({ size: [640, 360] })
@@ -109,6 +109,7 @@ stack(
 
 - A child keeps its own place while the parent stays where it starts. When the parent moves, the child moves by the same amount.
 - The parent's `scale`, `rotate`, `rotateX` and `rotateY` turn and scale the child about the point the parent is at. Its opacity is not passed on.
+- A camera or light with an [aim](#camera) is placed by its parent but not turned by it: it keeps looking at its aim.
 - A parent can have a parent. That is how to layer one move on top of another: animate each empty over its own stretch of time.
 - On a stack, `parent` is given to every clip inside.
 - An empty does not need to be in the stack. Left out, its keys run on the timeline's clock from 0.
@@ -116,7 +117,7 @@ stack(
 
 ## Mattes in 3D
 
-A [matte](arranging.html#matte) is drawn where it is placed and cuts the finished picture, like a track matte in After Effects. It does not take the depth, parent or turns of the clip it cuts, so a flat matte on a turning clip cuts an upright shape that stays put in the frame. To cut a clip in 3D, place the matte the same way: the same parent, depth and turns.
+A [matte](arranging.html#matte) is drawn where it is placed, in the frame, and cuts its clip there, inside the 3D sort and before a camera aperture's blur. It does not take the depth, parent or turns of the clip it cuts, so a flat matte on a turning clip cuts an upright shape that stays put in the frame. To cut a clip in 3D, place the matte the same way: the same parent, depth and turns.
 
 ```origami
 settings({ size: [640, 360] })
@@ -164,7 +165,7 @@ While it plays, is scrubbed or is stepped frame by frame, a scene with clips in 
 
 ## follow
 
-`clip.follow(path, share)` puts a clip on a [path](video.html#path), a share of the way along its length: `0` is the start, `1` the end, and keys move it. The clip goes wherever the path is put, so a path laid down as a floor carries it across the floor. A camera that follows a path also turns to look where the path goes, standing upright on the path's face.
+`clip.follow(path, share)` puts a clip on a [path](video.html#path), a share of the way along its length: `0` is the start, `1` the end, and keys move it. The clip goes wherever the path is put, so a path laid down as a floor carries it across the floor. A camera that follows a path also turns to look where the path goes, standing upright on the path's face. Its own `rotateX`, `rotateY` and `rotate` tilt, pan and roll it from there.
 
 ```origami
 settings({ size: [640, 360], shutter: 180 })
@@ -181,7 +182,7 @@ stack(
 
 - `depth` after `follow` lifts the clip off the path's face: it is the depth before the path is turned, so on a floor a lower depth is higher up.
 - The share is read on the timeline's clock. On a closed path it wraps, so `keys([0, 0], [4, 2])` goes round twice.
-- A clip other than a camera rides the path by its middle and does not turn.
+- A clip other than a camera rides the path by its middle on the path's face, so on a floor it lies flat like the path, and `.rotateX(90)` after `follow` stands it up. It does not turn to look where the path goes.
 - The path's points must stay still.
 
 ## model

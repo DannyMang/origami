@@ -291,6 +291,7 @@ mod tests {
                 span,
                 alpha: 1.,
                 mul: false,
+                cut: None,
             }
         };
         let turned = |deg: f64, at: [f64; 3]| {

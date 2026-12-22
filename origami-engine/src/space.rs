@@ -89,15 +89,15 @@ pub fn pose(c: &Clip, f: f64, (w, h): (f64, f64), (tw, th): (f64, f64), baked: b
             &shift(-tw / 2., -th / 2., 0.),
         ),
     };
-    let aimed = c.aim.as_ref().map_or(own, |a| {
-        let d = [at(&a[0]) * w - mid.0, at(&a[1]) * h - mid.1, at(&a[2]) * w - z];
-        let (yaw, pitch) = (d[0].atan2(d[2]), -d[1].atan2(d[0].hypot(d[2])));
-        let toward = mul(&turn(0., yaw.to_degrees(), 0., 1.), &turn(pitch.to_degrees(), 0., 0., 1.));
-        mul(&toward, &own)
-    });
-    c.rig
-        .iter()
-        .fold(mul(&shift(mid.0, mid.1, z), &aimed), |m, j| mul(&link(j, f, (w, h)), &m))
+    let rigged = |m: Mat| c.rig.iter().fold(m, |m, j| mul(&link(j, f, (w, h)), &m));
+    let Some(a) = &c.aim else {
+        return rigged(mul(&shift(mid.0, mid.1, z), &own));
+    };
+    let p = rigged(shift(mid.0, mid.1, z)).map(|r| r[3]);
+    let d = [at(&a[0]) * w - p[0], at(&a[1]) * h - p[1], at(&a[2]) * w - p[2]];
+    let (yaw, pitch) = (d[0].atan2(d[2]), -d[1].atan2(d[0].hypot(d[2])));
+    let toward = mul(&turn(0., yaw.to_degrees(), 0., 1.), &turn(pitch.to_degrees(), 0., 0., 1.));
+    mul(&shift(p[0], p[1], p[2]), &mul(&toward, &own))
 }
 
 fn fit(tl: &Timeline, (w, h): (f64, f64), spin: &Mat) -> ([f64; 3], f64, f64) {
@@ -133,7 +133,14 @@ fn fit(tl: &Timeline, (w, h): (f64, f64), spin: &Mat) -> ([f64; 3], f64, f64) {
         let (last, own) = (
             ((c.end - c.start) * tl.fps as f64).round().max(1.) - 1.,
             match c.kind {
-                Kind::Camera => shot(w * c.size / 36.).to_vec(),
+                Kind::Camera => {
+                    let zoom = w * c.size / 36.;
+                    let near = (1. - lens / zoom).max(0.);
+                    shot(zoom)[1..]
+                        .iter()
+                        .flat_map(|&(x, y, z)| [(x, y, z), (x * near, y * near, z * near)])
+                        .collect()
+                }
                 Kind::Model => {
                     let m = metre(c, w) / 2.;
                     vec![(-m, -m, 0.), (m, -m, 0.), (m, m, 0.), (-m, m, 0.)]
@@ -483,8 +490,26 @@ mod tests {
         }
     }
 
+    // a long lens far back is fitted in the views like a 50 mm lens with the same frame: only the part of its
+    // cone near the frame counts, so the clips stay large
+    #[test]
+    fn long_lenses_keep_the_views_close() {
+        let top = |lens: f64| {
+            let cam = Clip {
+                size: lens,
+                ..clip("camera", &format!(r#","depth":{}"#, -lens / 36.))
+            };
+            let flat = Clip {
+                pos: fixed(0.5, 0.5),
+                ..clip("rect", r#","depth":0.5"#)
+            };
+            eye(&timeline(30, (1920, 1080), 1., vec![flat, cam]), 0., 0., FRAME, Some(Look::Top)).zoom
+        };
+        assert!((top(400.) / top(50.) - 1.).abs() < 1e-9, "{} {}", top(400.), top(50.));
+    }
+
     // a camera shows the scene from where it is placed: moving it right slides the picture left,
-    // a longer lens zooms in, and aiming it centres its target
+    // a longer lens zooms in, and aiming it centres its target and keeps it upright, with or without a parent
     #[test]
     fn cameras_look_from_where_they_are() {
         let flat = Clip {
@@ -516,6 +541,23 @@ mod tests {
         assert!(near(seen(&aimed, &spot(0.3), (0., 0.)), (960., 540., away)));
         let above = seen(&aimed, &spot(0.1), (0., 0.));
         assert!((above.0 - 960.).abs() < 1e-6 && above.1 < 540.);
+        let carried = shot(Clip {
+            aim: Some([0.8, 0.3, 0.5].map(Val::Fixed)),
+            rig: vec![Joint {
+                x: Val::Fixed(0.3),
+                y: Val::Fixed(0.6),
+                z: Val::Fixed(-0.2),
+                at: [0.5, 0.5, 0.],
+                scale: Val::Fixed(1.),
+                rotate: Val::Fixed(20.),
+                pitch: Val::Fixed(-70.),
+                yaw: Val::Fixed(35.),
+            }],
+            ..cam.clone()
+        });
+        let (target, high) = (seen(&carried, &spot(0.3), (0., 0.)), seen(&carried, &spot(0.1), (0., 0.)));
+        assert!((target.0 - 960.).abs() < 1e-6 && (target.1 - 540.).abs() < 1e-6);
+        assert!((high.0 - 960.).abs() < 1e-6 && high.1 < 540.);
         let open = shot(Clip {
             aperture: 100.,
             focus: Some(Val::Fixed(2.)),

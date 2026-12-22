@@ -4526,6 +4526,29 @@ cat(a, model('room.gltf', { animation: 'Run' }).trim(1, 4).speed(2), model('case
         let c = &t.clips;
         let near = |a: f64, b: f64| (a - b).abs() < 1e-5;
         assert_eq!((c[1].kind, c[1].label.as_str(), c[1].rig.len()), (Kind::Camera, "Cam", 1));
+        let road = "const road = path([[0, 0], [1, 1]], { width: 2 })\n";
+        let e = fails(&dir, &format!("{road}model('room.glb').light('Sun')\n  .follow(road, 0)"));
+        assert!(
+            e.starts_with("line 3: Sun comes from the model room, which places it, and follow would take the model's place: follow with a light of your own"),
+            "{e}"
+        );
+        let e = fails(&dir, "model('room.glb').camera()\n  .parent(empty())");
+        assert!(
+            e.starts_with("line 2: Cam comes from the model room, which places it, and parent would take the model's place: parent a camera of your own")
+                && e.contains("or parent the model and take Cam from it, like room.parent(rig).camera(\"Cam\")"),
+            "{e}"
+        );
+        let e = fails(&dir, &format!("{road}camera().parent(model('room.glb'))\n  .follow(road, 0)"));
+        assert!(
+            e.starts_with("line 3: camera already has a parent, and follow would take its place"),
+            "{e}"
+        );
+        let t = run(
+            &dir,
+            &format!("{road}const m = model('room.glb').follow(road, 0.5)\nstack(road, m, m.camera()).for(1)"),
+        )
+        .unwrap();
+        assert_eq!(t.clips[2].rig.len(), 3);
         assert!(near(c[1].size, 18. * 36. / 64. / 0.25f64.tan()) && c[1].depth == Some(Val::Fixed(-1.)));
         assert_eq!(
             (&c[1].pos, &c[1].yaw, &c[1].pitch),
@@ -4561,12 +4584,28 @@ cat(a, model('room.gltf', { animation: 'Run' }).trim(1, 4).speed(2), model('case
     }
 
     // .follow() puts a clip on a path() a share of the way along, and a camera on it turns to look where
-    // the path goes
+    // the path goes, standing up, and its own rotateX tilts it from there; an aimed one looks at its aim instead.
+    // A clip follows a path or has a parent, never both: the path takes the parent
     #[test]
     fn clips_follow_a_path() {
         let t = tl("settings({ size: [1000, 500] })
 const road = path([[0.2, 0.2], [0.8, 0.2], [0.8, 0.8]], { width: 4 }).depth(0.3).rotateX(-90)
-stack(road, rect(10, 10).follow(road, 0.75), camera().follow(road, keys([0, 0], [1, 1]))).for(1)");
+stack(road, rect(10, 10).follow(road, 0.75), camera().follow(road, keys([0, 0], [1, 1])),
+  camera().follow(road, 0.5).rotateX(-15), camera().rotateX(10).follow(road, 0.5), camera().follow(road, 0.5).rotateX(keys([0, 0], [1, -20])),
+  camera().aim(0.5, 0.5, 1).follow(road, 0.5).rotateX(-10)).for(1)");
+        let tilts = &t.clips[3..];
+        assert_eq!(
+            (&tilts[0].pitch, &tilts[1].pitch, &tilts[3].pitch),
+            (&Val::Fixed(75.), &Val::Fixed(100.), &Val::Fixed(-10.))
+        );
+        assert!((tilts[2].pitch.at(0) - 90.).abs() < 1e-9 && (tilts[2].pitch.at(29) - 70.67).abs() < 0.01);
+        let kids = tl("const road = path([[0.2, 0.2], [0.8, 0.2]], { width: 2 }).depth(0.3).rotateX(-90)
+const cam = camera().follow(road, 0.5), low = camera().follow(road, 0.5).rotateX(-15), aimed = camera().follow(road, 0.5).aim(0.5, 0.5, 2)
+stack(road, cam, low, aimed, light({ kind: 'spot' }).parent(cam), text('HUD').depth(0.1).parent(low), text('HUD').depth(0.1).parent(aimed)).for(1)");
+        assert_eq!(
+            [4, 5, 6].map(|i| kids.clips[i].rig[0].pitch.clone()),
+            [Val::Fixed(90.), Val::Fixed(75.), Val::Fixed(90.)]
+        );
         let (dot, cam) = (&t.clips[1], &t.clips[2]);
         let j = &dot.rig[0];
         assert_eq!(
@@ -4588,5 +4627,20 @@ stack(road, rect(10, 10).follow(road, 0.75), camera().follow(road, keys([0, 0], 
         let d = scratch("ride");
         assert!(fails(&d, "text('a').follow(text('b'), 0.5)").starts_with("line 1: follow takes a path"));
         assert!(fails(&d, "text('a').follow(path([[0, 0], [t => t, 1]], { width: 2 }), 0.5)").starts_with("line 1: follow takes a path"));
+        let both = "const road = path([[0, 0], [1, 1]], { width: 2 })\nconst rig = empty()\nrect(10, 10)";
+        let e = fails(&d, &format!("{both}.follow(road, 0)\n  .parent(rig)"));
+        assert!(
+            e.starts_with("line 4: rect already follows a path, which carries it in place of a parent: parent the path"),
+            "{e}"
+        );
+        let e = fails(&d, &format!("{both}.parent(rig)\n  .follow(road, 0)"));
+        assert!(
+            e.starts_with("line 4: rect already has a parent, and follow would take its place: parent the path"),
+            "{e}"
+        );
+        let t = tl(
+            "const rig = empty().rotate(30)\nconst road = path([[0, 0], [1, 1]], { width: 2 }).parent(rig)\nstack(road, rect(10, 10).follow(road, 0).follow(road, 1))",
+        );
+        assert_eq!(t.clips[1].rig.len(), 3);
     }
 }

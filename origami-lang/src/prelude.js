@@ -4,7 +4,7 @@
   let L = {}, code = '', at = 0, N = 0, P = [], Q = new Map(), D = 0, W = [1, 1], note, nested = [0, 0]
   const M = new Map(), R = new Map(), V = new Map(), U = new Map(), reads = ['x', 'y', 'scale', 'rotate', 'opacity', 'depth', 'rotateX', 'rotateY'], even = n => Math.round(n / 2) * 2
   const digits = /^\d+$/, hue = /^#?([\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/i, share = /^[\d.]+%$/, written = 'keys are written keys([0, 0], ["50%", 1], [-0.5, 0])', named = /(?:const|let|var)\s+(\w+)\s*=/, made = 'video sound image model text captions caption color', bare = 'keys rect line path star camera light empty add mul cat stack settings delay bezier'
-  const DAY = 86400, run = Symbol(), calm = Symbol(), late = Symbol(), wait = Symbol(), same = Symbol(), jump = Symbol()
+  const DAY = 86400, run = Symbol(), calm = Symbol(), late = Symbol(), wait = Symbol(), same = Symbol(), jump = Symbol(), rides = Symbol(), owned = Symbol()
   const lined = (say, n = at) => n ? `line ${n}: ${say}` : say
   const here = () => +(new Error().stack?.match(/script:(\d+):/)?.[1] ?? 0)
   const must = (ok, say) => { if (!ok) throw new Error(lined(say)) }
@@ -106,6 +106,8 @@
   const num = (v, t, d, T) => typeof v === 'number' ? v : v(t, d, T)
   const ones = new WeakMap()
   const remap = (s, f) => Object.assign(s.map(f), { [jump]: s[jump] })
+  const over = (g, f) => typeof g === 'number' ? f(g) : Object.assign((t, d, T) => f(g(t, d, T)), { line: g.line, [run]: g[run] && ((n, d, from) => remap(g[run](n, d, from), f)), [calm]: g[calm] })
+  const tilt = d => d.kind === 'camera' && d.parent?.[rides] ? over(d.rotateX ?? 0, x => x + 90) : d.rotateX
   const times = (k, a, x) => {
     const b = anim(k, x)
     if (typeof a === 'number' && typeof b === 'number') return a * b - a * b === 0 ? a * b : anim(k, NaN)
@@ -179,10 +181,11 @@
     const off = (T, i) => (d.size ? now(T)[i * 4 + 3] : (now(T)[i * 4 + 3] - (lo[i] + hi[i]) / 2) / long) * unit
     const put = f => anim('model', (t, n, T) => f(T))
     return {
-      parent: d, mid: true, rotate: put(T => Math.atan2(-now(T)[1], now(T)[0]) * deg), rotateX: put(T => Math.atan2(now(T)[6], -now(T)[10]) * deg), rotateY: put(T => Math.asin(Math.min(1, Math.max(-1, now(T)[2]))) * deg),
+      parent: d, [owned]: true, mid: true, rotate: put(T => Math.atan2(-now(T)[1], now(T)[0]) * deg), rotateX: put(T => Math.atan2(now(T)[6], -now(T)[10]) * deg), rotateY: put(T => Math.asin(Math.min(1, Math.max(-1, now(T)[2]))) * deg),
       pos: [put(T => mid[0](born()) + off(T, 0)), put(T => mid[1](born()) - off(T, 1) * W[0] / W[1])], depth: put(T => mid[2](born()) - off(T, 2)),
     }
   }
+  const owns = (d, op, [mine, theirs], how) => must(!d[owned], `${d.label} comes from the model ${d.parent?.label}, which places it, and ${op} would take the model's place: ${mine} a ${d.kind} of your own, like ${d.kind}().${how}, or ${theirs} and take ${d.label} from it, like ${d.parent?.label}.${how}.${d.kind}("${d.label}")`)
   const ops = {
     __proto__: null,
     trim: (d, a, b) => {
@@ -235,6 +238,8 @@
     follow: (d, path, far) => {
       const p = path?.$
       must(p?.kind === 'path' && p.points.every(q => q.every(v => typeof v === 'number')), 'follow takes a path whose points stay still and how far along it, like camera().follow(trail, keys([0, 0], [4, 1]))')
+      owns(d, 'follow', ['follow with', 'make the model follow the path'], 'follow(road, 0.5)')
+      must(!d.parent || d.parent[rides], `${d.label} already has a parent, and follow would take its place: parent the path instead, like road.parent(rig)`)
       const share = anim('follow', far), cam = d.kind === 'camera'
       let on
       const at = (T, by) => (on ??= ride(p))(num(share, T, D, T) + by)
@@ -243,11 +248,13 @@
         return Math.atan2((b[0] - a[0]) * W[0], (a[1] - b[1]) * W[1]) * 180 / Math.PI
       }
       const spot = [0, 1].map(i => anim('follow', (t, n, T) => at(T, 0)[i])), home = [0, 1].map(i => anim('follow', () => at(0, 0)[i]))
-      const carrier = ops.parent({ ...empty().$, pos: spot, depth: p.depth ?? 0, rotate: cam ? anim('follow', turn) : 0 }, path)
-      return { ...d, pos: home, mid: true, depth: p.depth ?? 0, rotateX: cam ? 90 : d.rotateX, parent: carrier }
+      const carrier = ops.parent({ ...empty().$, pos: spot, depth: p.depth ?? 0, rotate: cam ? anim('follow', turn) : 0, [rides]: true }, path)
+      return { ...d, pos: home, mid: true, depth: p.depth ?? 0, parent: carrier }
     },
     parent: (d, p) => {
       must(p?.$ && !p.$.kids, 'parent takes an empty or one clip, like title.parent(rig)')
+      owns(d, 'parent', ['parent', 'parent the model'], 'parent(rig)')
+      must(!d.parent?.[rides], `${d.label} already follows a path, which carries it in place of a parent: parent the path instead, like road.parent(rig)`)
       return { ...d, depth: d.depth ?? 0, parent: p.$ }
     },
     casts: (d, x = true) => {
@@ -456,9 +463,7 @@
   const wire = (k, f) => line(n => (v, x) => {
     at = n
     if (!Number.isFinite(x)) throw new Error(lined(`${k} is written ${k}(title.pos.y, 0.5)`))
-    const g = anim(k, v)
-    const all = g[run] && ((n, d, from) => remap(g[run](n, d, from), y => f(y, x)))
-    return typeof g === 'number' ? f(g, x) : Object.assign((t, d, T) => f(g(t, d, T), x), { [run]: all, [calm]: g[calm] })
+    return over(anim(k, v), y => f(y, x))
   })
   Object.assign(globalThis, {
     add: wire('add', (a, b) => a + b),
@@ -795,7 +800,7 @@
   const ir = (c, z) => {
     const scale = sample(c, c.scale), pos = c.pos?.map(v => v == null ? null : sample(c, v)), opacity = sample(c, c.opacity), rotate = sample(c, c.rotate), shown = sample(c, c.shown)
     const parts = c.parts?.map(p => Object.fromEntries(Object.entries(p).map(([k, v]) => [k, sample(c, v)]))), points = c.points?.map(q => q.map(v => sample(c, v))), fx = c.fx?.map(f => drawn(c, f))
-    const depth = c.depth == null ? undefined : sample(c, c.depth), pitch = sample(c, c.rotateX ?? 0), yaw = sample(c, c.rotateY ?? 0), bones = kid ? undefined : rig(c)
+    const depth = c.depth == null ? undefined : sample(c, c.depth), pitch = sample(c, (c.aim ? c.rotateX : tilt(c)) ?? 0), yaw = sample(c, c.rotateY ?? 0), bones = kid ? undefined : rig(c)
     const dash = c.dash?.map(v => sample(c, v)), focus = c.focus == null ? undefined : sample(c, c.focus), aim = c.aim?.map(v => sample(c, v))
     if (kid && !within) return
     return {
@@ -827,7 +832,7 @@
   const reader = (d, k, mid) => {
     const s = Q.get(d.id) ?? { start: 0, end: own(d) ?? D }, n = s.end - s.start, seen = [], runs = {}
     const get = (v, j) => num(v, j / S.fps, n, s.start + j / S.fps)
-    const i = ['x', 'y'].indexOf(k), v = i < 0 ? d[k] : d.pos?.[i], eager = v?.[calm] === true || v?.[calm] === 'drawn' && (s.video || s.gain > 0)
+    const i = ['x', 'y'].indexOf(k), v = i >= 0 ? d.pos?.[i] : k === 'rotateX' ? tilt(d) : d[k], eager = v?.[calm] === true || v?.[calm] === 'drawn' && (s.video || s.gain > 0)
     let all, centre
     const middle = () => {
       const all = d.kind === 'path' ? across(d, i) : [0.5]
