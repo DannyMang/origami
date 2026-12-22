@@ -1793,6 +1793,13 @@ impl Preview {
                             false => m[3] as f64,
                         };
                         let key = if flip { 255. - key } else { key } / 255.;
+                        if key == 0. {
+                            continue;
+                        }
+                        if key == 1. && s[3] == 255 && !mul {
+                            d.copy_from_slice(s);
+                            continue;
+                        }
                         let (sa, back) = (s[3] as f64 * key / 255., 255. - d[3] as f64);
                         for i in 0..3 {
                             let ink = if mul {
@@ -3021,6 +3028,37 @@ mod tests {
         };
         let tl = timeline(30, (2, 2), 1., vec![turned]);
         assert!(Preview::default().frame(&tl, 0., (0, 0)).is_empty());
+    }
+
+    // a turned shape far bigger than the frame is drawn from only the part of it the frame can show,
+    // and looks the same as when drawn from all of it
+    #[test]
+    fn turned_shapes_draw_only_what_shows() {
+        let size = (160., 90.);
+        for (deg, w, h, x) in [
+            (12., 4000, 3000, 0.4),
+            (-33., 300, 40, 0.97),
+            (90., 30, 500, 0.1),
+            (200., 170, 100, 0.5),
+        ] {
+            let c = Clip {
+                w,
+                h,
+                rotate: Val::Fixed(deg),
+                pos: (Some(Val::Fixed(x)), Some(Val::Fixed(0.5))),
+                mid: true,
+                ..clip("rect", "")
+            };
+            let (tw, th, ..) = place(&c, size, 1.);
+            let (tw, th) = (tw as usize, th as usize);
+            let all = shape::cut(&c, size, 1., 0, [0, 0, tw, th], rgba(&c.color));
+            let mut want = [0, 0, 0, 255].repeat(160 * 90);
+            let at = seat(&c, size, (tw as f64, th as f64), 0.);
+            blit(&mut want, (160, 90), &all, (tw, th), 1., deg, at, 1., false, [0, 0, tw, th]);
+            let (tl, mut pv) = (timeline(30, (160, 90), 1., vec![c]), Preview::default());
+            assert_eq!(pv.frame(&tl, 0., (160, 90)), want);
+            assert!(pv.stills.values().flatten().map(|px| px.len()).sum::<usize>() <= (tw * th).min(8 * 160 * 90) * 4);
+        }
     }
 
     // a mac with 8 gb of memory or less keeps fewer frames and videos in memory than a bigger mac
