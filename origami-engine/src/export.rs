@@ -256,7 +256,7 @@ fn graph(
                 }
                 ins.extend(own(&[
                     "-t",
-                    &(len * c.speed + lead + slack + from - at).to_string(),
+                    &(len * c.speed + (lead + slack + from - at)).to_string(),
                     "-protocol_whitelist",
                     "file",
                     "-i",

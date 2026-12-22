@@ -10,7 +10,7 @@ use crate::{
     shape,
     space::{Eye, Flat, Look, drift, eye, framed, frustum, inverse, mul, plane, pose, sharp},
     text::{self, Glyph, rgba},
-    timing::{index, seam, stamp},
+    timing::{index, seam, stamp, us},
 };
 use lru::LruCache;
 use origami_lang::{Clip, Fx, Kind, Part, Timeline, Val, ffmpeg, ffprobe, literal, output, picture, start, watch};
@@ -734,7 +734,8 @@ impl Preview {
         let src_in = match (late > 0 && !ts, stamps.is_empty()) {
             (true, true) => ((lands(&src, c.src_in, start) - start) * n / d).round() * d / n,
             (true, false) => lands(&src, c.src_in, start) - start,
-            _ => (c.src_in - start).max(0.),
+            _ if start == 0. => c.src_in,
+            _ => (us(c.src_in) - start * 1e6).round().max(0.) / 1e6,
         };
         let i = match stamps.is_empty() {
             true if src_in == c.src_in => index(c, t, fps, (n, d, tb), probe(&c.src).4),
@@ -2929,6 +2930,32 @@ mod tests {
         (0..301).for_each(|_| drop(probe(&path)));
         assert!(shown(&mut pv) == shown(&mut Preview::default()));
     }
+
+    // a cut in a file whose video starts after its sound shows the same frame in the preview as in the export
+    #[test]
+    fn late_videos_match_export() {
+        let _tidy = TIDY.read();
+        let dir = scratch("late-video");
+        let [base, late] = ["base.mp4", "late.mp4"].map(|f| dir.join(f).to_string_lossy().to_string());
+        let src = "color=black:s=64x36:r=30:d=5,format=yuv420p,geq=lum='16+8*mod(N,25)':cb=128:cr=128";
+        film(Path::new(&base), src, &["-c:v", "mpeg4", "-q:v", "2", "-g", "12"]);
+        let args = ["-v", "error", "-itsoffset", "0.7", "-i", &base, "-f", "lavfi", "-i", "sine=d=6"];
+        let args = [&args[..], &["-c:v", "copy", &late]].concat();
+        assert!(origami_lang::status(ffmpeg().args(args)).unwrap().success());
+        let script = "settings({ size: [64, 36] })\nvideo('late.mp4').trim(4.1667, 4.9).speed(3)";
+        fs::write(dir.join("edit.js"), script).unwrap();
+        let tl = origami_lang::eval(&dir.join("edit.js"), true, crate::footprint).unwrap();
+        let out = dir.join("out.mp4").to_string_lossy().to_string();
+        crate::render(&tl, &out, &Default::default(), |_| {}).unwrap();
+        let args = ["-v", "error", "-i", &out, "-f", "rawvideo", "-pix_fmt", "gray", "-"];
+        let px = output(ffmpeg().args(args)).unwrap().stdout;
+        let frame = |lum: u8| (lum as f64 * 219. / 255. / 8.).round() as i64;
+        let made: Vec<i64> = px.chunks(64 * 36).map(|f| frame(f[18 * 64 + 32])).collect();
+        let shown = |k| frame(Preview::default().frame(&tl, k as f64 / 30., (64, 36))[(18 * 64 + 32) * 4]);
+        assert_eq!(made[0], 5);
+        assert_eq!(made, (0..made.len()).map(shown).collect::<Vec<_>>());
+    }
+
     // .ts and .mpg videos show the same frames in the preview as in the export, including when trimmed
     #[test]
     fn transport_streams_match_export() {

@@ -1,19 +1,40 @@
 use crate::place::live;
 use origami_lang::Clip;
 
+pub fn us(s: f64) -> f64 {
+    let us = (s * 1e6).round();
+    us - (us / 1e6 > s) as u8 as f64
+}
+
+fn ticks(s: f64, tb: f64) -> f64 {
+    (us(s) * tb / 1e6).round()
+}
+
+fn first(s: f64, (n, d, tb): (f64, f64, f64)) -> f64 {
+    match tb > 0. {
+        true => ((ticks(s, tb) - 0.5) * n / d / tb - 1e-9).ceil(),
+        false => (s * n / d - 1e-6).ceil(),
+    }
+}
+
 pub fn index(c: &Clip, t: f64, fps: f64, (n, d, tb): (f64, f64, f64), dur: f64) -> i64 {
     let (rate, per) = (n / d, tb * d / n);
     let frames = if dur > 0. { (dur * rate + 1e-3).round().max(1.) } else { f64::MAX };
     let (step, at, first) = (
         fps / rate / c.speed,
         (t - c.start) * fps,
-        (c.src_in * rate - 1e-6).ceil().min(frames - 1.),
+        first(c.src_in, (n, d, tb)).min(frames - 1.).max(0.),
     );
-    let tail = frames - first;
-    let last = ((c.end - c.start) * fps / step - 1e-6).ceil().min(tail) - 1.;
-    let i = match tb > 0. && per.fract() == 0. {
+    let len = (c.end - c.start) * c.speed;
+    let last = match tb > 0. {
+        true => (((first * per).round() + ticks(len, tb) - 0.5) / per - 1e-9).ceil() - first,
+        false => (len * rate - 1e-6).ceil(),
+    };
+    let last = last.min(frames - first) - 1.;
+    let i = match tb > 0. {
         true => {
-            let tick = |i: f64| ((i * per / c.speed + c.start / (1. / tb) + 1e-6) as i64 * fps as i64 + tb as i64 / 2) / tb as i64;
+            let pts = |i: f64| ((first + i) * per).round() - (first * per).round();
+            let tick = |i: f64| ((pts(i) / c.speed + c.start / (1. / tb) + 1e-6) as i64 * fps as i64 + tb as i64 / 2) / tb as i64;
             let (k, mut i) = ((t * fps).round() as i64, (at / step - 3.).floor().max(0.));
             while tick(i + 1.) <= k {
                 i += 1.;
@@ -34,7 +55,7 @@ pub fn index(c: &Clip, t: f64, fps: f64, (n, d, tb): (f64, f64, f64), dur: f64) 
 pub fn seam(c: &Clip, t: f64, fps: f64, (n, d, tb): (f64, f64, f64), dur: f64, seq: bool) -> Option<(f64, f64, f64, f64)> {
     let at = |c: &Clip, t: f64| index(c, t, fps, (n, d, tb), dur);
     let shown = |p: &[&Clip], k: i64| p.iter().rev().find(|c| live(c, k as f64 / fps)).map(|c| at(c, k as f64 / fps));
-    let (a, v, i, first) = (c.src_in, c.speed, at(c, t), |s: f64| (s * n / d - 1e-6).ceil() as i64);
+    let (a, v, i, first) = (c.src_in, c.speed, at(c, t), |s: f64| first(s, (n, d, tb)) as i64);
     let (b, cut) = (a + (c.end - c.start) * v, |f: i64| a + (f - first(a)) as f64 * d / n);
     let span = ((c.start + (cut(i) - 4. * d / n - a) / v) * fps).floor() as i64..(c.end * fps).ceil() as i64 + 2;
     let was: Vec<_> = span.clone().map(|k| shown(&[c], k)).collect();
@@ -110,9 +131,9 @@ pub fn seam(c: &Clip, t: f64, fps: f64, (n, d, tb): (f64, f64, f64), dur: f64, s
 }
 
 pub fn stamp(c: &Clip, t: f64, fps: f64, tb: f64, stamps: &[(f64, bool)]) -> i64 {
-    let at = |s: f64| stamps.partition_point(|p| p.0 < s.round());
-    let first = at(c.src_in * tb).min(stamps.len() - 1);
-    let end = at(stamps[first].0 + (c.end - c.start) * c.speed * tb).max(first + 1);
+    let at = |s: f64| stamps.partition_point(|p| p.0 < s);
+    let first = at(ticks(c.src_in, tb)).min(stamps.len() - 1);
+    let end = at(stamps[first].0 + ticks((c.end - c.start) * c.speed, tb)).max(first + 1);
     let tick = |p: &(f64, bool)| {
         (((p.0 - stamps[first].0) / c.speed + c.start / (1. / tb) + 1e-6) as i64 * fps as i64 + tb as i64 / 2) / tb as i64
     };
@@ -271,7 +292,7 @@ mod tests {
             early.push(held);
         }
         assert_eq!((changed, early), (vec![0; 20], vec![0; 20]));
-        assert_eq!(longer, [33, 70, 0, 23, 0, 0, 0, 0, 226, 0, 0, 247, 0, 100, 227, 40, 0, 0, 0, 0]);
+        assert_eq!(longer, [33, 70, 0, 23, 0, 0, 0, 0, 226, 0, 0, 247, 0, 100, 251, 40, 0, 0, 0, 0]);
         assert_eq!(refused.iter().sum::<usize>(), 76);
     }
 
