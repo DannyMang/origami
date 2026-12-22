@@ -186,14 +186,15 @@ fn scan(path: &Path, prev: Option<&Media>, relock: bool, rel: &str) -> Result<Me
             &output(
                 ffprobe()
                     .args(["-v", "error", "-of", "json", "-show_entries"])
-                    .arg("format=duration:stream=codec_type,codec_name,width,height:stream_side_data=rotation:stream_disposition=default")
+                    .arg("format=duration:stream=codec_type,codec_name,width,height:stream_side_data=rotation:stream_disposition=default,attached_pic")
                     .args(named)
                     .arg(path),
             )?
             .stdout,
         )?,
     };
-    let streams = v["streams"].as_array().cloned().unwrap_or_default();
+    let mut streams = v["streams"].as_array().cloned().unwrap_or_default();
+    streams.retain(|s| s["disposition"]["attached_pic"] != 1);
     let has = |t| streams.iter().any(|s| s["codec_type"] == t);
     let films: Vec<_> = streams.iter().filter(|s| s["codec_type"] == "video").collect();
     let track = films.iter().position(|s| s["disposition"]["default"] == 1).unwrap_or(0);
@@ -3569,6 +3570,38 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
             fails(&dir, src.replace("i.png", "none.png").as_str()),
             "line 4: image(\"none.png\") points to a file that does not exist"
         );
+    }
+
+    // a song with cover art is a sound with no picture
+    #[test]
+    fn cover_art_is_not_a_video() {
+        let dir = scratch("cover");
+        let (tone, art) = (["-f", "lavfi", "-i", "sine=d=1"], ["-f", "lavfi", "-i", "color=red:s=64x64"]);
+        let pinned = [
+            "-frames:v",
+            "1",
+            "-map",
+            "0:a",
+            "-map",
+            "1:v",
+            "-c:v",
+            "mjpeg",
+            "-disposition:v",
+            "attached_pic",
+        ];
+        let made = status(
+            ffmpeg()
+                .args(["-v", "error", "-y"])
+                .args(tone)
+                .args(art)
+                .args(pinned)
+                .arg(dir.join("song.mp3")),
+        );
+        assert!(made.unwrap().success());
+        run(&dir, "sound('song.mp3')").unwrap();
+        let lock: Lock = serde_json::from_str(&fs::read_to_string(dir.join("origami.lock")).unwrap()).unwrap();
+        let song = &lock["song.mp3"];
+        assert_eq!((song.video, song.audio, song.w, song.h), (false, true, 0, 0));
     }
 
     // scripts in one folder share its lock file: each keeps what the others recorded, so a file that changed is still

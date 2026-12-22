@@ -12,7 +12,7 @@ use std::{
 const WIDE: f64 = 960.;
 
 const KNOWN: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
-const ABOUT: &str = "Origami is a video editor where the whole edit is one JavaScript file, and this server reads that file without the app. Call get_guide before any other tool. Edit the script with your own file tools. After every edit call get_project and fix any error it reports, then call get_frame and look at the result before you say you are done. When get_project counts comments, call get_comments: they are the notes people left on the video.";
+const ABOUT: &str = "Origami is a video editor where the whole edit is one JavaScript file, and this server reads that file without the app. Call get_guide before any other tool. Edit the script with your own file tools. After every edit call get_project and fix any error it reports, then call get_frame and look at the result before you say you are done. When get_project counts comments, call get_comments: they are the notes people left on the video. Nothing here changes a comment: say in your reply what you changed for each one.";
 
 fn tools() -> Value {
     let tool = |name: &str, about: &str, takes: Value| json!({ "name": name, "description": about, "inputSchema": { "type": "object", "properties": takes } });
