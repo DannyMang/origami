@@ -37,7 +37,7 @@ use std::{
         process::{CommandExt, ExitStatusExt},
     },
     panic,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     pin::pin,
     process::{Child, ChildStdin, Command, Stdio},
     sync::{
@@ -1007,13 +1007,16 @@ fn gone() -> ! {
     }
 }
 
-type Head = (Result<(usize, Vec<usize>, Vec<(u32, PathBuf)>), Vec<String>>, Option<Error>);
+type Head = (Result<(usize, Vec<usize>, Vec<(u32, PathBuf)>, String), Vec<String>>, Option<Error>);
 
 fn answer(cx: &mut Context, job: &[u8], measure: Measure) -> Vec<u8> {
     let (script, relock, src): (PathBuf, bool, Option<String>) = serde_json::from_slice(job).unwrap_or_default();
     BUSY.store(false, Relaxed);
     let (head, out, kept): (Head, _, _) = match half(cx, &script, relock, src.as_deref(), measure) {
-        Ok((out, kept, files)) => ((Ok((out.len(), kept.iter().map(Vec::len).collect(), files)), None), out, kept),
+        Ok((out, kept, files, note)) => {
+            let lens = kept.iter().map(Vec::len).collect();
+            ((Ok((out.len(), lens, files, note)), None), out, kept)
+        }
         Err(e) => {
             let chain = e.chain().map(|c| c.to_string()).collect();
             let fail = uncaught(&e, src.is_none()).or_else(|| e.downcast().ok());
@@ -1123,11 +1126,11 @@ fn open(f: &[u8], measure: Measure) -> Result<Timeline> {
             });
             Err(fall(e.unwrap_or_else(crashed)))
         }
-        Ok((n, lens, files)) => {
+        Ok((n, lens, files, note)) => {
             let (out, rest) = rest.split_at_checked(n).ok_or_else(crashed)?;
             let mut floats = rest.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]));
             let kept = lens.iter().map(|n| floats.by_ref().take(*n).collect()).collect();
-            finish(std::str::from_utf8(out)?, kept, files, measure).map_err(fall)
+            finish(std::str::from_utf8(out)?, kept, files, note, measure).map_err(fall)
         }
     }
 }
@@ -1208,7 +1211,8 @@ fn ask(script: &Path, relock: bool, src: Option<&str>, measure: Measure) -> Resu
     }
     let (script, src, (back, got)) = (script.to_path_buf(), src.map(String::from), mpsc::channel());
     let job = move |cx: &mut Context| {
-        let tl = half(cx, &script, relock, src.as_deref(), measure).and_then(|(out, kept, files)| finish(&out, kept, files, measure));
+        let tl = half(cx, &script, relock, src.as_deref(), measure)
+            .and_then(|(out, kept, files, note)| finish(&out, kept, files, note, measure));
         drop(back.send(tl.map_err(|e| uncaught(&e, src.is_none()).map_or(e, Into::into))));
     };
     let mut vm = VM.lock().unwrap();
@@ -1234,12 +1238,12 @@ pub fn eval(script: &Path, relock: bool, measure: Measure) -> Result<Timeline> {
 }
 
 pub fn peek(script: &Path, src: &str, measure: Measure) -> Result<Timeline> {
-    ask(script, false, Some(src), measure)
+    ask(script, true, Some(src), measure)
 }
 
 static SOLO: Mutex<Option<PathBuf>> = Mutex::new(None);
 
-type Half = (String, Vec<Vec<f32>>, Vec<(u32, PathBuf)>);
+type Half = (String, Vec<Vec<f32>>, Vec<(u32, PathBuf)>, String);
 
 const NOTHING: [&str; 2] = [
     "TypeError: cannot convert 'null' or 'undefined' to object",
@@ -1271,14 +1275,77 @@ fn half(cx: &mut Context, script: &Path, relock: bool, src: Option<&str>, measur
     }
 }
 
+fn locked(lock: &Path) -> Lock {
+    Some(lock)
+        .filter(|l| fs::symlink_metadata(l).is_ok_and(|m| m.is_file()))
+        .and_then(|l| load(l).ok())
+        .and_then(|b| serde_json::from_str(&b).ok())
+        .unwrap_or_default()
+}
+
+fn oversize(lock: &Path) -> bool {
+    fs::symlink_metadata(lock).is_ok_and(|m| m.is_file() && m.len() > 1 << 24)
+}
+
+fn remember(dir: &Path, lock: &Path, old: &Lock, new: &Lock, relock: bool) -> Result<()> {
+    let folder = fs::File::open(dir);
+    let held = || {
+        folder
+            .as_ref()
+            .is_ok_and(|f| matches!(f.try_lock(), Err(fs::TryLockError::WouldBlock)))
+    };
+    let from = Instant::now();
+    while held() {
+        if from.elapsed().as_secs() > 0 {
+            break;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    let (mut all, mut stems, mut left) = (locked(lock), BTreeMap::new(), 1 << 17);
+    all.retain(|rel, _| {
+        let within = |c| matches!(c, Component::Normal(_) | Component::CurDir);
+        if left == 0 || !Path::new(rel).components().all(within) {
+            return true;
+        }
+        left -= 1;
+        let path = dir.join(rel);
+        let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
+            return false;
+        };
+        if path.try_exists().unwrap_or(true) {
+            return true;
+        }
+        let listed = stems.entry(folder.to_path_buf()).or_insert_with(|| {
+            let names: Vec<_> = inside(folder).take(left).collect();
+            left -= names.len();
+            names
+                .iter()
+                .filter_map(|p| Some(p.file_stem()?.to_os_string()))
+                .collect::<BTreeSet<_>>()
+        });
+        left == 0 || listed.contains(name)
+    });
+    for (rel, m) in new {
+        let ours = |had: &Media| old.get(rel) != Some(m) && (relock || had.sha == m.sha);
+        if all.get(rel).is_none_or(ours) {
+            all.insert(rel.clone(), m.clone());
+        }
+    }
+    let whole = serde_json::to_string_pretty(&all)?;
+    let text = if whole.len() > 1 << 24 {
+        serde_json::to_string_pretty(new)?
+    } else {
+        whole
+    };
+    Ok(save(lock, text)?)
+}
+
 fn pass(cx: &mut Context, script: &Path, relock: bool, text: &str, keep: bool, measure: Measure) -> Result<Half> {
     let dir = script.parent().unwrap_or(script).to_path_buf();
     let lock = dir.join("origami.lock");
-    let old: Lock = Some(&lock)
-        .filter(|l| fs::symlink_metadata(l).is_ok_and(|m| m.is_file()))
-        .and_then(|l| reading(l, || load(l)).ok())
-        .and_then(|b| serde_json::from_str(&b).ok())
-        .unwrap_or_default();
+    let old = reading(&lock, || locked(&lock));
+    let over = oversize(&lock);
+    let unread = over && !relock;
     nested(text, false)?;
     let run = |cx: &mut Context, code: &str| cx.eval(Source::from_bytes(code)).map_err(js);
     let set = |cx: &mut Context, k: JsString, v: JsValue| cx.register_global_property(k, v, Attribute::all()).map_err(js);
@@ -1341,16 +1408,26 @@ fn pass(cx: &mut Context, script: &Path, relock: bool, text: &str, keep: bool, m
     };
     let out = say(cx, out)?;
     let new = ST.take().2;
-    if new != old && keep {
-        let _ = save(&lock, serde_json::to_string_pretty(&new)?);
+    let mut note = String::new();
+    if unread {
+        note =
+            "origami.lock is over 16 MB, so it was not read, and files that changed since are not noticed: add --relock to write a new one"
+                .into();
+    }
+    if keep
+        && !unread
+        && (over || new.iter().any(|(rel, m)| old.get(rel) != Some(m)))
+        && let Err(e) = reading(&lock, || remember(&dir, &lock, &old, &new, relock))
+    {
+        note = format!("origami.lock could not be saved, so a later change to this script's files will not be noticed: {e}");
     }
     if out.len() > 1 << 24 {
         bail!("the timeline is over 16 MB as text: use fewer clips or shorter texts");
     }
-    Ok((out, KEPT.take(), READ.take()))
+    Ok((out, KEPT.take(), READ.take(), note))
 }
 
-fn finish(out: &str, kept: Vec<Vec<f32>>, files: Vec<(u32, PathBuf)>, measure: Measure) -> Result<Timeline> {
+fn finish(out: &str, kept: Vec<Vec<f32>>, files: Vec<(u32, PathBuf)>, note: String, measure: Measure) -> Result<Timeline> {
     KEPT.set(kept);
     LINE.take();
     let tl = serde_json::from_str(out).map_err(|e| {
@@ -1501,6 +1578,10 @@ fn finish(out: &str, kept: Vec<Vec<f32>>, files: Vec<(u32, PathBuf)>, measure: M
         tl.note = format!("line {}: {} is at scale 0, so it is not seen", m.line, m.name());
     }
     tl.note = tl.note.chars().take(1000).collect();
+    if !tl.note.is_empty() && !note.is_empty() {
+        tl.note += "; ";
+    }
+    tl.note += &note;
     tl.files = files;
     Ok(tl)
 }
@@ -3119,8 +3200,8 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
         assert_eq!(sizes, [Some((7, 5)), Some((7, 5)), Some((7, 5)), None, None, None, None]);
     }
 
-    // opening a project reads its media files once and remembers them, even in a read-only folder, and a
-    // file that changed since then is refused
+    // opening a project reads its media files once and remembers them, or says it cannot in a read-only folder,
+    // after the script's own note, and a file that changed since then is refused
     #[test]
     fn media_is_read_and_remembered() {
         use std::os::unix::fs::PermissionsExt;
@@ -3130,11 +3211,20 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
         fs::write(&script, src).unwrap();
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
         let shut = eval(&script, false, size);
+        fs::write(&script, "video('v.mp4').trim(0, 9)").unwrap();
+        let both = eval(&script, false, size).unwrap().note;
+        fs::write(&script, src).unwrap();
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
         assert!(!lock.exists());
         let cold = eval(&script, false, size).unwrap();
         let seen = fs::read_to_string(&lock).unwrap();
-        assert_eq!((shut.unwrap(), eval(&script, false, size).unwrap()), (cold.clone(), cold.clone()));
+        assert!(
+            both.starts_with("line 1: trim ends 9 seconds in") && both.contains("; origami.lock could not be saved"),
+            "{both}"
+        );
+        let mut shut = shut.unwrap();
+        assert!(mem::take(&mut shut.note).starts_with("origami.lock could not be saved, so a later change"));
+        assert_eq!((shut, eval(&script, false, size).unwrap()), (cold.clone(), cold.clone()));
         assert_eq!(fs::read_to_string(&lock).unwrap(), seen);
         let c = &cold.clips;
         assert_eq!((cold.size, at(&c[0]), at(&c[1])), ((64, 36), (1.5, 0.5, 64, 36), (0., 2., 36, 64)));
@@ -3149,6 +3239,134 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
             fails(&dir, src.replace("i.png", "none.png").as_str()),
             "line 4: image(\"none.png\") points to a file that does not exist"
         );
+    }
+
+    // scripts in one folder share its lock file: each keeps what the others recorded, so a file that changed is still
+    // refused after another script ran, a file that is gone is forgotten, and --relock accepts a change
+    #[test]
+    fn scripts_share_a_lock() {
+        let dir = media("share");
+        fs::copy(dir.join("i.png"), dir.join("j.png")).unwrap();
+        let run = |name: &str, src: &str, relock| {
+            fs::write(dir.join(name), src).unwrap();
+            eval(&dir.join(name), relock, size).map_err(|e| e.to_string())
+        };
+        let text = || fs::read_to_string(dir.join("origami.lock")).unwrap();
+        let keys = || serde_json::from_str::<Lock>(&text()).unwrap().into_keys().collect::<Vec<_>>();
+        let (one, two) = ("stack(image('i.png').for(1), image('j').for(1))", "sound('a.wav')");
+        run("one.js", one, false).unwrap();
+        run("two.js", two, false).unwrap();
+        assert_eq!(keys(), ["a.wav", "i.png", "j"]);
+        let seen = text();
+        run("one.js", one, false).unwrap();
+        run("three.js", "rect(9, 9).for(1)", false).unwrap();
+        assert_eq!(text(), seen);
+        fs::write(dir.join("i.png"), fs::read(dir.join("v.mp4")).unwrap()).unwrap();
+        run("two.js", two, true).unwrap();
+        run("four.js", "video('v.mp4')", true).unwrap();
+        assert_eq!(
+            run("one.js", one, false).unwrap_err(),
+            "line 1: image(\"i.png\"): i.png changed since origami.lock (use --relock)"
+        );
+        fs::copy(dir.join("j.png"), dir.join("i.png")).unwrap();
+        fs::remove_file(dir.join("j.png")).unwrap();
+        fs::remove_file(dir.join("a.wav")).unwrap();
+        run("five.js", "video('tall.mp4')", false).unwrap();
+        assert_eq!(keys(), ["i.png", "tall.mp4", "v.mp4"]);
+        fs::write(dir.join("i.png"), fs::read(dir.join("i.png")).unwrap().repeat(2)).unwrap();
+        assert!(run("six.js", "image('i.png').for(1)", false).is_err());
+        run("six.js", "image('i.png').for(1)", true).unwrap();
+        run("six.js", "image('i.png').for(1)", false).unwrap();
+    }
+
+    // a lock too large to read is left alone and said to be so, until --relock writes a new one, and a lock naming
+    // one crowded folder in thousands of ways takes no longer than another
+    #[test]
+    fn a_huge_lock_loads() {
+        let dir = media("huge-lock");
+        let (script, lock) = (dir.join("a.js"), dir.join("origami.lock"));
+        let bytes = || fs::metadata(&lock).unwrap().len();
+        fs::write(&script, "image('i.png').for(1)").unwrap();
+        fs::write(&lock, " ".repeat((1 << 24) + 1)).unwrap();
+        let note = eval(&script, false, size).unwrap().note;
+        assert!(
+            note.starts_with("origami.lock is over 16 MB, so it was not read") && note.contains("add --relock"),
+            "{note}"
+        );
+        assert_eq!(bytes(), (1 << 24) + 1);
+        assert_eq!(eval(&script, true, size).unwrap().note, "");
+        let own = locked(&lock);
+        assert_eq!((own.len(), eval(&script, false, size).unwrap().note), (1, String::new()));
+        let spelled = |i: usize| {
+            (
+                format!("/usr/bin/{}{}g", "../bin/".repeat(i % 60), "../../usr/bin/".repeat(i / 60)),
+                own["i.png"].clone(),
+            )
+        };
+        let many: Lock = (0..3000).map(spelled).collect();
+        fs::write(&lock, serde_json::to_string(&many).unwrap()).unwrap();
+        let from = Instant::now();
+        eval(&script, false, size).unwrap();
+        assert_eq!((locked(&lock).len(), from.elapsed().as_secs() < 5), (3001, true));
+    }
+
+    // while another program holds the folder, a script still loads and records its media, so a file that changes later
+    // is refused
+    #[test]
+    fn a_held_folder_is_not_waited_for() {
+        let dir = media("held");
+        let (script, lock) = (dir.join("a.js"), dir.join("origami.lock"));
+        fs::write(&script, "image('i.png').for(1)").unwrap();
+        let folder = fs::File::open(&dir).unwrap();
+        folder.lock().unwrap();
+        let from = Instant::now();
+        eval(&script, false, size).unwrap();
+        assert!(locked(&lock).contains_key("i.png") && from.elapsed().as_secs() < 20);
+        folder.unlock().unwrap();
+        fs::copy(dir.join("v.mp4"), dir.join("i.png")).unwrap();
+        let said = eval(&script, false, size).unwrap_err().to_string();
+        assert!(said.contains("changed since origami.lock"), "{said}");
+    }
+
+    // what another process recorded while a script was loading stays, and only --relock replaces a fingerprint
+    #[test]
+    fn a_lock_written_meanwhile_is_kept() {
+        let dir = scratch("meanwhile");
+        let lock = dir.join("origami.lock");
+        let media = |sha: &str, mtime| Media {
+            size: 1,
+            mtime,
+            sha: sha.into(),
+            dur: 0.,
+            w: 1,
+            h: 1,
+            video: true,
+            audio: false,
+            native: false,
+        };
+        let all = |list: &[(&str, &str, u64)]| list.iter().map(|(k, s, t)| (k.to_string(), media(s, *t))).collect::<Lock>();
+        ["a", "b", "c", "d"].iter().for_each(|f| fs::write(dir.join(f), "").unwrap());
+        let theirs = all(&[("a", "new", 2), ("b", "b", 1), ("d", "d", 1)]);
+        let (old, new) = (
+            all(&[("a", "a", 1), ("b", "b", 1)]),
+            all(&[("a", "a", 1), ("b", "b", 2), ("c", "c", 1), ("d", "e", 2)]),
+        );
+        for (relock, d) in [(false, ("d", "d", 1)), (true, ("d", "e", 2))] {
+            fs::write(&lock, serde_json::to_string(&theirs).unwrap()).unwrap();
+            remember(&dir, &lock, &old, &new, relock).unwrap();
+            assert!(locked(&lock) == all(&[("a", "new", 2), ("b", "b", 2), ("c", "c", 1), d]));
+        }
+        fs::write(&lock, "<<<<<<< {").unwrap();
+        remember(&dir, &lock, &old, &new, false).unwrap();
+        assert!(locked(&lock) == new);
+        thread::scope(|s| {
+            for n in 0..8 {
+                let (dir, lock, own) = (&dir, &lock, format!("own{n}"));
+                fs::write(dir.join(&own), "").unwrap();
+                s.spawn(move || remember(dir, lock, &Lock::new(), &Lock::from([(own, media("x", 1))]), false).unwrap());
+            }
+        });
+        assert_eq!(locked(&lock).len(), 12);
     }
 
     // a delayed function of time holds its time-0 value until the delay is over
@@ -3555,11 +3773,11 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
         fs::write(dir.join("edit.js"), src).unwrap();
         let work = move || {
             let mut cx = boot();
-            let (out, kept, files) = half(&mut cx, &dir.join("edit.js"), false, None, size).unwrap();
+            let (out, kept, files, note) = half(&mut cx, &dir.join("edit.js"), false, None, size).unwrap();
             (
                 cx.eval(Source::from_bytes("calls")).unwrap().as_number().unwrap(),
                 out.len(),
-                finish(&out, kept, files, size).unwrap(),
+                finish(&out, kept, files, note, size).unwrap(),
             )
         };
         thread::Builder::new().stack_size(256 << 20).spawn(work).unwrap().join().unwrap()
