@@ -622,8 +622,10 @@ impl Drop for Decoder {
 
 fn trace(out: &mut [u8], (w, h): (usize, usize), mut line: Vec<(f64, f64)>, ink: [u8; 3]) {
     line.extend((line.len() > 2).then(|| line[0]));
-    let (stroke, mut cover) = (shape::stroke(&line, 0.6, 1., None), vec![0f32; w * h]);
-    spread(&mut cover, w, |top, rows| stroke(rows, [0, top / w, w]));
+    let (stroke, mut cover) = (shape::stroke(&line, 0.6, 1., None, false), vec![0f32; w * h]);
+    spread(&mut cover, w, |top, rows| {
+        stroke([0, top / w, w, rows.len() / w], &mut |n, v| rows[n] = rows[n].max(v))
+    });
     for (d, v) in out.chunks_exact_mut(4).zip(cover).filter(|x| x.1 > 0.) {
         for i in 0..3 {
             d[i] = (d[i] as f32 + (ink[i] as f32 - d[i] as f32) * v) as u8;
@@ -1220,8 +1222,14 @@ impl Preview {
                         c.wrap,
                         c.radius,
                         c.ends,
-                        shape::outline(c, i),
-                        (c.size, c.closed, c.shown.at(i), c.dash.iter().map(|v| v.at(i)).collect::<Vec<_>>())
+                        c.points.iter().map(|(x, y)| (x.at(i), y.at(i))).collect::<Vec<_>>(),
+                        (
+                            c.size,
+                            c.closed,
+                            c.curve,
+                            c.shown.at(i),
+                            c.dash.iter().map(|v| v.at(i)).collect::<Vec<_>>()
+                        )
                     ),
                 };
                 if fixed && [&self.stills, &self.was.0].iter().any(|m| m.contains_key(&done(&base))) {
@@ -3637,6 +3645,17 @@ mod tests {
         assert_eq!(shot(vec![card("#ff0000", Some(0.))]), shot(vec![card("#ff0000", None)]));
         let far = shot(vec![card("#ff0000", Some(50. / 36.))]);
         assert_eq!([at(&far, 20, 18), at(&far, 28, 18)], [vec![0, 0, 0], vec![0, 0, 255]]);
+    }
+
+    // a camera riding a curved road stays in the road's own plane, where the road has no thickness to see
+    #[test]
+    fn cameras_ride_level_with_a_curved_road() {
+        let dir = scratch("ride");
+        let src = "settings({ size: [480, 270] })
+const road = path([[0.1, 0.4], [0.5, 0.2], [0.9, 0.7]], { width: 3, curve: true }).depth(0.2).rotateX(-90)
+stack(color('#000000'), road, camera({ lens: 35 }).follow(road, 0.2)).for(1)";
+        let px = Preview::default().frame(&crate::tests::script(&dir, src), 0., (480, 270));
+        assert!(px.chunks(4).all(|p| p[..3] == [0; 3]));
     }
 
     // a light() with shadows puts a clip's shadow where the light throws it,

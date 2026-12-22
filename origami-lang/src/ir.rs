@@ -3,7 +3,7 @@ use serde::{
     Deserialize, Deserializer, Serialize,
     de::{self, DeserializeSeed, Error as _, SeqAccess, Visitor},
 };
-use std::{fmt, mem, path::PathBuf};
+use std::{fmt, mem, path::PathBuf, sync::OnceLock};
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -301,6 +301,8 @@ pub struct Clip {
     pub casts: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub accepts: String,
+    #[serde(skip)]
+    pub bounds: OnceLock<[f64; 4]>,
 }
 
 impl Clip {

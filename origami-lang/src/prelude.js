@@ -115,13 +115,30 @@
   }
   const split = { __proto__: null, char: /\S/gu, word: /\S+/gu, line: /.+/gu }
   const fx = (d, f) => ({ ...d, fx: [...d.fx ?? [], f] })
+  const bend = ([a, b, c, e], t) => 0.5 * (2 * b + (c - a) * t + (2 * a - 5 * b + 4 * c - e) * t * t + (3 * b - a - 3 * c + e) * t * t * t)
+  const turns = ([a, b, c, e]) => {
+    const x = 3 * (3 * b - a - 3 * c + e), y = 2 * (2 * a - 5 * b + 4 * c - e), z = c - a
+    const q = -0.5 * (y + (y < 0 ? -1 : 1) * Math.sqrt(Math.max(y * y - 4 * x * z, 0)))
+    return [q / x, z / q].filter(t => t > 0 && t < 1)
+  }
+  const picker = d => {
+    const p = d.points.map(q => q.map(v => num(v, 0, D, 0))), n = p.length, open = d.size > 0 && !d.closed
+    return { p, n, open, pick: j => p[open ? Math.min(Math.max(j, 0), n - 1) : (j % n + n) % n] }
+  }
+  const across = (d, i) => {
+    const { p, n, open, pick } = picker(d), own = p.map(q => q[i])
+    if (!d.curve) return own
+    return own.concat(own.slice(0, open ? n - 1 : n).flatMap((_, k) => {
+      const span = [-1, 0, 1, 2].map(o => pick(k + o)[i])
+      return turns(span).map(t => bend(span, t))
+    }))
+  }
   const trace = (d, steps) => {
-    const p = d.points.map(q => q.map(v => num(v, 0, D, 0))), n = p.length, open = d.size > 0 && !d.closed, out = []
+    const { p, n, open, pick } = picker(d), out = []
     if (!d.curve) return open ? p : [...p, p[0]]
-    const pick = j => p[open ? Math.min(Math.max(j, 0), n - 1) : (j % n + n) % n]
     for (let i = 0; i <= (open ? n - 1 : n) * steps; i++) {
       const k = Math.floor(i / steps), t = i % steps / steps, [a, b, c, e] = [-1, 0, 1, 2].map(o => pick(k + o))
-      out.push([0, 1].map(x => 0.5 * (2 * b[x] + (c[x] - a[x]) * t + (2 * a[x] - 5 * b[x] + 4 * c[x] - e[x]) * t * t + (3 * b[x] - a[x] - 3 * c[x] + e[x]) * t * t * t)))
+      out.push([0, 1].map(x => bend([a[x], b[x], c[x], e[x]], t)))
     }
     return out
   }
@@ -803,8 +820,8 @@
     const i = ['x', 'y'].indexOf(k), v = i < 0 ? d[k] : d.pos?.[i], eager = v?.[calm] === true || v?.[calm] === 'drawn' && (s.video || s.gain > 0)
     let all, centre
     const middle = () => {
-      const across = d.kind === 'path' ? trace(d, 12).map(q => q[i]) : [0.5]
-      return d.kind === 'line' ? (d.ends[i] + d.ends[i + 2]) / 2 : (Math.min(...across) + Math.max(...across)) / 2
+      const all = d.kind === 'path' ? across(d, i) : [0.5]
+      return d.kind === 'line' ? (d.ends[i] + d.ends[i + 2]) / 2 : (Math.min(...all) + Math.max(...all)) / 2
     }
     const half = j => {
       if (['empty', 'camera', 'model', 'light'].includes(d.kind)) return 0
