@@ -480,8 +480,8 @@ fn tag(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
         let known = |l: &String| l.split(' ').any(|n| n == name);
         if on && known(&called) {
             out += &src[from..at];
-            out += &format!("__m({line},\"{name}\"){}", &src[end..i]);
-            from = i;
+            out += &format!("__m({line},\"{name}\",{}", &src[end..i]);
+            from = i + 1;
         } else if !on && (known(&made) || known(&bare)) {
             out += &src[from..i];
             out += &format!("[{line}]");
@@ -3621,6 +3621,27 @@ stack(road, ...Array.from({ length: 40 }, (_, i) => rect(20, 20).follow(road, i 
             let yaw = t.clips[1000].rig[1].yaw.at(30);
             assert_eq!((t.clips.len(), yaw), (2000, if turn == "20" { 20. } else { 220. }));
         }
+    }
+
+    // a method gives a new clip and leaves the one it was called on as it was, whatever is called on either later
+    #[test]
+    fn methods_leave_their_clip_alone() {
+        let t = tl(
+            "const a = rect(9, 9), b = a.pos(0.1, 0.2).scale(2), c = b.scale(3).fade(1).pos(0.3, 0.4), d = stack(a, b).opacity(0.5)\nstack(a, b, c, d, a.speed(2).for(1)).for(4)",
+        );
+        let seen = |c: &Clip| (c.pos.0.clone(), c.scale.clone(), c.fade.0, c.opacity.clone(), c.speed);
+        let made = |x: Option<f64>, scale, fade, opacity, speed| (x.map(Val::Fixed), Val::Fixed(scale), fade, Val::Fixed(opacity), speed);
+        assert_eq!(
+            t.clips.iter().map(seen).collect::<Vec<_>>(),
+            [
+                made(None, 1., 0., 1., 1.),
+                made(Some(0.1), 2., 0., 1., 1.),
+                made(Some(0.3), 6., 1., 1., 1.),
+                made(None, 1., 0., 0.5, 1.),
+                made(Some(0.1), 2., 0., 0.5, 1.),
+                made(None, 1., 0., 1., 2.),
+            ]
+        );
     }
 
     // a clip that follows another reads it where the timeline places it, and a clip on a path rides it
