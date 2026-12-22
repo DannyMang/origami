@@ -176,6 +176,10 @@ fn yes() -> bool {
     true
 }
 
+fn first(face: &u32) -> bool {
+    *face == 0
+}
+
 fn flat(v: &Val) -> bool {
     *v == zero()
 }
@@ -223,6 +227,8 @@ pub struct Clip {
     pub color: String,
     #[serde(default)]
     pub font: String,
+    #[serde(default, skip_serializing_if = "first")]
+    pub face: u32,
     #[serde(default)]
     pub radius: f64,
     #[serde(default)]

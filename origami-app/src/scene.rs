@@ -1,6 +1,6 @@
 use crate::{
     Origami,
-    complete::faces,
+    complete::{called, faces},
     motion::{ATTRS, Cord, FOLLOWS, Form, Link, Pull, Row, STILL, curve, name, secs},
     view::{BAR, BG, BLUE, BORDER, DIM, MUTED, ORANGE, RULER, TEXT, card, tint},
 };
@@ -717,7 +717,7 @@ impl Origami {
 
     pub fn faced(&self, row: usize) -> String {
         let made = |c: &&Clip| c.kind == Kind::Text && c.home as usize == row + 1;
-        self.tl.clips.iter().find(made).map_or(String::new(), |c| stem(&c.font))
+        self.tl.clips.iter().find(made).map_or(String::new(), |c| called(&c.font, c.face))
     }
 
     pub fn typeface(&self, row: usize) -> Div {
@@ -997,8 +997,8 @@ stack(a, b, c)";
         assert_eq!(view.update(cx, |o, _| o.sift.1), 3.);
         cx.simulate_keystrokes("m e n l x backspace");
         assert_eq!(
-            view.update(cx, |o, _| (o.sift.0.clone(), o.shelf())),
-            ("menl".into(), vec!["Menlo".to_string()])
+            view.update(cx, |o, _| (o.sift.0.clone(), o.shelf()[..2].to_vec())),
+            ("menl".into(), vec!["Menlo".to_string(), "Menlo Bold".to_string()])
         );
         cx.simulate_keystrokes("enter");
         let typed = "let b = text(\"text\", { font: \"Menlo\" }).at(1).for(3).pos(0.5, 0.5)";

@@ -1394,11 +1394,12 @@ impl Preview {
                         format!("{}|{tw}x{th}", c.src)
                     }
                     _ => format!(
-                        "{}|{}|{:?}|{}|{}|{}|{}|{}|{:?}|{}|{:x}|{:?}|{tw}x{th}|{cut:?}{hole:?}",
+                        "{}|{}|{:?}|{}|{}|{}|{}|{}|{}|{:?}|{}|{:x}|{:?}|{tw}x{th}|{cut:?}{hole:?}",
                         c.src,
                         c.color,
                         tone.map(|g| (g, grade::files(g))),
                         c.font,
+                        c.face,
                         c.background,
                         c.align,
                         c.wrap,
@@ -1574,10 +1575,11 @@ impl Preview {
         };
         let key = || {
             format!(
-                "{}|{}|{}|{}|{}|{}|{}|{:?}{:?}",
+                "{}|{}|{}|{}|{}|{}|{}|{}|{:?}{:?}",
                 c.src,
                 c.color,
                 c.font,
+                c.face,
                 c.background,
                 c.align,
                 c.wrap,

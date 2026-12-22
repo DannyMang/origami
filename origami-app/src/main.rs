@@ -910,6 +910,7 @@ fn main() {
         });
     }
     thread::spawn(Player::warm);
+    thread::spawn(complete::warm);
     agent::serve(prefs.port);
     let app = Application::new();
     app.on_open_urls(|urls| {
