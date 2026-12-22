@@ -542,9 +542,9 @@ mod tests {
         );
         assert_eq!(got.1, [(0., 3.), (3., 10.), (11., 16.), (11.5, 17.5)]);
         let got = run(cx, NEST, &[("split", 1, 13.)]);
-        let want = "    v.speed(2).shift(1).trim(0.000, 3.967),\n    v.speed(2).shift(1).trim(3.966, 9.998).at(1.984),\n";
+        let want = "    v.speed(2).shift(1).trim(0.000, 4.000),\n    v.speed(2).shift(1).trim(4.000, 10.000).at(2),\n";
         assert!(got.0.contains(want), "{}", got.0);
-        assert_eq!(got.1, [(0., 10.), (11., 12.984), (12.984, 16.), (11.5, 17.5)]);
+        assert_eq!(got.1, [(0., 10.), (11., 13.), (13., 16.), (11.5, 17.5)]);
         let got = run(cx, NEST, &[("split", 2, 14.5)]);
         let want = "    a.trim(0.000, 3.000).at(\"0:01\").shift(0.5),\n    a.trim(3.000, 6.000).at(4).shift(0.5)\n  )";
         assert!(got.0.contains(want), "{}", got.0);

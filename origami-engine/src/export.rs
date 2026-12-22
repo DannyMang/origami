@@ -4,7 +4,7 @@ use crate::{
     grade,
     lut::Lut,
     model::{self, wait},
-    shape, text,
+    shape, text, timing,
 };
 use anyhow::{Result, anyhow, bail};
 use origami_lang::{Clip, Kind, Timeline, Val, ffmpeg, literal, lost, picture, start, stop};
@@ -362,16 +362,17 @@ fn graph(
                 }
                 false => {
                     let (ox, oy) = (x.rem_euclid(2.), y.rem_euclid(2.));
-                    let (flat, pad, pace, fine) = match c.kind {
+                    let (flat, pad, pace, fine, lag) = match c.kind {
                         Kind::Video => {
                             let held = format!("trim=duration={},tpad=stop=2:stop_mode=clone,", len * c.speed);
                             let fine = match lut.is_some() || mask.is_some() || ox + oy > 0. {
                                 true => exact(&c.src, tw as usize, th as usize),
                                 false => "",
                             };
-                            (flat(&c.src), format!("tpad=stop=-1:stop_mode=clone,{held}"), c.speed, fine)
+                            let lag = timing::lag(c.speed, tl.fps as f64, rate(&c.src, tl.fps as f64));
+                            (flat(&c.src), format!("tpad=stop=-1:stop_mode=clone,{held}"), c.speed, fine, lag)
                         }
-                        _ => (String::new(), String::new(), 1., ""),
+                        _ => (String::new(), String::new(), 1., "", 0),
                     };
                     let at = c.start + skip;
                     let input = run.map_or(format!("[{n}:v]"), |_| format!("[x{i}]"));
@@ -399,6 +400,9 @@ fn graph(
                     }
                     if c.fade.1 > 0. {
                         s += &format!(",fade=out:st={}:d={}:alpha=1", c.end - c.fade.1, c.fade.1);
+                    }
+                    if lag > 0 {
+                        s += &format!(",setpts=PTS-{lag}");
                     }
                     format!("{s}[c{i}];[b{b0}][c{i}]overlay={}:{}:eof_action=pass:{on}[b{}]", x - ox, y - oy, b0 + 1)
                 }

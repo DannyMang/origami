@@ -774,7 +774,7 @@ impl Preview {
         let i = match stamps.is_empty() {
             true if src_in == c.src_in => index(c, t, fps, (n, d, tb), probe(&c.src).4),
             true => index(&Clip { src_in, ..c.clone() }, t, fps, (n, d, tb), probe(&c.src).4),
-            false => stamp(&Clip { src_in, ..c.clone() }, t, fps, tb, &stamps),
+            false => stamp(&Clip { src_in, ..c.clone() }, t, fps, (n, d, tb), &stamps),
         };
         ((src, tw, th), i, (n, d))
     }
