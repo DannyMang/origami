@@ -105,6 +105,9 @@ impl Origami {
     }
 
     pub fn land(&mut self, paths: &[impl AsRef<Path>], t: f64) {
+        if self.locked() {
+            return;
+        }
         let dir = self.script.parent().unwrap_or(Path::new("")).to_path_buf();
         let all: Vec<&Path> = paths.iter().map(AsRef::as_ref).collect();
         let fit: Vec<(&Path, &str)> = all.iter().filter_map(|p| Some((*p, kind(p)?))).collect();

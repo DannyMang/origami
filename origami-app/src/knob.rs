@@ -182,8 +182,9 @@ fn scan(line: &str, call: &str, from: usize, end: usize) -> Vec<Knob> {
             b',' if square == 0 && key.is_empty() => arg += 1,
             b'}' => key.clear(),
             b'"' | b'\'' => {
-                i = line[i + 1..end].find(c as char).map_or(end, |n| i + 1 + n);
-                let text = &line[from + 1..i.min(end)];
+                let Some(n) = line[i + 1..end].find(c as char) else { break };
+                i += 1 + n;
+                let text = &line[from + 1..i];
                 if let Some([r, g, b, a]) = tone(text).filter(|_| text.starts_with('#')) {
                     let rgb = u32::from_be_bytes([0, r, g, b]) as f64;
                     for (label, value, hi) in [("#", rgb, 16777215.), ("strength", a as f64 / 255., 1.)] {
@@ -497,6 +498,9 @@ impl Origami {
 
     fn dab(&mut self, rgb: f64) {
         self.knobbed = self.kept;
+        if self.locked() {
+            return;
+        }
         let Some((_, _, _, found)) = self.panel() else { return };
         if let Some(i) = found.iter().position(|k| k.label == "#" && k.value != rgb) {
             self.past.push(self.lines.clone());
@@ -588,6 +592,9 @@ impl Origami {
 
     fn hold(&mut self, turn: Turn) {
         self.knobbed = self.kept;
+        if self.locked() {
+            return;
+        }
         self.past.push(self.lines.clone());
         self.future.clear();
         self.turning = Some(turn);
@@ -673,6 +680,7 @@ impl Origami {
                     let curve = CURVES.contains(&call.as_str());
                     this.hold(Turn::Wheel);
                     match (curve, hit) {
+                        _ if this.turning.is_none() => {}
                         (false, _) => {}
                         (_, Some(j)) if e.click_count == 2 => {
                             if found.len() > 4 {
@@ -922,6 +930,33 @@ mod tests {
                 assert_eq!(seen, Some((from, all)), "{line} {col}");
             }
         }
+    }
+
+    // a colour whose closing quote is missing gets no controls, and the values before it keep theirs
+    #[test]
+    fn skips_unclosed_strings() {
+        assert!(labels("  color: \"#ff6b35", 3).is_empty());
+        assert_eq!(labels("  size: 28, color: '#ff6b35", 3), [("size".into(), 28.)]);
+    }
+
+    // the controls beside the code change nothing while a conflict is open, and work again once it is settled
+    #[gpui::test]
+    fn controls_wait_for_a_conflict(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = crate::tests::window(cx, "knob-rift", "color(\"#203040\").for(2)");
+        view.update(cx, |o, _| {
+            (o.rifts, o.clash, o.cursor) = (vec![(0, 1, 0)], true, Some((0, 8)));
+            o.grasp();
+            o.kept = o.knobbed;
+            assert!(o.kept.is_some());
+            o.dab(0.);
+            o.hold(Turn::Hue);
+            assert!(o.turning.is_none() && o.past.len() == 0);
+            assert_eq!(o.lines, ["color(\"#203040\").for(2)"]);
+            assert!(o.note.starts_with("the file changed on disk"), "{}", o.note);
+            (o.rifts, o.clash) = (vec![], false);
+            o.dab(0.);
+            assert_eq!(o.lines, ["color(\"#000000\").for(2)"]);
+        });
     }
 
     // on the colour curve pad, dragging moves a point, clicking adds one and double-clicking removes one,

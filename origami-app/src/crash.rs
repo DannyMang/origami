@@ -19,7 +19,7 @@ pub const MARK: char = '\u{1e}';
 
 pub fn home() -> PathBuf {
     match cfg!(test) {
-        true => env::temp_dir().join("origami-home-test"),
+        true => env::temp_dir().join(format!("origami-home-test-{}", std::process::id())),
         false => env::home_dir().filter(|h| h.is_absolute()).unwrap_or_else(|| "/var/empty".into()),
     }
 }
@@ -101,6 +101,7 @@ fn rescue(what: &str, at: &str, log: &Path) {
 
 pub fn guard() {
     let log = journal::path();
+    pulse::arm();
     let default = panic::take_hook();
     panic::set_hook(Box::new(move |info| {
         origami_engine::halt();
@@ -108,7 +109,7 @@ pub fn guard() {
             .location()
             .map_or(String::new(), |l| format!("{}:{}:{}", l.file(), l.line(), l.column()));
         let what = pulse::shape(info.payload_as_str().unwrap_or_default().lines().next().unwrap_or_default());
-        rescue(&format!("panicked at {at}: {what}"), &format!("{at}\t{what}"), &log);
+        rescue(&format!("panicked at {at}: {what}"), &pulse::ending(&at, &what), &log);
         default(info);
     }));
 }
@@ -117,7 +118,7 @@ pub fn guard() {
 mod tests {
     use super::*;
     use gpui::TestAppContext;
-    use std::time::Instant;
+    use std::time::{Instant, SystemTime};
 
     // a crash with unsaved changes keeps the code and offers it back when the project is opened again,
     // and recovery files planted by someone else are never read
@@ -164,6 +165,30 @@ mod tests {
         fs::write(spare(&script), format!("{}\0text(\"d\")\n", dir.join("other.js").display())).unwrap();
         view.update(cx, |o, cx| o.open(script.clone(), cx));
         assert!(!view.update(cx, |o, _| o.dirty) && spare(&script).exists());
+    }
+
+    // unsaved code is offered back even when the script was changed by something else after the crash
+    #[gpui::test]
+    fn older_unsaved_code_is_offered(cx: &mut TestAppContext) {
+        let script = crate::tests::scratch("crash-older").join("edit.js");
+        fs::write(&script, "text(\"theirs\")\n").unwrap();
+        stash(&script, "text(\"mine\")\n");
+        let kept = fs::File::options().write(true).open(spare(&script)).unwrap();
+        kept.set_modified(SystemTime::now() - Duration::from_secs(60)).unwrap();
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut app = crate::fresh(cx.focus_handle(), vec![]);
+            app.open(script.clone(), cx);
+            app
+        });
+        cx.run_until_parked();
+        view.update(cx, |o, _| {
+            assert_eq!((o.lines.join("\n").as_str(), o.clash, o.dirty), ("text(\"mine\")", true, true));
+            assert!(o.note.starts_with("recovered unsaved changes"), "{}", o.note);
+            assert_eq!(fs::read_to_string(&script).unwrap(), "text(\"theirs\")\n");
+            o.stay();
+            o.store();
+        });
+        assert_eq!(fs::read_to_string(&script).unwrap(), "text(\"mine\")\n");
     }
 
     // unsaved code is backed up every time it changes, and the backup is removed once everything is saved

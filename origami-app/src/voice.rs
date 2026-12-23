@@ -183,6 +183,12 @@ impl Origami {
                 (false, _) => "discarded the take".into(),
             };
         }
+        if self.locked() {
+            return self.note = format!(
+                "voice/take-{0}.wav is recorded but not added: settle the conflict above the code, then add sound(\"voice/take-{0}.wav\")",
+                take.n
+            );
+        }
         let mut row = 0;
         let (name, call) = (format!("voice_{}", take.n), format!("sound(\"voice/take-{}.wav\")", take.n));
         self.change(|this| row = added(&mut this.lines, &name, &call, take.start.unwrap_or(take.from)));
@@ -476,6 +482,53 @@ mod tests {
             "recording stopped: could not write to voice/take-1.wav \u{b7} kept what was recorded as voice_1 \u{b7} cmd+z removes it"
         );
         assert_eq!(files(), ["take-1.wav"]);
+    }
+
+    // a take finished while a conflict is open is kept on disk, and the message says it is not in the script yet
+    #[gpui::test]
+    fn conflicts_keep_the_take(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = crate::tests::window(cx, "voice-rift", "color(\"#000\").for(1)");
+        view.update(cx, |o, _| {
+            (o.rifts, o.clash) = (vec![(0, 1, 0)], true);
+            o.take = Some(Take {
+                n: 1,
+                from: 0.,
+                start: None,
+                mic: None,
+            });
+            o.finish(true, false);
+            assert_eq!((o.lines.len(), o.sel, o.take.is_some()), (1, None, false));
+            assert!(o.note.starts_with("voice/take-1.wav is recorded but not added"), "{}", o.note);
+        });
+    }
+
+    // a new project cannot be created while a voiceover is recording, so the take stays with the script it was made for
+    #[gpui::test]
+    fn recording_blocks_a_new_project(cx: &mut gpui::TestAppContext) {
+        let dir = crate::tests::scratch("voice-new");
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut app = crate::fresh(cx.focus_handle(), vec![]);
+            app.script = dir.join("edit.js");
+            app.prefs.folder = dir.to_string_lossy().into();
+            app.take = Some(Take {
+                n: 1,
+                from: 0.,
+                start: None,
+                mic: None,
+            });
+            app.create();
+            window.focus(&app.focus);
+            app
+        });
+        cx.simulate_input("next");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(!dir.join("next").exists());
+        let kept = view.update(cx, |o, _| (o.script.clone(), o.take.take().is_some(), o.begin.is_some()));
+        assert_eq!(kept, (dir.join("edit.js"), true, true));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(dir.join("next/edit.js").exists());
     }
 
     // a take file name that is already a link is skipped, so a failed recording never deletes the link

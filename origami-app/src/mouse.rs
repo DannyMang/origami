@@ -124,11 +124,9 @@ impl Origami {
                 })
                 .detach();
         }
-        let stamp = |p: &Path| fs::metadata(p).and_then(|m| m.modified()).ok();
         let spare = crash::spare(&self.script);
         let mine = |t: String| Some(t.strip_prefix(&*self.script.to_string_lossy())?.strip_prefix('\0')?.to_string());
         if fs::symlink_metadata(&spare).is_ok_and(|m| m.is_file())
-            && stamp(&spare) > stamp(&self.script)
             && let Some(text) = origami_lang::load(&spare).ok().and_then(mine)
         {
             let _ = fs::remove_file(&spare);
@@ -137,7 +135,7 @@ impl Origami {
                 self.note = "recovered unsaved changes from last time: keep mine saves them, use disk drops them".into();
             }
         }
-        self.mtime = stamp(&self.script);
+        self.mtime = fs::metadata(&self.script).and_then(|m| m.modified()).ok();
         self.load(cx);
     }
 
@@ -248,7 +246,7 @@ impl Origami {
             dt = near.filter(|n| (n - dt).abs() < snap).unwrap_or(dt);
         }
         let dt = self.halt(&grab, &c, dt);
-        if dt != was {
+        if dt != was && !self.locked() {
             self.lines = self.base.clone();
             self.reshape(&grab, &c, dt);
             self.store();
