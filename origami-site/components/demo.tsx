@@ -201,7 +201,7 @@ export function Demo() {
               ))}
             </div>
             <div className="tracks">
-              <div className="track track-tall">
+              <div className="track">
                 <span>V1</span>
                 <div className="clip clip-video">carve</div>
               </div>
