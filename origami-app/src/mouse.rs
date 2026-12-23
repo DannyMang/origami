@@ -1254,6 +1254,146 @@ mod tests {
         assert_eq!(drafts, (true, true));
     }
 
+    fn rested(view: &gpui::Entity<crate::Origami>, cx: &mut gpui::VisualTestContext) -> Vec<i64> {
+        for _ in 0..30 {
+            let done = view.update_in(cx, |o, window, cx| {
+                let past = Duration::from_secs(1);
+                o.rest = o.rest.map(|r| r - past);
+                o.sought = o.sought.map(|s| (s.0 - past, s.1));
+                o.tick(window, cx);
+                !o.busy && o.sharp()
+            });
+            cx.run_until_parked();
+            if done {
+                break;
+            }
+        }
+        view.update(cx, |o, _| {
+            let mut frames: Vec<i64> = o.ready.iter().map(|r| r.0.0).collect();
+            frames.sort();
+            assert!(!o.busy && o.ready.iter().all(|r| r.0.1 == o.rev && r.1 == o.look));
+            frames
+        })
+    }
+
+    fn fresh(o: &crate::Origami, frame: i64) -> Vec<u8> {
+        let mut preview = origami_engine::Preview::default();
+        (preview.look, preview.live) = (o.look, false);
+        preview.frame(&o.tl, frame as f64 / o.fps(), (64, 36))
+    }
+
+    // once the playhead rests, the frames around it are drawn before they are asked for: more of them the way the
+    // last step went, each the same as one drawn from scratch, and stepping onto one shows it without drawing.
+    // when they are all there nothing more is drawn, and playing or leaving the window drops them
+    #[gpui::test]
+    fn frames_are_ready_before_a_step(cx: &mut gpui::TestAppContext) {
+        film(&env::temp_dir().join("origami-ahead-test.mp4"), "testsrc2=s=64x36:r=30:d=2", &[]);
+        let src = "settings({ size: [64, 36], fps: 30, shutter: 180 })\nstack(video(\"origami-ahead-test.mp4\"), \
+                   rect(20, 20).depth(keys([0, 0], [1, 1])), text(\"a\", { size: 12 }))";
+        let (view, cx) = window(cx, "ready-frames", src);
+        view.update_in(cx, |o, window, _| {
+            window.activate_window();
+            o.seek(1.);
+        });
+        cx.run_until_parked();
+        assert_eq!(rested(&view, cx), (26..=38).collect::<Vec<_>>());
+        for (to, frames) in [(31., 27..=39), (30., 22..=34), (29., 21..=33), (30., 26..=38)] {
+            view.update_in(cx, |o, window, cx| {
+                o.seek(to / 30.);
+                o.tick(window, cx);
+                assert_eq!((o.shown.map(|s| s.0), o.rough), (Some(to as i64), false));
+                assert_eq!(o.image.as_ref().unwrap().as_bytes(0).unwrap(), fresh(o, to as i64), "{to}");
+            });
+            cx.run_until_parked();
+            assert_eq!(rested(&view, cx), frames.collect::<Vec<_>>());
+            view.update(cx, |o, _| {
+                for r in &o.ready {
+                    assert_eq!(r.2.as_bytes(0).unwrap(), fresh(o, r.0.0), "{} from {to}", r.0.0);
+                }
+            });
+        }
+        view.update_in(cx, |o, window, cx| {
+            o.toggle();
+            o.tick(window, cx);
+            assert!(o.ready.is_empty() && o.player.is_some());
+            o.toggle();
+        });
+        cx.run_until_parked();
+        assert!(!rested(&view, cx).is_empty());
+        cx.deactivate_window();
+        assert!(rested(&view, cx).is_empty());
+    }
+
+    // a frame drawn early is never shown once the script, a file it uses or the view has changed,
+    // even when the change comes while it is being drawn
+    #[gpui::test]
+    fn ready_frames_never_go_stale(cx: &mut gpui::TestAppContext) {
+        let name = format!("origami-stale-{}.mp4", std::process::id());
+        let media = env::temp_dir().join(&name);
+        film(&media, "color=red:s=64x36:r=30:d=2", &[]);
+        let src = |fill: &str| {
+            format!("settings({{ size: [64, 36], fps: 30 }})\nstack(video(\"{name}\"), rect(20, 20, {{ color: \"{fill}\" }}).depth(0))")
+        };
+        let (view, cx) = window(cx, "stale-frames", &src("#0f0"));
+        view.update_in(cx, |o, window, _| {
+            window.activate_window();
+            o.seek(1.);
+        });
+        cx.run_until_parked();
+        let path = view.update(cx, |o, _| o.script.clone());
+        for change in 0..3 {
+            for drawing in [false, true] {
+                assert_eq!(rested(&view, cx).len(), 13);
+                view.update_in(cx, |o, window, cx| {
+                    if drawing {
+                        o.ready.truncate(3);
+                        o.tick(window, cx);
+                        assert!(o.busy);
+                    }
+                    match change {
+                        0 => fs::write(&path, src(if drawing { "#00f" } else { "#fff" })).unwrap(),
+                        1 => film(&media, &format!("color=gray:s=64x36:r=30:d={}", 3 + drawing as u8), &[]),
+                        _ => o.view(),
+                    }
+                    o.watch(cx);
+                });
+                cx.run_until_parked();
+                for to in [31., 32., 31., 30.] {
+                    view.update_in(cx, |o, window, cx| {
+                        o.seek(to / 30.);
+                        o.tick(window, cx);
+                    });
+                    cx.run_until_parked();
+                    rested(&view, cx);
+                    view.update(cx, |o, _| {
+                        let image = o.image.as_ref().unwrap().as_bytes(0).unwrap();
+                        assert_eq!(o.shown.map(|s| s.0), Some(to as i64));
+                        assert_eq!(image, fresh(o, to as i64), "{change} {drawing} {to}");
+                    });
+                }
+            }
+        }
+        let _ = fs::remove_file(media);
+    }
+
+    // frames kept ready stay within 60 MB however large the picture is
+    #[gpui::test]
+    fn ready_frames_have_a_limit(cx: &mut gpui::TestAppContext) {
+        for (w, h, most) in [(3840, 2160, 1), (1920, 1080, 7), (64, 36, 12)] {
+            let src = format!("settings({{ size: [{w}, {h}], preview: \"full\" }})\nstack(color(\"#f00\")).for(4)");
+            let (view, cx) = window(cx, "most-frames", &src);
+            view.update_in(cx, |o, window, _| {
+                window.activate_window();
+                o.seek(2.);
+            });
+            cx.run_until_parked();
+            assert_eq!(rested(&view, cx).len(), 1 + most, "{w}");
+            let held = |r: &(_, _, std::sync::Arc<gpui::RenderImage>)| r.2.as_bytes(0).unwrap().len();
+            let held = view.update(cx, |o, _| o.ready.iter().filter(|r| Some(r.0) != o.shown).map(held).sum::<usize>());
+            assert!(held <= 60 << 20, "{held}");
+        }
+    }
+
     // a clip dragged or nudged far to the left stops at the start of the timeline, whatever kind it is and
     // however the script writes it: the script, the timeline it makes and the bar being dragged all agree,
     // and a clip the script already puts before the start can still be dragged back in
