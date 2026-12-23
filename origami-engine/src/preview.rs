@@ -411,6 +411,31 @@ pub fn last(src: &str) -> Option<(f64, f64)> {
     }
 }
 
+pub fn torn(src: &str) -> Option<(f64, f64)> {
+    let told = ask(src, "stream=start_time,duration:format=duration");
+    let mut nums = told.split(['\n', ',']).map(|n| n.trim().parse::<f64>().ok());
+    let (first, long, whole) = (nums.next()?.unwrap_or(0.), nums.next()?, nums.next()?);
+    let whole = long.or(whole).filter(|w| *w > 1.)?;
+    let seen = |span: Option<String>| {
+        let mut cmd = asking(src, "packet=pts_time,dts_time,duration_time");
+        let read = output(cmd.args(span.iter().flat_map(|s| ["-read_intervals", s]))).ok()?;
+        let ends = String::from_utf8_lossy(&read.stdout).lines().fold(0., |top: f64, l| {
+            let mut n = l.split(',').map(|n| n.parse::<f64>().ok());
+            let (pts, dts, long) = (n.next().flatten(), n.next().flatten(), n.next().flatten());
+            top.max(pts.or(dts).unwrap_or(0.) + long.unwrap_or(0.) - first)
+        });
+        Some((ends, !read.stderr.is_empty()))
+    };
+    let key = key(&asking(src, "packet=pts_time"), src).map(|k| k + "\ntorn");
+    let stop = memo(key, || {
+        let tail = seen(Some(format!("{}%", first + whole - 1.)));
+        let all = tail.and_then(|t| if t.0 > whole - 1. { Some((t.0, false)) } else { seen(None) });
+        let short = all.filter(|a| a.1 && a.0 < whole - 1.);
+        (short.map_or(String::new(), |a| a.0.to_string()), all.is_some())
+    });
+    stop.parse().ok().map(|stop| (stop, whole))
+}
+
 pub fn lead(src: &str) -> f64 {
     match Path::new(src).is_file().then(|| probe(src)) {
         Some((_, _, n, d, .., late, _, _, true)) if n > 0. => late as f64 * d / n,

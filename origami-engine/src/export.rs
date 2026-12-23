@@ -1,5 +1,5 @@
 use crate::place::{place, plain};
-use crate::preview::{Preview, exact, flat, head, last, lead, learn, probe, rate, recheck, sealed, warm, zero};
+use crate::preview::{Preview, exact, flat, head, last, lead, learn, probe, rate, recheck, sealed, torn, warm, zero};
 use crate::{
     grade,
     lut::Lut,
@@ -9,6 +9,7 @@ use crate::{
 use anyhow::{Result, anyhow, bail};
 use origami_lang::{Clip, Kind, Timeline, Val, ffmpeg, literal, lost, picture, start, stop};
 use std::{
+    collections::BTreeMap,
     env,
     fs::{self, DirBuilder},
     io::{self, BufRead, BufReader, ErrorKind, Read, Write},
@@ -588,7 +589,18 @@ pub fn guard(tl: &Timeline, out: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn render(tl: &Timeline, out: &str, o: &Opts, mut progress: impl FnMut(f64)) -> Result<()> {
+fn stops(used: BTreeMap<String, (u32, f64)>) -> Vec<String> {
+    let notes = used.iter().filter_map(|(src, (line, end))| {
+        let (stop, whole) = torn(src).filter(|t| *end > t.0 + 0.1)?;
+        let name = Path::new(src).file_name()?.to_string_lossy();
+        Some(format!(
+            "line {line}: {name} stops at {stop:.1} s of {whole:.1} s: its picture stands still from there, so the file may be damaged or only partly copied"
+        ))
+    });
+    notes.collect()
+}
+
+pub fn render(tl: &Timeline, out: &str, o: &Opts, mut progress: impl FnMut(f64)) -> Result<Vec<String>> {
     if tl.duration <= 0. {
         bail!("nothing to export: the timeline is empty");
     }
@@ -628,6 +640,16 @@ pub fn render(tl: &Timeline, out: &str, o: &Opts, mut progress: impl FnMut(f64))
         progress(films * k as f64 / n.max(1) as f64)
     })?;
     recheck(tl);
+    let mut used = BTreeMap::new();
+    for c in tl
+        .clips
+        .iter()
+        .filter(|c| c.kind == Kind::Video && c.video && c.start < to && c.end > from)
+    {
+        let (_, end) = used.entry(c.src.clone()).or_insert((c.line, 0f64));
+        *end = end.max(c.src_in + (c.end.min(to) - c.start) * c.speed);
+    }
+    let notes = thread::spawn(move || stops(used));
     let (dir, mut salt, calm) = (room(), [0; 8], lost());
     fs::File::open("/dev/urandom")?.read_exact(&mut salt)?;
     let part = Path::new(out).with_file_name(format!(
@@ -743,7 +765,8 @@ pub fn render(tl: &Timeline, out: &str, o: &Opts, mut progress: impl FnMut(f64))
     fs::rename(part, out).or_else(|e| {
         let _ = fs::remove_file(part);
         bail!("export of {out} failed: {e}")
-    })
+    })?;
+    Ok(notes.join().unwrap_or_default())
 }
 
 #[cfg(test)]
@@ -1268,7 +1291,7 @@ stack(color('#000000'), video('w.mp4').scale(0.8).pos(-0.5, 0), video('w.mp4').s
         };
         let stuck = format!("export of {out} stopped: ffmpeg made no progress for 5 seconds");
         assert_eq!(export(7), Ok(Err(stuck)));
-        assert_eq!(export(12), Ok(Ok(())));
+        assert_eq!(export(12), Ok(Ok(vec![])));
     }
 
     // if the app is force quit during an export, the export stops and its half-written files are cleaned up
@@ -1663,6 +1686,42 @@ stack(color('#000000'), video('w.mp4').scale(0.8).pos(-0.5, 0), video('w.mp4').s
         thread::spawn(move || done.send(render(&job.0, &job.1, &Opts::default(), |_| {}).unwrap_err().to_string()));
         let e = ended.recv_timeout(Duration::from_secs(60)).unwrap();
         assert!(e.starts_with(&format!("export of {out} failed: ")), "{e}");
+    }
+
+    // a film cut short part way exports with one note naming the file and the second it stops at, unless only
+    // the part before that is used, and a whole film whose picture ends before its sound gives none
+    #[test]
+    fn films_that_stop_early_are_noted() {
+        let _tidy = TIDY.read();
+        let dir = scratch("torn");
+        let sound = ["-f", "lavfi", "-i", "sine=d=8", "-c:a", "aac", "-movflags", "+faststart"];
+        film(&dir.join("whole.mp4"), "testsrc=s=64x36:r=30:d=8", &sound);
+        film(&dir.join("short.mp4"), "testsrc=s=64x36:r=30:d=3", &sound);
+        film(&dir.join("whole.mkv"), "testsrc=s=64x36:r=30:d=8", &sound[..6]);
+        for kind in ["mp4", "mkv"] {
+            let data = fs::read(dir.join(format!("whole.{kind}"))).unwrap();
+            fs::write(dir.join(format!("cut.{kind}")), &data[..data.len() * 3 / 5]).unwrap();
+        }
+        let out = dir.join("out.mp4").to_string_lossy().to_string();
+        let notes = |src: &str| {
+            render(
+                &script(&dir, &format!("settings({{ size: [64, 36] }})\n{src}")),
+                &out,
+                &Opts::default(),
+                |_| {},
+            )
+            .unwrap()
+        };
+        for kind in ["mp4", "mkv"] {
+            let said = notes(&format!("cat(video('cut.{kind}').trim(0, 8), video('cut.{kind}').trim(6, 7))"));
+            assert!(
+                said.len() == 1 && said[0].starts_with(&format!("line 2: cut.{kind} stops at ")) && said[0].contains(" s of 8.0 s: "),
+                "{said:?}"
+            );
+            assert_eq!(notes(&format!("video('cut.{kind}').trim(0, 1)")), [""; 0]);
+        }
+        let fine = "stack(cat(video('whole.mp4'), video('short.mp4'), video('whole.mkv')), video('whole.mp4').trim(7, 7.5).loop(3))";
+        assert_eq!(notes(fine), [""; 0]);
     }
 
     // an image named like a%d.png shows that very file in the export, the preview and the thumbnail
