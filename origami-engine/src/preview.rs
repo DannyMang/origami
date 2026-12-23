@@ -27,7 +27,7 @@ use std::{
         unix::net::UnixStream,
     },
     path::Path,
-    process::{Child, Command, Stdio},
+    process::{Child, Command, Output, Stdio},
     ptr,
     sync::{
         Arc, LazyLock, Mutex,
@@ -411,14 +411,34 @@ pub fn last(src: &str) -> Option<(f64, f64)> {
     }
 }
 
-pub fn torn(src: &str) -> Option<(f64, f64)> {
-    let told = ask(src, "stream=start_time,duration:format=duration");
+pub fn mark(src: &str) -> Option<String> {
+    key(&asking(src, "packet=pts_time"), src).map(|k| k + "\ntorn")
+}
+
+pub fn torn(src: &str, was: &str, read: impl Fn(&mut Command) -> Option<Output>) -> Option<(f64, f64)> {
+    let same = || mark(src).as_deref() == Some(was);
+    if !same() {
+        return None;
+    }
+    let told = memo(Some(was.into()), || {
+        let told = torn_at(src, read).filter(|_| same());
+        (told.clone().unwrap_or_default(), told.is_some())
+    });
+    let (stop, whole) = told.split_once(' ')?;
+    Some((stop.parse().ok()?, whole.parse().ok()?))
+}
+
+fn torn_at(src: &str, read: impl Fn(&mut Command) -> Option<Output>) -> Option<String> {
+    let told = read(&mut asking(src, "stream=start_time,duration:format=duration"))?;
+    let told = String::from_utf8_lossy(&told.stdout).into_owned();
     let mut nums = told.split(['\n', ',']).map(|n| n.trim().parse::<f64>().ok());
     let (first, long, whole) = (nums.next()?.unwrap_or(0.), nums.next()?, nums.next()?);
-    let whole = long.or(whole).filter(|w| *w > 1.)?;
+    let Some(whole) = long.or(whole).filter(|w| *w > 1.) else {
+        return Some(String::new());
+    };
     let seen = |span: Option<String>| {
         let mut cmd = asking(src, "packet=pts_time,dts_time,duration_time");
-        let read = output(cmd.args(span.iter().flat_map(|s| ["-read_intervals", s]))).ok()?;
+        let read = read(cmd.args(span.iter().flat_map(|s| ["-read_intervals", s])))?;
         let ends = String::from_utf8_lossy(&read.stdout).lines().fold(0., |top: f64, l| {
             let mut n = l.split(',').map(|n| n.parse::<f64>().ok());
             let (pts, dts, long) = (n.next().flatten(), n.next().flatten(), n.next().flatten());
@@ -426,14 +446,10 @@ pub fn torn(src: &str) -> Option<(f64, f64)> {
         });
         Some((ends, !read.stderr.is_empty()))
     };
-    let key = key(&asking(src, "packet=pts_time"), src).map(|k| k + "\ntorn");
-    let stop = memo(key, || {
-        let tail = seen(Some(format!("{}%", first + whole - 1.)));
-        let all = tail.and_then(|t| if t.0 > whole - 1. { Some((t.0, false)) } else { seen(None) });
-        let short = all.filter(|a| a.1 && a.0 < whole - 1.);
-        (short.map_or(String::new(), |a| a.0.to_string()), all.is_some())
-    });
-    stop.parse().ok().map(|stop| (stop, whole))
+    let tail = seen(Some(format!("{}%", first + whole - 1.)))?;
+    let (stop, broke) = if tail.0 > whole - 1. { (tail.0, false) } else { seen(None)? };
+    let short = broke && stop < whole - 1.;
+    (stop > 0.).then(|| if short { format!("{stop} {whole}") } else { String::new() })
 }
 
 pub fn lead(src: &str) -> f64 {

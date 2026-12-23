@@ -94,3 +94,67 @@ fn killed_renders_leave_nothing() {
     }
     let _ = fs::remove_dir_all(&dir);
 }
+
+// an ffprobe that never answers while a finished film is checked costs ten seconds and not the export, and
+// ends with a render that is force quit
+#[test]
+fn stuck_checks_keep_the_export() {
+    let dir = env::temp_dir().join(format!("origami-engine-stuck-{}", process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("tools")).unwrap();
+    let real = origami_lang::ffprobe().get_program().to_string_lossy().into_owned();
+    let made = origami_lang::status(
+        origami_lang::ffmpeg()
+            .args(["-v", "error", "-f", "lavfi", "-i", "testsrc=s=64x36:r=30:d=3"])
+            .arg(dir.join("a.mp4")),
+    );
+    assert!(made.unwrap().success());
+    let (slow, asked) = (dir.join("tools/ffprobe"), dir.join("asked"));
+    let hang = format!("echo $$ > '{}'; exec sleep 60", asked.display());
+    fs::write(
+        &slow,
+        format!("#!/bin/sh\ncase \"$*\" in *dts_time*) {hang} ;; esac\nexec '{real}' \"$@\"\n"),
+    )
+    .unwrap();
+    fs::set_permissions(&slow, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(dir.join("edit.js"), "settings({ size: [64, 36] })\nvideo('a.mp4')").unwrap();
+    let path = format!("{}:{}", dir.join("tools").display(), env::var("PATH").unwrap_or_default());
+    let run = || {
+        let _ = fs::remove_file(&asked);
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_origami"));
+        cmd.args(["render", "edit.js", "out.mp4"]).current_dir(&dir).env("PATH", &path);
+        cmd.stderr(Stdio::piped()).spawn().unwrap()
+    };
+    let gone = || {
+        let pid = fs::read_to_string(&asked).unwrap();
+        let since = Instant::now();
+        let runs = || {
+            Command::new("/bin/kill")
+                .args(["-0", pid.trim()])
+                .stderr(Stdio::null())
+                .status()
+                .unwrap()
+                .success()
+        };
+        while runs() && since.elapsed() < Duration::from_secs(5) {
+            thread::sleep(Duration::from_millis(50));
+        }
+        !runs()
+    };
+    let since = Instant::now();
+    let done = run().wait_with_output().unwrap();
+    let said = String::from_utf8_lossy(&done.stderr).into_owned();
+    assert!(
+        done.status.success() && !said.contains("line ") && dir.join("out.mp4").exists(),
+        "{said}"
+    );
+    assert!(gone() && since.elapsed() < Duration::from_secs(20));
+    let mut child = run();
+    while fs::read_to_string(&asked).unwrap_or_default().trim().is_empty() && since.elapsed() < Duration::from_secs(50) {
+        thread::sleep(Duration::from_millis(50));
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(gone());
+    let _ = fs::remove_dir_all(&dir);
+}
