@@ -1,5 +1,5 @@
 use crate::{shape, text};
-use origami_lang::{Clip, Kind, Val};
+use origami_lang::{Clip, Fx, Kind, Val};
 
 fn spot(c: &Clip, (w, h): (f64, f64), (tw, th): (f64, f64)) -> (f64, f64, f64, f64) {
     let (at, m) = (
@@ -156,6 +156,26 @@ pub fn drifts(c: &Clip) -> bool {
         && c.rotate == Val::Fixed(0.)
         && matches!(c.scale, Val::Fixed(_))
         && [&c.pos.0, &c.pos.1].into_iter().flatten().any(varies)
+}
+
+pub fn unmoved(c: &Clip, from: usize, to: usize) -> bool {
+    let parts = c.parts.iter().flat_map(|p| [&p.opacity, &p.x, &p.y, &p.scale, &p.rotate]);
+    let rig = c.rig.iter().flat_map(|j| [&j.x, &j.y, &j.z, &j.scale, &j.rotate, &j.pitch, &j.yaw]);
+    let fx = c.fx.iter().flat_map(|f| match f {
+        Fx::Lens(v) | Fx::Blur(v) | Fx::Noise(_, v) => [Some(v), None],
+        Fx::Fractal { seed, .. } | Fx::Roughen { seed, .. } => [Some(seed), None],
+        Fx::Displace { amount, seed, .. } => [Some(amount), Some(seed)],
+        Fx::Levels(..) => [None, None],
+    });
+    let all = c
+        .vals()
+        .map(|v| v.1)
+        .chain([&c.pitch, &c.yaw])
+        .chain(&c.focus)
+        .chain(c.aim.iter().flatten());
+    let all = all.chain(c.points.iter().flat_map(|p| [&p.0, &p.1])).chain(&c.dash);
+    let same = |v: &Val| matches!(v, Val::Fixed(_)) || (from..to).all(|i| v.at(i).to_bits() == v.at(i + 1).to_bits());
+    all.chain(parts).chain(rig).chain(fx.flatten()).all(same)
 }
 
 pub fn live(c: &Clip, t: f64) -> bool {

@@ -6,7 +6,7 @@ use crate::{
     memo::{films, key, memo},
     model::{Film, SIDE, deep, lights, lit, look, shade, view},
     pixels::{blit, crop, join, lift, meet, nudge, shows, solid, spin, straight, under, wider, wipe},
-    place::{alpha, drifts, frozen, grown, held, live, nth, part, place, plain, seat, stays, steady, values, within},
+    place::{alpha, drifts, frozen, grown, held, live, nth, part, place, plain, seat, stays, steady, unmoved, values, within},
     shade::{Lamp, Lens, Map, Sheds, Up, inked, up},
     shape,
     space::{Eye, Flat, Look, ahead, drift, eye, flip, framed, frustum, inverse, mul, plane, pose, sharp, window},
@@ -958,6 +958,33 @@ impl Preview {
             false => stamp(&Clip { src_in, ..c.clone() }, t, fps, (n, d, tb), &stamps),
         };
         ((src, tw, th, cut), i, (n, d))
+    }
+
+    pub(crate) fn repeats(tl: &Timeline, into: u32, (a, b): (f64, f64), last: &mut HashMap<u32, usize>) -> bool {
+        let (open, fps) = ((tl.shutter / 720.).ceil() as usize, tl.fps as f64);
+        let from = last.get(&into).copied().unwrap_or(0);
+        let mut changes = |i: &usize| {
+            let c = &tl.clips[*i];
+            let rig = matches!(c.kind, Kind::Camera | Kind::Light);
+            if !(c.video && c.into == into || rig) || !live(c, a) && !live(c, b) {
+                return false;
+            }
+            let (at, to) = if rig { (a, b) } else { (held(c, a), held(c, b)) };
+            let [i, j] = [at, to].map(|t| nth(c, t, fps) as usize);
+            let cell = |t: f64| Self::cell(c, t, tl.fps, (0, 0, [0; 4]), false);
+            live(c, a) != live(c, b)
+                || alpha(c, at) != alpha(c, to)
+                || i != j && !unmoved(c, i.saturating_sub(open), j + open)
+                || c.matte.as_ref().is_some_and(|m| !Self::repeats(tl, m.0, (a, b), last))
+                || match c.kind {
+                    Kind::Group => !Self::repeats(tl, c.id, (at, to), last),
+                    Kind::Video => cell(at) != cell(to),
+                    Kind::Model => at != to,
+                    _ => false,
+                }
+        };
+        let found = (a != b).then(|| (from..tl.clips.len()).chain(0..from).find(&mut changes)).flatten();
+        found.map(|i| last.insert(into, i)).is_none()
     }
 
     pub fn seam(c: &Clip, t: f64, fps: u32, seq: bool) -> Option<(f64, f64, f64, f64)> {
@@ -3945,6 +3972,63 @@ mod tests {
             format!(".pos({slow}, 0.2).rotate((t, d, T) => Math.max(0, 5 - T * 30))"),
         ] {
             assert_eq!(fine(&how), 0, "{how}");
+        }
+    }
+
+    // an export sends a frame again only while nothing in it changes, whatever makes it change, also in a clip that
+    // starts between two frames
+    #[test]
+    fn unchanged_frames_repeat() {
+        let _tidy = TIDY.read();
+        let dir = scratch("repeats");
+        film(&dir.join("a.mp4"), "testsrc2=s=64x36:r=10:d=1", &[]);
+        let (deep, go) = (
+            "rect(30, 20, { color: '#f04020' }).centered().depth(0.2)",
+            "rect(20, 9, { color: '#40f020' }).pos(t => t, 0.2)",
+        );
+        let calm = "rect(30, 20, { color: '#f04020' }).centered()";
+        for (many, open, src) in [
+            (11, 0, format!("{calm}.rotate(20), {deep}.rotateY(30)")),
+            (
+                11,
+                180,
+                format!("{deep}.rotateY(30), light({{ shadow: true }}), camera().pos(0.4, 0.5)"),
+            ),
+            (6, 0, format!("{deep}.pos(t => t < 0.15 ? t : 0.5, 0.5)")),
+            (5, 180, format!("{deep}.pos(t => t < 0.15 ? t : 0.5, 0.5)")),
+            (10, 0, format!("{deep}, {deep}.pos(0.1, 0.1).at(0.2)")),
+            (9, 0, format!("{deep}.pos(t => t < 0.15 ? 0.2 : 0.5, 0.5).at(0.05)")),
+            (8, 0, format!("{go}.fps(10)")),
+            (8, 0, format!("stack({go}, {calm}).merge().fps(10)")),
+            (8, 0, "video('a.mp4').rotate(5)".into()),
+            (0, 0, format!("stack({go}, {calm}).merge()")),
+            (0, 0, format!("{calm}.matte({go})")),
+            (0, 0, format!("{deep}, light().pos(t => t, 0.5)")),
+            (0, 0, format!("stack({deep}, light().pos(t => t, 0.5)).merge()")),
+            (0, 0, format!("{deep}, camera().pos(t => t, 0.5)")),
+            (0, 0, format!("{deep}, camera({{ focus: t => t }})")),
+            (0, 0, format!("{deep}, camera().aim(t => t, 0.5, 0)")),
+            (0, 0, format!("{deep}.parent(empty().rotate(t => t * 90))")),
+            (0, 0, format!("{calm}.noise(0.4, t => t * 30)")),
+            (0, 0, format!("{calm}.blur(t => 1 + t * 9)")),
+            (0, 0, "text('abcd', { size: 9 }).shown(t => t)".into()),
+            (0, 0, format!("{calm}.fade(0.4)")),
+        ] {
+            let tl = script(
+                &dir,
+                &format!("settings({{ fps: 30, size: [64, 36], shutter: {open} }})\nstack({src}).for(0.4)"),
+            );
+            let mut pv = Preview {
+                wait: true,
+                ..Default::default()
+            };
+            let shown: Vec<_> = (0..12).map(|k| pv.frame(&tl, k as f64 / 30., (64, 36))).collect();
+            let mut last = HashMap::new();
+            let same: Vec<usize> = (0..11)
+                .filter(|&k| Preview::repeats(&tl, 0, (k as f64 / 30., (k + 1) as f64 / 30.), &mut last))
+                .collect();
+            assert_eq!(same.len(), many, "{src} {same:?}");
+            assert!(same.iter().all(|&k| shown[k] == shown[k + 1]), "{src}");
         }
     }
 
