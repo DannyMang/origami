@@ -62,13 +62,14 @@ static LIVE: AtomicBool = AtomicBool::new(false);
 static CALLS: Mutex<Vec<(String, &'static str, Instant)>> = Mutex::new(vec![]);
 const WIDE: f64 = 960.;
 const IDLE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 30 });
-const GUIDES: [(&str, &str); 8] = [
+const GUIDES: [(&str, &str); 9] = [
     ("basics", include_str!("../../docs/pages/01-basics.md")),
     ("video", include_str!("../../docs/pages/02-video.md")),
     ("arranging", include_str!("../../docs/pages/03-arranging.md")),
     ("methods", include_str!("../../docs/pages/04-methods.md")),
     ("color", include_str!("../../docs/pages/05-color.md")),
     ("motion", include_str!("../../docs/pages/07-motion.md")),
+    ("3d", include_str!("../../docs/pages/07-space.md")),
     ("formats", include_str!("../../docs/pages/07-supported-formats.md")),
     ("editor", include_str!("../../docs/pages/06-editor.md")),
 ];
@@ -91,7 +92,7 @@ struct Seen {
 #[derive(Deserialize, schemars::JsonSchema)]
 struct Topic {
     #[schemars(
-        description = "Leave out for the workflow and the full list of functions. Or one of: basics, video, arranging, methods, color, motion, formats, editor."
+        description = "Leave out for the workflow and the full list of functions. Or one of: basics, video, arranging, methods, color, motion, 3d, formats, editor."
     )]
     topic: Option<String>,
 }
@@ -280,7 +281,7 @@ impl Agent {
             return Ok(include_str!("agent.md").chars().chain(defs.collect::<String>().chars()).collect());
         };
         let guide = GUIDES.iter().find(|g| g.0 == topic).map(|g| g.1.into());
-        guide.ok_or(format!("no such topic: {topic}"))
+        guide.ok_or(format!("no such topic: {topic}, use one of: {}", GUIDES.map(|g| g.0).join(", ")))
     }
 
     #[tool(description = "The project in Origami's front window and the ones opened recently.")]
@@ -466,7 +467,7 @@ impl Origami {
 }
 
 pub fn link() -> String {
-    format!("claude mcp add --transport http origami http://{}/mcp", host())
+    format!("claude mcp add --scope user --transport http origami http://{}/mcp", host())
 }
 
 struct Due(Incoming, Pin<Box<tokio::time::Sleep>>);
@@ -534,7 +535,7 @@ pub fn serve(port: u16) {
 
 #[cfg(test)]
 mod tests {
-    use super::{IDLE, callers, host, mark, ours, serve, shrunk};
+    use super::{GUIDES, IDLE, Topic, callers, host, link, mark, ours, serve, shrunk};
     use crate::{Origami, comment::Comment, tests::window};
     use gpui::{Entity, TestAppContext, VisualTestContext};
     use serde_json::{Value, json};
@@ -594,6 +595,15 @@ mod tests {
         );
     }
 
+    // the setup command connects the assistant in every folder, and every guide page is named wherever an assistant looks for topics
+    #[test]
+    fn names_every_guide() {
+        assert!(link().starts_with("claude mcp add --scope user "));
+        let topics = GUIDES.map(|g| g.0).join(", ");
+        let schema = serde_json::to_string(&rmcp::schemars::schema_for!(Topic)).unwrap();
+        assert!(schema.contains(&topics) && include_str!("agent.md").contains(&topics));
+    }
+
     // an ai assistant connected to the app reads the open project, its timeline, frames and comments, while web pages (by origin or a site
     // name pointed here), files another account could change, floods, oversized or garbled requests and stalled connections are refused
     #[gpui::test]
@@ -625,7 +635,9 @@ mod tests {
         let guide = text(&call("get_guide", json!({})));
         assert!(guide.contains("# Working in Origami") && guide.contains("- `.trim(") && guide.contains("- `video(path)`"));
         assert!(text(&call("get_guide", json!({ "topic": "color" }))).starts_with("# Color"));
+        assert!(text(&call("get_guide", json!({ "topic": "3d" }))).contains("shutter"));
         assert_eq!(call("get_guide", json!({ "topic": "none" }))["isError"], true);
+        assert!(text(&call("get_guide", json!({ "topic": "none" }))).ends_with("motion, 3d, formats, editor"));
         let open: Value = serde_json::from_str(&text(&call("list_projects", json!({})))).unwrap();
         assert_eq!(open["open"], script.to_str().unwrap());
         let state: Value = serde_json::from_str(&text(&call("get_project", json!({})))).unwrap();
