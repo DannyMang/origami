@@ -1435,7 +1435,7 @@ impl Preview {
                         format!("{}|{tw}x{th}", c.src)
                     }
                     _ => format!(
-                        "{}|{}|{:?}|{}|{}|{}|{}|{}|{}|{:?}|{}|{:x}|{:?}|{tw}x{th}|{cut:?}{hole:?}",
+                        "{}|{}|{:?}|{}|{}|{}|{}|{}|{}|{:?}|{}|{:x}|{:?}{:?}|{tw}x{th}|{cut:?}{hole:?}",
                         c.src,
                         c.color,
                         tone.map(|g| (g, grade::files(g))),
@@ -1455,7 +1455,8 @@ impl Preview {
                                 h
                             })
                             .finish(),
-                        (c.size, c.closed, c.shown.at(i), c.dash.iter().map(|v| v.at(i)).collect::<Vec<_>>())
+                        (c.size, c.closed, c.shown.at(i), c.dash.iter().map(|v| v.at(i)).collect::<Vec<_>>()),
+                        (&c.kind, c.w, c.scale.max() * k, (c.kind == Kind::Path).then(|| shape::bounds(c)))
                     ),
                 };
                 if fixed && [&self.stills, &self.was.0].iter().any(|m| m.contains_key(&done(&base))) {
@@ -4824,5 +4825,32 @@ stack(color('#0000ff'), rect(60, 32, {{ color: '#ffffff' }}).centered().depth(0.
         let off = full.iter().zip(&lean).map(|(a, b)| a.abs_diff(*b) as usize).sum::<usize>() / full.len();
         assert!(rough && !fine && full != lean && off < 2, "{off}");
         assert_eq!(shot(&Val::Fixed(0.25), true), shot(&Val::Fixed(0.25), false));
+    }
+
+    // two shapes of the same size on screen that are scaled differently, or whose paths reach elsewhere later, each keep
+    // their own corners, points and lines when they are in one frame or follow each other
+    #[test]
+    fn shapes_of_one_size_keep_their_own_corners() {
+        let dir = scratch("corners");
+        for (a, b) in [
+            ("rect(40, 40, { radius: 16 })", "rect(80, 80, { radius: 16 }).scale(0.5)"),
+            ("star(5, 20, 8)", "star(5, 40, 8).scale(0.5)"),
+            (
+                "path([[0.2, 0.2], [0.4, 0.4], [0.4, keys([0, 0.2], [0.9, 0.8])]])",
+                "path([[0.2, 0.2], [0.4, 0.4], [0.4, keys([0, 0.2], [0.9, -0.2])]])",
+            ),
+        ] {
+            let stage = |body: &str| script(&dir, &format!("settings({{ size: [200, 100] }})\nstack({body}).for(1)"));
+            let (one, two) = (format!("{a}.pos(0.05, 0.2)"), format!("{b}.pos(0.55, 0.2)"));
+            let mut pv = Preview::default();
+            pv.frame(&stage(&one), 0., (200, 100));
+            let both = pv.frame(&stage(&format!("{one}, {two}")), 0., (200, 100));
+            let alone = Preview::default().frame(&stage(&two), 0., (200, 100));
+            let right = |px: &[u8]| px.chunks_exact(800).flat_map(|r| r[400..].to_vec()).collect::<Vec<_>>();
+            assert!(
+                right(&both) == right(&alone) && right(&alone).iter().any(|v| *v > 0 && *v < 255),
+                "{b}"
+            );
+        }
     }
 }
