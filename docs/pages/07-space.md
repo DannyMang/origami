@@ -184,6 +184,7 @@ stack(
 - The share is read on the timeline's clock. On a closed path it wraps, so `keys([0, 0], [4, 2])` goes round twice.
 - A clip other than a camera rides the path by its middle on the path's face, so on a floor it lies flat like the path, and `.rotateX(90)` after `follow` stands it up. It does not turn to look where the path goes.
 - The path's points must stay still.
+- A clip has a path or a parent, not both: the last one written holds it, with a note. To move the path and its clip together, parent the path: `road.parent(rig)`.
 
 ## model
 
