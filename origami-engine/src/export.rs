@@ -1103,6 +1103,41 @@ stack(color('#000000'), video('w.mp4').scale(0.8).pos(-0.5, 0), video('w.mp4').s
         }
     }
 
+    // fading a merged group fades its sound with its picture, on every repeat or once over a loop, and leaves the
+    // sound of an unfaded group alone
+    #[test]
+    fn merged_groups_fade_their_sound() {
+        let dir = scratch("group-fade");
+        film(&dir.join("s.wav"), "sine=r=48000:d=4", &[]);
+        let level = |src: &str, at: f64| {
+            let tl = script(&dir, src);
+            let pcm = origami_lang::output(ffmpeg().args(["-v", "error"]).args(audio_args(&tl, 0., 48000, 1.)));
+            let all: Vec<f32> = pcm
+                .unwrap()
+                .stdout
+                .chunks_exact(8)
+                .map(|b| f32::from_le_bytes(b[..4].try_into().unwrap()))
+                .collect();
+            let i = (at * 48000.) as usize;
+            all[i..i + 2400].iter().fold(0f32, |a, b| a.max(b.abs())) as f64
+        };
+        let full = level("sound('s.wav')", 1.);
+        let group = "stack(rect(9, 9).for(2), sound('s.wav').trim(0, 1), sound('s.wav').trim(0, 1).at(1)).merge()";
+        for (more, t, want) in [
+            ("", 0.1, 1.),
+            (".fade(2, 0)", 0.5, 0.26),
+            (".fade(2, 0)", 1.5, 0.76),
+            (".fade(0, 1)", 0.5, 1.),
+            (".fade(0, 1)", 1.75, 0.25),
+            (".fade(0, 1).loop(2)", 1.75, 0.25),
+            (".loop(2).fade(0, 1)", 1.75, 1.),
+            (".loop(2).fade(0, 1)", 3.75, 0.25),
+        ] {
+            let got = level(&format!("{group}{more}"), t) / full;
+            assert!((got - want).abs() < 0.05, "{more} {t}: {got}");
+        }
+    }
+
     // an export at a larger size refuses a clip that would become too big to draw, naming its script line, and
     // names casts() when only casting a shadow keeps a 3D clip from being drawn at the size it shows
     #[test]

@@ -139,7 +139,7 @@ video("clips/waterfall.mp4").trim(0, 4).fade(1, 2)
 
 - The order of `fade` and [`loop`](#loop) matters. `music.loop(4).fade(0, 2)` fades out once, at the end of the last repeat. `music.fade(0, 2).loop(4)` fades every repeat.
 - After `loop`, a `stack` or `cat` fades once as a whole. Otherwise each clip inside fades on its own, unless the group is [merged](arranging.html#merge).
-- On a merged group, only the picture fades. Put `fade` on the sound clips inside to fade them too.
+- On a merged group, the picture and the sound fade together.
 
 ## scale
 

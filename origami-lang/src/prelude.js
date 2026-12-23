@@ -718,7 +718,7 @@
     for (let i = 0; i < d.loop && t + i * D < stop - 1e-9; i++) {
       const s = t + i * D, end = d.dur == null ? stop : upto(s + D, stop)
       if (d.kind) out.push({ __proto__: base, ...d, start: s, end: upto(s + D, stop), into, veils, matte: cut(d, s, upto(D, stop - s), out), id: ++N })
-      const inner = d.kind ? N : into, under = d.kind ? veils.map(v => [...v.slice(0, 4), false]) : veils
+      const inner = d.kind ? N : into, under = d.kind ? veil(veils.map(v => [...v.slice(0, 4), false]), d.fade, s, upto(s + D, stop), false) : veils
       let p = 0
       for (const c of d.kids.map(c => c.$)) {
         const seq = d.cat && vid(c), o = (c.at ?? (seq ? p : 0)) + c.shift, n = len(c) ?? (d.cat ? 5 : D - o)

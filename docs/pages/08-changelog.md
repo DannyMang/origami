@@ -32,6 +32,7 @@ What changed in each version of Origami. The launch screen shows the version you
 - A crash in a session started with `ORIGAMI_NO_TELEMETRY` is no longer reported the next time Origami opens.
 - Help › Copy Agent Setup Command connects Claude Code in every folder, and agents can read the 3D page.
 - **Changes existing projects:** `fade` written after `loop` fades once over the whole clip, not on every repeat. For the old look, write `fade` before `loop`.
+- `fade` on a merged group fades its sound with its picture.
 - Playback started inside a sound's fade-out is as quiet as the export there. Before, it started at full level.
 - The Editor docs are split in two: Editor, and Shortcuts and settings.
 
