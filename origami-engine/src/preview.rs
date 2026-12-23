@@ -4,7 +4,7 @@ use crate::{
     lut::{self, Stamp, bands, spread},
     memo::{films, key, memo},
     model::{Film, SIDE, deep, lights, lit, look, shade, view},
-    pixels::{blit, crop, join, lift, meet, nudge, shows, spin, straight, wipe},
+    pixels::{blit, crop, join, lift, meet, nudge, shows, solid, spin, straight, under, wider, wipe},
     place::{alpha, drifts, frozen, grown, held, live, nth, part, place, plain, seat, stays, steady, values, within},
     shade::{Lamp, Lens, Map, Sheds, Up, inked, up},
     shape,
@@ -772,6 +772,7 @@ pub struct Preview {
     depths: [HashMap<(usize, u64), Arc<Depth>>; 2],
     ups: [HashMap<usize, (Px, Arc<Up>)>; 2],
     spare: Vec<Vec<u8>>,
+    skip: Vec<(usize, usize)>,
     blank: Vec<Vec<u8>>,
     stamps: HashMap<String, (Option<(u64, SystemTime)>, Option<bool>)>,
     at: f64,
@@ -816,6 +817,7 @@ impl Default for Preview {
             carved: Default::default(),
             ups: Default::default(),
             spare: vec![],
+            skip: vec![],
             blank: vec![],
             stamps: HashMap::new(),
             at: -1.,
@@ -1571,6 +1573,24 @@ impl Preview {
         }
     }
 
+    fn cover(&mut self, c: &Clip, tl: &Timeline, t: f64, (pw, ph): (usize, usize), k: f64, room: &mut usize) -> Vec<(usize, usize)> {
+        let (t, w, h) = (held(c, t), pw as f64, ph as f64);
+        let (i, large) = (nth(c, t, tl.fps as f64) as usize, |(tw, th, ..): (f64, f64, f64, f64)| {
+            tw * th * 16. >= w * h
+        });
+        let bare = c.fx.is_empty() && c.grade.is_none() && c.matte.is_none() && c.depth.is_none() && c.blend != "multiply";
+        let flat = matches!(c.kind, Kind::Rect | Kind::Star | Kind::Path) && bare && rgba(&c.color)[3] == 255;
+        let still = || c.rotate.at(i) == 0. && grown(c, i as f64) == 1. && !drifts(c) && !plain(c);
+        if !(*room > 0 && flat && alpha(c, t) * c.opacity.at(i) >= 1. && still() && large(place(c, (w, h), k))) {
+            return vec![];
+        }
+        let Some((px, (sw, sh), _, cut)) = self.layer(c, t, tl, (w, h), k, 1., None) else {
+            return vec![];
+        };
+        *room = room.saturating_sub(px.len());
+        solid(&px, (sw, sh), seat(c, (w, h), (sw as f64, sh as f64), i as f64), cut, (pw, ph))
+    }
+
     fn moved(
         &mut self,
         out: &mut [u8],
@@ -1585,6 +1605,7 @@ impl Preview {
     ) -> [usize; 4] {
         let ((w, h), q, turn) = ((pw as f64, ph as f64), grown(c, i as f64), c.rotate.at(i));
         let mul = c.blend == "multiply";
+        let skip = std::mem::take(&mut self.skip);
         let mid = |tw, th| match snap {
             true => {
                 let (.., x, y) = place(c, (w, h), k);
@@ -1654,7 +1675,19 @@ impl Preview {
                     }
                 }
             }
-            return blit(out, (pw, ph), &px, (sw, sh), q * tw as f64 / sw as f64, turn, at, a, mul, cut);
+            return under(
+                out,
+                (pw, ph),
+                &px,
+                (sw, sh),
+                q * tw as f64 / sw as f64,
+                turn,
+                at,
+                a,
+                mul,
+                cut,
+                &skip,
+            );
         }
         if !c.fx.is_empty() {
             let mut own = vec![0; out.len()];
@@ -2252,6 +2285,13 @@ impl Preview {
             self.carry(&b.3);
             (deep, self.backdrop) = (still, Some(b));
         }
+        let (mut over, mut top, mut room) = (vec![vec![]; all.len()], vec![], 1 << 27);
+        for j in (if self.look.is_none() { still } else { all.len() }..all.len()).rev() {
+            over[j].clone_from(&top);
+            if j > still {
+                wider(&mut top, self.cover(all[j], tl, t, (pw, ph), k, &mut room));
+            }
+        }
         for (j, c) in all.iter().enumerate() {
             if j < deep || self.look.is_some() && c.depth.is_none() {
                 continue;
@@ -2262,7 +2302,11 @@ impl Preview {
                 continue;
             }
             let Some((id, how)) = &c.matte else {
+                if !over[j].is_empty() && !plain(c) {
+                    self.skip = std::mem::take(&mut over[j]);
+                }
                 used = join(used, self.one(out, c, tl, t, (pw, ph), k));
+                self.skip.clear();
                 if j + 1 == still {
                     let names = self.stills.keys().chain(self.texts.keys()).cloned().collect();
                     let (cast, spots) = (
