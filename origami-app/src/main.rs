@@ -503,7 +503,9 @@ impl Origami {
     }
 
     fn early(&mut self, cx: &mut Context<Self>) {
-        let rested = self.ready.len() > 1 || self.rest.is_some_and(|r| r.elapsed() > Duration::from_millis(300));
+        let wait = Duration::from_millis(300);
+        let stepped = self.ready.len() > 1 || self.sought.is_some_and(|(since, moved)| moved && since.elapsed() < wait);
+        let rested = stepped || self.rest.is_some_and(|r| r.elapsed() > wait);
         if self.busy || !rested || !self.sharp() {
             return;
         }

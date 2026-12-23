@@ -1379,7 +1379,7 @@ mod tests {
         let _ = fs::remove_file(media);
     }
 
-    // frames kept ready stay within 60 MB however large the picture is
+    // frames kept ready stay within 60 MB however large the picture is, and a step onto one starts the next at once
     #[gpui::test]
     fn ready_frames_have_a_limit(cx: &mut gpui::TestAppContext) {
         for (w, h, most) in [(3840, 2160, 1), (1920, 1080, 7), (64, 36, 12)] {
@@ -1394,6 +1394,11 @@ mod tests {
             let held = |r: &(_, _, std::sync::Arc<gpui::RenderImage>)| r.2.as_bytes(0).unwrap().len();
             let held = view.update(cx, |o, _| o.ready.iter().filter(|r| Some(r.0) != o.shown).map(held).sum::<usize>());
             assert!(held <= 60 << 20, "{held}");
+            view.update_in(cx, |o, window, cx| {
+                o.seek(o.t + 1. / o.fps());
+                o.tick(window, cx);
+                assert!(o.sharp() && o.busy, "{w}");
+            });
         }
     }
 
