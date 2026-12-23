@@ -5,7 +5,7 @@ use crate::{
     memo::{films, key, memo},
     model::{Film, SIDE, deep, lights, lit, look, shade, view},
     pixels::{blit, crop, join, lift, meet, nudge, shows, spin, straight, wipe},
-    place::{alpha, drifts, frozen, grown, held, live, nth, part, place, plain, seat, steady, within},
+    place::{alpha, drifts, frozen, grown, held, live, nth, part, place, plain, seat, stays, steady, values, within},
     shade::{Lamp, Lens, Map, Sheds, Up, inked, up},
     shape,
     space::{Eye, Flat, Look, ahead, drift, eye, flip, framed, frustum, inverse, mul, plane, pose, sharp, window},
@@ -44,7 +44,8 @@ type Copied = ((u64, (usize, usize), u64, bool), Vec<(usize, u32)>, (Px, [usize;
 type Layer = (Px, (usize, usize), (i64, i64), [usize; 4]);
 type Laid = Arc<(Vec<Glyph>, usize, usize)>;
 type Held = (Vec<Clip>, Option<(Px, [usize; 4])>, (String, Px, [usize; 4]), Trail);
-type Backdrop = (Vec<Clip>, (usize, usize, u64), Vec<u8>, Trail);
+type Backdrop = (Vec<Clip>, (usize, usize, u64), Vec<u8>, Trail, Vec<Pose>);
+type Pose = (Vec<u64>, Vec<Fx>);
 type Spot = (u32, (usize, usize), u64, Option<(u64, bool, bool, u32)>);
 type Trail = (Vec<[Option<Stamp>; 4]>, bool, HashSet<String>, HashSet<Spot>);
 type Flat3<'a> = (&'a Clip, f64, f64, bool, Arc<Mips>, (f64, f64), (f64, f64), Option<Arc<Depth>>);
@@ -678,6 +679,24 @@ fn alike(tl: &Timeline, cast: &BTreeMap<u32, Vec<usize>>, a: u32, b: u32) -> boo
             let cut = |(m, n): (&(u32, String), &(u32, String))| alike(tl, cast, m.0, n.0);
             same(a, b) && (a.kind != Kind::Group || alike(tl, cast, a.id, b.id)) && a.matte.as_ref().zip(b.matte.as_ref()).is_none_or(cut)
         })
+}
+
+fn rests(tl: &Timeline, c: &Clip, t: f64) -> Option<Pose> {
+    let (fps, cast) = (tl.fps as f64, || {
+        tl.clips.iter().filter(|m| m.into == c.id && m.video && live(m, t))
+    });
+    if frozen(c) {
+        return Some(Pose::default());
+    }
+    let group = c.kind == Kind::Group
+        && c.step == 0.
+        && c.depth.is_none()
+        && c.matte.is_none()
+        && c.parts.is_empty()
+        && c.grade.as_ref().is_none_or(|g| g.input_lut.is_none() && g.look.is_none())
+        && cast().all(frozen);
+    let pose = |t: f64| (values(c, t, fps), fx::now(&c.fx, nth(c, held(c, t), fps) as usize));
+    ((group || stays(c)) && pose(t) == pose(t + 1. / fps)).then(|| pose(t))
 }
 
 fn dated(c: &Clip) -> [Option<Stamp>; 4] {
@@ -2252,19 +2271,30 @@ impl Preview {
         let drawn = |c: &&Clip| c.into == into && c.scale.max() > 0. && (c.kind != Kind::Text || c.size > 0.);
         let (all, mut deep): (Vec<&Clip>, _) = (tl.clips.iter().filter(|c| c.video && live(c, t)).filter(drawn).collect(), 0);
         let (mut used, mut own, mut mask): (_, (Vec<u8>, _), Mask) = ([0; 4], Default::default(), Default::default());
-        let (size, still) = (
+        let (size, poses) = (
             (pw, ph, k.to_bits()),
             match into == 0 && self.look.is_none() {
-                true => all.iter().take_while(|c| frozen(c)).count(),
-                false => 0,
+                true => all.iter().map_while(|c| rests(tl, c, t)).collect(),
+                false => vec![],
             },
         );
-        let files: Vec<_> = all[..still].iter().map(|c| dated(c)).collect();
+        let (still, inside) = (poses.len(), |id: u32| {
+            tl.clips.iter().filter(move |m| m.into == id && m.video && live(m, t))
+        });
+        let cast: Vec<&Clip> = all[..still]
+            .iter()
+            .flat_map(|c| {
+                [*c].into_iter()
+                    .chain(inside(c.id).take(if c.kind == Kind::Group { usize::MAX } else { 0 }))
+            })
+            .collect();
+        let files: Vec<_> = cast.iter().map(|c| dated(c)).collect();
         if into == 0
             && let Some(b) = self.backdrop.take()
             && b.1 == size
-            && b.0.iter().eq(all[..still].iter().copied())
+            && b.0.iter().eq(cast.iter().copied())
             && b.3.0 == files
+            && b.4 == poses
         {
             out.copy_from_slice(&b.2);
             self.carry(&b.3);
@@ -2283,8 +2313,11 @@ impl Preview {
                 used = join(used, self.one(out, c, tl, t, (pw, ph), k));
                 if j + 1 == still {
                     let names = self.stills.keys().chain(self.texts.keys()).cloned().collect();
-                    let cast = all[..still].iter().map(|c| (*c).clone()).collect();
-                    self.backdrop = Some((cast, size, out.to_vec(), (files.clone(), false, names, HashSet::new())));
+                    let (cast, spots) = (
+                        cast.iter().map(|c| (*c).clone()).collect(),
+                        self.groups[0].keys().copied().collect(),
+                    );
+                    self.backdrop = Some((cast, size, out.to_vec(), (files.clone(), false, names, spots), poses.clone()));
                 }
                 continue;
             };
@@ -3818,8 +3851,8 @@ mod tests {
         }
     }
 
-    // still layers under a moving one are drawn once, are drawn again when one of them changes, and every frame
-    // looks the same as one drawn fresh
+    // still layers under a moving one are drawn once, are drawn again when one of them changes or the moving one comes
+    // to rest and joins them, and every frame looks the same as one drawn fresh
     #[test]
     fn still_layers_are_drawn_once() {
         let dir = scratch("backdrop");
@@ -3832,10 +3865,38 @@ mod tests {
             let (t, size) = (i as f64 / 30., (w, w * 9 / 16));
             assert!(pv.frame(&tl, t, size) == Preview::default().frame(&tl, t, size), "{t}");
             let held = pv.backdrop.as_mut().unwrap();
-            assert_eq!((held.0.len(), pv.stills.len()), (3, 4));
+            assert_eq!((held.0.len(), pv.stills.len()), (3 + (i == 29) as usize, 4), "{i}");
             drawn += held.3.2.insert("seen".into()) as usize;
         }
-        assert_eq!(drawn, 5);
+        assert_eq!(drawn, 6);
+    }
+
+    // layers that hold still for a while under a moving clip are kept as one picture for as long as they hold, a merged
+    // and blurred group among them, and every frame looks the same as one drawn fresh, in any order, played or stepped
+    #[test]
+    fn layers_at_rest_are_kept() {
+        let dir = scratch("atrest");
+        let tl = script(
+            &dir,
+            "settings({ size: [64, 36] })\nstack(color('#203040'), stack(rect(30, 20, { color: '#ff0000' })).merge().blur(2).scale(1.07).opacity(keys([0, 0], [0.3, 1], [0.7, 1], [0.9, 0.2])), color('#000000').opacity(keys([0, 0], [0.4, 0.5])), rect(9, 9).pos(keys([0, 0.1], [1, 0.9]), 0.5)).for(1)",
+        );
+        let (mut pv, mut kept) = (Preview::default(), vec![]);
+        for (n, i) in (0..30).chain([20, 5, 14, 28, 13, 12, 19]).enumerate() {
+            let (t, live) = (i as f64 / 30., n % 5 == 0);
+            let mut fresh = Preview {
+                live,
+                ..Preview::default()
+            };
+            pv.live = live;
+            assert!(pv.frame(&tl, t, (64, 36)) == fresh.frame(&tl, t, (64, 36)), "{t}");
+            let under = pv.backdrop.as_mut().unwrap();
+            kept.push((under.0.len(), under.3.2.insert("seen".into())));
+        }
+        let whole = |new: bool| kept.iter().filter(|k| **k == (4, new)).count();
+        assert!(
+            kept[5] == (1, false) && kept[16] == (4, false) && kept[29].0 == 5 && (whole(true), whole(false)) == (6, 11),
+            "{kept:?}"
+        );
     }
 
     // a still picture under a moving clip and a merged group holding one are drawn once, are drawn again when the file
