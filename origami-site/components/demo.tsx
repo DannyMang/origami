@@ -158,6 +158,7 @@ export function Demo() {
   }, []);
 
   useEffect(() => {
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
     const video = frame.current!.children[shown] as HTMLVideoElement;
     video.currentTime = 0;
     video.play().catch(() => {});
