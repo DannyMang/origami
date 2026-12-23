@@ -75,6 +75,8 @@ enum Mode {
     Search(String),
 }
 
+const SLOW: Duration = Duration::from_millis(100);
+
 enum Asset {
     Thumb(Arc<RenderImage>),
     Wave(Vec<f32>),
@@ -172,7 +174,8 @@ struct Origami {
     rough: bool,
     rest: Option<Instant>,
     sought: Option<Instant>,
-    fine: Option<(i64, usize, (usize, usize))>,
+    fine: Option<((i64, usize, (usize, usize)), Instant)>,
+    toil: Duration,
     halt: Arc<AtomicBool>,
     busy: bool,
     pace: f64,
@@ -469,30 +472,27 @@ impl Origami {
             f32::from(self.sheet().size.width) * self.dense,
             self.player.is_none() && !self.scrubbing,
         );
-        let still = idle && self.sought.is_none_or(|m| m.elapsed() > Duration::from_millis(200));
+        let still = idle && (self.toil < SLOW || self.sought.is_none_or(|m| m.elapsed() > Duration::from_millis(200)));
         let deep = !still && self.tl.clips.iter().any(|c| c.depth.is_some());
-        let lean = (wide as f64).min(1920.).min(self.tl.size.0 as f64) * self.pace;
+        let pace = if idle { self.pace.max(0.5) } else { self.pace };
+        let lean = (wide as f64).min(1920.).min(self.tl.size.0 as f64) * pace;
         let (w, h) = Preview::size(&self.tl, if deep { lean } else { wide as f64 }, still);
+        let whole = Preview::size(&self.tl, wide as f64, true);
         let want = ((self.t * self.fps()).round() as i64, self.rev, (w, h));
         if self.scrubbing && !self.busy && self.shown == Some(want) && self.rest.is_some_and(|r| r.elapsed() > Duration::from_millis(150)) {
             self.rest = None;
-            let (preview, tl, t, size) = (
-                self.preview.clone(),
-                self.tl.clone(),
-                want.0 as f64 / self.fps(),
-                Preview::size(&self.tl, wide as f64, true),
-            );
+            let (preview, tl, t, size) = (self.preview.clone(), self.tl.clone(), want.0 as f64 / self.fps(), whole);
             cx.background_executor()
                 .spawn(async move { preview.lock().unwrap().prime(&tl, t, size) })
                 .detach();
         }
-        if self.fine.is_some_and(|f| f != want) {
+        if self.fine.is_some_and(|(f, at)| f != want && at.elapsed() > SLOW) {
             self.halt.store(true, Ordering::Relaxed);
         }
         if self.busy || self.shown == Some(want) && !(self.rough && still) || self.tl.duration <= 0. || wide <= 0. {
             return false;
         }
-        (self.busy, self.fine) = (true, still.then_some(want));
+        (self.busy, self.fine) = (true, still.then(|| (want, Instant::now())));
         let (scrub, hop) = (self.tl.proxy && self.scrubbing, self.tl.proxy && idle && self.shown != Some(want));
         let (preview, tl, t, look) = (self.preview.clone(), self.tl.clone(), want.0 as f64 / self.fps(), self.look);
         let halt = self.halt.clone();
@@ -501,12 +501,16 @@ impl Origami {
             let mut preview = preview.lock().unwrap();
             (preview.look, preview.live, preview.halt) = (look, !still, halt);
             preview.fast = scrub || hop && !preview.ready(&tl, t, (w, h));
-            (preview.frame(&tl, t, (w, h)), preview.rough)
+            (preview.frame(&tl, t, (w, h)), preview.rough, preview.fast)
         });
         cx.spawn(async move |this, cx| {
-            let (px, rough) = draw.await;
+            let (px, rough, fast) = draw.await;
             this.update(cx, |this, cx| {
                 this.fine = None;
+                if !(rough && fast) {
+                    let cost = (whole.0 * whole.1) as f64 / (w * h) as f64 * if rough { 3. } else { 1. };
+                    this.toil = began.elapsed().mul_f64(cost);
+                }
                 if this.halt.swap(false, Ordering::Relaxed) {
                     this.busy = false;
                     this.refresh(cx);
@@ -800,6 +804,7 @@ fn fresh(focus: FocusHandle, recent: Vec<PathBuf>) -> Origami {
         rough: false,
         rest: None,
         sought: None,
+        toil: Duration::ZERO,
         fine: None,
         halt: Arc::default(),
         busy: false,

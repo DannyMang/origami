@@ -1217,25 +1217,30 @@ mod tests {
         assert_eq!(state(cx), (0., Some((0., true)), false));
     }
 
-    // stepping to another frame draws a quick smaller picture first,
-    // then the full-quality picture once the playhead rests
+    // stepping to another frame draws it in full at once. after slow pictures a smaller one comes first,
+    // and the full one follows once the playhead rests
     #[gpui::test]
-    fn steps_draw_light_then_in_full(cx: &mut gpui::TestAppContext) {
+    fn steps_draw_in_full_unless_that_is_slow(cx: &mut gpui::TestAppContext) {
         let src = "settings({ size: [64, 36], shutter: 180 })\nstack(color(\"#000\"), rect(20, 20).depth(keys([0, 0], [1, 1]))).for(1)";
         let (view, cx) = window(cx, "step", src);
-        let drawn = |cx: &mut gpui::VisualTestContext| {
-            view.update_in(cx, |o, window, cx| o.tick(window, cx));
+        view.update_in(cx, |o, window, cx| o.tick(window, cx));
+        cx.run_until_parked();
+        for (t, toil, full) in [(0.25, 0, true), (0.5, 1, false), (0.25, 0, true)] {
+            let first = view.update_in(cx, |o, window, cx| {
+                (o.pace, o.toil) = (0.125, Duration::from_secs(toil));
+                o.seek(t);
+                o.tick(window, cx);
+                o.busy.then_some(o.fine.is_some())
+            });
+            assert_eq!(first, Some(full), "{t}");
             cx.run_until_parked();
-            view.update(cx, |o, _| o.shown.map(|s| s.2))
-        };
-        drawn(cx);
-        view.update(cx, |o, _| {
-            o.pace = 0.5;
-            o.seek(0.5);
-        });
-        assert_eq!(drawn(cx), Some((32, 18)));
-        view.update(cx, |o, _| o.sought = o.sought.map(|s| s - Duration::from_secs(1)));
-        assert_eq!(drawn(cx), Some((64, 36)));
+            view.update_in(cx, |o, window, cx| {
+                o.sought = o.sought.map(|s| s - Duration::from_secs(1));
+                o.tick(window, cx);
+            });
+            cx.run_until_parked();
+            assert_eq!(view.update(cx, |o, _| o.shown.map(|s| s.2)), Some((64, 36)), "{t}");
+        }
     }
 
     // a clip dragged or nudged far to the left stops at the start of the timeline, whatever kind it is and
