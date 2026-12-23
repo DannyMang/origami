@@ -132,7 +132,8 @@ pub(crate) const FILL: &str = "first_pts=0:min_comp=0:min_hard_comp=0.025";
 pub(crate) fn synced(late: f64, speed: f64) -> String {
     let start = format!("if(lt(STARTPTS*TB-{late},0.025),STARTPTS,{late}/TB)");
     let short = format!("if(N,ld(0),st(0,NB_SAMPLES*lt(NB_SAMPLES,{})))", speed / 2.);
-    format!("asetpts='PTS-{start}-{short}'")
+    let slide = "st(4,ld(3)-ld(1));if(N*lte(abs(ld(4)-ld(2)),0.025/TB),st(2,ld(2)+(ld(4)-ld(2))*NB_SAMPLES*TB/10);st(3,ld(1)),st(2,0))";
+    format!("asetpts='st(3,PTS-{start}-{short});{slide};st(1,ld(3)+NB_SAMPLES);ld(3)'")
 }
 
 fn piped(tl: &Timeline, o: &Opts) -> bool {
@@ -1509,6 +1510,45 @@ mod tests {
             clicks(own(&["-i", &out, "-f", "f32le", "-ar", "48000", "-ac", "2", "-"])),
             vec![100]
         );
+    }
+
+    // sound whose clock runs a little faster or slower than the file's plays on without a click, in the export and in playback
+    #[test]
+    fn drifting_sound_plays_on() {
+        let _tidy = TIDY.read();
+        let dir = scratch("sound-drift");
+        for (name, pace) in [("even", 1.), ("slow", 1.001), ("fast", 0.999)] {
+            let tone = format!("sine=r=48000:d=60,asetpts=PTS*{pace}");
+            film(
+                &dir.join(format!("{name}.mkv")),
+                "color=gray:s=64x36:r=5:d=60",
+                &["-f", "lavfi", "-i", &tone, "-c:a", "pcm_s16le"],
+            );
+        }
+        let step = |args: Vec<String>| {
+            let pcm = origami_lang::output(ffmpeg().args(["-v", "error"]).args(args)).unwrap().stdout;
+            let samples: Vec<f32> = pcm
+                .chunks_exact(8)
+                .map(|s| f32::from_le_bytes(s[..4].try_into().unwrap()))
+                .collect();
+            let mid = &samples[4800..58 * 48000];
+            mid.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0., f32::max)
+        };
+        let heard = |name: &str| {
+            let tl = script(&dir, &format!("settings({{ size: [64, 36] }})\nvideo('{name}.mkv').trim(0, 59)"));
+            let out = dir.join("out.mp4").to_string_lossy().to_string();
+            render(&tl, &out, &Opts::default(), |_| {}).unwrap();
+            let made = step(own(&["-i", &out, "-f", "f32le", "-ar", "48000", "-ac", "2", "-"]));
+            (made, step(audio_args(&tl, 0., 48000, 1.)))
+        };
+        let even = heard("even");
+        for name in ["slow", "fast"] {
+            let (made, played) = heard(name);
+            assert!(
+                made < even.0 * 1.2 && played < even.1 * 1.2,
+                "{name}: {made} {played}, even {even:?}"
+            );
+        }
     }
 
     // sound after a gap inside a file, and sound that starts later than its picture, stays with the picture at
