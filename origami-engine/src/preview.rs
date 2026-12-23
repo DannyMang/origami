@@ -1342,9 +1342,9 @@ impl Preview {
             if !still {
                 return window;
             }
-            let (px, [x, y, w, h]) = match crop(px.clone(), (w, h)) {
-                (_, part) if most(part[2], part[3]) => (px, [0, 0, w, h]),
-                part => part,
+            let (px, [x, y, w, h]) = match (now == c.fx).then(|| crop(px.clone(), (w, h))) {
+                Some(part) if !most(part.1[2], part.1[3]) => part,
+                _ => (px, [0, 0, w, h]),
             };
             let cut = [area[0] + x, area[1] + y, w, h];
             let raw = (now != c.fx).then_some(raw);
