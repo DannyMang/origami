@@ -2218,10 +2218,12 @@ impl Preview {
                 false => 0,
             },
         );
+        let files: Vec<_> = all[..still].iter().map(|c| dated(c)).collect();
         if into == 0
             && let Some(b) = self.backdrop.take()
             && b.1 == size
             && b.0.iter().eq(all[..still].iter().copied())
+            && b.3.0 == files
         {
             out.copy_from_slice(&b.2);
             self.carry(&b.3);
@@ -2241,7 +2243,7 @@ impl Preview {
                 if j + 1 == still {
                     let names = self.stills.keys().chain(self.texts.keys()).cloned().collect();
                     let cast = all[..still].iter().map(|c| (*c).clone()).collect();
-                    self.backdrop = Some((cast, size, out.to_vec(), (vec![], false, names, HashSet::new())));
+                    self.backdrop = Some((cast, size, out.to_vec(), (files.clone(), false, names, HashSet::new())));
                 }
                 continue;
             };
@@ -3793,6 +3795,38 @@ mod tests {
             drawn += held.3.2.insert("seen".into()) as usize;
         }
         assert_eq!(drawn, 5);
+    }
+
+    // a still picture under a moving clip and a merged group holding one are drawn once, are drawn again when the file
+    // appears or is replaced, and every frame looks the same as one drawn fresh, played or stepped
+    #[test]
+    fn still_pictures_are_drawn_once() {
+        let dir = scratch("stillpicture");
+        film(&dir.join("a.png"), "testsrc=s=64x36", &["-frames:v", "1"]);
+        let tl = script(
+            &dir,
+            "settings({ size: [64, 36] })\nstack(image('a.png'), stack(image('a.png')).merge().blur(3).opacity(keys([0, 0.2], [1, 0.9])), rect(9, 9).pos(keys([0, 0.1], [1, 0.9]), 0.5)).for(1)",
+        );
+        fs::remove_file(dir.join("a.png")).unwrap();
+        let (mut pv, mut drawn) = (Preview::default(), [0, 0]);
+        for i in 0..18 {
+            if i % 6 == 0 && i > 0 {
+                let source = ["testsrc=s=64x36", "color=red:s=64x36"][i / 6 - 1];
+                film(&dir.join("a.png"), source, &["-frames:v", "1"]);
+            }
+            let (t, live) = (i as f64 / 30., i % 6 < 3);
+            let mut fresh = Preview {
+                live,
+                ..Preview::default()
+            };
+            pv.live = live;
+            assert!(pv.frame(&tl, t, (64, 36)) == fresh.frame(&tl, t, (64, 36)), "{t}");
+            let (under, group) = (pv.backdrop.as_mut().unwrap(), pv.groups[0].values_mut().next().unwrap());
+            assert_eq!(under.0.len(), 1);
+            drawn[0] += under.3.2.insert("seen".into()) as usize;
+            drawn[1] += group.3.2.insert("seen".into()) as usize;
+        }
+        assert_eq!(drawn, [3, 3]);
     }
 
     // a merged group that does not change is drawn once and kept small, and looks the same as one redrawn every frame

@@ -122,8 +122,10 @@ pub fn steady(c: &Clip) -> bool {
 
 pub fn frozen(c: &Clip) -> bool {
     let fixed = |v: &Val| matches!(v, Val::Fixed(_));
-    matches!(c.kind, Kind::Text | Kind::Color | Kind::Rect | Kind::Line | Kind::Path | Kind::Star)
-        && c.parts.is_empty()
+    matches!(
+        c.kind,
+        Kind::Text | Kind::Color | Kind::Rect | Kind::Line | Kind::Path | Kind::Star | Kind::Image
+    ) && c.parts.is_empty()
         && c.matte.is_none()
         && c.fx.is_empty()
         && c.fade == (0., 0.)
