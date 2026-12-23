@@ -2465,10 +2465,6 @@ text('a').for(2).pos(t => k(t), (t, d) => half(t, d)).opacity(k(0.5))");
                 2,
                 "scale takes one number, a function of time or keys, which sizes the clip across and down alike",
             ),
-            ("rect(100, 100)\n  .rotateX(30, 20)", 2, "rotateX takes one value, not 2"),
-            ("rect(9, 9).casts(true, 'soft')", 1, "casts takes one value, not 2"),
-            ("stack(rect(9, 9))\n  .pos(0.5, 0.5, 0.2)", 2, "pos takes two values, not 3"),
-            ("text('a')\n  .mute(1)", 2, "mute takes no value, not 1"),
             (
                 "rect(9, 9)\n  .rotatY(30)",
                 2,
@@ -3484,8 +3480,8 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
         assert_eq!(t.clips[1].opacity, Val::Frames(3, vec![0.25, 0.25, 0.5, 0.75], vec![]));
     }
 
-    // a trim that ends before it starts, or starts before 0 or past the end of the file, is refused on its line, and
-    // one that ends past the file plays to its end with a note
+    // a trim that ends before it starts, or starts past the end of the file, is refused on its line, and one that
+    // starts before 0 or ends past the file plays what the file has, with a note
     #[test]
     fn backward_and_late_trims_name_their_line() {
         let dir = media("late-trim");
@@ -3503,26 +3499,7 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
                 "video('v.mp4').trim(2)",
                 "line 1: trim starts 2 seconds in, but v is only 2 seconds long",
             ),
-            (
-                "video('v.mp4').trim(-0.5)",
-                "line 1: trim starts 0.5 seconds before v begins: for its last 0.5 seconds, write trim(1.5)",
-            ),
-            (
-                "video('v.mp4').trim(-1, 1)",
-                "line 1: trim starts 1 second before v begins: for its last 1 second, write trim(1)",
-            ),
-            (
-                "video('v.mp4').trim(-3)",
-                "line 1: trim starts 3 seconds before v begins: v is only 2 seconds long",
-            ),
-            (
-                "rect(10, 10).trim(-1)",
-                "line 1: trim starts 1 second before rect begins: start it at 0 or later",
-            ),
-            (
-                "video('v.mp4').trim(-0.0004)",
-                "line 1: trim starts 0.001 seconds before v begins: for its last",
-            ),
+            ("video('v.mp4').trim(-3, -1)", "line 1: trim(-3, -1) ends at or before its start"),
             ("video('v.mp4').trim(-1e-7, 0)", "line 1: trim(0, 0) ends at or before its start"),
         ] {
             assert!(fails(&dir, src).starts_with(says), "{src}");
@@ -3533,6 +3510,30 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
         };
         assert_eq!(got("video('v.mp4').trim(1, 2.04)"), (1., 1., String::new()));
         assert_eq!(got("video('v.mp4').trim(0.3 - 0.1 * 3, 1)"), (0., 1., String::new()));
+        for (src, end, says) in [
+            (
+                "video('v.mp4')\n  .trim(-0.5)",
+                2.,
+                "line 2: trim starts 0.5 seconds before v begins, so it plays from the start: for its last 0.5 seconds, write trim(1.5)",
+            ),
+            (
+                "video('v.mp4').trim(-1, 1)",
+                1.,
+                "line 1: trim starts 1 second before v begins, so it plays from the start: for its last 1 second, write trim(1)",
+            ),
+            (
+                "video('v.mp4').trim(-3)",
+                2.,
+                "line 1: trim starts 3 seconds before v begins, so it plays from the start: v is only 2 seconds long",
+            ),
+            (
+                "rect(10, 10).trim(-1, 3)",
+                3.,
+                "line 1: trim starts 1 second before rect begins, so it plays from the start: start it at 0 or later",
+            ),
+        ] {
+            assert_eq!(got(src), (0., end, says.into()), "{src}");
+        }
         assert_eq!(
             got("video('v.mp4')\n  .trim(1, 9)"),
             (
@@ -4864,7 +4865,7 @@ cat(a, model('room.gltf', { animation: 'Run' }).trim(1, 4).speed(2), model('case
     }
 
     // a spot's inner wider than its cone, shadows asked of a light or camera, an aim at the point where a light
-    // or camera stands and a model at scale 0 are each noted or stopped on their line
+    // or camera stands and a model at scale 0 are each noted on their line
     #[test]
     fn idle_light_and_model_settings_are_noted() {
         let dir = scratch("idle");
@@ -4876,12 +4877,12 @@ cat(a, model('room.gltf', { animation: 'Run' }).trim(1, 4).speed(2), model('case
         );
         assert_eq!(note("light({ kind: 'spot', cone: 30, inner: 20 })"), "");
         assert_eq!(
-            fails(&dir, "light().casts()"),
-            "line 1: casts goes on a clip or a model, not on a light: shadows come from light({ shadow: true })"
+            note("light().casts()"),
+            "line 2: casts goes on a clip or a model and does nothing on a light: shadows come from light({ shadow: true })"
         );
         assert_eq!(
-            fails(&dir, "camera().accepts(false)"),
-            "line 1: accepts goes on a clip or a model, not on a camera: shadows come from light({ shadow: true })"
+            note("camera().accepts(false)"),
+            "line 2: accepts goes on a clip or a model and does nothing on a camera: shadows come from light({ shadow: true })"
         );
         assert_eq!(run(&dir, "stack(rect(9, 9), light(), camera()).casts().for(1)").unwrap().note, "");
         let aimed = "line 2: camera aims at the point where it stands, which gives no direction: it points as if it had no aim";
@@ -4947,21 +4948,32 @@ cat(a, model('room.gltf', { animation: 'Run' }).trim(1, 4).speed(2), model('case
         let near = |a: f64, b: f64| (a - b).abs() < 1e-5;
         assert_eq!((c[1].kind, c[1].label.as_str(), c[1].rig.len()), (Kind::Camera, "Cam", 1));
         let road = "const road = path([[0, 0], [1, 1]], { width: 2 })\n";
-        let e = fails(&dir, &format!("{road}model('room.glb').light('Sun')\n  .follow(road, 0)"));
-        assert!(
-            e.starts_with("line 3: Sun comes from the model room, which places it, and follow would take the model's place: follow with a light of your own"),
-            "{e}"
+        let said = |src: &str| run(&dir, &format!("{road}const rig = empty().pos(0.5, 0.5)\n{src}")).unwrap();
+        let t = said("model('room.glb').light('Sun')\n  .follow(road, 1)");
+        assert_eq!(
+            t.note,
+            "line 4: Sun comes from the model room, and follow takes the model's place, so the model no longer places it: follow with a light of your own, like light().follow(road, 0.5), or make the model follow the path and take Sun from it, like room.follow(road, 0.5).light(\"Sun\")"
         );
-        let e = fails(&dir, "model('room.glb').camera()\n  .parent(empty())");
+        assert_eq!((t.clips[0].rig.len(), t.clips[0].rig[0].x.at(0)), (2, 1.));
+        let t = said("model('room.glb').camera()\n  .follow(road, 1)");
         assert!(
-            e.starts_with("line 2: Cam comes from the model room, which places it, and parent would take the model's place: parent a camera of your own")
-                && e.contains("or parent the model and take Cam from it, like room.parent(rig).camera(\"Cam\")"),
-            "{e}"
+            t.note
+                .starts_with("line 4: Cam comes from the model room, and follow takes the model's place")
         );
-        let e = fails(&dir, &format!("{road}camera().parent(model('room.glb'))\n  .follow(road, 0)"));
+        assert_eq!((&t.clips[0].pitch, t.clips[0].rig.len()), (&Val::Fixed(90.), 2));
+        let t = said("model('room.glb').pos(0.2, 0.2).camera()\n  .parent(rig)");
+        assert!(t.note.starts_with("line 4: Cam comes from the model room, and parent takes the model's place, so the model no longer places it: parent a camera of your own"));
         assert!(
-            e.starts_with("line 3: camera already has a parent, and follow would take its place"),
-            "{e}"
+            t.note
+                .ends_with("or parent the model and take Cam from it, like room.parent(rig).camera(\"Cam\")")
+        );
+        assert_eq!((t.clips[0].rig.len(), t.clips[0].rig[0].x.at(0)), (1, 0.5));
+        let t = said("camera().parent(model('room.glb'))\n  .follow(road, 0)");
+        assert!(
+            t.note
+                .starts_with("line 4: camera already has a parent, and follow takes its place"),
+            "{}",
+            t.note
         );
         let t = run(
             &dir,
@@ -5003,6 +5015,40 @@ cat(a, model('room.gltf', { animation: 'Run' }).trim(1, 4).speed(2), model('case
         }
     }
 
+    // a value more than a clip method takes is left out, with a note on its line
+    #[test]
+    fn extra_values_are_noted() {
+        let dir = scratch("extra");
+        for (src, plain, says) in [
+            (
+                "rect(100, 100)\n  .rotateX(30, 20)",
+                "rect(100, 100)\n  .rotateX(30)",
+                "rotateX takes one value, not 2",
+            ),
+            (
+                "rect(9, 9)\n  .casts(true, 'soft')",
+                "rect(9, 9)\n  .casts(true)",
+                "casts takes one value, not 2",
+            ),
+            (
+                "stack(rect(9, 9))\n  .pos(0.2, 0.5, 0.2)",
+                "stack(rect(9, 9))\n  .pos(0.2, 0.5)",
+                "pos takes two values, not 3",
+            ),
+            ("text('a')\n  .mute(1)", "text('a')\n  .mute()", "mute takes no value, not 1"),
+        ] {
+            let (got, want) = (run(&dir, src).unwrap(), run(&dir, plain).unwrap());
+            assert_eq!(
+                (got.note, want.note),
+                (format!("line 2: {says}: the rest does nothing"), String::new())
+            );
+            assert_eq!(
+                serde_json::to_string(&got.clips).unwrap(),
+                serde_json::to_string(&want.clips).unwrap()
+            );
+        }
+    }
+
     // a clip copied with braces keeps its untouched settings, which can be called on the copy
     #[test]
     fn copied_clips_keep_their_settings() {
@@ -5014,7 +5060,7 @@ b.scale(2).for(1)");
 
     // .follow() puts a clip on a path() a share of the way along, and a camera on it turns to look where
     // the path goes, standing up, and its own rotateX tilts it from there; an aimed one looks at its aim instead.
-    // A clip follows a path or has a parent, never both: the path takes the parent
+    // Of a path to follow and a parent, the last one given holds the clip, with a note
     #[test]
     fn clips_follow_a_path() {
         let t = tl("settings({ size: [1000, 500] })
@@ -5056,17 +5102,29 @@ stack(road, cam, low, aimed, light({ kind: 'spot' }).parent(cam), text('HUD').de
         let d = scratch("ride");
         assert!(fails(&d, "text('a').follow(text('b'), 0.5)").starts_with("line 1: follow takes a path"));
         assert!(fails(&d, "text('a').follow(path([[0, 0], [t => t, 1]], { width: 2 }), 0.5)").starts_with("line 1: follow takes a path"));
-        let both = "const road = path([[0, 0], [1, 1]], { width: 2 })\nconst rig = empty()\nrect(10, 10)";
-        let e = fails(&d, &format!("{both}.follow(road, 0)\n  .parent(rig)"));
-        assert!(
-            e.starts_with("line 4: rect already follows a path, which carries it in place of a parent: parent the path"),
-            "{e}"
+        let both = "const road = path([[0, 0], [1, 1]], { width: 2 })\nconst rig = empty().pos(0.3, 0.3)\nrect(10, 10)";
+        let said = |src: &str| run(&d, &format!("{both}{src}")).unwrap();
+        let t = said(".follow(road, 0.5)\n  .parent(rig)");
+        assert_eq!(
+            t.note,
+            "line 4: rect already follows a path, and parent takes its place, so it stays where it first was on the path: parent the path instead, like road.parent(rig)"
         );
-        let e = fails(&d, &format!("{both}.parent(rig)\n  .follow(road, 0)"));
-        assert!(
-            e.starts_with("line 4: rect already has a parent, and follow would take its place: parent the path"),
-            "{e}"
+        assert_eq!(
+            (
+                t.clips[0].rig.len(),
+                t.clips[0].rig[0].x.at(0),
+                t.clips[0].pos.0.as_ref().unwrap().at(0)
+            ),
+            (1, 0.3, 0.5)
         );
+        let t = said(".parent(rig)\n  .follow(road, 1)");
+        assert_eq!(
+            t.note,
+            "line 4: rect already has a parent, and follow takes its place, so the parent no longer moves it: parent the path instead, like road.parent(rig)"
+        );
+        assert_eq!((t.clips[0].rig.len(), t.clips[0].rig[0].x.at(0)), (2, 1.));
+        let t = tl("const road = path([[0, 0], [1, 1]], { width: 2 })\ncamera().follow(road, 1).parent(empty().rotate(5))");
+        assert_eq!((&t.clips[0].pitch, t.clips[0].rig.len()), (&Val::Fixed(90.), 1));
         let t = tl(
             "const rig = empty().rotate(30)\nconst road = path([[0, 0], [1, 1]], { width: 2 }).parent(rig)\nstack(road, rect(10, 10).follow(road, 0).follow(road, 1))",
         );

@@ -4,10 +4,11 @@
   let L = {}, F = new Map(), code = '', at = 0, N = 0, P = [], Q = new Map(), D = 0, W = [1, 1], note, nested = [0, 0]
   const M = new Map(), R = new Map(), V = new Map(), U = new Map(), reads = ['x', 'y', 'scale', 'rotate', 'opacity', 'depth', 'rotateX', 'rotateY'], even = n => Math.round(n / 2) * 2
   const digits = /^\d+$/, hue = /^#?([\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/i, share = /^[\d.]+%$/, written = 'keys are written keys([0, 0], ["50%", 1], [-0.5, 0])', named = /(?:const|let|var)\s+(\w+)\s*=/, made = 'video sound image model text captions caption color', bare = 'keys rect line path star camera light empty add mul cat stack settings delay bezier'
-  const DAY = 86400, run = Symbol(), calm = Symbol(), late = Symbol(), wait = Symbol(), same = Symbol(), jump = Symbol(), rides = Symbol(), owned = Symbol()
+  const DAY = 86400, run = Symbol(), calm = Symbol(), late = Symbol(), wait = Symbol(), same = Symbol(), jump = Symbol(), rides = Symbol(), stands = Symbol(), owned = Symbol()
   const lined = (say, n = at) => n ? `line ${n}: ${say}` : say
   const here = () => +(new Error().stack?.match(/script:(\d+):/)?.[1] ?? 0)
   const must = (ok, say) => { if (!ok) throw new Error(lined(say)) }
+  const hint = (say, n) => { note ??= lined(say, n) }
   const fit = (k, v, lo = -Infinity, hi = Infinity, n, most = 'most it takes') => {
     const x = typeof v === 'number' ? Math.min(Math.max(v, lo), hi) : v
     if (x !== v) note ??= lined(`${k} ${v} is ${x > v ? 'raised' : 'lowered'} to ${x}, the ${x > v ? 'least it takes' : most}`, n)
@@ -108,7 +109,7 @@
   const ones = new WeakMap()
   const remap = (s, f) => Object.assign(s.map(f), { [jump]: s[jump] })
   const over = (g, f) => typeof g === 'number' ? f(g) : Object.assign((t, d, T) => f(g(t, d, T)), { line: g.line, [run]: g[run] && ((n, d, from) => remap(g[run](n, d, from), f)), [calm]: g[calm] })
-  const tilt = d => d.kind === 'camera' && d.parent?.[rides] ? over(d.rotateX ?? 0, x => x + 90) : d.rotateX
+  const tilt = d => d.kind === 'camera' && (d[stands] || d.parent?.[rides]) ? over(d.rotateX ?? 0, x => x + 90) : d.rotateX
   const times = (k, a, x) => {
     const b = anim(k, x)
     return typeof a === 'number' && typeof b === 'number' ? anim(k, a * b) : product(k, a, b)
@@ -195,7 +196,7 @@
       pos: [put(T => mid[0](born()) + off(T, 0)), put(T => mid[1](born()) - off(T, 1) * W[0] / W[1])], depth: put(T => mid[2](born()) - off(T, 2)),
     }
   }
-  const owns = (d, op, [mine, theirs], how) => must(!d[owned], `${d.label} comes from the model ${d.parent?.label}, which places it, and ${op} would take the model's place: ${mine} a ${d.kind} of your own, like ${d.kind}().${how}, or ${theirs} and take ${d.label} from it, like ${d.parent?.label}.${how}.${d.kind}("${d.label}")`)
+  const owns = (d, op, [mine, theirs], how) => hint(`${d.label} comes from the model ${d.parent.label}, and ${op} takes the model's place, so the model no longer places it: ${mine} a ${d.kind} of your own, like ${d.kind}().${how}, or ${theirs} and take ${d.label} from it, like ${d.parent.label}.${how}.${d.kind}("${d.label}")`)
   const coord = v => v == null ? null : anim('pos', v)
   const ops = {
     __proto__: null,
@@ -203,11 +204,11 @@
       must(!d.kids, 'trim works on one clip, not a stack or cat: trim the clips inside')
       const top = d.total ? Math.ceil(d.total * 1e3) / 1e3 : DAY, early = span('trim', a), e = b == null ? d.out : span('trim', b), gap = Math.ceil(-early * 1e3 - 1e-6) / 1e3
       const back = !d.total ? 'start it at 0 or later' : gap <= d.total ? `for its last ${secs(gap)}, write trim(${+(d.total - gap).toFixed(3)})` : `${d.label} is only ${secs(d.total)} long`
-      must(early > -1e-6, `trim starts ${secs(gap)} before ${d.label} begins: ${back}`)
+      if (early <= -1e-6) hint(`trim starts ${secs(gap)} before ${d.label} begins, so it plays from the start: ${back}`)
       const s = Math.max(0, early)
-      must(b == null || e > s, `trim(${s}, ${e}) ends at or before its start: write the start first, like trim(1, 4)`)
+      must(b == null || e > s, `trim(${early > -1e-6 ? s : early}, ${e}) ends at or before its start: write the start first, like trim(1, 4)`)
       must(s < top, `trim starts ${secs(s)} in, but ${d.label} is only ${secs(top)} long`)
-      if (b != null && e > top + 0.05) note ??= lined(`trim ends ${secs(e)} in, but ${d.label} is only ${secs(top)} long: it plays to its end, so leave the end out`)
+      if (b != null && e > top + 0.05) hint(`trim ends ${secs(e)} in, but ${d.label} is only ${secs(top)} long: it plays to its end, so leave the end out`)
       if (e != null) must(e > s, `trim(${s}) starts at or after where ${d.label} ends, ${secs(e)} in`)
       return { ...d, in: s, out: e == null ? null : Math.min(e, top), cut: true }
     },
@@ -249,8 +250,8 @@
     follow: (d, path, far) => {
       const p = path?.$
       must(p?.kind === 'path' && p.points.every(q => q.every(v => typeof v === 'number')), 'follow takes a path whose points stay still and how far along it, like camera().follow(trail, keys([0, 0], [4, 1]))')
-      owns(d, 'follow', ['follow with', 'make the model follow the path'], 'follow(road, 0.5)')
-      must(!d.parent || d.parent[rides], `${d.label} already has a parent, and follow would take its place: parent the path instead, like road.parent(rig)`)
+      if (d[owned]) owns(d, 'follow', ['follow with', 'make the model follow the path'], 'follow(road, 0.5)')
+      else if (d.parent && !d.parent[rides]) hint(`${d.label} already has a parent, and follow takes its place, so the parent no longer moves it: parent the path instead, like road.parent(rig)`)
       const share = anim('follow', far), cam = d.kind === 'camera'
       const at = (T, by) => ride(p)(num(share, T, D, T) + by)
       const turn = (t, n, T) => {
@@ -259,13 +260,13 @@
       }
       const spot = [0, 1].map(i => anim('follow', (t, n, T) => at(T, 0)[i])), home = [0, 1].map(i => anim('follow', () => at(0, 0)[i]))
       const carrier = clip(ops.parent({ ...empty().$, pos: spot, depth: p.depth ?? 0, rotate: cam ? anim('follow', turn) : 0, [rides]: true }, path)).$
-      return { ...d, pos: home, mid: true, depth: p.depth ?? 0, parent: carrier }
+      return { ...d, pos: home, mid: true, depth: p.depth ?? 0, rotateX: d[owned] && cam ? 0 : d.rotateX, parent: carrier, [owned]: false }
     },
     parent: (d, p) => {
       must(p?.$ && !p.$.kids, 'parent takes an empty or one clip, like title.parent(rig)')
-      owns(d, 'parent', ['parent', 'parent the model'], 'parent(rig)')
-      must(!d.parent?.[rides], `${d.label} already follows a path, which carries it in place of a parent: parent the path instead, like road.parent(rig)`)
-      return { ...d, depth: d.depth ?? 0, parent: p.$ }
+      if (d[owned]) owns(d, 'parent', ['parent', 'parent the model'], 'parent(rig)')
+      else if (d.parent?.[rides]) hint(`${d.label} already follows a path, and parent takes its place, so it stays where it first was on the path: parent the path instead, like road.parent(rig)`)
+      return { ...d, depth: d.depth ?? 0, parent: p.$, [stands]: d[stands] || d.parent?.[rides], [owned]: false }
     },
     casts: (d, x = true) => {
       must([true, false, 'only'].includes(x), 'casts takes true, false or "only", like title.casts("only")')
@@ -399,10 +400,10 @@
     if (n && vets[k]) vets[k](a[0], a[1])
     if (!d.kids && d.kind !== 'text' && (k === 'each' || k === 'shown' && !(d.kind === 'path' && d.size))) throw new Error(lined(k === 'shown' ? 'shown is for text, caption and a path with a width' : 'each is for text and caption'))
     if (n && (d.kind === 'sound' || d.kind === 'video' && !d.video) && !heard.includes(k)) throw new Error(lined(`${d.label} is a sound, with no picture for ${k}: a sound takes ${heard.join(', ')}`))
-    if (n && (d.kind === 'light' || d.kind === 'camera') && (k === 'casts' || k === 'accepts')) throw new Error(lined(`${k} goes on a clip or a model, not on a ${d.kind}: shadows come from light({ shadow: true })`))
+    if (n && (d.kind === 'light' || d.kind === 'camera') && (k === 'casts' || k === 'accepts')) hint(`${k} goes on a clip or a model and does nothing on a ${d.kind}: shadows come from light({ shadow: true })`)
     const o = d.kids && (d.kind ? loud : deep).includes(k) ? { ...d, kids: spread(d.kids, k, a) } : ops[k](d, a[0], a[1], a[2])
     const most = takes[k] ?? 1
-    if (n && a.length > most) throw new Error(lined(`${k} takes ${['no value', 'one value', 'two values', 'three values'][most]}, not ${a.length}`, n))
+    if (n && a.length > most) hint(`${k} takes ${['no value', 'one value', 'two values', 'three values'][most]}, not ${a.length}: the rest does nothing`, n)
     o.line = n || d.line
     return clip(o)
   }
@@ -635,7 +636,7 @@
       must(typeof o === 'object', 'camera is written camera({ lens: 35, aperture: 300, focus: 1.2 })')
       picks('camera', o, ['lens', 'aperture', 'focus'])
       const lens = fin('lens', o.lens ?? 50, 1, 1000), aperture = fin('aperture', o.aperture ?? 0, 0)
-      if (aperture > 16384) note ??= lined(`aperture ${aperture} is over 16384, wider than any picture: everything out of focus blurs away`)
+      if (aperture > 16384) hint(`aperture ${aperture} is over 16384, wider than any picture: everything out of focus blurs away`)
       return { kind: 'camera', src: '', video: false, audio: false, label: 'camera', size: lens, depth: -lens / 36, aperture, focus: o.focus == null ? null : held('focus', anim('focus', o.focus), Math.round(lens / 36 / 64 * 1e4) / 1e4) }
     }),
     model: leaf((p, o = {}) => {
