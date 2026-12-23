@@ -3,6 +3,7 @@ use crate::{
     keys::stamp,
     knob::groove,
     view::{BG, BLUE, BORDER, DIM, GREEN, TEXT, card},
+    voice::defined,
 };
 use gpui::{
     App, Bounds, Context, Div, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, PathBuilder, Pixels, RenderImage, StyledImage,
@@ -64,7 +65,7 @@ impl Origami {
         let Some(line) = self.lines.get(row).map(|l| l.trim_start()) else {
             return;
         };
-        let named = ["const ", "let ", "var "].iter().find_map(|k| line.strip_prefix(k));
+        let named = defined(line);
         let Some(name) = named
             .filter(|_| line.contains("video(") || line.contains("sound("))
             .and_then(|l| l.split('=').next())

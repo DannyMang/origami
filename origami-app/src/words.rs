@@ -1,5 +1,6 @@
 use crate::{
     Origami,
+    edit::pasted,
     merge::merge,
     pulse,
     tune::blank,
@@ -161,7 +162,7 @@ impl Origami {
             "enter" if !key.modifiers.shift => return self.seal(true),
             "s" if cmd => return self.seal(true),
             "v" if cmd => {
-                let text = cx.read_from_clipboard().and_then(|i| i.text()).unwrap_or_default();
+                let text = pasted(cx);
                 text.chars().filter(|c| *c == '\n' || !c.is_control()).collect()
             }
             "enter" => "\n".into(),

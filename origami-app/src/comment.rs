@@ -1,5 +1,6 @@
 use crate::{
     Origami, crash,
+    edit::pasted,
     feel::{ENTER, enter},
     keys::stamp,
     stage::share,
@@ -158,7 +159,7 @@ impl Origami {
             "escape" => return (self.writing, self.note) = (None, String::new()),
             "enter" => return self.file(),
             "space" => " ".into(),
-            "v" if cmd => cx.read_from_clipboard().and_then(|i| i.text()).unwrap_or_default(),
+            "v" if cmd => pasted(cx),
             _ if cmd || typed.chars().count() > 1 => String::new(),
             _ => typed,
         };

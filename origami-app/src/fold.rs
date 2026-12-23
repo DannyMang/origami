@@ -1,4 +1,4 @@
-use crate::Origami;
+use crate::{Origami, voice::defined};
 use std::{collections::HashSet, ops::RangeInclusive};
 
 pub struct Region {
@@ -19,7 +19,7 @@ fn kind(l: &str) -> Option<&'static str> {
     if t.starts_with("//") {
         return Some("comment");
     }
-    let def = ["let ", "const ", "var "].iter().any(|k| t.starts_with(k)) && depth(l) == 0;
+    let def = defined(t).is_some() && depth(l) == 0;
     def.then(|| {
         ["video", "sound", "image"]
             .into_iter()

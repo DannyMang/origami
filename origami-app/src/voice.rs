@@ -40,6 +40,10 @@ pub fn top(l: &String) -> bool {
     !l.starts_with([' ', '\t', ')', ']', '}', '.'])
 }
 
+pub fn defined(l: &str) -> Option<&str> {
+    ["const ", "let ", "var "].iter().find_map(|k| l.strip_prefix(k))
+}
+
 pub fn bare(l: &str) -> usize {
     let (mut quote, mut skip) = (None, false);
     for (i, c) in l.char_indices() {
@@ -105,9 +109,7 @@ pub fn placed(lines: &mut Vec<String>, from: usize, item: &str, groups: &[&str])
 }
 
 pub fn added(lines: &mut Vec<String>, name: &str, call: &str, at: f64) -> usize {
-    let media = |l: &String| {
-        ["const ", "let ", "var "].iter().any(|k| l.starts_with(k)) && ["video(", "sound(", "image("].iter().any(|k| l.contains(k))
-    };
+    let media = |l: &String| defined(l).is_some() && ["video(", "sound(", "image("].iter().any(|k| l.contains(k));
     let rows: Vec<i32> = blank(&lines.join("\n")).split('\n').map(depth).collect();
     let after = |i: usize| {
         let mut open = 0;

@@ -1,5 +1,5 @@
 use crate::{Origami, clip::put, menu::place};
-use gpui::{Context, Pixels, Point, Window};
+use gpui::{App, Context, Pixels, Point, Window};
 use std::{mem, time::Instant};
 
 fn reach(wide: f32, room: f32) -> f32 {
@@ -21,6 +21,10 @@ pub fn links(chain: &str) -> Vec<String> {
         out.last_mut().unwrap().push(c);
     }
     out
+}
+
+pub fn pasted(cx: &App) -> String {
+    cx.read_from_clipboard().and_then(|i| i.text()).unwrap_or_default()
 }
 
 pub fn same<T: PartialEq>(old: &[T], new: &[T]) -> (usize, usize) {
@@ -406,7 +410,7 @@ impl Origami {
     }
 
     pub fn paste(&mut self, cx: &mut Context<Self>) {
-        let text = cx.read_from_clipboard().and_then(|i| i.text()).unwrap_or_default();
+        let text = pasted(cx);
         self.draft(|this| {
             for c in text.chars().filter(|c| *c != '\r') {
                 this.edit(&c.to_string(), false);

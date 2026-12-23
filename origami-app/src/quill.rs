@@ -2,7 +2,7 @@ use crate::{
     Origami,
     stage::{rest, share},
     view::{BLUE, INK, TEXT},
-    voice::top,
+    voice::{defined, top},
 };
 use gpui::{Bounds, Context, Div, PathBuilder, Pixels, Point, Window, point, prelude::*, px, quad, rgb, rgba, size};
 
@@ -31,8 +31,8 @@ fn drawn(lines: &mut Vec<String>, points: &[(f64, f64)], open: bool) -> usize {
 
 fn named(lines: &[String], name: &str) -> Option<usize> {
     let made = |l: &String| {
-        let rest = ["const ", "let ", "var "].iter().find_map(|k| l.strip_prefix(k));
-        rest.and_then(|r| r.strip_prefix(name))
+        defined(l)
+            .and_then(|r| r.strip_prefix(name))
             .is_some_and(|r| r.trim_start().starts_with('='))
     };
     lines.iter().position(|l| !name.is_empty() && made(l))
@@ -40,7 +40,7 @@ fn named(lines: &[String], name: &str) -> Option<usize> {
 
 fn owner(lines: &[String], row: usize) -> Option<String> {
     let head = lines.get(..=row)?.iter().rev().find(|l| top(l) && !l.trim().is_empty())?;
-    let rest = ["const ", "let ", "var "].iter().find_map(|k| head.strip_prefix(k))?;
+    let rest = defined(head)?;
     Some(rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect())
 }
 

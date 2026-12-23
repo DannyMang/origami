@@ -6,7 +6,7 @@ use crate::{
     keys::{link, rewrite, secs, stamp},
     knob::close,
     view::{BORDER, DIM, RED},
-    voice::placed,
+    voice::{defined, placed},
 };
 use gpui::{AnyElement, ClipboardItem, Context, Window, div, prelude::*, px, rgb};
 use origami_engine::{Preview, opens};
@@ -135,7 +135,7 @@ fn plain(line: &str) -> &str {
 }
 
 fn named(line: &str) -> Option<&str> {
-    let rest = ["let ", "const ", "var "].iter().find_map(|k| line.trim_start().strip_prefix(k))?;
+    let rest = defined(line.trim_start())?;
     Some(rest.split_once('=')?.0.trim())
 }
 

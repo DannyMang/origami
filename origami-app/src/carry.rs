@@ -1,4 +1,8 @@
-use crate::{clip::whole, complete::DEFS, voice::bare};
+use crate::{
+    clip::whole,
+    complete::DEFS,
+    voice::{bare, defined},
+};
 use origami_lang::find;
 use std::{collections::HashSet, ops::Range, path::Path};
 
@@ -95,13 +99,7 @@ fn level(src: &str) -> Option<bool> {
 }
 
 fn meaning(lines: &[String], name: &str) -> Option<String> {
-    let starts = |l: &str| {
-        ["const ", "let ", "var "]
-            .iter()
-            .find_map(|k| l.strip_prefix(k))
-            .and_then(|l| l.split_once('='))
-            .map(|p| p.0.trim() == name)
-    };
+    let starts = |l: &str| defined(l).and_then(|l| l.split_once('=')).map(|p| p.0.trim() == name);
     let set = |l: &String| {
         l.trim_start()
             .strip_prefix(name)
@@ -129,7 +127,7 @@ fn meaning(lines: &[String], name: &str) -> Option<String> {
 
 pub fn packed(lines: &[String], item: &str, dir: &Path) -> Result<String, String> {
     let mut item = match item.split_once('=') {
-        Some((head, rest)) if ["const ", "let ", "var "].iter().any(|k| head.starts_with(k)) => rest.trim().to_string(),
+        Some((head, rest)) if defined(head).is_some() => rest.trim().to_string(),
         _ => item.to_string(),
     };
     for round in 0.. {
