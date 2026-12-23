@@ -24,7 +24,7 @@ The user can pin comments to a spot in the picture at a moment of the video. `ge
 - If `unsaved` is true, the user has changes in Origami that are not in the file yet. You can still save the file: Origami merges your changes into theirs and asks them about any line you both changed.
 - If `conflicts` is above 0, the user is still choosing between their lines and yours. Do not write to the file again until it is 0, and read the file again before your next edit.
 - `get_timeline` lists every clip with the script line it comes from and how long its source file is.
-- Use only the functions and methods listed below. For details and examples call `get_guide` with one of these topics: basics, video, arranging, methods, color, motion, formats, editor.
+- Use only the functions and methods listed below. For details and examples call `get_guide` with one of these topics: basics, video, arranging, methods, color, motion, 3d, formats, editor.
 
 ## Every function and method
 

@@ -33,8 +33,8 @@ const fn method(name: &'static str, args: &'static str, about: &'static str) -> 
 pub const DEFS: &[Def] = &[
     global(
         "settings",
-        "{ fps, size, preview, proxy }",
-        "Sets frame rate and output size. preview is \"auto\", \"full\", \"half\" or \"quarter\"; proxy: false scrubs without camera sidecar files.",
+        "{ fps, size, preview, proxy, shutter }",
+        "Sets frame rate and output size. preview is \"auto\", \"full\", \"half\" or \"quarter\"; proxy: false scrubs without camera sidecar files; shutter blurs moving clips in 3D, as a shutter angle in degrees from 0 (off) to 720.",
     ),
     global("video", "path", "Loads a video file."),
     global("sound", "path", "Loads an audio file."),
