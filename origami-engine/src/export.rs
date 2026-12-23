@@ -431,11 +431,16 @@ fn graph(
                 cut.replace("trim", "atrim"),
                 c.gain
             );
-            if c.fade.0 > skip {
-                s += &format!(",asetpts=PTS+{skip}/TB,afade=t=in:d={},asetpts=PTS-STARTPTS", c.fade.0);
-            }
-            if c.fade.1 > 0. {
-                s += &format!(",afade=t=out:st={}:d={}", (len - c.fade.1).max(0.), c.fade.1);
+            let own = (0., c.end - c.start, c.fade.0, c.fade.1, true);
+            for v in iter::once(&own).chain(&c.veils).filter(|v| v.2 + v.3 > 0.) {
+                s += &format!(",asetpts=PTS+{}/TB", skip - v.0);
+                if v.2 > 0. {
+                    s += &format!(",afade=t=in:d={}", v.2);
+                }
+                if v.3 > 0. {
+                    s += &format!(",afade=t=out:st={}:d={}", (v.1 - v.0 - v.3).max(0.), v.3);
+                }
+                s += ",asetpts=PTS-STARTPTS";
             }
             f.push(format!(
                 "{s},adelay={}:all=1,asetpts=N/SR/TB[a{i}]",
@@ -1045,6 +1050,57 @@ stack(color('#000000'), video('w.mp4').scale(0.8).pos(-0.5, 0), video('w.mp4').s
         };
         let (whole, late) = (loud(0., 48000), loud(1., 0));
         assert!((late / whole - 1.).abs() < 0.1, "{whole} {late}");
+    }
+
+    // a fade written after loop runs once over all the repeats, in picture and in sound, from any start and when for()
+    // cuts them short, while a fade written before loop still fades every repeat
+    #[test]
+    fn looped_fades_run_once() {
+        let _tidy = TIDY.read();
+        let dir = scratch("loop-fade");
+        film(&dir.join("s.wav"), "sine=r=48000:d=1", &[]);
+        let level = |tl: &Timeline, from: f64, at: f64| {
+            let pcm = origami_lang::output(ffmpeg().args(["-v", "error"]).args(audio_args(tl, from, 48000, 1.)));
+            let all: Vec<f32> = pcm
+                .unwrap()
+                .stdout
+                .chunks_exact(8)
+                .map(|b| f32::from_le_bytes(b[..4].try_into().unwrap()))
+                .collect();
+            let i = ((at - from) * 48000.) as usize;
+            all[i..i + 2400].iter().fold(0f32, |a, b| a.max(b.abs())) as f64
+        };
+        for (chain, fades) in [
+            (".for(1).loop(4).fade(1.5, 2)", [0.2, 0.867, 1., 0.5, 0.1]),
+            (".for(1).loop(6).fade(1.5, 2).for(4)", [0.2, 0.867, 1., 0.5, 0.1]),
+            (".for(1).fade(0, 0.5).loop(4)", [1., 0.4, 0.4, 1., 0.4]),
+        ] {
+            let tl = script(
+                &dir,
+                &format!("settings({{ size: [64, 36] }})\nstack(color('#000').for(4), color('#fff'){chain}, sound('s.wav'){chain})"),
+            );
+            assert_eq!(tl.duration, 4.);
+            let (mut pv, out) = (Preview::default(), dir.join("out.mp4").to_string_lossy().to_string());
+            render(&tl, &out, &Opts::default(), |_| {}).unwrap();
+            let px = ["-v", "error", "-i", &out, "-f", "rawvideo", "-pix_fmt", "gray", "-"];
+            let px = origami_lang::output(ffmpeg().args(px)).unwrap().stdout;
+            let made: Vec<u8> = px.chunks(64 * 36).map(|f| f[18 * 64 + 32]).collect();
+            let full = level(&script(&dir, "sound('s.wav')"), 0., 0.5);
+            for (t, want) in [0.3, 1.3, 1.8, 3., 3.8].into_iter().zip(fades) {
+                let want = if chain.ends_with("loop(4)") {
+                    ((1. - t % 1.) / 0.5f64).min(1.)
+                } else {
+                    want
+                };
+                let shown = pv.frame(&tl, t, (64, 36))[(18 * 64 + 32) * 4] as f64 / 255.;
+                let kept = made[(t * 30f64).round() as usize] as f64 / 255.;
+                let (whole, late) = (level(&tl, 0., t) / full, level(&tl, t, t) / full);
+                assert!(
+                    [shown, kept, whole, late].iter().all(|v| (v - want).abs() < 0.08),
+                    "{chain} {t}: {want} {shown} {kept} {whole} {late}"
+                );
+            }
+        }
     }
 
     // an export at a larger size refuses a clip that would become too big to draw, naming its script line, and

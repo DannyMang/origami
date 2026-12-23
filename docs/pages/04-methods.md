@@ -137,8 +137,9 @@ Fades in and out, in seconds: `.fade(1, 2)` fades in over 1 second and out over 
 video("clips/waterfall.mp4").trim(0, 4).fade(1, 2)
 ```
 
-- With [loop](#loop), every repeat fades, also when `fade` is written last. To fade looped music out once, write the last repeat as its own clip: `stack(music.trim(0, 12), music.trim(0, 3).at(12).fade(0, 2))`.
-- On a [merged group](arranging.html#merge), only the picture fades. Put `fade` on the sound clips inside to fade them too.
+- The order of `fade` and [`loop`](#loop) matters. `music.loop(4).fade(0, 2)` fades out once, at the end of the last repeat. `music.fade(0, 2).loop(4)` fades every repeat.
+- After `loop`, a `stack` or `cat` fades once as a whole. Otherwise each clip inside fades on its own, unless the group is [merged](arranging.html#merge).
+- On a merged group, only the picture fades. Put `fade` on the sound clips inside to fade them too.
 
 ## scale
 
@@ -208,6 +209,7 @@ The order of `for` and `loop` matters:
 - `for` after `loop` is the length of the whole clip, and the repeats are cut there: a 1-second clip with `.loop(3).for(2.5)` lasts 2.5 seconds and stops halfway through its third repeat. If that is longer than all the repeats together, the clip stays as long as its repeats and the status bar says so, as in "line 1: for(30) is longer than the 3 repeats, which last 3 seconds".
 - A clip with no length of its own, such as `text("hi").loop(3).for(6)`, splits the time evenly: three repeats of 2 seconds.
 - A second `loop` after that repeats the cut clip: `.loop(3).for(2.5).loop(2)` lasts 5 seconds.
+- A [`fade`](#fade) before `loop` fades every repeat; after it, the whole clip once.
 
 Range: a whole number from 1 to 1000.
 

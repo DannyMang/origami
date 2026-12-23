@@ -210,6 +210,8 @@ pub struct Clip {
     pub gain: f64,
     #[serde(default)]
     pub fade: (f64, f64),
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub veils: Vec<(f64, f64, f64, f64, bool)>,
     pub label: String,
     #[serde(deserialize_with = "line")]
     pub line: u32,

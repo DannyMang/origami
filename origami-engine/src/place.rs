@@ -108,6 +108,7 @@ pub fn plain(c: &Clip) -> bool {
 pub fn steady(c: &Clip) -> bool {
     let fixed = |(n, v): (&str, &Val)| n == "opacity" || n == "shown" || matches!(v, Val::Fixed(_));
     c.blend.is_empty()
+        && c.veils.iter().all(|v| !v.4)
         && c.step == 0.
         && c.into == 0
         && c.kind != Kind::Group
@@ -127,6 +128,7 @@ pub fn frozen(c: &Clip) -> bool {
         && c.matte.is_none()
         && c.fx.is_empty()
         && c.fade == (0., 0.)
+        && c.veils.iter().all(|v| !v.4)
         && c.depth.is_none()
         && c.grade.as_ref().is_none_or(|g| g.input_lut.is_none() && g.look.is_none())
         && c.points.iter().all(|p| fixed(&p.0) && fixed(&p.1))
@@ -170,5 +172,8 @@ pub fn held(c: &Clip, t: f64) -> f64 {
 
 pub fn alpha(c: &Clip, t: f64) -> f64 {
     let side = |d: f64, f: f64| if f > 0. { d / f } else { 1. };
-    side(t - c.start, c.fade.0).min(side(c.end - t, c.fade.1)).clamp(0., 1.)
+    let own = side(t - c.start, c.fade.0).min(side(c.end - t, c.fade.1)).clamp(0., 1.);
+    let veils = c.veils.iter().filter(|v| v.4);
+    let whole = veils.map(|v| side(t - c.start - v.0, v.2).min(side(v.1 - (t - c.start), v.3)).clamp(0., 1.));
+    own * whole.product::<f64>()
 }

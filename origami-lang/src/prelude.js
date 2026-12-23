@@ -229,7 +229,7 @@
     mute: d => ({ ...d, gain: 0 }),
     fade: (d, a, b = a) => {
       must([a, b].every(x => Number.isFinite(x) && x >= 0), 'fade takes seconds, 0 or more')
-      return { ...d, fade: [a, b] }
+      return d.loop > 1 ? { ...d, whole: [a, b] } : { ...d, fade: [a, b] }
     },
     scale: (d, x, y, z) => {
       must(typeof y !== 'number' || z !== undefined, 'scale takes one number, a function of time or keys, which sizes the clip across and down alike')
@@ -347,7 +347,7 @@
     },
     loop: (d, n) => {
       must(Number.isInteger(n) && n > 0 && n <= 1000, 'loop takes a whole number from 1 to 1000')
-      return d.cap ? { at: d.at, shift: d.shift, cat: false, kids: [clip({ ...d, at: undefined, shift: 0 })], nest: (d.nest ?? 0) + 1, loop: n } : { ...d, loop: n }
+      return d.cap || d.whole ? { at: d.at, shift: d.shift, cat: false, kids: [clip({ ...d, at: undefined, shift: 0 })], nest: (d.nest ?? 0) + 1, loop: n } : { ...d, loop: n }
     },
   }
   const reach = { saturation: [0, 200], exposure: [-5, 5], fadedFilm: [0, 100] }
@@ -401,7 +401,7 @@
     if (!d.kids && d.kind !== 'text' && (k === 'each' || k === 'shown' && !(d.kind === 'path' && d.size))) throw new Error(lined(k === 'shown' ? 'shown is for text, caption and a path with a width' : 'each is for text and caption'))
     if (n && (d.kind === 'sound' || d.kind === 'video' && !d.video) && !heard.includes(k)) throw new Error(lined(`${d.label} is a sound, with no picture for ${k}: a sound takes ${heard.join(', ')}`))
     if (n && (d.kind === 'light' || d.kind === 'camera') && (k === 'casts' || k === 'accepts')) hint(`${k} goes on a clip or a model and does nothing on a ${d.kind}: shadows come from light({ shadow: true })`)
-    const o = d.kids && (d.kind ? loud : deep).includes(k) ? { ...d, kids: spread(d.kids, k, a) } : ops[k](d, a[0], a[1], a[2])
+    const o = d.kids && (d.kind ? loud : deep).includes(k) && !(k === 'fade' && d.loop > 1) ? { ...d, kids: spread(d.kids, k, a) } : ops[k](d, a[0], a[1], a[2])
     const most = takes[k] ?? 1
     if (n && a.length > most) hint(`${k} takes ${['no value', 'one value', 'two values', 'three values'][most]}, not ${a.length}: the rest does nothing`, n)
     o.line = n || d.line
@@ -698,28 +698,31 @@
     out.slice(k).forEach(c => c.gain = 0)
     return [id, how]
   }
-  const place = (d, t, fill, out, into = 0, stop = Infinity) => {
+  const veil = (veils, fade, from, to, seen) => fade?.some(f => f > 0) ? [...veils, [from, to, ...fade.map(f => Math.min(f, to - from)), seen]] : veils
+  const place = (d, t, fill, out, into = 0, stop = Infinity, veils = []) => {
     if (out.length > 1e5) throw new Error(lined('the script makes over 100000 clips: loop or repeat less', d.line))
     if (!d.kids) {
       if (d.pace) throw new Error(d.pace)
       const n = each(d, own(d), fill)
       stop = ends(d, t, stop)
+      veils = veil(veils, d.whole, t, upto(t + d.loop * n, stop), true)
       for (let i = 0; i < d.loop && t + i * n < stop - 1e-9; i++) {
         const s = t + i * n
-        out.push({ __proto__: base, ...d, start: s, end: upto(t + (i + 1) * n, stop), into, matte: cut(d, s, upto(n, stop - s), out) })
+        out.push({ __proto__: base, ...d, start: s, end: upto(t + (i + 1) * n, stop), into, veils, matte: cut(d, s, upto(n, stop - s), out) })
       }
       return
     }
     const D = each(d, once(d), fill)
     stop = ends(d, t, stop)
+    veils = veil(veils, d.whole, t, upto(t + d.loop * D, stop), true)
     for (let i = 0; i < d.loop && t + i * D < stop - 1e-9; i++) {
       const s = t + i * D, end = d.dur == null ? stop : upto(s + D, stop)
-      if (d.kind) out.push({ __proto__: base, ...d, start: s, end: upto(s + D, stop), into, matte: cut(d, s, upto(D, stop - s), out), id: ++N })
-      const inner = d.kind ? N : into
+      if (d.kind) out.push({ __proto__: base, ...d, start: s, end: upto(s + D, stop), into, veils, matte: cut(d, s, upto(D, stop - s), out), id: ++N })
+      const inner = d.kind ? N : into, under = d.kind ? veils.map(v => [...v.slice(0, 4), false]) : veils
       let p = 0
       for (const c of d.kids.map(c => c.$)) {
         const seq = d.cat && vid(c), o = (c.at ?? (seq ? p : 0)) + c.shift, n = len(c) ?? (d.cat ? 5 : D - o)
-        place(c, s + o, n, out, inner, end)
+        place(c, s + o, n, out, inner, end, under)
         if (seq) p += n
       }
     }
@@ -858,6 +861,10 @@
   }
   const drawn = (c, v) => typeof v === 'function' ? sample(c, v) : Array.isArray(v) ? v.map(x => drawn(c, x)) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, drawn(c, x)])) : v
   const unless = (v, d) => v === d ? undefined : v, zeros = a => a.every(v => v === 0) ? undefined : a
+  const dims = c => {
+    const on = c.veils?.filter(([from, to, a, b, seen]) => (seen && c.video || c.audio && c.gain > 0) && (c.start < from + a - 1e-9 || c.end > to - b + 1e-9))
+    return on?.length ? on.map(([from, to, ...v]) => [from - c.start, to - c.start, ...v]) : undefined
+  }
   const ir = (c, z) => {
     const scale = sample(c, c.scale), pos = c.pos?.map(v => v == null ? null : sample(c, v)), opacity = sample(c, c.opacity), rotate = sample(c, c.rotate), shown = sample(c, c.shown)
     const parts = c.parts?.map(p => Object.fromEntries(Object.entries(p).map(([k, v]) => [k, sample(c, v)]))), points = c.points?.map(q => q.map(v => sample(c, v))), fx = c.fx?.map(f => drawn(c, f))
@@ -866,7 +873,7 @@
     if (kid && !within) return
     return {
       line: c.line, kind: c.kind, src: unless(c.src, ''), w: unless(c.kind === 'group' ? W[0] : c.w ?? 0, 0), h: unless(c.kind === 'group' ? W[1] : c.h ?? 0, 0), id: unless(c.id, 0), into: unless(c.into, 0), start: unless(c.start, 0), end: c.end, src_in: unless(c.in, 0), speed: unless(c.speed, 1), z: unless(z, 0),
-      scale: unless(scale, 1), pos, gain: unless(c.gain, 1), fade: zeros(c.fade.map(f => Math.min(f, c.end - c.start))), label: c.label, home: unless(c.home, 0), total: unless(c.total ?? 0, 0),
+      scale: unless(scale, 1), pos, gain: unless(c.gain, 1), fade: zeros(c.fade.map(f => Math.min(f, c.end - c.start))), veils: dims(c), label: c.label, home: unless(c.home, 0), total: unless(c.total ?? 0, 0),
       video: unless(c.video, true), audio: unless(c.audio, false), size: unless(c.fov ? 18 * W[1] / W[0] / Math.tan(c.fov / 2) : c.size ?? 0, 0), color: unless(c.color ?? '', ''), font: unless(c.font ?? '', ''), face: c.face, grade: c.grade,
       radius: unless(c.radius ?? 0, 0), ends: zeros(c.ends ?? [0, 0, 0, 0]), background: unless(c.background ?? '', ''), align: unless(c.align ?? '', ''), wrap: unless((c.wrap ?? 0) * W[0], 0),
       opacity: unless(opacity, 1), rotate: unless(rotate, 0), shown: unless(shown, 1),
@@ -904,6 +911,14 @@
     if (!R.has(d)) R.set(d, {})
     return R.get(d)[[k, !mid]] ??= reader(d, k, mid)
   }
+  const extent = (d, n, scale, axis) => {
+    within++
+    try {
+      return __measure(JSON.stringify(ir({ __proto__: base, ...d, start: 0, end: n, scale, pos: null, opacity: 1, rotate: 0, shown: 1, parts: null, parent: null, depth: null, rotateX: 0, rotateY: 0 }, 0)), ...W, axis)
+    } finally {
+      within--
+    }
+  }
   const reader = (d, k, mid) => {
     const s = Q.get(d.id) ?? { start: 0, end: own(d) ?? D }, n = s.end - s.start, seen = [], runs = {}
     const get = (v, j) => num(v, j / S.fps, n, s.start + j / S.fps)
@@ -917,14 +932,8 @@
     const half = j => {
       if (flat) return 0
       if (!M.has(d)) {
-        within++
-        try {
-          const top = Math.max(...Array.from({ length: frames(n) }, (_, j) => get(d.scale, j)))
-          const still = JSON.stringify(ir({ __proto__: base, ...d, start: 0, end: n, scale: top, pos: null, opacity: 1, rotate: 0, shown: 1, parts: null, parent: null, depth: null, rotateX: 0, rotateY: 0 }, 0))
-          M.set(d, [top, [0, 1].map(a => __measure(still, ...W, a))])
-        } finally {
-          within--
-        }
+        const top = Math.max(...Array.from({ length: frames(n) }, (_, j) => get(d.scale, j)))
+        M.set(d, [top, [0, 1].map(a => extent(d, n, top, a))])
       }
       const [top, box] = M.get(d)
       return box[i] * get(d.scale, j) / top / 2 / W[i]
