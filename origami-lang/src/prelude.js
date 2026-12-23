@@ -421,7 +421,12 @@
   }
   const bound = (d, k) => line(n => act(d, k, n))
   const opaque = () => { throw new Error('a clip cannot be used as text or a number') }
-  const chained = { get: (d, k) => k === '$' ? d : k === '__m' ? method(d) : k in ops ? bound(d, k) : k === Symbol.toPrimitive ? opaque : k in d ? d[k] : undefined }
+  const chained = {
+    get: (d, k) => k === '$' ? d : k === '__m' ? method(d) : k in ops ? bound(d, k) : k === Symbol.toPrimitive ? opaque : k in d ? d[k] : undefined,
+    ownKeys: d => [...new Set([...Reflect.ownKeys(base), ...Reflect.ownKeys(d)])],
+    getOwnPropertyDescriptor: (d, k) => k in d ? { value: d[k], writable: true, enumerable: true, configurable: true } : undefined,
+    getPrototypeOf: () => Object.prototype,
+  }
   const clip = d => new Proxy(Object.setPrototypeOf(d, base), chained)
   Object.defineProperty(Object.prototype, '__m', { value(n, k, ...a) {
     if (typeof this[k] !== 'function') throw new Error(lined(`${k} is a clip method, and this is not a clip`, n))

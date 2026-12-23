@@ -5003,6 +5003,15 @@ cat(a, model('room.gltf', { animation: 'Run' }).trim(1, 4).speed(2), model('case
         }
     }
 
+    // a clip copied with braces keeps its untouched settings, which can be called on the copy
+    #[test]
+    fn copied_clips_keep_their_settings() {
+        let t = tl("const a = rect(9, 9), b = { ...a }
+if (!(a instanceof Object) || !Object.keys(a).includes('scale')) throw new Error('not listed')
+b.scale(2).for(1)");
+        assert_eq!(t.clips[0].scale, Val::Fixed(2.));
+    }
+
     // .follow() puts a clip on a path() a share of the way along, and a camera on it turns to look where
     // the path goes, standing up, and its own rotateX tilts it from there; an aimed one looks at its aim instead.
     // A clip follows a path or has a parent, never both: the path takes the parent
