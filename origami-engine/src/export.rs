@@ -9,6 +9,7 @@ use crate::{
 use anyhow::{Result, anyhow, bail};
 use origami_lang::{Clip, Kind, Timeline, Val, ffmpeg, literal, lost, picture, start, stop};
 use std::{
+    cell::Cell,
     collections::{BTreeMap, HashMap},
     env,
     fs::{self, DirBuilder},
@@ -76,8 +77,15 @@ fn span(tl: &Timeline, o: &Opts) -> (f64, f64) {
 
 static ROOMS: AtomicUsize = AtomicUsize::new(0);
 static LIVE: Mutex<Vec<(u32, String, PathBuf)>> = Mutex::new(vec![]);
+thread_local! {
+    pub(crate) static CEASED: Cell<bool> = const { Cell::new(false) };
+}
 const CHECK: Duration = Duration::from_secs(10);
 const STALL: Duration = Duration::from_secs(if cfg!(test) { 5 } else { 30 });
+
+pub fn cease() {
+    CEASED.set(true);
+}
 
 pub fn halt() {
     model::halt();
@@ -446,11 +454,16 @@ fn graph(
                 synced(late, c.speed),
                 c.gain
             );
-            if c.fade.0 > skip {
-                s += &format!(",asetpts=PTS+{skip}/TB,afade=t=in:d={},asetpts=PTS-STARTPTS", c.fade.0);
-            }
-            if c.fade.1 > 0. {
-                s += &format!(",afade=t=out:st={}:d={}", (len - c.fade.1).max(0.), c.fade.1);
+            let own = (0., c.end - c.start, c.fade.0, c.fade.1, true);
+            for v in iter::once(&own).chain(&c.veils).filter(|v| v.2 + v.3 > 0.) {
+                s += &format!(",asetpts=PTS+{}/TB", skip - v.0);
+                if v.2 > 0. {
+                    s += &format!(",afade=t=in:d={}", v.2);
+                }
+                if v.3 > 0. {
+                    s += &format!(",afade=t=out:st={}:d={}", (v.1 - v.0 - v.3).max(0.), v.3);
+                }
+                s += ",asetpts=PTS-STARTPTS";
             }
             f.push(format!(
                 "{s},adelay={}:all=1,asetpts=N/SR/TB[a{i}]",
@@ -674,6 +687,7 @@ pub fn render(tl: &Timeline, out: &str, o: &Opts, mut progress: impl FnMut(f64))
         );
     }
     guard(tl, out)?;
+    CEASED.set(false);
     let mut films = 0.;
     wait(tl, (from, to), |k, n| {
         films = n as f64 * 8. / (n as f64 * 8. + (to - from) * tl.fps as f64);
@@ -777,6 +791,9 @@ pub fn render(tl: &Timeline, out: &str, o: &Opts, mut progress: impl FnMut(f64))
             at = us.to_string();
             if let Ok(us) = us.parse::<f64>() {
                 progress(films + (1. - films) * (us / 1e6 / (to - from)).clamp(0., 1.));
+            }
+            if CEASED.get() {
+                stop(pid);
             }
         }
         err.join().unwrap_or_default()
@@ -1065,6 +1082,120 @@ stack(color('#000000'), video('w.mp4').scale(0.8).pos(-0.5, 0), video('w.mp4').s
         };
         let (whole, late) = (loud(0., 48000), loud(1., 0));
         assert!((late / whole - 1.).abs() < 0.1, "{whole} {late}");
+    }
+
+    // an export told to stop ends early, leaves the older file as it was and nothing half-made beside it, and the next
+    // export runs to its end
+    #[test]
+    fn ceased_exports_keep_the_older_file() {
+        let _tidy = TIDY.read();
+        let dir = scratch("cease");
+        let out = dir.join("out.mp4");
+        let made = |src: &str, stop: bool| {
+            let tl = script(&dir, &format!("settings({{ size: [64, 36] }})\n{src}"));
+            let _ = fs::write(&out, "older");
+            let mut far = 0.;
+            let done = render(&tl, &out.to_string_lossy(), &Opts::default(), |p| {
+                far = p;
+                if stop {
+                    cease();
+                }
+            });
+            let left = fs::read_dir(&dir)
+                .unwrap()
+                .filter(|f| f.as_ref().unwrap().file_name().to_string_lossy().starts_with('.'));
+            (done.is_ok(), far, left.count(), fs::read(&out).unwrap() == b"older")
+        };
+        let (done, far, left, kept) = made("color('#fff').for(3000)", true);
+        assert!(!done && far < 0.9 && left == 0 && kept, "{done} {far} {left} {kept}");
+        let (done, _, left, kept) = made("color('#fff').for(1)", false);
+        assert!(done && left == 0 && !kept);
+    }
+
+    // a fade written after loop runs once over all the repeats, in picture and in sound, from any start and when for()
+    // cuts them short, while a fade written before loop still fades every repeat
+    #[test]
+    fn looped_fades_run_once() {
+        let _tidy = TIDY.read();
+        let dir = scratch("loop-fade");
+        film(&dir.join("s.wav"), "sine=r=48000:d=1", &[]);
+        let level = |tl: &Timeline, from: f64, at: f64| {
+            let pcm = origami_lang::output(ffmpeg().args(["-v", "error"]).args(audio_args(tl, from, 48000, 1.)));
+            let all: Vec<f32> = pcm
+                .unwrap()
+                .stdout
+                .chunks_exact(8)
+                .map(|b| f32::from_le_bytes(b[..4].try_into().unwrap()))
+                .collect();
+            let i = ((at - from) * 48000.) as usize;
+            all[i..i + 2400].iter().fold(0f32, |a, b| a.max(b.abs())) as f64
+        };
+        for (chain, fades) in [
+            (".for(1).loop(4).fade(1.5, 2)", [0.2, 0.867, 1., 0.5, 0.1]),
+            (".for(1).loop(6).fade(1.5, 2).for(4)", [0.2, 0.867, 1., 0.5, 0.1]),
+            (".for(1).fade(0, 0.5).loop(4)", [1., 0.4, 0.4, 1., 0.4]),
+        ] {
+            let tl = script(
+                &dir,
+                &format!("settings({{ size: [64, 36] }})\nstack(color('#000').for(4), color('#fff'){chain}, sound('s.wav'){chain})"),
+            );
+            assert_eq!(tl.duration, 4.);
+            let (mut pv, out) = (Preview::default(), dir.join("out.mp4").to_string_lossy().to_string());
+            render(&tl, &out, &Opts::default(), |_| {}).unwrap();
+            let px = ["-v", "error", "-i", &out, "-f", "rawvideo", "-pix_fmt", "gray", "-"];
+            let px = origami_lang::output(ffmpeg().args(px)).unwrap().stdout;
+            let made: Vec<u8> = px.chunks(64 * 36).map(|f| f[18 * 64 + 32]).collect();
+            let full = level(&script(&dir, "sound('s.wav')"), 0., 0.5);
+            for (t, want) in [0.3, 1.3, 1.8, 3., 3.8].into_iter().zip(fades) {
+                let want = if chain.ends_with("loop(4)") {
+                    ((1. - t % 1.) / 0.5f64).min(1.)
+                } else {
+                    want
+                };
+                let shown = pv.frame(&tl, t, (64, 36))[(18 * 64 + 32) * 4] as f64 / 255.;
+                let kept = made[(t * 30f64).round() as usize] as f64 / 255.;
+                let (whole, late) = (level(&tl, 0., t) / full, level(&tl, t, t) / full);
+                assert!(
+                    [shown, kept, whole, late].iter().all(|v| (v - want).abs() < 0.08),
+                    "{chain} {t}: {want} {shown} {kept} {whole} {late}"
+                );
+            }
+        }
+    }
+
+    // fading a merged group fades its sound with its picture, on every repeat or once over a loop, and leaves the
+    // sound of an unfaded group alone
+    #[test]
+    fn merged_groups_fade_their_sound() {
+        let dir = scratch("group-fade");
+        film(&dir.join("s.wav"), "sine=r=48000:d=4", &[]);
+        let level = |src: &str, at: f64| {
+            let tl = script(&dir, src);
+            let pcm = origami_lang::output(ffmpeg().args(["-v", "error"]).args(audio_args(&tl, 0., 48000, 1.)));
+            let all: Vec<f32> = pcm
+                .unwrap()
+                .stdout
+                .chunks_exact(8)
+                .map(|b| f32::from_le_bytes(b[..4].try_into().unwrap()))
+                .collect();
+            let i = (at * 48000.) as usize;
+            all[i..i + 2400].iter().fold(0f32, |a, b| a.max(b.abs())) as f64
+        };
+        let full = level("sound('s.wav')", 1.);
+        let group = "stack(rect(9, 9).for(2), sound('s.wav').trim(0, 1), sound('s.wav').trim(0, 1).at(1)).merge()";
+        for (more, t, want) in [
+            ("", 0.1, 1.),
+            (".fade(2, 0)", 0.5, 0.26),
+            (".fade(2, 0)", 1.5, 0.76),
+            (".fade(0, 1)", 0.5, 1.),
+            (".fade(0, 1)", 1.75, 0.25),
+            (".fade(0, 1).loop(2)", 1.75, 0.25),
+            (".loop(2).fade(0, 1)", 1.75, 1.),
+            (".loop(2).fade(0, 1)", 3.75, 0.25),
+        ] {
+            let got = level(&format!("{group}{more}"), t) / full;
+            assert!((got - want).abs() < 0.05, "{more} {t}: {got}");
+        }
     }
 
     // an export at a larger size refuses a clip that would become too big to draw, naming its script line, and

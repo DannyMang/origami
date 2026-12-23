@@ -80,7 +80,7 @@ thread_local! {
     static TOLD: RefCell<(u32, Option<Instant>)> = RefCell::default();
 }
 
-fn find(dir: &Path, rel: &str) -> Option<PathBuf> {
+pub fn find(dir: &Path, rel: &str) -> Option<PathBuf> {
     let path = dir.join(rel);
     if path.is_file() {
         return Some(path);
@@ -4236,6 +4236,21 @@ stack(road, ...Array.from({ length: 40 }, (_, i) => rect(20, 20).follow(road, i 
         );
     }
 
+    // a caption with no size takes 44 pixels on a 1080p frame, wide or tall, and the same share of a smaller or
+    // larger one, while a written size is kept
+    #[test]
+    fn captions_fit_the_frame() {
+        let dir = scratch("caption-size");
+        for (size, want) in [("1920, 1080", 44.), ("1080, 1920", 44.), ("3840, 2160", 88.), ("960, 540", 22.)] {
+            let t = run(
+                &dir,
+                &format!("settings({{ size: [{size}] }})\nstack(caption('a'), caption('b', {{ size: 30 }}), text('c'))"),
+            )
+            .unwrap();
+            assert_eq!([0, 1, 2].map(|i| t.clips[i].size), [want, 30., 72.], "{size}");
+        }
+    }
+
     // a caption starts at its time line, so blank lines, lines of spaces and numbers stay in its words, and
     // only a whole number just above a time line is left out
     #[test]
@@ -4425,7 +4440,7 @@ stack(caption('a'), caption('b', { width: null }), text('c'), text('d', { width:
             ]
         );
         let plain = run(&dir, "settings({ size: [1000, 500] })\ncaptions('a.srt')").unwrap();
-        assert!(plain.clips.iter().all(|c| (c.size, c.wrap) == (44., 900.)));
+        assert!(plain.clips.iter().all(|c| (c.size, c.wrap) == (500. * 44. / 1080., 900.)));
         let off = run(&dir, "captions('a.srt', { width: null })").unwrap();
         assert!(off.clips.iter().all(|c| c.wrap == 0.));
         assert_eq!(

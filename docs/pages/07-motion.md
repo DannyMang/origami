@@ -1,5 +1,7 @@
 # Motion
 
+Make a clip's position, size, turn or opacity change over time, or follow another clip. Write it in the script, or drag keys in the Motion tab.
+
 ## keys
 
 Animates a value. Each key is `[time, value, ease]`. The ease is optional.
@@ -46,11 +48,15 @@ text("spin", { size: 96 }).for(3).rotate(t => t * 120)
 
 A `keys` value can be read in a function: `k(t, d)` is its value `t` seconds into a clip `d` seconds long. `k(t)` will do when no key's time is from the end or a share.
 
-A function of time should give the same number whenever it is asked about the same moment. Origami works these functions out on every core at once, not frame after frame in order, and works a function shared by several clips out once when it gives them the same numbers. One that uses `Math.random()` or `Date.now()` still works and gives each clip its own numbers. One that counts its calls or reads the clock another way, such as `new Date()`, is only checked at a few moments: Origami asks about some moments twice and, when the two numbers differ, works the whole script out on one core, in order, which takes longer. A change between the checked moments can be missed, so clips sharing such a function can get the same numbers.
+A function of time should give the same number whenever it is asked about the same moment. Origami works these functions out on every core at once, not frame after frame. When a function shared by several clips gives them the same numbers, it is worked out once.
+
+- A function that uses `Math.random()` or `Date.now()` still works, and gives each clip its own numbers.
+- A function that counts its calls, or reads the clock another way such as `new Date()`, is checked at a few moments only. Origami asks about those moments twice. When the two numbers differ, it works the whole script out on one core, in order, which takes longer.
+- A change between the checked moments can be missed, so clips sharing such a function can get the same numbers.
 
 ## shown
 
-Text and captions only. Shows the first share of the letters, from 0 to 1. Keys make a typewriter.
+Shows the first part of a text, a caption or a [path](video.html#path) with a `width`, as a share from 0 to 1. It works on no other clip. Keys on it type out the letters, or draw the line on.
 
 ```origami
 settings({ size: [640, 360] })
@@ -110,7 +116,7 @@ The Motion tab sits beside Timeline in the timeline bar. Every clip is a row wit
 | Text, caption | the same, plus shown, size, color, font, background |
 | Rect | the same as video, plus width, height, radius, color |
 | Line | the same as video, plus width, color |
-| Camera | pos x, pos y, depth, rotate |
+| Camera, light | pos x, pos y, depth, rotate |
 
 A clip that is in [3D](space.html) also has rotate x and rotate y. Giving any clip a depth puts it in 3D.
 
@@ -125,7 +131,7 @@ Each row has a dot for connections, the name, the value and a key diamond.
 
 ## Graph Editor
 
-The switch at the bottom of the Motion tab. It draws the selected clip's animated and connected properties as curves on one graph.
+Open it with the switch at the bottom of the Motion tab. It draws the selected clip's animated and connected properties as curves on one graph.
 
 - Drag a key sideways for time, up and down for value.
 - A selected key with a `linear` or `bezier` ease shows handles. Dragging one writes `bezier(...)` into the ease. Pick `bezier` in the key's box to turn a named ease into one you can bend.
@@ -138,7 +144,7 @@ A connected row shows a chip such as `← title.pos y`. Click it to go to the so
 
 ## Graph tab
 
-A picture of what follows what. One box per clip lists its animated, connected and followed properties. A line runs from each source to its follower, which sits one column to the right. Click a box to select the clip and jump to its line. Read-only.
+Shows what follows what. One box per clip lists its animated, connected and followed properties. A line runs from each source to its follower, one column to the right. Click a box to select the clip and jump to its line. Nothing can be changed here.
 
 ## Drag in the preview
 

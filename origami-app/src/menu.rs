@@ -472,7 +472,7 @@ impl Origami {
     }
 
     fn depart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.dirty = false;
+        (self.dirty, self.export) = (false, None);
         drop(self.keep(cx));
         window.remove_window();
     }
@@ -661,6 +661,26 @@ mod tests {
             "{held}"
         );
         assert_eq!(notices(None), online);
+    }
+
+    // closing the window of a running export stops the export, and the older file is left as it was
+    #[gpui::test]
+    fn closing_stops_the_export(cx: &mut TestAppContext) {
+        let _one = crate::ship::tests::ONE.lock();
+        let (view, cx, path) = project(cx, "close-export");
+        let out = path.with_file_name("older.mp4");
+        fs::write(&out, "older").unwrap();
+        fs::write(&path, "settings({ size: [64, 36] })\ncolor(\"#fff\").for(3000)").unwrap();
+        let tl = Arc::new(origami_lang::eval(&path, false, origami_engine::footprint).unwrap());
+        view.update_in(cx, |o, window, cx| {
+            o.tl = tl;
+            o.send(out.to_string_lossy().into(), Default::default(), cx);
+            o.depart(window, cx);
+        });
+        cx.run_until_parked();
+        let left = fs::read_dir(path.parent().unwrap()).unwrap().flatten().map(|f| f.file_name());
+        assert!(!left.into_iter().any(|f| f.to_string_lossy().ends_with(".older.mp4")));
+        assert_eq!(fs::read(&out).unwrap(), b"older");
     }
 
     // quitting while an export runs asks first, and cancel keeps both the app and the export going;

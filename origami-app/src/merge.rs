@@ -190,6 +190,30 @@ mod tests {
         assert_eq!(shown, ("// bcde".into(), vec![], false, true));
     }
 
+    // with reloading turned off, a change on disk while you have unsaved code asks which to keep and changes nothing,
+    // and your own save is still no conflict
+    #[gpui::test]
+    fn changes_ask_when_reloading_is_off(cx: &mut TestAppContext) {
+        let (view, cx) = window(cx, "merge-ask", "color(\"#000\").for(1)\n// b\n// c\n");
+        let path = view.update(cx, |o, _| o.script.clone());
+        view.update(cx, |o, cx| o.watch(cx));
+        cx.run_until_parked();
+        view.update(cx, |o, cx| {
+            o.prefs.reload = false;
+            o.draft(|o| o.lines[1] = "// bc".into());
+            o.store();
+            o.draft(|o| o.lines[1] = "// bcd".into());
+            o.watch(cx);
+        });
+        cx.run_until_parked();
+        let shown = |cx: &mut VisualTestContext| view.update(cx, |o, _| (o.lines[1..].join(" "), o.rifts.len(), o.clash, o.dirty));
+        assert_eq!(shown(cx), ("// bcd // c".into(), 0, false, true));
+        fs::write(&path, "color(\"#000\").for(1)\n// bc\n// theirs\n").unwrap();
+        view.update(cx, |o, cx| o.watch(cx));
+        cx.run_until_parked();
+        assert_eq!(shown(cx), ("// bcd // c".into(), 0, true, true));
+    }
+
     // a conflict where you deleted a line that changed on disk stays open, and keeping yours saves the deletion
     #[gpui::test]
     fn conflicts_stay_unsaved(cx: &mut TestAppContext) {

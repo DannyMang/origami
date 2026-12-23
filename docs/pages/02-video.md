@@ -1,5 +1,9 @@
 # Video
 
+These functions make clips: footage, sound, pictures, text, colours and shapes. Put them together with [cat and stack](arranging.html), and change them with [methods](methods.html).
+
+Options go in braces after the other values, as in `text("hi", { size: 96 })`. A name Origami does not know, such as `colour` for `color`, is an error on its line that says which option it most likely meant. The same holds for every call that takes options, `settings` included. `video`, `sound`, `image` and `color` take no options: braces after the path or the colour do nothing, and the status bar says which [method](methods.html) to write instead, like `.volume()` for `{ volume: 0.1 }`.
+
 ## video
 
 Loads a video file.
@@ -8,13 +12,11 @@ Loads a video file.
 video("clips/surf.mp4")
 ```
 
-Playlist files (`.m3u8`, `.m3u` and ffmpeg concat lists) are not supported, in `video`, `sound` or `image`: use a video or sound file.
-
-Origami reads H.264, HEVC (also 10-bit and HDR phone footage), AV1, ProRes, DNxHR, VP8, VP9, MPEG-2 and Motion JPEG video, GIFs, and AAC, MP3, Opus, Vorbis, FLAC, ALAC, WAV and AIFF sound. AV1 video plays and exports on every supported Mac: the Mac's own AV1 hardware decodes it on an M3 or later chip, and the included dav1d decoder does on M1 and M2 Macs and for the films that hardware does not take, such as 4:4:4 ones, with the same pictures either way. [Supported formats](supported-formats.html) has the whole list.
+Origami reads H.264, HEVC, AV1, ProRes, VP9, GIF and more: [Supported formats](supported-formats.html) has the whole list. Playlist files (`.m3u8`, `.m3u` and ffmpeg concat lists) are not supported, in `video`, `sound` or `image`: use a video or sound file.
 
 ## sound
 
-Loads an audio file.
+Loads a sound file: AAC, MP3, Opus, Vorbis, FLAC, ALAC, WAV or AIFF. A video file works too, and gives only its sound.
 
 ```origami
 settings({ size: [640, 360] })
@@ -30,34 +32,37 @@ settings({ size: [640, 360] })
 image("valley.jpg").for(3)
 ```
 
-PNG, JPEG, HEIC (iPhone photos), AVIF, JPEG XL, WebP, TIFF and more work: see [Supported formats](supported-formats.html). SVG does not: export it as PNG first.
+PNG, JPEG, HEIC (iPhone photos), AVIF, JPEG XL, WebP, TIFF and more work: see [Supported formats](supported-formats.html#pictures). SVG does not: export it as PNG first. An animated GIF goes in `video`.
 
 ## text
 
-Draws text, centered. Options: size, color.
-
-Options go in braces after the words. A name Origami does not know, such as `colour` for `color`, is an error on its line that says which option it most likely meant. The same holds for every call that takes options, `settings` included. `video`, `sound`, `image` and `color` take none: braces after the path or the colour do nothing, and the status bar says what to write instead, like `.volume()` for `{ volume: 0.1 }`.
+Draws text in the middle of the frame.
 
 ```origami
 settings({ size: [640, 360] })
 text("summer 2026", { size: 96, color: "#ffcc00" }).for(3)
 ```
 
-`font` takes a .ttf, .otf or .ttc file, or the name of an installed font. Works on `caption` too.
+| Option | What it takes | Default |
+|---|---|---|
+| `size` | the font size in pixels, 0 or more | 72. On a `caption`, 44 at 1080p, [scaled to the frame](#caption) |
+| `color` | a [colour](#color) | `"#ffffff"` |
+| `font` | a `.ttf`, `.otf` or `.ttc` file, or the name of an installed font, such as `"Impact"` or `"Helvetica Neue"` | Helvetica Neue |
+| `background` | a colour for a plate behind the text | none |
+| `align` | `"left"`, `"center"` or `"right"`, to line up several rows | `"center"` |
+| `width` | the widest a row may be, as a share of the frame's width | none, or 0.9 on a `caption` |
 
-- A family's name, such as `"Gill Sans"`, gives its regular style. For another style write its full name: `"Gill Sans Bold"`. Capitals do not matter.
+- A font family's name, such as `"Gill Sans"`, gives its regular style. For another style write its full name: `"Gill Sans Bold"`. Capitals do not matter.
 - The name of the font's file works too, and comes first. `"Avenir Next"` is a file whose first style is Bold, so for the regular one write `"Avenir Next Regular"`.
-
-Text is drawn left to right in Latin, Cyrillic, Greek, Chinese, Japanese and Korean. Right-to-left writing such as Arabic and Hebrew is not joined or reordered yet, and emoji show as empty boxes.
-
-Text supports Latin, Cyrillic, Greek, Chinese, Japanese and Korean. Arabic, Hebrew, Indic scripts and emoji are not supported yet.
 
 ```js
 text("summer 2026", { font: "fonts/Minecraft.ttf" })
 text("summer 2026", { font: "Impact" })
 ```
 
-`background` puts a colour plate behind the text, and `align` lines up several lines `"left"`, `"center"` or `"right"`.
+A font file that holds several weights draws the first one in the file, and there is no option for the weight. For another weight, use a font that has it in a file of its own.
+
+A line break typed with `\n` starts a new row.
 
 ```origami
 settings({ size: [640, 360] })
@@ -67,7 +72,7 @@ stack(
 )
 ```
 
-`width` is the widest a row may be, as a share of the frame's width: `0.8` is four fifths of it. Longer text wraps onto more rows at its spaces, and text that fits is drawn as without it. A line break typed with `\n` still starts a row. A single word wider than the width is cut between letters, with no hyphen. Chinese, Japanese and Korean text wraps between characters. With a `background`, the width includes the plate's side padding, and one plate goes around all the rows. `align` lines the rows up. A number above 4, such as a width in pixels, is an error on its line.
+With a `width`, longer text wraps onto more rows. `0.8` is four fifths of the frame; a number above 4, such as a width in pixels, is an error on its line. Text that already fits is not changed.
 
 ```origami
 settings({ size: [640, 360] })
@@ -77,11 +82,15 @@ stack(
 )
 ```
 
-The rows are worked out once, from the text's `size` and the frame's width. `scale` grows or shrinks the whole block without moving a word to another row, also when it is animated, and a smaller preview breaks at the same words as the export.
+- Text wraps at its spaces. A single word wider than the width is cut between letters, with no hyphen. Chinese, Japanese and Korean text wraps between characters.
+- With a `background`, the width includes the plate's side padding, and one plate goes around all the rows.
+- The rows are worked out once, from the text's `size` and the frame's width. `scale` grows or shrinks the whole block without moving a word to another row, also when it is animated. A smaller preview breaks at the same words as the export.
+
+Text works in Latin, Cyrillic, Greek, Chinese, Japanese and Korean, and is drawn left to right. Arabic, Hebrew and Indic scripts are not supported yet: their letters are not joined or reordered. Emoji show as empty boxes.
 
 ## caption
 
-Draws smaller text near the bottom. It takes the same options as `text`.
+Draws smaller text near the bottom of the frame. It takes the same [options as text](#text).
 
 ```origami
 stack(
@@ -90,15 +99,15 @@ stack(
 )
 ```
 
-A caption wraps at `width: 0.9`, nine tenths of the frame's width, unless you give another width. `width: null` turns wrapping off and keeps it on the rows you typed. A caption's top edge stays where it is, 0.84 of the way down the frame, so more rows grow downwards: at the default size on a 1920x1080 frame three rows fit and a fourth runs past the bottom edge. For long captions give a smaller `size`, or move them up with `.pos(null, 0.7)`, which keeps them centered across the frame.
+- A caption wraps at nine tenths of the frame's width unless you give another `width`. `width: null` turns wrapping off and keeps it on the rows you typed.
+- Without a `size` it scales with the frame's shorter side: 44 pixels at 1920x1080 and 1080x1920, 29 at 1280x720, 88 in 4K.
+- Its top edge sits 0.84 of the way down the frame, so more rows grow downwards. At the default size on a 1920x1080 frame three rows fit and a fourth runs past the bottom edge. For long captions give a smaller `size`, or move them up with `.pos(null, 0.7)`, which keeps them centered across the frame.
 
 ## captions
 
 Loads every caption from an .srt file. The file can be up to 16 MB and 262,144 lines, saved as UTF-8 or UTF-16.
 
 A caption starts at the line with its times and runs to the next one, blank lines included. A number or name just above the times is left out. A caption that ends when it starts, or whose times are mistyped, is left out with a note naming its line.
-
-A caption written on several lines in the file shows on several lines. Style marks in the file, `<i>`, `<b>`, `<u>`, `<font>` and position marks like `{\an8}`, are left out: every caption shows as plain words.
 
 ```origami
 stack(
@@ -107,28 +116,31 @@ stack(
 )
 ```
 
-Options in braces after the path style every caption of the file. They are the options of `caption`: `size`, `color`, `font`, `background`, `align` and `width`.
+The [options of caption](#caption) after the path style every caption of the file.
 
 ```js
 captions("subs.srt", { size: 36, background: "#0008", width: 0.7 })
 ```
 
+- A caption written on several lines in the file shows on several lines.
+- Style marks in the file, `<i>`, `<b>`, `<u>`, `<font>` and position marks like `{\an8}`, are left out: every caption shows as plain words.
+- Captions whose times overlap are stacked: the later one goes above the one already showing. Once you place them yourself with `pos`, they are not stacked.
+- A WebVTT (`.vtt`) file loads too, but its own tags, such as `<v Bob>`, are drawn as words.
+
 ## color
 
-Fills the frame with a color. `scale` and `pos` size and place it like a `rect` the size of the frame.
+Fills the frame with a colour. `scale` and `pos` size and place it like a `rect` the size of the frame.
 
 ```origami
 settings({ size: [640, 360] })
 color("#74ade8").for(2)
 ```
 
-Colours are hex: `"#rgb"`, `"#rrggbb"`, and with transparency `"#rgba"` or `"#rrggbbaa"`. `"#0008"` is half-see-through black. Click a colour in the script to pick it on a colour wheel. Anything else, such as `"red"`, is an error on its line.
+Colours are hex: `"#rgb"`, `"#rrggbb"`, and with transparency `"#rgba"` or `"#rrggbbaa"`. `"#0008"` is half-see-through black. The `#` may be left out. Click a colour in the script to pick it on a colour wheel. Anything else, such as `"red"`, is an error on its line.
 
 ## rect
 
-Draws a rectangle, width and height in pixels, centered. Options: color, radius.
-
-A shape is centered only until it is given a [pos](methods.html#pos), which places its top-left corner like any clip's: `rect(400, 120).pos(0.5, 0.5)` starts at the middle of the frame and reaches right and down from there. Add `.centered()` to place its middle instead. The same goes for `star`, `text` and `image`.
+Draws a rectangle in the middle of the frame. Give its width and height in pixels. Options: `color` (default white) and `radius`, the corner radius in pixels (default 0).
 
 ```origami
 settings({ size: [640, 360] })
@@ -138,9 +150,13 @@ stack(
 )
 ```
 
+A circle is a `rect` whose radius is half its side: `rect(80, 80, { radius: 40 })`.
+
+A shape sits in the middle only until it is given a [pos](methods.html#pos), which places its top-left corner like any clip's. `rect(400, 120).pos(0.5, 0.5)` starts at the middle of the frame and reaches right and down from there. Add `.centered()` to place its middle instead. The same goes for `star`, `text` and `image`.
+
 ## line
 
-Draws a line from one point to another. Points are shares of the frame: `0, 0` is the top left, `1, 1` the bottom right. Options: color, width.
+Draws a line from one point to another. Points are shares of the frame: `0, 0` is the top left, `1, 1` the bottom right. Options: `color` (default white) and `width` in pixels (default 4).
 
 ```origami
 settings({ size: [640, 360] })
@@ -152,7 +168,7 @@ stack(
 
 ## path
 
-Draws a filled shape through a list of points. Points are shares of the frame, as for `line`. It needs at least three points, takes up to 10,000, and closes itself. Options: color, and `curve: true` to round the corners into a smooth curve that still passes through every point.
+Draws a filled shape through a list of points. Points are shares of the frame, as for `line`. It needs at least three points, takes up to 10,000, and closes itself.
 
 ```origami
 settings({ size: [640, 360] })
@@ -163,15 +179,24 @@ stack(
 )
 ```
 
-Where the outline crosses itself, the overlap is left empty: five points drawn as a star leave a hole in the middle.
+| Option | What it does | Default |
+|---|---|---|
+| `color` | the colour of the fill or the line | white |
+| `curve` | `true` rounds the corners into a smooth curve that still passes through every point | `false` |
+| `width` | draws a line through the points, this many pixels wide, instead of filling the shape | filled |
+| `closed` | `true` joins the last point of a line to the first | `false` |
+| `dash` | `[dash, gap]` breaks a line into dashes, in pixels along it. Needs a `width` | none |
+| `dashOffset` | slides the dashes along the line, in pixels. Negative moves them toward the end. Takes [keys](motion.html#keys) | 0 |
 
-Each number in a point also takes keys or a function of time, so the shape can change. Here the top point slides right over two seconds:
+Where the outline of a filled path crosses itself, the overlap is left empty: five points drawn as a star leave a hole in the middle.
+
+Each number in a point also takes [keys](motion.html#keys) or a [function of time](motion.html#functions-of-time), so the shape can change. Here the top point slides right over two seconds:
 
 ```js
 path([[0.3, 0.8], [keys([0, 0.3], [2, 0.7]), 0.2], [0.7, 0.8]])
 ```
 
-With a `width`, in pixels, the path is not filled: it is the line through its points, open unless `closed: true`, and two points are enough. `dash: [dash, gap]` breaks the line into dashes, measured in pixels along it, and `dashOffset` slides them: negative moves them toward the end, and it takes keys. On such a path, [shown](motion.html#shown) draws only the first share of its length, so keys on it draw the line on.
+With a `width`, two points are enough. [shown](motion.html#shown) then draws only the first share of the line's length, so keys on it draw the line on:
 
 ```origami
 settings({ size: [640, 360] })
@@ -187,7 +212,7 @@ The [pen tool](editor.html#pen-tool) draws a path by clicking in the picture.
 
 ## star
 
-Draws a star, centered: the number of points, then the outer and inner radius in pixels. Options: color. With a `pos`, the star's box is placed by its top-left corner, as for [rect](#rect): `star(5, 110, 46).pos(0.5, 0.5).centered()` puts its middle there.
+Draws a star in the middle of the frame. Give the number of points, from 2 to 100, then the outer and inner radius in pixels. Option: `color` (default white). With a [pos](methods.html#pos), the star's box is placed by its top-left corner, as for [rect](#rect): `star(5, 110, 46).pos(0.5, 0.5).centered()` puts its middle there.
 
 ```origami
 settings({ size: [640, 360] })
@@ -196,5 +221,3 @@ stack(
   star(5, 110, 46, { color: "#ffcc00" }).rotate(keys([0, 0], [3, 144])).for(3),
 )
 ```
-
-A circle is a `rect` whose radius is half its side: `rect(80, 80, { radius: 40 })`.

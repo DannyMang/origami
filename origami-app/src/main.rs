@@ -2,6 +2,7 @@ mod agent;
 #[cfg(test)]
 mod basics;
 mod begin;
+mod carry;
 mod clip;
 mod comment;
 mod complete;
@@ -356,7 +357,7 @@ impl Origami {
             shelf.put(text.clone(), Some("changed on disk".into()));
         }
         let held = !self.prefs.reload && differs && !self.fresh && disk != self.agreed;
-        if self.dirty && !self.fresh && read.is_some() && self.prefs.merge {
+        if self.dirty && !self.fresh && read.is_some() && self.prefs.merge && (self.prefs.reload || !self.rifts.is_empty()) {
             let open = !self.rifts.is_empty();
             let mine = if open { mem::take(&mut self.origin) } else { mine };
             let (lines, rifts) = merge::merge(&self.agreed, &mine, &disk);
@@ -374,7 +375,7 @@ impl Origami {
                 self.reveal(first.0);
             }
         } else if self.dirty || gone || held {
-            (self.clash, self.dirty) = (differs, differs);
+            (self.clash, self.dirty) = (differs && (gone || self.clash || disk != self.agreed), differs);
             if read.is_some() {
                 self.agreed = disk;
             }
