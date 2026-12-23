@@ -101,6 +101,7 @@ fn rescue(what: &str, at: &str, log: &Path) {
 
 pub fn guard() {
     let log = journal::path();
+    pulse::arm();
     let default = panic::take_hook();
     panic::set_hook(Box::new(move |info| {
         origami_engine::halt();
@@ -108,7 +109,7 @@ pub fn guard() {
             .location()
             .map_or(String::new(), |l| format!("{}:{}:{}", l.file(), l.line(), l.column()));
         let what = pulse::shape(info.payload_as_str().unwrap_or_default().lines().next().unwrap_or_default());
-        rescue(&format!("panicked at {at}: {what}"), &format!("{at}\t{what}"), &log);
+        rescue(&format!("panicked at {at}: {what}"), &pulse::ending(&at, &what), &log);
         default(info);
     }));
 }
