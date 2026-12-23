@@ -480,7 +480,11 @@ impl Origami {
                     .sought
                     .is_none_or(|(since, moved)| moved && self.toil < SLOW || since.elapsed() > Duration::from_millis(200)));
         let deep = !still && self.tl.clips.iter().any(|c| c.depth.is_some());
-        let pace = if idle { self.pace.max(0.5) } else { self.pace };
+        let pace = if idle && self.sought.is_some_and(|s| s.1) {
+            self.pace.max(0.5)
+        } else {
+            self.pace
+        };
         let lean = (wide as f64).min(1920.).min(self.tl.size.0 as f64) * pace;
         let (w, h) = Preview::size(&self.tl, if deep { lean } else { wide as f64 }, still);
         let want = (at, self.rev, (w, h));
