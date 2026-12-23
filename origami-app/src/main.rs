@@ -173,7 +173,7 @@ struct Origami {
     shown: Option<(i64, usize, (usize, usize))>,
     rough: bool,
     rest: Option<Instant>,
-    sought: Option<Instant>,
+    sought: Option<(Instant, bool)>,
     fine: Option<((i64, usize, (usize, usize)), Instant)>,
     toil: Duration,
     halt: Arc<AtomicBool>,
@@ -284,9 +284,10 @@ impl Origami {
     }
 
     fn seek(&mut self, t: f64) {
+        let was = self.t;
         self.t = (t.max(0.).min(self.end()) * self.fps()).round() / self.fps();
         self.sel = self.sel.filter(|_| self.motion || self.web);
-        self.sought = (!self.scrubbing).then(Instant::now);
+        self.sought = (!self.scrubbing).then(|| (Instant::now(), self.t != was));
         match self.scrubbing {
             _ if self.player.is_none() => {}
             true => self.player = Some((Instant::now(), self.t, None)),
@@ -472,13 +473,17 @@ impl Origami {
             f32::from(self.sheet().size.width) * self.dense,
             self.player.is_none() && !self.scrubbing,
         );
-        let still = idle && (self.toil < SLOW || self.sought.is_none_or(|m| m.elapsed() > Duration::from_millis(200)));
+        let (at, whole) = ((self.t * self.fps()).round() as i64, Preview::size(&self.tl, wide as f64, true));
+        let still = idle
+            && (self.shown == Some((at, self.rev, whole))
+                || self
+                    .sought
+                    .is_none_or(|(since, moved)| moved && self.toil < SLOW || since.elapsed() > Duration::from_millis(200)));
         let deep = !still && self.tl.clips.iter().any(|c| c.depth.is_some());
         let pace = if idle { self.pace.max(0.5) } else { self.pace };
         let lean = (wide as f64).min(1920.).min(self.tl.size.0 as f64) * pace;
         let (w, h) = Preview::size(&self.tl, if deep { lean } else { wide as f64 }, still);
-        let whole = Preview::size(&self.tl, wide as f64, true);
-        let want = ((self.t * self.fps()).round() as i64, self.rev, (w, h));
+        let want = (at, self.rev, (w, h));
         if self.scrubbing && !self.busy && self.shown == Some(want) && self.rest.is_some_and(|r| r.elapsed() > Duration::from_millis(150)) {
             self.rest = None;
             let (preview, tl, t, size) = (self.preview.clone(), self.tl.clone(), want.0 as f64 / self.fps(), whole);

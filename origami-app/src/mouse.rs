@@ -1218,7 +1218,8 @@ mod tests {
     }
 
     // stepping to another frame draws it in full at once. after slow pictures a smaller one comes first,
-    // and the full one follows once the playhead rests
+    // and the full one follows once the playhead rests. a full picture never turns back into a smaller one,
+    // and an edit still shows a smaller one first
     #[gpui::test]
     fn steps_draw_in_full_unless_that_is_slow(cx: &mut gpui::TestAppContext) {
         let src = "settings({ size: [64, 36], shutter: 180 })\nstack(color(\"#000\"), rect(20, 20).depth(keys([0, 0], [1, 1]))).for(1)";
@@ -1235,12 +1236,22 @@ mod tests {
             assert_eq!(first, Some(full), "{t}");
             cx.run_until_parked();
             view.update_in(cx, |o, window, cx| {
-                o.sought = o.sought.map(|s| s - Duration::from_secs(1));
+                o.sought = o.sought.map(|s| (s.0 - Duration::from_secs(1), s.1));
                 o.tick(window, cx);
             });
             cx.run_until_parked();
             assert_eq!(view.update(cx, |o, _| o.shown.map(|s| s.2)), Some((64, 36)), "{t}");
         }
+        let drafts = view.update_in(cx, |o, window, cx| {
+            (o.toil, o.sought) = (Duration::from_secs(1), Some((Instant::now(), true)));
+            o.tick(window, cx);
+            let kept = !o.busy;
+            (o.toil, o.rev) = (Duration::ZERO, o.rev + 1);
+            o.seek(o.t);
+            o.tick(window, cx);
+            (kept, o.busy && o.fine.is_none())
+        });
+        assert_eq!(drafts, (true, true));
     }
 
     // a clip dragged or nudged far to the left stops at the start of the timeline, whatever kind it is and
