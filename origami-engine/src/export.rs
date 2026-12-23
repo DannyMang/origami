@@ -1,5 +1,5 @@
 use crate::place::{place, plain};
-use crate::preview::{Preview, exact, flat, head, last, lead, learn, probe, rate, recheck, sealed, warm, zero};
+use crate::preview::{Preview, exact, flat, head, last, lead, learn, mark, probe, rate, recheck, sealed, torn, warm, zero};
 use crate::{
     grade,
     lut::Lut,
@@ -9,6 +9,7 @@ use crate::{
 use anyhow::{Result, anyhow, bail};
 use origami_lang::{Clip, Kind, Timeline, Val, ffmpeg, literal, lost, picture, start, stop};
 use std::{
+    collections::BTreeMap,
     env,
     fs::{self, DirBuilder},
     io::{self, BufRead, BufReader, ErrorKind, Read, Write},
@@ -17,18 +18,18 @@ use std::{
         fd::AsFd,
         unix::{
             fs::{DirBuilderExt, MetadataExt},
-            process::CommandExt,
+            process::{CommandExt, ExitStatusExt},
         },
     },
     path::{Path, PathBuf},
-    process::{self, Child, Command, Stdio},
+    process::{self, Child, Command, Output, Stdio},
     sync::{
         Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
         mpsc::{self, RecvTimeoutError},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -75,6 +76,7 @@ fn span(tl: &Timeline, o: &Opts) -> (f64, f64) {
 
 static ROOMS: AtomicUsize = AtomicUsize::new(0);
 static LIVE: Mutex<Vec<(u32, String, PathBuf)>> = Mutex::new(vec![]);
+const CHECK: Duration = Duration::from_secs(10);
 const STALL: Duration = Duration::from_secs(if cfg!(test) { 5 } else { 30 });
 
 pub fn halt() {
@@ -588,7 +590,42 @@ pub fn guard(tl: &Timeline, out: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn render(tl: &Timeline, out: &str, o: &Opts, mut progress: impl FnMut(f64)) -> Result<()> {
+fn brief(cmd: &mut Command, until: Instant) -> Option<Output> {
+    let child = start(cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())).ok()?;
+    let (pid, (done, ended)) = (child.id(), mpsc::channel::<()>());
+    LIVE.lock().unwrap().push((pid, String::new(), PathBuf::new()));
+    let tie = tether(pid, "", Path::new(""));
+    let timer = thread::spawn(move || {
+        if ended.recv_timeout(until.saturating_duration_since(Instant::now())) == Err(RecvTimeoutError::Timeout) {
+            stop(pid);
+        }
+    });
+    let out = child.wait_with_output().ok();
+    LIVE.lock().unwrap().retain(|l| l.0 != pid);
+    drop(done);
+    let _ = timer.join();
+    if let Some(mut t) = tie {
+        let _ = (t.kill(), t.wait());
+    }
+    out.filter(|o| o.status.signal().is_none())
+}
+
+type Used = BTreeMap<String, (u32, f64, Option<String>)>;
+
+fn stops(used: Used) -> Vec<String> {
+    let until = Instant::now() + CHECK;
+    let notes = used.iter().filter_map(|(src, (line, end, was))| {
+        let read = |cmd: &mut Command| Some(until).filter(|u| *u > Instant::now()).and_then(|u| brief(cmd, u));
+        let (stop, whole) = torn(src, was.as_deref()?, read).filter(|t| *end > t.0 + 0.1)?;
+        let name = Path::new(src).file_name()?.to_string_lossy();
+        Some(format!(
+            "line {line}: {name} stops at {stop:.1} s of {whole:.1} s: its picture stands still from there, so the file may be damaged or only partly copied"
+        ))
+    });
+    notes.collect()
+}
+
+pub fn render(tl: &Timeline, out: &str, o: &Opts, mut progress: impl FnMut(f64)) -> Result<Vec<String>> {
     if tl.duration <= 0. {
         bail!("nothing to export: the timeline is empty");
     }
@@ -628,6 +665,15 @@ pub fn render(tl: &Timeline, out: &str, o: &Opts, mut progress: impl FnMut(f64))
         progress(films * k as f64 / n.max(1) as f64)
     })?;
     recheck(tl);
+    let mut used = Used::new();
+    for c in tl
+        .clips
+        .iter()
+        .filter(|c| c.kind == Kind::Video && c.video && c.start < to && c.end > from)
+    {
+        let (_, end, _) = used.entry(c.src.clone()).or_insert_with(|| (c.line, 0., mark(&c.src)));
+        *end = end.max(c.src_in + (c.end.min(to) - c.start) * c.speed);
+    }
     let (dir, mut salt, calm) = (room(), [0; 8], lost());
     fs::File::open("/dev/urandom")?.read_exact(&mut salt)?;
     let part = Path::new(out).with_file_name(format!(
@@ -743,7 +789,10 @@ pub fn render(tl: &Timeline, out: &str, o: &Opts, mut progress: impl FnMut(f64))
     fs::rename(part, out).or_else(|e| {
         let _ = fs::remove_file(part);
         bail!("export of {out} failed: {e}")
-    })
+    })?;
+    let (tell, told) = mpsc::channel();
+    thread::spawn(move || tell.send(stops(used)));
+    Ok(told.recv_timeout(CHECK).unwrap_or_default())
 }
 
 #[cfg(test)]
@@ -754,7 +803,6 @@ mod tests {
         tests::{TIDY, film, scratch, script},
     };
     use origami_lang::status;
-    use std::time::Instant;
 
     // extreme speeds, overlong fades and invisible layers export fine, two exports at once do not clash,
     // and a failed export names the script line and keeps the old file
@@ -1268,7 +1316,7 @@ stack(color('#000000'), video('w.mp4').scale(0.8).pos(-0.5, 0), video('w.mp4').s
         };
         let stuck = format!("export of {out} stopped: ffmpeg made no progress for 5 seconds");
         assert_eq!(export(7), Ok(Err(stuck)));
-        assert_eq!(export(12), Ok(Ok(())));
+        assert_eq!(export(12), Ok(Ok(vec![])));
     }
 
     // if the app is force quit during an export, the export stops and its half-written files are cleaned up
@@ -1663,6 +1711,67 @@ stack(color('#000000'), video('w.mp4').scale(0.8).pos(-0.5, 0), video('w.mp4').s
         thread::spawn(move || done.send(render(&job.0, &job.1, &Opts::default(), |_| {}).unwrap_err().to_string()));
         let e = ended.recv_timeout(Duration::from_secs(60)).unwrap();
         assert!(e.starts_with(&format!("export of {out} failed: ")), "{e}");
+    }
+
+    // a film cut short part way exports with one note naming the file and the second it stops at, unless only
+    // the part before that is used, and a whole film whose picture ends before its sound gives none
+    #[test]
+    fn films_that_stop_early_are_noted() {
+        let _tidy = TIDY.read();
+        let dir = scratch("torn");
+        let sound = ["-f", "lavfi", "-i", "sine=d=8", "-c:a", "aac", "-movflags", "+faststart"];
+        film(&dir.join("whole.mp4"), "testsrc=s=64x36:r=30:d=8", &sound);
+        film(&dir.join("short.mp4"), "testsrc=s=64x36:r=30:d=3", &sound);
+        film(&dir.join("whole.mkv"), "testsrc=s=64x36:r=30:d=8", &sound[..6]);
+        for kind in ["mp4", "mkv"] {
+            let data = fs::read(dir.join(format!("whole.{kind}"))).unwrap();
+            fs::write(dir.join(format!("cut.{kind}")), &data[..data.len() * 3 / 5]).unwrap();
+        }
+        let out = dir.join("out.mp4").to_string_lossy().to_string();
+        let notes = |src: &str| {
+            render(
+                &script(&dir, &format!("settings({{ size: [64, 36] }})\n{src}")),
+                &out,
+                &Opts::default(),
+                |_| {},
+            )
+            .unwrap()
+        };
+        for kind in ["mp4", "mkv"] {
+            let said = notes(&format!("cat(video('cut.{kind}').trim(0, 8), video('cut.{kind}').trim(6, 7))"));
+            assert!(
+                said.len() == 1 && said[0].starts_with(&format!("line 2: cut.{kind} stops at ")) && said[0].contains(" s of 8.0 s: "),
+                "{said:?}"
+            );
+            assert_eq!(notes(&format!("video('cut.{kind}').trim(0, 1)")), [""; 0]);
+        }
+        let fine = "stack(cat(video('whole.mp4'), video('short.mp4'), video('whole.mkv')), video('whole.mp4').trim(7, 7.5).loop(3))";
+        assert_eq!(notes(fine), [""; 0]);
+    }
+
+    // a film removed or replaced by a cut one while it exports is not called damaged, then or later
+    #[test]
+    fn films_changed_during_export_are_not_noted() {
+        let _tidy = TIDY.read();
+        let dir = scratch("swapped");
+        let (film_at, whole, cut) = (dir.join("a.mp4"), dir.join("whole.mp4"), dir.join("cut.mp4"));
+        film(&whole, "testsrc=s=64x36:r=30:d=8", &["-movflags", "+faststart"]);
+        let data = fs::read(&whole).unwrap();
+        fs::write(&cut, &data[..data.len() * 3 / 5]).unwrap();
+        let out = dir.join("out.mp4").to_string_lossy().to_string();
+        for swap in [None, Some(&cut)] {
+            fs::copy(&whole, &film_at).unwrap();
+            let (tl, mut left) = (script(&dir, "settings({ size: [64, 36] })\nvideo('a.mp4')"), Some(()));
+            let notes = render(&tl, &out, &Opts::default(), |p| {
+                if p > 0.5 && left.take().is_some() {
+                    fs::remove_file(&film_at).unwrap();
+                    swap.map(|s| fs::copy(s, &film_at).unwrap());
+                }
+            });
+            assert_eq!((notes.unwrap(), left), (vec![], None));
+            fs::copy(&whole, &film_at).unwrap();
+            assert_eq!(render(&tl, &out, &Opts::default(), |_| {}).unwrap(), [""; 0]);
+        }
     }
 
     // an image named like a%d.png shows that very file in the export, the preview and the thumbnail

@@ -16,7 +16,7 @@ const SILENT: [&str; 6] = ["-f", "lavfi", "-i", "anullsrc", "-t", "20"];
 const MOVING: &str = "testsrc2=s=64x36:r=30:d=20";
 
 fn tick(view: &Entity<Origami>, cx: &mut VisualTestContext) {
-    let _alone = ALONE.lock();
+    let _alone = ALONE.read();
     view.update_in(cx, |o, window, cx| o.tick(window, cx));
     cx.run_until_parked();
 }
@@ -94,23 +94,40 @@ fn disk(view: &Entity<Origami>, cx: &mut VisualTestContext) -> String {
 }
 
 fn plays(view: &Entity<Origami>, cx: &mut VisualTestContext, press: impl Fn(&Entity<Origami>, &mut VisualTestContext)) {
-    let from = time(view, cx);
-    press(view, cx);
+    let (from, end) = view.update(cx, |o, _| (o.t, o.end()));
     let said = |cx: &mut VisualTestContext| view.update(cx, |o, _| (o.t, o.player.is_some(), o.note.clone()));
-    assert!(
-        until(view, cx, |o| o.t >= from + 0.2),
-        "play did not move the playhead: {:?}",
-        said(cx)
-    );
-    let moving = time(view, cx);
-    assert!(until(view, cx, |o| o.t >= moving + 0.1), "the playhead stalled: {:?}", said(cx));
-    press(view, cx);
-    tick(view, cx);
-    let stopped = time(view, cx);
-    thread::sleep(Duration::from_millis(300));
-    tick(view, cx);
-    tick(view, cx);
-    assert_eq!(said(cx).0, stopped, "the playhead kept moving after stopping");
+    for _ in 0..5 {
+        let began = Instant::now();
+        press(view, cx);
+        assert!(
+            until(view, cx, |o| o.t >= from + 0.2),
+            "play did not move the playhead: {:?}",
+            said(cx)
+        );
+        let moving = time(view, cx);
+        assert!(
+            until(view, cx, |o| o.t >= (moving + 0.1).min(end)),
+            "the playhead stalled: {:?}",
+            said(cx)
+        );
+        press(view, cx);
+        tick(view, cx);
+        let stopped = time(view, cx);
+        thread::sleep(Duration::from_millis(300));
+        tick(view, cx);
+        tick(view, cx);
+        let (now, playing, _) = said(cx);
+        if stopped < end && now == stopped && !playing {
+            return;
+        }
+        let could_end = began.elapsed().as_secs_f64() >= end - from;
+        assert!(could_end, "the playhead kept moving after stopping: {stopped} {:?}", said(cx));
+        view.update(cx, |o, _| {
+            o.player = None;
+            o.seek(from);
+        });
+    }
+    panic!("playback reached the end before it could be stopped, five times");
 }
 
 fn space(_: &Entity<Origami>, cx: &mut VisualTestContext) {

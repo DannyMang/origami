@@ -108,7 +108,7 @@ video("clips/surf.mp4").trim(0, 2).scale(0.5)
 
 ## pos
 
-Places the top-left corner, as fractions of the frame. null centers that axis.
+Places the top-left corner, as fractions of the frame. null centers that axis. Numbers in pixels, like `pos(640, 360)`, put a clip far outside the frame where it is not seen, and the status bar says so.
 
 `.centered()` makes `pos` place the clip's middle instead of its corner, which is how After Effects places a layer and the easier way to place clips in [3D](space.html): `text("hi").pos(0.25, 0.5).centered()`.
 

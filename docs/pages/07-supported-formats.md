@@ -61,7 +61,7 @@ line 2: video("clip.mkv"): this is unrecognised video, which Origami cannot read
 line 5: video("take.mp4"): this H264 video cannot be read: the file may be damaged
 ```
 
-The check runs once for each file and again when the file changes. It reads the first frame only, so a file damaged further in still shows blank from that point.
+The check runs once for each file and again when the file changes. It reads the first frame only. A video damaged further in holds its last good picture from that point, and an export that reaches it ends with a note naming the file and the second it stops at.
 
 ## Exports
 

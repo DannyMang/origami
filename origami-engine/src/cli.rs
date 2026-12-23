@@ -24,8 +24,9 @@ pub fn cli() -> Result<()> {
             if flag("--dry-run") {
                 println!("{}", shell(&tl, out, &Default::default()));
             } else {
-                render(&tl, out, &Default::default(), |p| eprint!("\r{:3.0}%", p * 100.))?;
+                let notes = render(&tl, out, &Default::default(), |p| eprint!("\r{:3.0}%", p * 100.))?;
                 eprintln!();
+                notes.iter().for_each(|n| eprintln!("{n}"));
             }
         }
         ["frame", script, t, out] => {

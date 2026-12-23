@@ -235,7 +235,7 @@
       must(typeof y !== 'number' || z !== undefined, 'scale takes one number, a function of time or keys, which sizes the clip across and down alike')
       return { ...d, scale: times('scale', d.scale, x) }
     },
-    pos: (d, x, y) => ({ ...d, pos: x?.k === 'pos' && y === undefined ? [coord(x.x), coord(x.y)] : [coord(x), coord(y)] }),
+    pos: (d, x, y) => ({ ...d, pos: Object.assign(x?.k === 'pos' && y === undefined ? [coord(x.x), coord(x.y)] : [coord(x), coord(y)], { line: at }) }),
     centered: d => ({ ...d, mid: true }),
     opacity: (d, x) => ({ ...d, opacity: times('opacity', d.opacity, fit('opacity', x, 0, 1)) }),
     rotate: (d, x) => ({ ...d, rotate: anim('rotate', x) }),
@@ -436,8 +436,16 @@
   const base = { __proto__: null, in: 0, out: null, speed: 1, gain: 1, fade: [0, 0], scale: 1, opacity: 1, rotate: 0, shown: 1, shift: 0, loop: 1 }
   const leaf = f => line(n => (...a) => { at = n; const d = f(...a); return clip({ ...d, line: n, home: n, label: L[n] ?? d.label, id: ++N }) })
   const stem = p => p.split('/').pop().replace(/\.\w+$/, '')
-  const file = (kind, pick) => leaf(p => {
+  const swaps = { __proto__: null, position: 'pos', rotation: 'rotate', duration: 'for', muted: 'mute', width: 'scale', height: 'scale' }
+  const none = (k, o, only) => {
+    if (!o || typeof o !== 'object' || Array.isArray(o) || o.$) return
+    const [n] = Object.keys(o), m = swaps[n] ?? n
+    const some = k === 'sound' ? heard : Object.keys(ops).filter(m => !['each', 'shown', 'merge'].includes(m) && (k === 'video' || !loud.includes(m)))
+    if (n !== undefined) hint(`${k} has no option "${n}": ${some.includes(m) ? `write .${m}() after it` : `it takes only ${only}`}`)
+  }
+  const file = (kind, pick) => leaf((p, o) => {
     filed(kind, p)
+    none(kind, o, 'the path of a file')
     const m = JSON.parse(__probe(p, kind, at))
     must(kind === 'sound' ? m.audio : kind === 'image' ? m.video && m.dur <= 0.04 : m.video || m.audio, `${kind}("${p}") cannot be read as ${kind === 'image' ? 'a still image' : kind}`)
     return { kind, src: m.path, w: m.w, h: m.h, native: m.native, label: stem(p), ...pick(m) }
@@ -603,15 +611,20 @@
     captions: line(n => (p, o) => {
       at = n
       filed('captions', p)
-      return pile(JSON.parse(__read(p, 'captions', n)).map(([row, b]) => {
-        const [cue, a, z, s] = b.match(/^(\S+?)[ \t]*-->[ \t]*(\S+)[^\n]*\n([\s\S]+)/m) ?? [], t = x => T(x.replace(',', '.'))
+      const cues = JSON.parse(__read(p, 'captions', n)), t = x => T(x.replace(',', '.'))
+      if (!cues.length) hint(`captions("${p}") has no captions: each one needs a line with its times, like 00:00:01,000 --> 00:00:04,000`)
+      return pile(cues.map(([row, a, z, s]) => {
         at = n
-        if (a && !(t(z) > t(a))) must(false, `captions("${p}") line ${row + b.slice(0, b.indexOf(cue)).split('\n').length - 1}: ${a} --> ${z} is not a time range like 00:00:01,000 --> 00:00:04,000`)
-        return a && caption[n](s.replace(/<\/?(?:i|b|u|font)(?:\s[^>]*)?>|\{\\[^}]*\}/gi, '').trim(), o).at[n](t(a)).for[n](t(z) - t(a))
+        if (!z) return hint(`captions("${p}") line ${row}: ${a} is not a time range like 00:00:01,000 --> 00:00:04,000, so this caption is left out`)
+        const where = `captions("${p}") line ${row}: ${a} --> ${z}`, long = t(z) - t(a)
+        if (long === 0) return hint(`${where} ends when it starts, so this caption is left out`)
+        must(long > 0, `${where} is not a time range like 00:00:01,000 --> 00:00:04,000`)
+        return caption[n](s.replace(/<\/?(?:i|b|u|font)(?:\s[^>]*)?>|\{\\[^}]*\}/gi, '').trim(), o).at[n](t(a)).for[n](long)
       }).filter(Boolean))
     }),
-    color: leaf(c => {
+    color: leaf((c, o) => {
       must(['string', 'function'].includes(typeof c), 'color is written color("#203040")')
+      none('color', o, 'a hex colour')
       return { kind: 'color', src: paint(c), video: true, audio: false, label: c }
     }),
     rect: shape('rect', 2, 'rect(400, 120, { color: "#0008", radius: 12 })', ['color', 'radius'], ([w, h], o) => ({ w: Math.max(1, Math.round(w)), h: Math.max(1, Math.round(h)), radius: fin('radius', o.radius ?? 0) })),
@@ -860,7 +873,7 @@
       parts,
       blend: unless(c.blend ?? '', ''), step: unless(c.step ?? 0, 0), matte: c.matte, native: c.native, points, curve: c.curve,
       fx, depth, pitch: unless(pitch, 0), yaw: unless(yaw, 0), rig: bones,
-      closed: c.closed, dash, focus, aperture: c.aperture, aim, mid: c.mid, light: c.light, animation: c.animation,
+      closed: c.closed, dash, focus, aperture: c.aperture, aim, mid: c.mid, far: pos?.some(v => Math.abs(v) >= 10) ? c.pos.line : undefined, light: c.light, animation: c.animation,
       lamp: c.lamp, power: unless(c.power ?? 0, 0), shadow: c.shadow, darkness: unless(c.darkness ?? 0, 0), diffusion: unless(c.diffusion ?? 0, 0), inner: unless(c.inner ?? 0, 0), casts: c.casts, accepts: c.accepts,
     }
   }
