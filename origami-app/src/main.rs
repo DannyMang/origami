@@ -174,6 +174,7 @@ struct Origami {
     image: Option<Arc<RenderImage>>,
     shown: Option<Shot>,
     ready: Vec<(Shot, Option<Look>, Arc<RenderImage>)>,
+    walls: Vec<(i64, (usize, usize), Option<Look>)>,
     back: bool,
     rough: bool,
     rest: Option<Instant>,
@@ -518,8 +519,12 @@ impl Origami {
                 .filter(live)
                 .all(|c| matches!(film(&self.tl, c), Film::Ready(_)))
         };
-        let missing = |f: &i64| self.ready.iter().all(|r| r.0.0 != *f) && filmed(*f);
-        let Some(f) = self.nearby().into_iter().find(missing) else {
+        let missing = |f: &i64| self.ready.iter().all(|r| r.0.0 != *f);
+        let open = |f: &i64| {
+            let clear = |w: i64| w * (f - here.0) <= 0 || (f - here.0).abs() < w.abs();
+            self.walls.iter().filter(|w| missing(&w.0)).all(|w| clear(w.0 - here.0))
+        };
+        let Some(f) = self.nearby().into_iter().find(|f| missing(f) && open(f) && filmed(*f)) else {
             return;
         };
         let want = (f, here.1, here.2);
@@ -536,6 +541,9 @@ impl Origami {
             this.update(cx, |this, cx| {
                 let (took, halted) = (began.elapsed(), this.halt.swap(false, Ordering::Relaxed));
                 this.toil = if halted { took.max(this.toil) } else { took };
+                if took >= SLOW {
+                    this.walls.push((f, want.2, look));
+                }
                 (this.busy, this.fine) = (false, None);
                 if !halted && !rough {
                     this.ready.push((want, look, bitmap(px, want.2.0, want.2.1)));
@@ -577,11 +585,13 @@ impl Origami {
         let (wide, idle, here, near) = (self.wide(), self.idle(), self.here(), self.nearby());
         self.ready
             .retain(|r| idle && r.1 == self.look && (r.0.1, r.0.2) == (here.1, here.2) && near.contains(&r.0.0));
+        self.walls.retain(|w| (w.1, w.2) == (here.2, self.look) && near.contains(&w.0));
+        let walled = self.walls.iter().any(|w| w.0 == here.0);
         let still = idle
             && (self.shown == Some(here)
                 || self
                     .sought
-                    .is_none_or(|(since, moved)| moved && self.toil < SLOW || since.elapsed() > Duration::from_millis(200)));
+                    .is_none_or(|(since, moved)| moved && self.toil < SLOW && !walled || since.elapsed() > Duration::from_millis(200)));
         let deep = !still && self.tl.clips.iter().any(|c| c.depth.is_some());
         let pace = if idle && self.sought.is_some_and(|s| s.1) {
             self.pace.max(0.5)
@@ -629,7 +639,11 @@ impl Origami {
                 this.fine = None;
                 let halted = this.halt.swap(false, Ordering::Relaxed);
                 if !(rough && fast) {
-                    this.toil = this.gauge(began.elapsed(), (want, whole), still, rough, halted);
+                    let took = began.elapsed();
+                    this.toil = this.gauge(took, (want, whole), still, rough, halted);
+                    if !halted && took.max(this.toil) < SLOW {
+                        this.walls.retain(|w| w.0 != want.0);
+                    }
                 }
                 if halted {
                     this.busy = false;
@@ -931,6 +945,7 @@ fn fresh(focus: FocusHandle, recent: Vec<PathBuf>) -> Origami {
         image: None,
         shown: None,
         ready: vec![],
+        walls: vec![],
         back: false,
         rough: false,
         rest: None,
