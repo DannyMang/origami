@@ -1261,6 +1261,7 @@ mod tests {
         for _ in 0..30 {
             let done = view.update_in(cx, |o, window, cx| {
                 let past = Duration::from_secs(1);
+                o.toil = Duration::ZERO;
                 o.rest = o.rest.map(|r| r - past);
                 o.sought = o.sought.map(|s| (s.0 - past, s.1));
                 o.tick(window, cx);
@@ -1379,7 +1380,87 @@ mod tests {
         let _ = fs::remove_file(media);
     }
 
-    // frames kept ready stay within 60 MB however large the picture is
+    // when a full picture takes long, nothing is drawn early: one slow frame stops the next,
+    // and a cancelled one never makes the pictures look quicker than they are
+    #[gpui::test]
+    fn slow_pictures_draw_no_frames_early(cx: &mut gpui::TestAppContext) {
+        let src = "settings({ size: [64, 36], fps: 30 })\nstack(color(\"#f00\")).for(4)";
+        let (view, cx) = window(cx, "slow-frames", src);
+        view.update_in(cx, |o, window, _| {
+            window.activate_window();
+            o.seek(2.);
+        });
+        cx.run_until_parked();
+        rested(&view, cx);
+        let slow = Duration::from_secs(1);
+        let starts = |cx: &mut gpui::VisualTestContext, toil: Duration| {
+            view.update_in(cx, |o, window, cx| {
+                (o.toil, o.rest) = (toil, o.rest.map(|r| r - slow));
+                o.ready.truncate(1);
+                o.tick(window, cx);
+                o.busy
+            })
+        };
+        assert!(!starts(cx, slow));
+        assert!(starts(cx, Duration::ZERO));
+        let (held, preview) = (std::sync::mpsc::channel(), view.update(cx, |o, _| o.preview.clone()));
+        let hold = std::thread::spawn(move || {
+            let _preview = preview.lock().unwrap();
+            held.0.send(()).unwrap();
+            std::thread::sleep(crate::SLOW);
+        });
+        held.1.recv().unwrap();
+        cx.run_until_parked();
+        hold.join().unwrap();
+        let after = view.update_in(cx, |o, window, cx| {
+            o.tick(window, cx);
+            (o.toil >= crate::SLOW, o.busy, o.ready.len())
+        });
+        assert_eq!(after, (true, false, 2));
+        assert!(starts(cx, Duration::ZERO));
+        view.update_in(cx, |o, window, cx| {
+            o.toil = slow;
+            o.seek(0.);
+            o.tick(window, cx);
+        });
+        cx.run_until_parked();
+        assert!(view.update(cx, |o, _| o.toil >= slow));
+    }
+
+    // a 3D model replaced on disk drops the frames kept ready, even when the model is not under the playhead
+    #[gpui::test]
+    fn a_changed_model_drops_ready_frames(cx: &mut gpui::TestAppContext) {
+        let model = env::temp_dir().join("origami-ready-model.glb");
+        fs::write(&model, "one").unwrap();
+        let src = "settings({ size: [64, 36], fps: 30 })\nstack(color(\"#f00\").for(4), color(\"#0f0\").for(1).at(3))";
+        let (view, cx) = window(cx, "model-frames", src);
+        view.update_in(cx, |o, window, _| {
+            window.activate_window();
+            o.seek(2.);
+        });
+        cx.run_until_parked();
+        rested(&view, cx);
+        view.update(cx, |o, _| {
+            let c = std::sync::Arc::make_mut(&mut o.tl)
+                .clips
+                .iter_mut()
+                .find(|c| c.start == 3.)
+                .unwrap();
+            (c.kind, c.src) = (origami_lang::Kind::Model, model.to_string_lossy().into());
+            o.ready.truncate(1);
+        });
+        assert_eq!(rested(&view, cx).len(), 13);
+        fs::write(&model, "another").unwrap();
+        let kept = view.update(cx, |o, cx| {
+            let rev = o.rev;
+            o.watch(cx);
+            o.refresh(cx);
+            (o.rev > rev, o.ready.len())
+        });
+        assert_eq!(kept, (true, 0));
+    }
+
+    // frames kept ready stay within 60 MB however large the picture is, and a step onto one starts the next at once
     #[gpui::test]
     fn ready_frames_have_a_limit(cx: &mut gpui::TestAppContext) {
         for (w, h, most) in [(3840, 2160, 1), (1920, 1080, 7), (64, 36, 12)] {
@@ -1394,6 +1475,11 @@ mod tests {
             let held = |r: &(_, _, std::sync::Arc<gpui::RenderImage>)| r.2.as_bytes(0).unwrap().len();
             let held = view.update(cx, |o, _| o.ready.iter().filter(|r| Some(r.0) != o.shown).map(held).sum::<usize>());
             assert!(held <= 60 << 20, "{held}");
+            view.update_in(cx, |o, window, cx| {
+                o.seek(o.t + 1. / o.fps());
+                o.tick(window, cx);
+                assert!(o.sharp() && o.busy, "{w}");
+            });
         }
     }
 
