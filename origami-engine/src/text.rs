@@ -645,7 +645,7 @@ mod tests {
         let tl = script(&dir, "captions('a.srt', { background: '#000' })");
         let box_ = |i: usize| {
             let (_, h, _, y) = place(&tl.clips[i], (1920., 1080.), 1.);
-            (y, y + h as f64)
+            (y, y + h)
         };
         let [one, two, three, four, five] = [0, 1, 2, 3, 4].map(box_);
         assert_eq!([one.0, four.0, five.0], [0.84 * 1080.; 3].map(|y: f64| y.round()));

@@ -121,8 +121,9 @@ fn meaning(lines: &[String], name: &str) -> Option<String> {
     }
     let value = all.split_once('=')?.1.trim().trim_end_matches(';').to_string();
     level(&value).filter(|lone| *lone && !value.is_empty())?;
-    let simple =
-        value.chars().all(|c| c.is_alphanumeric() || "_$.".contains(c)) || whole(&value) || split(&value).1 == [1..value.len() - 1];
+    let simple = value.chars().all(|c| c.is_alphanumeric() || "_$.".contains(c))
+        || whole(&value)
+        || matches!(&split(&value).1[..], [q] if *q == (1..value.len() - 1));
     Some(if simple { value } else { format!("({value})") })
 }
 
