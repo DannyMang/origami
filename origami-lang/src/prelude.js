@@ -436,8 +436,16 @@
   const base = { __proto__: null, in: 0, out: null, speed: 1, gain: 1, fade: [0, 0], scale: 1, opacity: 1, rotate: 0, shown: 1, shift: 0, loop: 1 }
   const leaf = f => line(n => (...a) => { at = n; const d = f(...a); return clip({ ...d, line: n, home: n, label: L[n] ?? d.label, id: ++N }) })
   const stem = p => p.split('/').pop().replace(/\.\w+$/, '')
-  const file = (kind, pick) => leaf(p => {
+  const swaps = { __proto__: null, position: 'pos', rotation: 'rotate', duration: 'for', muted: 'mute', width: 'scale', height: 'scale' }
+  const none = (k, o, only) => {
+    if (!o || typeof o !== 'object' || Array.isArray(o) || o.$) return
+    const [n] = Object.keys(o), m = swaps[n] ?? n
+    const some = k === 'sound' ? heard : Object.keys(ops).filter(m => !['each', 'shown', 'merge'].includes(m) && (k === 'video' || !loud.includes(m)))
+    if (n !== undefined) hint(`${k} has no option "${n}": ${some.includes(m) ? `write .${m}() after it` : `it takes only ${only}`}`)
+  }
+  const file = (kind, pick) => leaf((p, o) => {
     filed(kind, p)
+    none(kind, o, 'the path of a file')
     const m = JSON.parse(__probe(p, kind, at))
     must(kind === 'sound' ? m.audio : kind === 'image' ? m.video && m.dur <= 0.04 : m.video || m.audio, `${kind}("${p}") cannot be read as ${kind === 'image' ? 'a still image' : kind}`)
     return { kind, src: m.path, w: m.w, h: m.h, native: m.native, label: stem(p), ...pick(m) }
@@ -614,8 +622,9 @@
         return caption[n](s.replace(/<\/?(?:i|b|u|font)(?:\s[^>]*)?>|\{\\[^}]*\}/gi, '').trim(), o).at[n](t(a)).for[n](long)
       }).filter(Boolean))
     }),
-    color: leaf(c => {
+    color: leaf((c, o) => {
       must(['string', 'function'].includes(typeof c), 'color is written color("#203040")')
+      none('color', o, 'a hex colour')
       return { kind: 'color', src: paint(c), video: true, audio: false, label: c }
     }),
     rect: shape('rect', 2, 'rect(400, 120, { color: "#0008", radius: 12 })', ['color', 'radius'], ([w, h], o) => ({ w: Math.max(1, Math.round(w)), h: Math.max(1, Math.round(h)), radius: fin('radius', o.radius ?? 0) })),

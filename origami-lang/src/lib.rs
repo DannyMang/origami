@@ -5302,6 +5302,68 @@ cat(a, model('room.gltf', { animation: 'Run' }).trim(1, 4).speed(2), model('case
         }
     }
 
+    // options given to a video, sound, image or colour, which take none, are noted with the method that does the
+    // same where there is one, and the clip is made as it would be without them
+    #[test]
+    fn options_of_makers_that_take_none_are_noted() {
+        let dir = media("spare");
+        let path = "it takes only the path of a file";
+        for (made, options, says) in [
+            ("image('i.png'", "{ radius: 30 }", format!("image has no option \"radius\": {path}")),
+            (
+                "image('i.png'",
+                "{ width: 400 }",
+                "image has no option \"width\": write .scale() after it".into(),
+            ),
+            ("image('i.png'", "{ volume: 1 }", format!("image has no option \"volume\": {path}")),
+            (
+                "sound('a.wav'",
+                "{ volume: 0.1 }",
+                "sound has no option \"volume\": write .volume() after it".into(),
+            ),
+            (
+                "sound('a.wav'",
+                "{ opacity: 0.1 }",
+                format!("sound has no option \"opacity\": {path}"),
+            ),
+            (
+                "video('v.mp4'",
+                "{ loop: true }",
+                "video has no option \"loop\": write .loop() after it".into(),
+            ),
+            (
+                "video('v.mp4'",
+                "{ constructor: 1 }",
+                format!("video has no option \"constructor\": {path}"),
+            ),
+            (
+                "color('#ffffff'",
+                "{ opacity: 0.5 }",
+                "color has no option \"opacity\": write .opacity() after it".into(),
+            ),
+            (
+                "color('#ffffff'",
+                "{ radius: 9 }",
+                "color has no option \"radius\": it takes only a hex colour".into(),
+            ),
+        ] {
+            let clip = |more: &str| run(&dir, &format!("stack(\n  {made}{more})).for(1)")).unwrap();
+            let (got, want) = (clip(&format!(", {options}")), clip(""));
+            assert_eq!((got.note, want.note), (format!("line 2: {says}"), String::new()));
+            assert_eq!(
+                serde_json::to_string(&got.clips).unwrap(),
+                serde_json::to_string(&want.clips).unwrap()
+            );
+        }
+        for src in [
+            "stack(...['i.png'].map(image)).for(1)",
+            "stack(image('i.png', {}), image('i.png', null), image('i.png', 3), image('i.png', [3])).for(1)",
+            "stack(color('#ffffff', color('#000000'))).for(1)",
+        ] {
+            assert_eq!(run(&dir, src).unwrap().note, "", "{src}");
+        }
+    }
+
     // a clip copied with braces keeps its untouched settings, which can be called on the copy
     #[test]
     fn copied_clips_keep_their_settings() {

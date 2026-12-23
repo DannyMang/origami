@@ -36,7 +36,7 @@ PNG, JPEG, HEIC (iPhone photos), AVIF, JPEG XL, WebP, TIFF and more work: see [S
 
 Draws text, centered. Options: size, color.
 
-Options go in braces after the words. A name Origami does not know, such as `colour` for `color`, is an error on its line that says which option it most likely meant. The same holds for every call that takes options, `settings` included.
+Options go in braces after the words. A name Origami does not know, such as `colour` for `color`, is an error on its line that says which option it most likely meant. The same holds for every call that takes options, `settings` included. `video`, `sound`, `image` and `color` take none: braces after the path or the colour do nothing, and the status bar says what to write instead, like `.volume()` for `{ volume: 0.1 }`.
 
 ```origami
 settings({ size: [640, 360] })
