@@ -80,7 +80,7 @@ thread_local! {
     static TOLD: RefCell<(u32, Option<Instant>)> = RefCell::default();
 }
 
-fn find(dir: &Path, rel: &str) -> Option<PathBuf> {
+pub fn find(dir: &Path, rel: &str) -> Option<PathBuf> {
     let path = dir.join(rel);
     if path.is_file() {
         return Some(path);

@@ -40,7 +40,7 @@ pub fn top(l: &String) -> bool {
     !l.starts_with([' ', '\t', ')', ']', '}', '.'])
 }
 
-fn bare(l: &str) -> usize {
+pub fn bare(l: &str) -> usize {
     let (mut quote, mut skip) = (None, false);
     for (i, c) in l.char_indices() {
         match (quote, c) {

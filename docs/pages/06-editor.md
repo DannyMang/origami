@@ -75,11 +75,13 @@ Right-click a clip (a two-finger click) for this menu, or use the [keys](shortcu
 | Split at playhead | cuts a clip in two at the playhead: a video or sound by trimming each part, text, a picture, a colour or a shape by giving each part its own `.for`. Each part must be at least 0.04 seconds |
 | Cut | copies the clip's code and removes it |
 | Copy | copies the clip's code |
-| Paste at playhead | adds the clip last copied in this window to the script's `stack`, starting at the playhead |
+| Paste at playhead | adds the clip last copied to the script's `stack`, starting at the playhead |
 | Duplicate | adds a copy right after the clip |
 | Delete | removes the clip from the script |
 
 The keys act on the clip you clicked. Moving the playhead drops that selection, and the keys then act on the lowest clip under the playhead. To split a clip that lies over others, move the playhead first, click the clip, then press `s`.
+
+A clip copied in one window can be pasted in another. The paste holds the clip's files and values written out, such as `video("/Users/me/trip/surf.mp4").trim(0, 4)`, because names defined in one script are not known in the other. When a value cannot be written out that way, nothing is pasted and the status bar names it.
 
 Each of these rewrites the script and saves it, as do moving and trimming, and cmd+z undoes it. They rewrite only the clip's own call, so a clip that shares its line with others, such as `stack(intro, song.at(3.6))`, works too. Moving and trimming also work on a call that runs over several lines or has a comment after it, and on a clip made once inside a helper call, a list or a matte.
 

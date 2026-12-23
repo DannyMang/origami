@@ -190,7 +190,7 @@ impl Origami {
                 }
             }
             (true, "c" | "x") if free => self.copy(key.key == "x", cx),
-            (true, "v") if free => self.lay(),
+            (true, "v") if free => self.lay(cx),
             (true, "d") if free && self.mouse => self.twin(),
             (true, arrow @ ("left" | "right" | "up" | "down")) if self.cursor.is_some() => {
                 let to = ["home", "end", "top", "bottom"][["left", "right", "up", "down"].iter().position(|a| *a == arrow).unwrap_or(0)];

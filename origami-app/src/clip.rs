@@ -1,5 +1,6 @@
 use crate::{
     Origami,
+    carry::packed,
     edit::links,
     feel::{ENTER, enter},
     keys::{link, rewrite, secs, stamp},
@@ -10,7 +11,10 @@ use crate::{
 use gpui::{AnyElement, ClipboardItem, Context, Window, div, prelude::*, px, rgb};
 use origami_engine::{Preview, opens};
 use origami_lang::{Clip, Kind};
-use std::ops::Range;
+use std::{
+    ops::Range,
+    path::{Path, PathBuf},
+};
 
 fn nest(src: &str) -> Option<bool> {
     let (mut open, mut quote, mut note) = (vec![], None, false);
@@ -354,26 +358,36 @@ impl Origami {
         let Some((_, spot, item)) = self.usage(verb).filter(|(c, ..)| !(cut && self.alone(c, verb))) else {
             return;
         };
-        cx.write_to_clipboard(ClipboardItem::new_string(item.clone()));
+        let packed = packed(&self.lines, &item, self.script.parent().unwrap_or(Path::new("")));
+        cx.write_to_clipboard(ClipboardItem::new_string_with_json_metadata(item.clone(), (&self.script, packed)));
         (self.note, self.copied) = (format!("copied {item}"), item);
         if cut {
             self.change(|this| put(&mut this.lines, &spot, vec![]));
         }
     }
 
-    pub fn lay(&mut self) {
+    pub fn lay(&mut self, cx: &mut Context<Self>) {
         if self.locked() {
             return;
         }
-        if self.copied.is_empty() {
-            return self.note = "nothing copied yet: select a clip and press cmd+c".into();
-        }
-        let name: String = self.copied.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
-        if !self.copied[name.len()..].starts_with('(') && !self.lines.iter().any(|l| named(l) == Some(&name)) {
-            return self.note = format!("{name} is no longer defined in the script, nothing pasted");
-        }
+        let held = cx.read_from_clipboard().and_then(|i| serde_json::from_str(i.metadata()?).ok());
+        let copied = match held.filter(|(from, _): &(PathBuf, Result<String, String>)| *from != self.script) {
+            Some((_, Err(why))) => return self.note = why,
+            Some((_, Ok(item))) => {
+                let dir = self.script.parent().unwrap_or(Path::new("")).to_string_lossy();
+                item.replace(&format!("\"{dir}/"), "\"")
+            }
+            None if self.copied.is_empty() => return self.note = "nothing copied yet: select a clip and press cmd+c".into(),
+            None => {
+                let name: String = self.copied.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+                if !self.copied[name.len()..].starts_with('(') && !self.lines.iter().any(|l| named(l) == Some(&name)) {
+                    return self.note = format!("{name} is no longer defined in the script, nothing pasted");
+                }
+                self.copied.clone()
+            }
+        };
         let keep = |l: &String| !l.starts_with(".at(") && !l.starts_with(".shift(");
-        let chain: String = links(&self.copied).into_iter().filter(keep).collect();
+        let chain: String = links(&copied).into_iter().filter(keep).collect();
         let (item, mut row) = (format!("{chain}.at({})", (self.t * 100.).round() / 100.), 0);
         self.change(|this| row = placed(&mut this.lines, 0, &item, &["stack("]));
         self.sel = Some(self.tl.clips.len() as u32);
@@ -393,7 +407,7 @@ impl Origami {
                 .when(self.cuts(c, true).is_none() && self.part(c).is_none(), |d| d.text_color(rgb(DIM))),
             row("Cut", "\u{2318}X", cx, |t, cx| t.copy(true, cx)),
             row("Copy", "\u{2318}C", cx, |t, cx| t.copy(false, cx)),
-            row("Paste at playhead", "\u{2318}V", cx, |t, _| t.lay()),
+            row("Paste at playhead", "\u{2318}V", cx, |t, cx| t.lay(cx)),
             row("Duplicate", "\u{2318}D", cx, |t, _| t.twin()),
             div().h(px(1.)).my_1().bg(rgb(BORDER)),
             row("Delete", "\u{232b}", cx, |t, _| t.delete()).text_color(rgb(RED)),
@@ -459,8 +473,84 @@ mod tests {
             "twin" => o.twin(),
             "copy" => o.copy(false, cx),
             "cut" => o.copy(true, cx),
-            "lay" => o.lay(),
+            "lay" => o.lay(cx),
             _ => o.delete(),
+        }
+    }
+
+    // a clip copied in one window pastes in another with the values and files it names, and one that needs more of its
+    // own script is refused with a reason
+    #[gpui::test]
+    fn clips_paste_in_another_window(cx: &mut TestAppContext) {
+        let dir = crate::tests::scratch("carry");
+        for d in ["one/clips", "two"] {
+            fs::create_dir_all(dir.join(d)).unwrap();
+        }
+        crate::tests::film(&dir.join("one/clips/v.mp4"), "color=red:s=64x36:r=30:d=9", &[]);
+        let film = format!("video({:?})", dir.join("one/clips/v.mp4"));
+        let (from, cx) = crate::tests::window(cx, "carry-from", "color(\"#000\").for(1)");
+        let to = cx.update(|_, cx| {
+            cx.open_window(Default::default(), |_, cx| {
+                cx.new(|cx| {
+                    let mut app = crate::fresh(cx.focus_handle(), vec![]);
+                    app.script = dir.join("two/edit.js");
+                    app
+                })
+            })
+        });
+        let to = to.unwrap();
+        for (src, z, want) in [
+            (
+                "const v = video(\"clips/v.mp4\")\nstack(\n  v.trim(0, 4),\n  v.trim(4, 8).at(1),\n)",
+                1,
+                format!("{film}.trim(4, 8).at(2)"),
+            ),
+            (
+                "const size = 40, x = 1\nconst K = \"#ff0\" // yellow\nconst w = 3\nstack(\n  text(\"clips/v\", { color: K }).for(w),\n  color(\"#000\").for(9),\n)",
+                0,
+                "text(\"clips/v\", { color: \"#ff0\" }).for(3).at(2)".into(),
+            ),
+            (
+                "const size = 40\nstack(\n  text(\"a\", { size }).pos(t => t * 0.1, 0).for(3),\n  color(\"#000\").for(9),\n)",
+                0,
+                "text(\"a\", { size: 40 }).pos(t => t * 0.1, 0).for(3).at(2)".into(),
+            ),
+            (
+                "const v = video(\"clips/v\")\n  .trim(0, 4)\nstack(\n  v.speed(2),\n  color(\"#000\").for(9),\n)",
+                0,
+                format!("{film}.trim(0, 4).speed(2).at(2)"),
+            ),
+            (
+                "const { w } = { w: 3 }\nstack(\n  text(\"a\").for(w),\n  color(\"#000\").for(9),\n)",
+                0,
+                "w is only in the script you copied from, nothing pasted: copy its code over first".into(),
+            ),
+        ] {
+            from.update(cx, |o, cx| {
+                o.script = dir.join("one/edit.js");
+                fs::write(&o.script, src).unwrap();
+                o.lines = src.lines().map(String::from).collect();
+                o.tl = Arc::new(origami_lang::eval(&o.script, false, origami_engine::footprint).unwrap());
+                (o.agreed, o.sel) = (o.lines.clone(), Some(z));
+                o.copy(false, cx);
+                assert!(o.note.starts_with("copied "), "{}", o.note);
+            });
+            let first = "stack(\n  color(\"#000\").for(9),\n)";
+            let (text, note) = to
+                .update(cx, |o, _, cx| {
+                    (o.lines, o.t) = (first.lines().map(String::from).collect(), 2.);
+                    o.lay(cx);
+                    (o.lines.join("\n"), o.note.clone())
+                })
+                .unwrap();
+            match want.contains("nothing pasted") {
+                true => assert_eq!((text.as_str(), note), (first, want)),
+                false => {
+                    assert!(text.contains(&want), "{want}\n{text}\n{note}");
+                    let tl = origami_lang::eval(&dir.join("two/edit.js"), false, origami_engine::footprint).unwrap();
+                    assert_eq!(tl.clips.len(), 2);
+                }
+            }
         }
     }
 
@@ -468,12 +558,12 @@ mod tests {
     #[gpui::test]
     fn conflicts_refuse_new_clips(cx: &mut TestAppContext) {
         let (view, cx) = crate::tests::window(cx, "clip-rift", "color(\"#000\").for(1)");
-        view.update(cx, |o, _| {
+        view.update(cx, |o, cx| {
             (o.rifts, o.clash, o.copied) = (vec![(0, 1, 0)], true, "text(\"a\")".into());
-            let adds: [fn(&mut Origami); 2] = [Origami::lay, |o| o.land(&["a.srt"], 0.)];
+            let adds: [fn(&mut Origami, &mut Context<Origami>); 2] = [Origami::lay, |o, _| o.land(&["a.srt"], 0.)];
             for add in adds {
                 o.note.clear();
-                add(o);
+                add(o, cx);
                 assert_eq!((o.lines.len(), o.sel), (1, None));
                 assert!(o.note.starts_with("the file changed on disk"), "{}", o.note);
             }
