@@ -39,12 +39,16 @@ pub fn save(path: &Path, data: impl AsRef<[u8]>) -> io::Result<()> {
     wrote
 }
 
-pub fn load(path: &Path) -> io::Result<String> {
+pub fn slurp(path: &Path) -> io::Result<Vec<u8>> {
     match fs::metadata(path)? {
         m if !m.is_file() => Err(io::Error::other("not a plain file")),
         m if m.len() > 1 << 24 => Err(io::Error::other("the file is over 16 MB")),
-        _ => fs::read_to_string(path),
+        _ => fs::read(path),
     }
+}
+
+pub fn load(path: &Path) -> io::Result<String> {
+    String::from_utf8(slurp(path)?).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "stream did not contain valid UTF-8"))
 }
 
 #[cfg(test)]

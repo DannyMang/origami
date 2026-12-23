@@ -603,11 +603,15 @@
     captions: line(n => (p, o) => {
       at = n
       filed('captions', p)
-      return pile(JSON.parse(__read(p, 'captions', n)).map(([row, b]) => {
-        const [cue, a, z, s] = b.match(/^(\S+?)[ \t]*-->[ \t]*(\S+)[^\n]*\n([\s\S]+)/m) ?? [], t = x => T(x.replace(',', '.'))
+      const cues = JSON.parse(__read(p, 'captions', n)), t = x => T(x.replace(',', '.'))
+      if (!cues.length) hint(`captions("${p}") has no captions: each one needs a line with its times, like 00:00:01,000 --> 00:00:04,000`)
+      return pile(cues.map(([row, a, z, s]) => {
         at = n
-        if (a && !(t(z) > t(a))) must(false, `captions("${p}") line ${row + b.slice(0, b.indexOf(cue)).split('\n').length - 1}: ${a} --> ${z} is not a time range like 00:00:01,000 --> 00:00:04,000`)
-        return a && caption[n](s.replace(/<\/?(?:i|b|u|font)(?:\s[^>]*)?>|\{\\[^}]*\}/gi, '').trim(), o).at[n](t(a)).for[n](t(z) - t(a))
+        if (!z) return hint(`captions("${p}") line ${row}: ${a} is not a time range like 00:00:01,000 --> 00:00:04,000, so this caption is left out`)
+        const where = `captions("${p}") line ${row}: ${a} --> ${z}`, long = t(z) - t(a)
+        if (long === 0) return hint(`${where} ends when it starts, so this caption is left out`)
+        must(long > 0, `${where} is not a time range like 00:00:01,000 --> 00:00:04,000`)
+        return caption[n](s.replace(/<\/?(?:i|b|u|font)(?:\s[^>]*)?>|\{\\[^}]*\}/gi, '').trim(), o).at[n](t(a)).for[n](long)
       }).filter(Boolean))
     }),
     color: leaf(c => {
