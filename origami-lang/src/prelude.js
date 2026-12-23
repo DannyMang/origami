@@ -462,7 +462,7 @@
     const wrap = o.width === undefined ? wide : o.width
     must(wrap == null || typeof wrap === 'number' && wrap > 0 && wrap <= 4, 'width is a share of the frame\'s width, like 0.8')
     if (!['left', 'center', 'right'].includes(o.align ?? 'center')) throw new Error(lined(`align is "left", "center" or "right"`))
-    must(Number.isFinite(o.size ?? size) && (o.size ?? size) >= 0, 'size takes a number, 0 or more')
+    must(o.size == null || Number.isFinite(o.size) && o.size >= 0, 'size takes a number, 0 or more')
     const font = o.font == null ? undefined : typeface(o.font)
     const out = {
       kind: 'text', src: String(s), video: true, audio: false, size: o.size ?? size, color: paint(o.color ?? '#ffffff'), font: font ? font[0] : '', pos, label: String(s),
@@ -607,7 +607,7 @@
     sound: file('sound', m => ({ video: false, audio: m.audio, out: m.dur, total: m.dur })),
     image: file('image', () => ({ video: true, audio: false })),
     text: words('text', 72),
-    caption: words('caption', 44, [null, 0.84], 0.9),
+    caption: words('caption', undefined, [null, 0.84], 0.9),
     captions: line(n => (p, o) => {
       at = n
       filed('captions', p)
@@ -874,7 +874,7 @@
     return {
       line: c.line, kind: c.kind, src: unless(c.src, ''), w: unless(c.kind === 'group' ? W[0] : c.w ?? 0, 0), h: unless(c.kind === 'group' ? W[1] : c.h ?? 0, 0), id: unless(c.id, 0), into: unless(c.into, 0), start: unless(c.start, 0), end: c.end, src_in: unless(c.in, 0), speed: unless(c.speed, 1), z: unless(z, 0),
       scale: unless(scale, 1), pos, gain: unless(c.gain, 1), fade: zeros(c.fade.map(f => Math.min(f, c.end - c.start))), veils: dims(c), label: c.label, home: unless(c.home, 0), total: unless(c.total ?? 0, 0),
-      video: unless(c.video, true), audio: unless(c.audio, false), size: unless(c.fov ? 18 * W[1] / W[0] / Math.tan(c.fov / 2) : c.size ?? 0, 0), color: unless(c.color ?? '', ''), font: unless(c.font ?? '', ''), face: c.face, grade: c.grade,
+      video: unless(c.video, true), audio: unless(c.audio, false), size: unless(c.fov ? 18 * W[1] / W[0] / Math.tan(c.fov / 2) : c.size ?? (c.kind === 'text' ? Math.min(...W) * 44 / 1080 : 0), 0), color: unless(c.color ?? '', ''), font: unless(c.font ?? '', ''), face: c.face, grade: c.grade,
       radius: unless(c.radius ?? 0, 0), ends: zeros(c.ends ?? [0, 0, 0, 0]), background: unless(c.background ?? '', ''), align: unless(c.align ?? '', ''), wrap: unless((c.wrap ?? 0) * W[0], 0),
       opacity: unless(opacity, 1), rotate: unless(rotate, 0), shown: unless(shown, 1),
       parts,

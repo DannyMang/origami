@@ -45,7 +45,7 @@ text("summer 2026", { size: 96, color: "#ffcc00" }).for(3)
 
 | Option | What it takes | Default |
 |---|---|---|
-| `size` | the font size in pixels, 0 or more | 72, or 44 on a `caption` |
+| `size` | the font size in pixels, 0 or more | 72. On a `caption`, 44 at 1080p, [scaled to the frame](#caption) |
 | `color` | a [colour](#color) | `"#ffffff"` |
 | `font` | a `.ttf`, `.otf` or `.ttc` file, or the name of an installed font, such as `"Impact"` or `"Helvetica Neue"` | Helvetica Neue |
 | `background` | a colour for a plate behind the text | none |
@@ -100,7 +100,7 @@ stack(
 ```
 
 - A caption wraps at nine tenths of the frame's width unless you give another `width`. `width: null` turns wrapping off and keeps it on the rows you typed.
-- The text is 44 pixels unless you give a `size`, whatever the size of the frame. In a small frame give a smaller one.
+- Without a `size` it scales with the frame's shorter side: 44 pixels at 1920x1080 and 1080x1920, 29 at 1280x720, 88 in 4K.
 - Its top edge sits 0.84 of the way down the frame, so more rows grow downwards. At the default size on a 1920x1080 frame three rows fit and a fourth runs past the bottom edge. For long captions give a smaller `size`, or move them up with `.pos(null, 0.7)`, which keeps them centered across the frame.
 
 ## captions
