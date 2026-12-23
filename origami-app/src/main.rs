@@ -47,7 +47,7 @@ mod words;
 use gpui::{App, Application, Bounds, Context, FocusHandle, Keystroke, Pixels, Point, RenderImage, Window, point, px, size};
 use image::{Frame, RgbaImage};
 use mouse::Grab;
-use origami_engine::{Look, Player, Preview, fontless, footprint, halt, near, peaks, thumb, warm};
+use origami_engine::{Film, Look, Player, Preview, film, fontless, footprint, halt, near, peaks, pressure, thumb, warm};
 use origami_lang::{Clip, Kind, Timeline};
 use std::{
     cell::RefCell,
@@ -76,6 +76,8 @@ enum Mode {
 }
 
 const SLOW: Duration = Duration::from_millis(100);
+
+type Shot = (i64, usize, (usize, usize));
 
 enum Asset {
     Thumb(Arc<RenderImage>),
@@ -170,11 +172,13 @@ struct Origami {
     help: bool,
     preview: Arc<Mutex<Preview>>,
     image: Option<Arc<RenderImage>>,
-    shown: Option<(i64, usize, (usize, usize))>,
+    shown: Option<Shot>,
+    ready: Vec<(Shot, Option<Look>, Arc<RenderImage>)>,
+    back: bool,
     rough: bool,
     rest: Option<Instant>,
     sought: Option<(Instant, bool)>,
-    fine: Option<((i64, usize, (usize, usize)), Instant)>,
+    fine: Option<(Shot, Instant)>,
     toil: Duration,
     halt: Arc<AtomicBool>,
     busy: bool,
@@ -286,6 +290,7 @@ impl Origami {
     fn seek(&mut self, t: f64) {
         let was = self.t;
         self.t = (t.max(0.).min(self.end()) * self.fps() + 1e-6).round() / self.fps();
+        self.back = self.t < was;
         self.sel = self.sel.filter(|_| self.motion || self.web);
         self.sought = (!self.scrubbing).then(|| (Instant::now(), self.t != was));
         match self.scrubbing {
@@ -468,14 +473,88 @@ impl Origami {
         cx.notify();
     }
 
+    fn wide(&self) -> f32 {
+        f32::from(self.sheet().size.width) * self.dense
+    }
+
+    fn idle(&self) -> bool {
+        self.player.is_none() && !self.scrubbing
+    }
+
+    fn here(&self) -> Shot {
+        let whole = Preview::size(&self.tl, self.wide() as f64, true);
+        ((self.t * self.fps()).round() as i64, self.rev, whole)
+    }
+
+    fn sharp(&self) -> bool {
+        self.idle() && !self.rough && self.shown == Some(self.here())
+    }
+
+    fn nearby(&self) -> Vec<i64> {
+        let ((f, _, (w, h)), last) = (self.here(), (self.end() * self.fps()).round() as i64);
+        let most = ((60i64 << 20) >> (2 * (pressure() - 1))) / (w * h * 4) as i64;
+        let near = (0..most.min(12)).map(|i| if i % 3 == 1 { -i / 3 - 1 } else { (2 * i + 3) / 3 });
+        let way = if self.back { -1 } else { 1 };
+        [0].into_iter()
+            .chain(near)
+            .map(|i| f + i * way)
+            .filter(|i| (0..=last).contains(i))
+            .collect()
+    }
+
+    fn early(&mut self, cx: &mut Context<Self>) {
+        let rested = self.ready.len() > 1 || self.rest.is_some_and(|r| r.elapsed() > Duration::from_millis(300));
+        if self.busy || !rested || !self.sharp() {
+            return;
+        }
+        let (here, fps) = (self.here(), self.fps());
+        let filmed = |f: i64| {
+            let live = |c: &&Clip| c.kind == Kind::Model && c.start <= f as f64 / fps && (f as f64) / fps < c.end;
+            self.tl
+                .clips
+                .iter()
+                .filter(live)
+                .all(|c| matches!(film(&self.tl, c), Film::Ready(_)))
+        };
+        let missing = |f: &i64| self.ready.iter().all(|r| r.0.0 != *f) && filmed(*f);
+        let Some(f) = self.nearby().into_iter().find(missing) else {
+            return;
+        };
+        let want = (f, here.1, here.2);
+        (self.busy, self.fine) = (true, Some((want, Instant::now() - SLOW)));
+        let (preview, tl, look, halt) = (self.preview.clone(), self.tl.clone(), self.look, self.halt.clone());
+        let draw = cx.background_executor().spawn(async move {
+            let mut preview = preview.lock().unwrap();
+            (preview.look, preview.live, preview.halt, preview.fast) = (look, false, halt, false);
+            (preview.frame(&tl, f as f64 / fps, want.2), preview.rough)
+        });
+        cx.spawn(async move |this, cx| {
+            let (px, rough) = draw.await;
+            this.update(cx, |this, cx| {
+                (this.busy, this.fine) = (false, None);
+                if !this.halt.swap(false, Ordering::Relaxed) && !rough {
+                    this.ready.push((want, look, bitmap(px, want.2.0, want.2.1)));
+                }
+                this.refresh(cx);
+            })
+        })
+        .detach();
+    }
+
+    fn swap(&mut self, image: Arc<RenderImage>, cx: &mut Context<Self>) {
+        if let Some(old) = self.image.replace(image) {
+            cx.drop_image(old, None);
+        }
+        self.rest = Some(Instant::now());
+        cx.notify();
+    }
+
     fn refresh(&mut self, cx: &mut Context<Self>) -> bool {
-        let (wide, idle) = (
-            f32::from(self.sheet().size.width) * self.dense,
-            self.player.is_none() && !self.scrubbing,
-        );
-        let (at, whole) = ((self.t * self.fps()).round() as i64, Preview::size(&self.tl, wide as f64, true));
+        let (wide, idle, here, near) = (self.wide(), self.idle(), self.here(), self.nearby());
+        self.ready
+            .retain(|r| idle && r.1 == self.look && (r.0.1, r.0.2) == (here.1, here.2) && near.contains(&r.0.0));
         let still = idle
-            && (self.shown == Some((at, self.rev, whole))
+            && (self.shown == Some(here)
                 || self
                     .sought
                     .is_none_or(|(since, moved)| moved && self.toil < SLOW || since.elapsed() > Duration::from_millis(200)));
@@ -483,13 +562,21 @@ impl Origami {
         let pace = if idle { self.pace.max(0.5) } else { self.pace };
         let lean = (wide as f64).min(1920.).min(self.tl.size.0 as f64) * pace;
         let (w, h) = Preview::size(&self.tl, if deep { lean } else { wide as f64 }, still);
-        let want = (at, self.rev, (w, h));
+        let (whole, want) = (here.2, (here.0, here.1, (w, h)));
         if self.scrubbing && !self.busy && self.shown == Some(want) && self.rest.is_some_and(|r| r.elapsed() > Duration::from_millis(150)) {
             self.rest = None;
             let (preview, tl, t, size) = (self.preview.clone(), self.tl.clone(), want.0 as f64 / self.fps(), whole);
             cx.background_executor()
                 .spawn(async move { preview.lock().unwrap().prime(&tl, t, size) })
                 .detach();
+        }
+        if self.sharp() {
+            return false;
+        }
+        if let Some(image) = self.ready.iter().find(|r| r.0 == here).map(|r| r.2.clone()) {
+            (self.shown, self.rough) = (Some(here), false);
+            self.swap(image, cx);
+            return true;
         }
         if self.fine.is_some_and(|(f, at)| f != want && at.elapsed() > SLOW) {
             self.halt.store(true, Ordering::Relaxed);
@@ -521,16 +608,22 @@ impl Origami {
                     this.refresh(cx);
                     return;
                 }
-                if let Some(old) = this.image.replace(bitmap(px, w, h)) {
-                    cx.drop_image(old, None);
+                let image = bitmap(px, w, h);
+                if still && !rough && !fast {
+                    this.ready.push((want, look, image.clone()));
                 }
+                if this.sharp() {
+                    this.busy = false;
+                    return;
+                }
+                this.swap(image, cx);
                 this.boot = this.boot.filter(|_| want.1 != this.rev);
                 if this.shown.is_none_or(|s| s.1 != want.1) {
                     let tl = this.tl.clone();
                     cx.background_executor().spawn(async move { warm(&tl, 0.) }).detach();
                 }
                 let settled = deep && this.shown.is_some_and(|s| s.2 == want.2);
-                (this.busy, this.shown, this.rough, this.rest) = (false, Some(want), rough, Some(Instant::now()));
+                (this.busy, this.shown, this.rough) = (false, (this.look == look).then_some(want), rough);
                 let frames = began.elapsed().as_secs_f64() * this.fps();
                 this.lag = match (settled, frames > 1., frames < 0.4) {
                     (true, true, _) => this.lag.max(0) + 1,
@@ -542,7 +635,6 @@ impl Origami {
                     (this.pace, this.lag) = ((this.pace * step).clamp(0.125, 1.), 0);
                 }
                 this.refresh(cx);
-                cx.notify();
             })
         })
         .detach();
@@ -685,6 +777,10 @@ impl Origami {
         if !self.refresh(cx) && was != (self.t, self.player.is_some()) {
             cx.notify();
         }
+        match window.is_window_active() {
+            true => self.early(cx),
+            false => self.ready.clear(),
+        }
         self.fill(cx);
     }
 
@@ -806,6 +902,8 @@ fn fresh(focus: FocusHandle, recent: Vec<PathBuf>) -> Origami {
         preview: Arc::default(),
         image: None,
         shown: None,
+        ready: vec![],
+        back: false,
         rough: false,
         rest: None,
         sought: None,

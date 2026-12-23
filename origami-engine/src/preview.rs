@@ -91,6 +91,13 @@ static RAM: LazyLock<u64> = LazyLock::new(|| {
     ram
 });
 
+pub fn pressure() -> u32 {
+    let (mut level, mut size) = (1u32, size_of::<u32>());
+    let name = c"kern.memorystatus_vm_pressure_level".as_ptr();
+    unsafe { sysctlbyname(name, (&raw mut level).cast(), &mut size, ptr::null(), 0) };
+    level.clamp(1, 4)
+}
+
 fn fit(ram: u64) -> (usize, usize) {
     ((ram / 8).clamp(1 << 28, 1 << 30) as usize, if ram > 8 << 30 { 6 } else { 4 })
 }
