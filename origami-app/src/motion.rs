@@ -837,6 +837,9 @@ impl Origami {
             self.zoom = (from.ln() + dx * s.gain[0]).exp();
             return self.magnify(1.);
         }
+        if self.locked() {
+            return;
+        }
         let Some(c) = self.opened().cloned() else { return };
         let (len, fps) = (c.end - c.start, self.fps());
         let old = mem::replace(&mut self.lines, self.base.clone());
@@ -926,6 +929,39 @@ stack(shot, title.shift(1), tag, note, text(\"inline\").for(2))";
 
     fn set(src: &str, row: usize, name: &str, new: &str) -> String {
         edit(src, row, Kind::Text, name, |_| new.into())
+    }
+
+    // dragging a clip on the timeline or in the preview changes nothing while a conflict is open, and works again once it is settled
+    #[gpui::test]
+    fn drags_wait_for_a_conflict(cx: &mut gpui::TestAppContext) {
+        use gpui::{point, px};
+        let (view, cx) = crate::tests::window(cx, "motion-rift", "stack(\n  text(\"a\")\n    .at(1)\n    .for(4),\n)");
+        cx.run_until_parked();
+        let mut drag = |rifts: Vec<crate::merge::Rift>| {
+            view.update_in(cx, |o, window, _| {
+                let (was, c) = (o.lines.clone(), o.tl.clips[0].clone());
+                (o.clash, o.rifts) = (!rifts.is_empty(), rifts);
+                let x = px(o.lead() + (3. / o.per_px(window)) as f32);
+                o.grab(&c, x, window);
+                o.drag_to(x + px(60.), window);
+                let timeline = o.lines != was;
+                o.release();
+                o.lines.clone_from(&was);
+                o.sel = Some(c.z);
+                o.seize(
+                    point(px(0.), px(0.)),
+                    [0.001, 0.001, 0.],
+                    Pull::Place([Some(0.5), Some(0.5)], [0.1, 0.1]),
+                );
+                o.slide(point(px(50.), px(20.)));
+                let preview = o.lines != was;
+                o.release();
+                o.lines = was;
+                (timeline, preview)
+            })
+        };
+        assert_eq!(drag(vec![(4, 1, 0)]), (false, false));
+        assert_eq!(drag(vec![]), (true, true));
     }
 
     // a list of keyframes in the script is read into separate keyframes and written back unchanged,

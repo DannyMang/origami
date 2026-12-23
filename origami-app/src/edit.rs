@@ -124,9 +124,16 @@ impl Origami {
         }
     }
 
-    fn mutate(&mut self, f: impl FnOnce(&mut Self)) -> bool {
-        if !self.rifts.is_empty() {
+    pub fn locked(&mut self) -> bool {
+        let locked = !self.rifts.is_empty();
+        if locked {
             self.note = "the file changed on disk: accept one side of each conflict, above the code".into();
+        }
+        locked
+    }
+
+    fn mutate(&mut self, f: impl FnOnce(&mut Self)) -> bool {
+        if self.locked() {
             return false;
         }
         let old = self.lines.clone();

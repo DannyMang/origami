@@ -246,7 +246,7 @@ impl Origami {
             dt = near.filter(|n| (n - dt).abs() < snap).unwrap_or(dt);
         }
         let dt = self.halt(&grab, &c, dt);
-        if dt != was {
+        if dt != was && !self.locked() {
             self.lines = self.base.clone();
             self.reshape(&grab, &c, dt);
             self.store();
