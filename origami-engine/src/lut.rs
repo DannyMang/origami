@@ -8,7 +8,7 @@ use std::{
     time::SystemTime,
 };
 
-pub type Stamp = (u64, u64, Option<SystemTime>);
+pub type Stamp = (u64, u64, u64, Option<SystemTime>);
 type Files = LruCache<Stamp, Option<Arc<Lut>>>;
 
 static FILES: LazyLock<Mutex<Files>> = LazyLock::new(|| Mutex::new(LruCache::new(NonZeroUsize::new(32).unwrap())));
@@ -54,7 +54,7 @@ pub fn bands<T: Send>(out: &mut [T], unit: usize, most: usize, f: impl Fn(usize,
 
 pub fn stamp(path: &str) -> Option<Stamp> {
     let m = fs::metadata(path).ok()?;
-    Some((m.dev(), m.ino(), m.modified().ok()))
+    Some((m.dev(), m.ino(), m.len(), m.modified().ok()))
 }
 
 impl Lut {

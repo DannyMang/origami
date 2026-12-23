@@ -111,6 +111,7 @@ impl Origami {
         (self.comments, self.commenting, self.writing, self.recalled) = (comment::read(&self.script), false, None, None);
         self.marks.clear();
         (self.tl, self.rev, self.shown, self.boot) = (Arc::default(), self.rev + 1, None, Some((Instant::now(), false)));
+        self.walls.clear();
         if let Some(old) = self.image.take() {
             cx.drop_image(old, None);
         }
@@ -1215,25 +1216,438 @@ mod tests {
         assert_eq!(state(cx), (0., Some((0., true)), false));
     }
 
-    // stepping to another frame draws a quick smaller picture first,
-    // then the full-quality picture once the playhead rests
+    // stepping to another frame draws it in full at once. after slow pictures a smaller one comes first,
+    // and the full one follows by the time the playhead rests. a full picture never turns back into a smaller one,
+    // and an edit still shows one at playback's size first
     #[gpui::test]
-    fn steps_draw_light_then_in_full(cx: &mut gpui::TestAppContext) {
+    fn steps_draw_in_full_unless_that_is_slow(cx: &mut gpui::TestAppContext) {
         let src = "settings({ size: [64, 36], shutter: 180 })\nstack(color(\"#000\"), rect(20, 20).depth(keys([0, 0], [1, 1]))).for(1)";
         let (view, cx) = window(cx, "step", src);
-        let drawn = |cx: &mut gpui::VisualTestContext| {
-            view.update_in(cx, |o, window, cx| o.tick(window, cx));
+        view.update_in(cx, |o, window, cx| o.tick(window, cx));
+        cx.run_until_parked();
+        for (t, toil, full) in [(0.25, 0, true), (0.5, 1, false), (0.25, 0, true)] {
+            let first = view.update_in(cx, |o, window, cx| {
+                (o.pace, o.toil) = (0.125, Duration::from_secs(toil));
+                o.seek(t);
+                o.tick(window, cx);
+                o.busy.then_some(o.fine.is_some())
+            });
+            assert_eq!(first, Some(full), "{t}");
             cx.run_until_parked();
-            view.update(cx, |o, _| o.shown.map(|s| s.2))
-        };
-        drawn(cx);
-        view.update(cx, |o, _| {
-            o.pace = 0.5;
-            o.seek(0.5);
+            view.update_in(cx, |o, window, cx| {
+                o.sought = o.sought.map(|s| (s.0 - Duration::from_secs(1), s.1));
+                o.tick(window, cx);
+            });
+            cx.run_until_parked();
+            assert_eq!(view.update(cx, |o, _| o.shown.map(|s| s.2)), Some((64, 36)), "{t}");
+        }
+        let drafts = view.update_in(cx, |o, window, cx| {
+            (o.toil, o.sought) = (Duration::from_secs(1), Some((Instant::now(), true)));
+            o.tick(window, cx);
+            let kept = !o.busy;
+            (o.toil, o.rev) = (Duration::ZERO, o.rev + 1);
+            o.seek(o.t);
+            o.tick(window, cx);
+            (kept, o.busy && o.fine.is_none())
         });
-        assert_eq!(drawn(cx), Some((32, 18)));
-        view.update(cx, |o, _| o.sought = o.sought.map(|s| s - Duration::from_secs(1)));
-        assert_eq!(drawn(cx), Some((64, 36)));
+        assert_eq!(drafts, (true, true));
+        cx.run_until_parked();
+        assert!(view.update(cx, |o, _| o.shown.is_some_and(|s| s.2.0 < 32)));
+    }
+
+    fn rested(view: &gpui::Entity<crate::Origami>, cx: &mut gpui::VisualTestContext) -> Vec<i64> {
+        view.update(cx, |o, _| o.walls.clear());
+        calm(view, cx)
+    }
+
+    fn calm(view: &gpui::Entity<crate::Origami>, cx: &mut gpui::VisualTestContext) -> Vec<i64> {
+        for _ in 0..30 {
+            let done = view.update_in(cx, |o, window, cx| {
+                let past = Duration::from_secs(1);
+                o.toil = Duration::ZERO;
+                o.rest = o.rest.map(|r| r - past);
+                o.sought = o.sought.map(|s| (s.0 - past, s.1));
+                o.tick(window, cx);
+                !o.busy && o.sharp()
+            });
+            cx.run_until_parked();
+            if done {
+                break;
+            }
+        }
+        view.update(cx, |o, _| {
+            let mut frames: Vec<i64> = o.ready.iter().map(|r| r.0.0).collect();
+            frames.sort();
+            assert!(!o.busy && o.ready.iter().all(|r| r.0.1 == o.rev && r.1 == o.look));
+            frames
+        })
+    }
+
+    fn slowly(view: &gpui::Entity<crate::Origami>, cx: &mut gpui::VisualTestContext) {
+        let (held, preview) = (std::sync::mpsc::channel(), view.update(cx, |o, _| o.preview.clone()));
+        let hold = std::thread::spawn(move || {
+            let _preview = preview.lock().unwrap();
+            held.0.send(()).unwrap();
+            std::thread::sleep(crate::SLOW);
+        });
+        held.1.recv().unwrap();
+        cx.run_until_parked();
+        hold.join().unwrap();
+    }
+
+    fn fresh(o: &crate::Origami, frame: i64) -> Vec<u8> {
+        let mut preview = origami_engine::Preview::default();
+        (preview.look, preview.live) = (o.look, false);
+        preview.frame(&o.tl, frame as f64 / o.fps(), (64, 36))
+    }
+
+    // once the playhead rests, the frames around it are drawn before they are asked for: more of them the way the
+    // last step went, each the same as one drawn from scratch, and stepping onto one shows it without drawing.
+    // when they are all there nothing more is drawn, and playing or leaving the window drops them
+    #[gpui::test]
+    fn frames_are_ready_before_a_step(cx: &mut gpui::TestAppContext) {
+        film(&env::temp_dir().join("origami-ahead-test.mp4"), "testsrc2=s=64x36:r=30:d=2", &[]);
+        let src = "settings({ size: [64, 36], fps: 30, shutter: 180 })\nstack(video(\"origami-ahead-test.mp4\"), \
+                   rect(20, 20).depth(keys([0, 0], [1, 1])), text(\"a\", { size: 12 }))";
+        let (view, cx) = window(cx, "ready-frames", src);
+        view.update_in(cx, |o, window, _| {
+            window.activate_window();
+            o.seek(1.);
+        });
+        cx.run_until_parked();
+        assert_eq!(rested(&view, cx), (26..=38).collect::<Vec<_>>());
+        for (to, frames) in [(31., 27..=39), (30., 22..=34), (29., 21..=33), (30., 26..=38)] {
+            view.update_in(cx, |o, window, cx| {
+                o.seek(to / 30.);
+                o.tick(window, cx);
+                assert_eq!((o.shown.map(|s| s.0), o.rough), (Some(to as i64), false));
+                assert_eq!(o.image.as_ref().unwrap().as_bytes(0).unwrap(), fresh(o, to as i64), "{to}");
+            });
+            cx.run_until_parked();
+            assert_eq!(rested(&view, cx), frames.collect::<Vec<_>>());
+            view.update(cx, |o, _| {
+                for r in &o.ready {
+                    assert_eq!(r.2.as_bytes(0).unwrap(), fresh(o, r.0.0), "{} from {to}", r.0.0);
+                }
+            });
+        }
+        view.update_in(cx, |o, window, cx| {
+            o.toggle();
+            o.tick(window, cx);
+            assert!(o.ready.is_empty() && o.player.is_some());
+            o.toggle();
+        });
+        cx.run_until_parked();
+        assert!(!rested(&view, cx).is_empty());
+        cx.deactivate_window();
+        assert!(rested(&view, cx).is_empty());
+    }
+
+    // a frame drawn early is never shown once the script, a file it uses or the view has changed,
+    // even when the change comes while it is being drawn
+    #[gpui::test]
+    fn ready_frames_never_go_stale(cx: &mut gpui::TestAppContext) {
+        let name = format!("origami-stale-{}.mp4", std::process::id());
+        let media = env::temp_dir().join(&name);
+        film(&media, "color=red:s=64x36:r=30:d=2", &[]);
+        let src = |fill: &str| {
+            format!("settings({{ size: [64, 36], fps: 30 }})\nstack(video(\"{name}\"), rect(20, 20, {{ color: \"{fill}\" }}).depth(0))")
+        };
+        let (view, cx) = window(cx, "stale-frames", &src("#0f0"));
+        view.update_in(cx, |o, window, _| {
+            window.activate_window();
+            o.seek(1.);
+        });
+        cx.run_until_parked();
+        let path = view.update(cx, |o, _| o.script.clone());
+        for change in 0..3 {
+            for drawing in [false, true] {
+                assert_eq!(rested(&view, cx).len(), 13);
+                view.update_in(cx, |o, window, cx| {
+                    if drawing {
+                        o.ready.truncate(3);
+                        o.tick(window, cx);
+                        assert!(o.busy);
+                    }
+                    match change {
+                        0 => fs::write(&path, src(if drawing { "#00f" } else { "#fff" })).unwrap(),
+                        1 => film(&media, &format!("color=gray:s=64x36:r=30:d={}", 3 + drawing as u8), &[]),
+                        _ => o.view(),
+                    }
+                    o.watch(cx);
+                });
+                cx.run_until_parked();
+                for to in [31., 32., 31., 30.] {
+                    view.update_in(cx, |o, window, cx| {
+                        o.seek(to / 30.);
+                        o.tick(window, cx);
+                    });
+                    cx.run_until_parked();
+                    rested(&view, cx);
+                    view.update(cx, |o, _| {
+                        let image = o.image.as_ref().unwrap().as_bytes(0).unwrap();
+                        assert_eq!(o.shown.map(|s| s.0), Some(to as i64));
+                        assert_eq!(image, fresh(o, to as i64), "{change} {drawing} {to}");
+                    });
+                }
+            }
+        }
+        let _ = fs::remove_file(media);
+    }
+
+    // when a full picture takes long, nothing is drawn early: one slow frame stops the next,
+    // and a cancelled one never makes the pictures look quicker than they are. the first full picture after a jump
+    // or after one of another size has its layers to rebuild, so its time does not count in full
+    #[gpui::test]
+    fn slow_pictures_draw_no_frames_early(cx: &mut gpui::TestAppContext) {
+        let src = "settings({ size: [64, 36], fps: 30 })\nstack(color(\"#f00\"), rect(20, 20).depth(0)).for(4)";
+        let (view, cx) = window(cx, "slow-frames", src);
+        view.update_in(cx, |o, window, _| {
+            window.activate_window();
+            o.seek(2.);
+        });
+        cx.run_until_parked();
+        rested(&view, cx);
+        let slow = Duration::from_secs(1);
+        let starts = |cx: &mut gpui::VisualTestContext, toil: Duration| {
+            view.update_in(cx, |o, window, cx| {
+                (o.toil, o.rest) = (toil, o.rest.map(|r| r - slow));
+                o.ready.truncate(1);
+                o.tick(window, cx);
+                o.busy
+            })
+        };
+        assert!(!starts(cx, slow));
+        assert!(starts(cx, Duration::ZERO));
+        slowly(&view, cx);
+        let after = view.update_in(cx, |o, window, cx| {
+            o.tick(window, cx);
+            (o.toil >= crate::SLOW, o.busy, o.ready.len())
+        });
+        assert_eq!(after, (true, false, 2));
+        assert!(starts(cx, Duration::ZERO));
+        let tl = view.update(cx, |o, _| {
+            o.toil = slow;
+            o.halt.store(true, std::sync::atomic::Ordering::Relaxed);
+            std::mem::take(&mut o.tl)
+        });
+        cx.run_until_parked();
+        view.update(cx, |o, _| {
+            assert!(o.toil >= slow && !o.busy);
+            o.tl = tl;
+            o.seek(0.);
+        });
+        for (was, size, counts) in [(1, (8, 8), false), (1, (64, 36), true), (9, (64, 36), false)] {
+            view.update_in(cx, |o, window, cx| {
+                (o.toil, o.pace, o.rev, o.ready) = (Duration::ZERO, 0.5, o.rev + 1, vec![]);
+                (o.shown, o.sought) = (Some((was, o.rev, size)), Some((Instant::now(), true)));
+                o.tick(window, cx);
+                assert!(o.busy && o.fine.is_some());
+            });
+            slowly(&view, cx);
+            view.update_in(cx, |o, window, cx| {
+                assert_eq!(o.toil >= crate::SLOW, counts, "{was} {size:?}");
+                o.tick(window, cx);
+                assert_eq!(o.busy, !counts, "{was} {size:?}");
+            });
+            cx.run_until_parked();
+        }
+    }
+
+    // a frame that took long to draw early is not started again after an edit, nor is any beyond it.
+    // the ones before it and on the other side still are. once it is drawn quickly, is far away, or the size, the view
+    // or the project is another, it is drawn early like the rest
+    #[gpui::test]
+    fn a_slow_frame_is_not_drawn_early_again(cx: &mut gpui::TestAppContext) {
+        let src = "settings({ size: [64, 36], fps: 30 })\nstack(color(\"#f00\"), rect(20, 20).depth(0)).for(4)";
+        let (view, cx) = window(cx, "walled-frames", src);
+        view.update_in(cx, |o, window, _| {
+            window.activate_window();
+            o.seek(1.);
+        });
+        cx.run_until_parked();
+        rested(&view, cx);
+        view.update_in(cx, |o, window, cx| {
+            o.ready.retain(|r| r.0.0 < 33);
+            o.tick(window, cx);
+            assert!(o.busy);
+        });
+        slowly(&view, cx);
+        assert_eq!(view.update(cx, |o, _| o.walls.iter().map(|w| w.0).collect::<Vec<_>>()), [33]);
+        assert_eq!(calm(&view, cx), (26..=38).collect::<Vec<_>>());
+        let edit = |cx: &mut gpui::VisualTestContext| {
+            view.update_in(cx, |o, window, cx| {
+                o.took(Ok((*o.tl).clone()), cx);
+                o.tick(window, cx);
+            });
+            cx.run_until_parked();
+        };
+        for _ in 0..2 {
+            view.update(cx, |o, _| o.walls.retain(|w| w.0 == 33));
+            edit(cx);
+            assert_eq!(calm(&view, cx), (26..=32).collect::<Vec<_>>());
+        }
+        let step = |cx: &mut gpui::VisualTestContext, to: f64| {
+            let sharp = view.update_in(cx, |o, window, cx| {
+                o.toil = Duration::ZERO;
+                o.seek(to / 30.);
+                o.tick(window, cx);
+                o.fine.is_some() || o.shown == Some(o.here())
+            });
+            cx.run_until_parked();
+            sharp
+        };
+        assert!(step(cx, 32.) && !step(cx, 33.));
+        assert_eq!(calm(&view, cx), (29..=41).collect::<Vec<_>>());
+        step(cx, 31.);
+        edit(cx);
+        assert_eq!(calm(&view, cx), (27..=39).collect::<Vec<_>>());
+        step(cx, 33.);
+        let wall = |cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |o, _| {
+                let f = o.here().0 + 2;
+                o.ready.retain(|r| r.0.0 < f);
+                o.walls = vec![(f, (64, 36), o.look)];
+            });
+            assert!(!calm(&view, cx).contains(&view.update(cx, |o, _| o.here().0 + 2)));
+        };
+        wall(cx);
+        view.update(cx, |o, _| o.look = Some(crate::Look::Free(10., 0.)));
+        assert_eq!(calm(&view, cx), (29..=41).collect::<Vec<_>>());
+        wall(cx);
+        step(cx, 80.);
+        step(cx, 33.);
+        assert_eq!(calm(&view, cx).len(), 13);
+        wall(cx);
+        let script = view.update(cx, |o, _| o.script.clone());
+        view.update(cx, |o, cx| o.open(script, cx));
+        assert!(view.update(cx, |o, _| o.walls.is_empty()));
+    }
+
+    // any picture tells how long a full one takes. a small one counts by its area, a rough one three times and a
+    // draft of a blur six times; the first full one after a jump rebuilds its layers and counts a third.
+    // a small or rough one is only a guess, so it calls slow pictures quick only with half the limit to spare,
+    // and one that was cut off never does
+    #[gpui::test]
+    fn one_picture_tells_how_long_a_full_one_takes(cx: &mut gpui::TestAppContext) {
+        let src = "settings({ size: [64, 36], fps: 30 })\nstack(color(\"#f00\").for(4), rect(20, 20).blur(4).for(2))";
+        let (view, cx) = window(cx, "gauge", src);
+        let (whole, small, plain, blur) = ((64, 36), (32, 18), 90, 30);
+        for (f, size, [still, rough, cut], jump, was, took, toil) in [
+            (plain, whole, [true, false, false], 1, 900, 60, 60),
+            (plain, whole, [true, false, false], 5, 900, 90, 30),
+            (plain, whole, [false, false, false], 1, 900, 60, 60),
+            (plain, whole, [false, true, false], 1, 900, 10, 30),
+            (plain, whole, [false, true, false], 1, 900, 20, 900),
+            (blur, whole, [false, false, false], 1, 900, 20, 120),
+            (blur, whole, [true, false, false], 1, 900, 20, 20),
+            (plain, small, [false, false, false], 1, 900, 10, 40),
+            (plain, small, [false, false, false], 1, 900, 15, 900),
+            (plain, small, [false, false, false], 1, 0, 15, 60),
+            (plain, small, [false, false, true], 1, 900, 10, 900),
+            (plain, whole, [true, false, true], 1, 900, 60, 900),
+            (plain, whole, [true, false, true], 1, 0, 120, 120),
+        ] {
+            let ms = Duration::from_millis;
+            view.update(cx, |o, _| {
+                (o.toil, o.shown) = (ms(was), Some((f - jump, o.rev, size)));
+                let told = o.gauge(ms(took), ((f, o.rev, size), whole), still, rough, cut);
+                assert_eq!(told, ms(toil), "{f} {size:?} {still} {rough} {cut} {jump} {was} {took}");
+            });
+        }
+    }
+
+    // after a slow picture a step can still be drawn at full size: without depth, or in 3D that plays at full size.
+    // when that is quick, frames are drawn early again. a blur is drawn small there, so its time counts six times
+    #[gpui::test]
+    fn quick_flat_pictures_draw_frames_early_again(cx: &mut gpui::TestAppContext) {
+        let src = "settings({ size: [64, 36], fps: 30 })\nstack(color(\"#f00\").for(4), rect(20, 20).blur(4).for(2), rect(20, 20).depth(0).for(1).at(3))";
+        let (view, cx) = window(cx, "flat-frames", src);
+        view.update_in(cx, |o, window, _| {
+            window.activate_window();
+            o.seek(1.);
+        });
+        cx.run_until_parked();
+        rested(&view, cx);
+        for (t, slow) in [(1., true), (2.5, false), (3.5, false)] {
+            view.update_in(cx, |o, window, cx| {
+                (o.toil, o.pace, o.ready) = (Duration::from_secs(1), 1., vec![]);
+                o.seek(t);
+                o.shown = Some((o.here().0 - 1, o.rev, (64, 36)));
+                o.tick(window, cx);
+                assert!(o.busy && o.fine.is_none());
+            });
+            let preview = view.update(cx, |o, _| o.preview.clone());
+            let held = std::thread::spawn(move || {
+                let _preview = preview.lock().unwrap();
+                std::thread::sleep(Duration::from_millis(40));
+            });
+            std::thread::sleep(Duration::from_millis(20));
+            cx.run_until_parked();
+            held.join().unwrap();
+            view.update_in(cx, |o, window, cx| {
+                assert_eq!(o.toil >= crate::SLOW, slow, "{t} {:?}", o.toil);
+                o.tick(window, cx);
+                assert_eq!((o.sharp(), o.busy), (true, !slow), "{t}");
+            });
+            cx.run_until_parked();
+        }
+    }
+
+    // a 3D model replaced on disk drops the frames kept ready, even when the model is not under the playhead
+    #[gpui::test]
+    fn a_changed_model_drops_ready_frames(cx: &mut gpui::TestAppContext) {
+        let model = env::temp_dir().join("origami-ready-model.glb");
+        fs::write(&model, "one").unwrap();
+        let src = "settings({ size: [64, 36], fps: 30 })\nstack(color(\"#f00\").for(4), color(\"#0f0\").for(1).at(3))";
+        let (view, cx) = window(cx, "model-frames", src);
+        view.update_in(cx, |o, window, _| {
+            window.activate_window();
+            o.seek(2.);
+        });
+        cx.run_until_parked();
+        rested(&view, cx);
+        view.update(cx, |o, _| {
+            let c = std::sync::Arc::make_mut(&mut o.tl)
+                .clips
+                .iter_mut()
+                .find(|c| c.start == 3.)
+                .unwrap();
+            (c.kind, c.src) = (origami_lang::Kind::Model, model.to_string_lossy().into());
+            o.ready.truncate(1);
+        });
+        assert_eq!(rested(&view, cx).len(), 13);
+        fs::write(&model, "another").unwrap();
+        let kept = view.update(cx, |o, cx| {
+            let rev = o.rev;
+            o.watch(cx);
+            o.refresh(cx);
+            (o.rev > rev, o.ready.len())
+        });
+        assert_eq!(kept, (true, 0));
+    }
+
+    // frames kept ready stay within 60 MB however large the picture is, and a step onto one starts the next at once
+    #[gpui::test]
+    fn ready_frames_have_a_limit(cx: &mut gpui::TestAppContext) {
+        for (w, h, most) in [(3840, 2160, 1), (1920, 1080, 7), (64, 36, 12)] {
+            let src = format!("settings({{ size: [{w}, {h}], preview: \"full\" }})\nstack(color(\"#f00\")).for(4)");
+            let (view, cx) = window(cx, "most-frames", &src);
+            view.update_in(cx, |o, window, _| {
+                window.activate_window();
+                o.seek(2.);
+            });
+            cx.run_until_parked();
+            assert_eq!(rested(&view, cx).len(), 1 + most, "{w}");
+            let held = |r: &(_, _, std::sync::Arc<gpui::RenderImage>)| r.2.as_bytes(0).unwrap().len();
+            let held = view.update(cx, |o, _| o.ready.iter().filter(|r| Some(r.0) != o.shown).map(held).sum::<usize>());
+            assert!(held <= 60 << 20, "{held}");
+            view.update_in(cx, |o, window, cx| {
+                o.seek(o.t + 1. / o.fps());
+                o.tick(window, cx);
+                assert!(o.sharp() && o.busy, "{w}");
+            });
+        }
     }
 
     // a clip dragged or nudged far to the left stops at the start of the timeline, whatever kind it is and

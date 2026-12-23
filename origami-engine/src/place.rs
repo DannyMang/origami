@@ -1,5 +1,5 @@
 use crate::{shape, text};
-use origami_lang::{Clip, Kind, Val};
+use origami_lang::{Clip, Fx, Kind, Val};
 
 fn spot(c: &Clip, (w, h): (f64, f64), (tw, th): (f64, f64)) -> (f64, f64, f64, f64) {
     let (at, m) = (
@@ -121,19 +121,32 @@ pub fn steady(c: &Clip) -> bool {
         && c.vals().all(fixed)
 }
 
-pub fn frozen(c: &Clip) -> bool {
-    let fixed = |v: &Val| matches!(v, Val::Fixed(_));
-    matches!(c.kind, Kind::Text | Kind::Color | Kind::Rect | Kind::Line | Kind::Path | Kind::Star)
-        && c.parts.is_empty()
+pub fn stays(c: &Clip) -> bool {
+    matches!(
+        c.kind,
+        Kind::Text | Kind::Color | Kind::Rect | Kind::Line | Kind::Path | Kind::Star | Kind::Image
+    ) && c.parts.is_empty()
         && c.matte.is_none()
         && c.fx.is_empty()
-        && c.fade == (0., 0.)
-        && c.veils.iter().all(|v| !v.4)
         && c.depth.is_none()
         && c.grade.as_ref().is_none_or(|g| g.input_lut.is_none() && g.look.is_none())
+}
+
+pub fn frozen(c: &Clip) -> bool {
+    let fixed = |v: &Val| matches!(v, Val::Fixed(_));
+    stays(c)
+        && c.fade == (0., 0.)
+        && c.veils.iter().all(|v| !v.4)
         && c.points.iter().all(|p| fixed(&p.0) && fixed(&p.1))
         && c.dash.iter().all(fixed)
         && c.vals().all(|v| fixed(v.1))
+}
+
+pub fn values(c: &Clip, t: f64, fps: f64) -> Vec<u64> {
+    let t = held(c, t);
+    let (i, points) = (nth(c, t, fps) as usize, c.points.iter().flat_map(|p| [&p.0, &p.1]));
+    let all = points.chain(&c.dash).chain(c.vals().map(|v| v.1));
+    [alpha(c, t).to_bits()].into_iter().chain(all.map(|v| v.at(i).to_bits())).collect()
 }
 
 pub fn drifts(c: &Clip) -> bool {
@@ -145,6 +158,26 @@ pub fn drifts(c: &Clip) -> bool {
         && c.rotate == Val::Fixed(0.)
         && matches!(c.scale, Val::Fixed(_))
         && [&c.pos.0, &c.pos.1].into_iter().flatten().any(varies)
+}
+
+pub fn unmoved(c: &Clip, from: usize, to: usize) -> bool {
+    let parts = c.parts.iter().flat_map(|p| [&p.opacity, &p.x, &p.y, &p.scale, &p.rotate]);
+    let rig = c.rig.iter().flat_map(|j| [&j.x, &j.y, &j.z, &j.scale, &j.rotate, &j.pitch, &j.yaw]);
+    let fx = c.fx.iter().flat_map(|f| match f {
+        Fx::Lens(v) | Fx::Blur(v) | Fx::Noise(_, v) => [Some(v), None],
+        Fx::Fractal { seed, .. } | Fx::Roughen { seed, .. } => [Some(seed), None],
+        Fx::Displace { amount, seed, .. } => [Some(amount), Some(seed)],
+        Fx::Levels(..) => [None, None],
+    });
+    let all = c
+        .vals()
+        .map(|v| v.1)
+        .chain([&c.pitch, &c.yaw])
+        .chain(&c.focus)
+        .chain(c.aim.iter().flatten());
+    let all = all.chain(c.points.iter().flat_map(|p| [&p.0, &p.1])).chain(&c.dash);
+    let same = |v: &Val| matches!(v, Val::Fixed(_)) || (from..to).all(|i| v.at(i).to_bits() == v.at(i + 1).to_bits());
+    all.chain(parts).chain(rig).chain(fx.flatten()).all(same)
 }
 
 pub fn live(c: &Clip, t: f64) -> bool {
