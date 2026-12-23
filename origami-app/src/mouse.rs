@@ -1219,7 +1219,7 @@ mod tests {
 
     // stepping to another frame draws it in full at once. after slow pictures a smaller one comes first,
     // and the full one follows once the playhead rests. a full picture never turns back into a smaller one,
-    // and an edit still shows a smaller one first
+    // and an edit still shows one at playback's size first
     #[gpui::test]
     fn steps_draw_in_full_unless_that_is_slow(cx: &mut gpui::TestAppContext) {
         let src = "settings({ size: [64, 36], shutter: 180 })\nstack(color(\"#000\"), rect(20, 20).depth(keys([0, 0], [1, 1]))).for(1)";
@@ -1252,6 +1252,8 @@ mod tests {
             (kept, o.busy && o.fine.is_none())
         });
         assert_eq!(drafts, (true, true));
+        cx.run_until_parked();
+        assert!(view.update(cx, |o, _| o.shown.is_some_and(|s| s.2.0 < 32)));
     }
 
     fn rested(view: &gpui::Entity<crate::Origami>, cx: &mut gpui::VisualTestContext) -> Vec<i64> {
