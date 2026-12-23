@@ -455,6 +455,7 @@
     if (!F.has(key)) F.set(key, __font(key, 'font', at).split('\0'))
     return F.get(key)
   }
+  const low = [null, 0.84]
   const words = (k, size, pos, wide) => leaf((s, o = {}) => {
     must(s != null && (s.$ || !['object', 'function'].includes(typeof s)), `${k} is written ${k}("hello", { size: 72, color: "#ffffff" })`)
     if (typeof o !== 'object') throw new Error(lined(`options are written { size: 72, color: "#ffffff" }`))
@@ -607,7 +608,7 @@
     sound: file('sound', m => ({ video: false, audio: m.audio, out: m.dur, total: m.dur })),
     image: file('image', () => ({ video: true, audio: false })),
     text: words('text', 72),
-    caption: words('caption', undefined, [null, 0.84], 0.9),
+    caption: words('caption', undefined, low, 0.9),
     captions: line(n => (p, o) => {
       at = n
       filed('captions', p)
@@ -619,7 +620,9 @@
         const where = `captions("${p}") line ${row}: ${a} --> ${z}`, long = t(z) - t(a)
         if (long === 0) return hint(`${where} ends when it starts, so this caption is left out`)
         must(long > 0, `${where} is not a time range like 00:00:01,000 --> 00:00:04,000`)
-        return caption[n](s.replace(/<\/?(?:i|b|u|font)(?:\s[^>]*)?>|\{\\[^}]*\}/gi, '').trim(), o).at[n](t(a)).for[n](long)
+        const c = caption[n](s.replace(/<\/?(?:i|b|u|font)(?:\s[^>]*)?>|\{\\[^}]*\}/gi, '').trim(), o)
+        c.$.cue = true
+        return c.at[n](t(a)).for[n](long)
       }).filter(Boolean))
     }),
     color: leaf((c, o) => {
@@ -919,6 +922,18 @@
       within--
     }
   }
+  const pileUp = () => {
+    let up = []
+    for (const c of P.filter(c => c.cue && c.video && c.pos === low && !c.mid && c.depth == null && !c.parent && typeof c.scale === 'number').sort((a, b) => a.start - b.start)) {
+      up = up.filter(o => o.end > c.start + 1e-6)
+      const near = up.filter(o => o.into === c.into), tall = o => o.tall ??= extent(o, o.end - o.start, o.scale, 1) / W[1]
+      let y = low[1], hit
+      while (y > 0 && (hit = near.find(o => y < o.pos[1] + tall(o) - 1e-9 && o.pos[1] < y + tall(c) - 1e-9))) y = hit.pos[1] - tall(c)
+      if (y <= 0) continue
+      if (y < low[1]) c.pos = [null, y]
+      up.push(c)
+    }
+  }
   const reader = (d, k, mid) => {
     const s = Q.get(d.id) ?? { start: 0, end: own(d) ?? D }, n = s.end - s.start, seen = [], runs = {}
     const get = (v, j) => num(v, j / S.fps, n, s.start + j / S.fps)
@@ -979,6 +994,7 @@
     const first = P.find(c => c.kind === 'video' && c.w)
     W = (S.size ?? (first ? [first.w, first.h] : [1920, 1080])).map(even)
     D = Math.max(0, ...P.map(c => c.end))
+    pileUp()
     const clips = P.map(ir)
     if (kid) return ''
     __sampling(0)

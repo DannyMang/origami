@@ -124,7 +124,7 @@ captions("subs.srt", { size: 36, background: "#0008", width: 0.7 })
 
 - A caption written on several lines in the file shows on several lines.
 - Style marks in the file, `<i>`, `<b>`, `<u>`, `<font>` and position marks like `{\an8}`, are left out: every caption shows as plain words.
-- Captions whose times overlap are drawn on top of each other.
+- Captions whose times overlap are stacked: the later one goes above the one already showing. Once you place them yourself with `pos`, they are not stacked.
 - A WebVTT (`.vtt`) file loads too, but its own tags, such as `<v Bob>`, are drawn as words.
 
 ## color

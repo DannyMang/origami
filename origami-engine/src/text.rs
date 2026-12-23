@@ -443,6 +443,12 @@ pub fn raster(c: &Clip, k: f64) -> (Vec<u8>, usize, usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        place::place,
+        tests::{scratch, script},
+    };
+    use origami_lang::Val;
+    use std::fs;
 
     fn face(path: &str, at: u32, text: &str) -> Arc<Font> {
         super::face(path, at, text).unwrap()
@@ -620,6 +626,35 @@ mod tests {
         assert_eq!(g[28].x - g[0].x, (line - pen('i')).round() as usize);
         let wrapped = |wrap: f64| rows(&said(src.trim_end(), wrap), 1.).len();
         assert_eq!([wrapped(line + 0.5), wrapped(line - 0.5)], [1, 2]);
+    }
+
+    // captions whose times overlap sit above one another without touching, one that starts when another ends goes back
+    // to the usual place, and captions moved by the script stay where it puts them
+    #[test]
+    fn overlapping_captions_stack() {
+        let dir = scratch("cue-stack");
+        let cue = |a: u32, z: u32, s: &str| format!("00:00:0{a},000 --> 00:00:0{z},000\n{s}\n\n");
+        let srt = [
+            cue(1, 4, "one"),
+            cue(2, 5, "two\nrows"),
+            cue(3, 4, "three"),
+            cue(4, 6, "four"),
+            cue(6, 7, "five"),
+        ];
+        fs::write(dir.join("a.srt"), srt.concat()).unwrap();
+        let tl = script(&dir, "captions('a.srt', { background: '#000' })");
+        let box_ = |i: usize| {
+            let (_, h, _, y) = place(&tl.clips[i], (1920., 1080.), 1.);
+            (y, y + h as f64)
+        };
+        let [one, two, three, four, five] = [0, 1, 2, 3, 4].map(box_);
+        assert_eq!([one.0, four.0, five.0], [0.84 * 1080.; 3].map(|y: f64| y.round()));
+        assert!(
+            (two.1 - one.0).abs() <= 1. && (three.1 - two.0).abs() <= 1.,
+            "{one:?} {two:?} {three:?}"
+        );
+        let tl = script(&dir, "captions('a.srt').pos(null, 0.1)");
+        assert!(tl.clips.iter().all(|c| c.pos.1 == Some(Val::Fixed(0.1))));
     }
 
     // each row takes every word that fits, and the space after its last word does not count against the width
