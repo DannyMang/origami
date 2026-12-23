@@ -1349,9 +1349,9 @@ impl Preview {
             if !still {
                 return window;
             }
-            let (px, [x, y, w, h]) = match crop(px.clone(), (w, h)) {
-                (_, part) if most(part[2], part[3]) => (px, [0, 0, w, h]),
-                part => part,
+            let (px, [x, y, w, h]) = match (now == c.fx || c.depth.is_some()).then(|| crop(px.clone(), (w, h))) {
+                Some(part) if !most(part.1[2], part.1[3]) => part,
+                _ => (px, [0, 0, w, h]),
             };
             let cut = [area[0] + x, area[1] + y, w, h];
             let raw = (now != c.fx).then_some(raw);
@@ -3798,21 +3798,34 @@ mod tests {
     }
 
     // a still picture under a moving clip and a merged group holding one are drawn once, are drawn again when the file
-    // appears or is replaced, and every frame looks the same as one drawn fresh, played or stepped
+    // appears, is replaced, or is written over with another length at the same time of day, and every frame looks the same
+    // as one drawn fresh, played or stepped
     #[test]
     fn still_pictures_are_drawn_once() {
-        let dir = scratch("stillpicture");
-        film(&dir.join("a.png"), "testsrc=s=64x36", &["-frames:v", "1"]);
+        let (dir, mut first) = (scratch("stillpicture"), vec![]);
+        let file = dir.join("a.png");
+        film(&file, "testsrc=s=64x36", &["-frames:v", "1"]);
         let tl = script(
             &dir,
             "settings({ size: [64, 36] })\nstack(image('a.png'), stack(image('a.png')).merge().blur(3).opacity(keys([0, 0.2], [1, 0.9])), rect(9, 9).pos(keys([0, 0.1], [1, 0.9]), 0.5)).for(1)",
         );
-        fs::remove_file(dir.join("a.png")).unwrap();
+        fs::remove_file(&file).unwrap();
         let (mut pv, mut drawn) = (Preview::default(), [0, 0]);
-        for i in 0..18 {
-            if i % 6 == 0 && i > 0 {
-                let source = ["testsrc=s=64x36", "color=red:s=64x36"][i / 6 - 1];
-                film(&dir.join("a.png"), source, &["-frames:v", "1"]);
+        for i in 0..24 {
+            match i {
+                6 => film(&file, "testsrc=s=64x36", &["-frames:v", "1"]),
+                12 => {
+                    first = fs::read(&file).unwrap();
+                    film(&file, "color=red:s=64x36", &["-frames:v", "1"]);
+                }
+                18 => {
+                    let (at, long) = (fs::metadata(&file).unwrap(), first.len() as u64);
+                    fs::write(&file, &first).unwrap();
+                    let now = fs::File::options().write(true).open(&file).unwrap();
+                    now.set_modified(at.modified().unwrap()).unwrap();
+                    assert!(at.len() != long && lut::stamp(&file.to_string_lossy()).is_some_and(|s| s.3 == at.modified().ok()));
+                }
+                _ => {}
             }
             let (t, live) = (i as f64 / 30., i % 6 < 3);
             let mut fresh = Preview {
@@ -3826,7 +3839,7 @@ mod tests {
             drawn[0] += under.3.2.insert("seen".into()) as usize;
             drawn[1] += group.3.2.insert("seen".into()) as usize;
         }
-        assert_eq!(drawn, [3, 3]);
+        assert_eq!(drawn, [4, 4]);
     }
 
     // a merged group that does not change is drawn once and kept small, and looks the same as one redrawn every frame
