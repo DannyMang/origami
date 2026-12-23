@@ -132,7 +132,7 @@ pub(crate) const FILL: &str = "first_pts=0:min_comp=0:min_hard_comp=0.025";
 pub(crate) fn synced(late: f64, speed: f64) -> String {
     let start = format!("if(lt(STARTPTS*TB-{late},0.025),STARTPTS,{late}/TB)");
     let short = format!("if(N,ld(0),st(0,NB_SAMPLES*lt(NB_SAMPLES,{})))", speed / 2.);
-    let slide = "st(4,ld(3)-ld(1));if(N*lte(abs(ld(4)-ld(2)),0.025/TB),st(2,ld(2)+(ld(4)-ld(2))*NB_SAMPLES*TB/10);st(3,ld(1)),st(2,0))";
+    let slide = "st(4,ld(3)-ld(1));if(N*lte(abs(ld(4)-ld(2)),0.025/TB)*lte(abs(ld(4)),0.1/TB),st(2,ld(2)+(ld(4)-ld(2))*NB_SAMPLES*TB/10);st(3,ld(1)),st(2,0))";
     format!("asetpts='st(3,PTS-{start}-{short});{slide};st(1,ld(3)+NB_SAMPLES);ld(3)'")
 }
 
@@ -1548,6 +1548,26 @@ mod tests {
                 made < even.0 * 1.2 && played < even.1 * 1.2,
                 "{name}: {made} {played}, even {even:?}"
             );
+        }
+    }
+
+    // small gaps far apart in a file's sound do not add up: the sound stays within a tenth of a second of its picture
+    #[test]
+    fn small_sound_gaps_stay_in_step() {
+        let _tidy = TIDY.read();
+        let dir = scratch("sound-small-gaps");
+        let tone = "aevalsrc='sin(2*PI*440*t)*gt(t,95)/2':s=48000:d=99,asetpts='PTS+floor(T/10)*0.015/TB'";
+        let sound = ["-f", "lavfi", "-i", tone, "-c:a", "pcm_s16le"];
+        film(&dir.join("gaps.mkv"), "color=gray:s=64x36:r=5:d=100", &sound);
+        let tl = script(&dir, "settings({ size: [64, 36] })\nvideo('gaps.mkv')");
+        let out = dir.join("out.mp4").to_string_lossy().to_string();
+        render(&tl, &out, &Opts::default(), |_| {}).unwrap();
+        let made = own(&["-i", &out, "-f", "f32le", "-ar", "48000", "-ac", "2", "-"]);
+        for args in [made, audio_args(&tl, 0., 48000, 1.)] {
+            let pcm = origami_lang::output(ffmpeg().args(["-v", "error"]).args(args)).unwrap().stdout;
+            let loud = |s: &[u8]| f32::from_le_bytes(s[..4].try_into().unwrap()).abs() > 0.1;
+            let heard = pcm.chunks_exact(8).position(loud).unwrap() as f64 / 48000.;
+            assert!((heard - 95.135).abs() < 0.1, "{heard}");
         }
     }
 
