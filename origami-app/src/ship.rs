@@ -41,7 +41,12 @@ fn bits(o: &Opts) -> f64 {
 }
 
 fn suffix(path: &Path, codec: Codec) -> PathBuf {
-    path.with_extension(if codec == Codec::ProRes { "mov" } else { "mp4" })
+    let film = path
+        .extension()
+        .is_some_and(|e| ["mp4", "mov"].iter().any(|k| e.eq_ignore_ascii_case(k)));
+    let mut name = if film { path.with_extension("") } else { path.to_path_buf() }.into_os_string();
+    name.push(if codec == Codec::ProRes { ".mov" } else { ".mp4" });
+    name.into()
 }
 
 fn free(path: &Path) -> PathBuf {
@@ -603,6 +608,20 @@ pub mod tests {
         let job = view.update(cx, |o, _| o.export.clone().unwrap());
         assert_eq!(job.lock().unwrap().0, "nothing to export: the timeline is empty");
         assert!(!dir.join("stale.mp4").exists());
+    }
+
+    // an export name keeps everything after a dot, and only a film extension is replaced
+    #[test]
+    fn names_keep_their_dots() {
+        let named = |name: &str, codec| suffix(&Path::new("/a.b").join(name), codec);
+        for (name, codec, want) in [
+            ("cut v1.2", Codec::H264, "/a.b/cut v1.2.mp4"),
+            ("cut v1.2.mp4", Codec::ProRes, "/a.b/cut v1.2.mov"),
+            ("cut.MOV", Codec::Hevc, "/a.b/cut.mp4"),
+            ("cut", Codec::ProRes, "/a.b/cut.mov"),
+        ] {
+            assert_eq!(named(name, codec), Path::new(want));
+        }
     }
 
     // opening another project closes the export dialog, so enter cannot export it under the old name
