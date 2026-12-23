@@ -182,8 +182,9 @@ fn scan(line: &str, call: &str, from: usize, end: usize) -> Vec<Knob> {
             b',' if square == 0 && key.is_empty() => arg += 1,
             b'}' => key.clear(),
             b'"' | b'\'' => {
-                i = line[i + 1..end].find(c as char).map_or(end, |n| i + 1 + n);
-                let text = &line[from + 1..i.min(end)];
+                let Some(n) = line[i + 1..end].find(c as char) else { break };
+                i += 1 + n;
+                let text = &line[from + 1..i];
                 if let Some([r, g, b, a]) = tone(text).filter(|_| text.starts_with('#')) {
                     let rgb = u32::from_be_bytes([0, r, g, b]) as f64;
                     for (label, value, hi) in [("#", rgb, 16777215.), ("strength", a as f64 / 255., 1.)] {
@@ -929,6 +930,13 @@ mod tests {
                 assert_eq!(seen, Some((from, all)), "{line} {col}");
             }
         }
+    }
+
+    // a colour whose closing quote is missing gets no controls, and the values before it keep theirs
+    #[test]
+    fn skips_unclosed_strings() {
+        assert!(labels("  color: \"#ff6b35", 3).is_empty());
+        assert_eq!(labels("  size: 28, color: '#ff6b35", 3), [("size".into(), 28.)]);
     }
 
     // the controls beside the code change nothing while a conflict is open, and work again once it is settled
