@@ -2,7 +2,7 @@ use crate::{
     fx,
     lut::{bands, spread},
 };
-use std::{sync::Arc, thread};
+use std::{iter::once, sync::Arc, thread};
 
 pub fn spin((x, y): (f64, f64), k: f64, deg: f64) -> (f64, f64) {
     let (s, c) = deg.to_radians().sin_cos();
@@ -20,6 +20,11 @@ const ODD: u32 = 0x00ff00ff;
 const WIDE: u64 = 0x00ff00ff_00ff00ff;
 const HALF: u64 = 0x00800080_00800080;
 const SOLID: u64 = 0xff000000_ff000000;
+
+pub const KEPT: usize = 3;
+
+#[cfg(test)]
+thread_local!(pub static READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
 
 pub type Level = (Vec<u8>, usize, usize);
 
@@ -122,7 +127,7 @@ impl<'a> Small<'a> {
             return None;
         }
         levels.resize(levels.len().max(last), Level::default());
-        for i in n.max(1)..=last {
+        for i in once(n.clamp(1, KEPT)).chain(n.max(1)..=last) {
             if levels[i - 1].0.is_empty() {
                 levels[i - 1] = match (1..i).rev().find(|&i| !levels[i - 1].0.is_empty()) {
                     Some(from) => halve(&levels[from - 1].0, (levels[from - 1].1, levels[from - 1].2), i - from, false),
@@ -197,12 +202,15 @@ fn halve(px: &[u8], (w, h): (usize, usize), times: usize, straight: bool) -> Lev
 }
 
 fn halved(px: &[u8], w: usize, straight: bool, y: usize, pairs: &mut [[Vec<u8>; 2]], row: &mut [u8]) {
+    if (y << pairs.len()) * w * 4 >= px.len() {
+        return row.fill(0);
+    }
     let Some((pair, pairs)) = pairs.split_last_mut() else {
-        match px.get(y * w * 4..(y + 1) * w * 4) {
-            Some(from) => row[..w * 4].copy_from_slice(from),
-            None => row.fill(0),
-        }
-        let row = row[..w * 4].as_chunks_mut().0;
+        #[cfg(test)]
+        READ.set(READ.get() + w);
+        let row = &mut row[..w * 4];
+        row.copy_from_slice(&px[y * w * 4..][..w * 4]);
+        let row = row.as_chunks_mut().0;
         if straight && row.iter().fold(!0, |a, p| a & pixel(p)) >> 24 < 255 {
             row.iter_mut().for_each(|p| *p = soak(pixel(p)).to_le_bytes());
         }

@@ -5,7 +5,7 @@ use crate::{
     lut::{self, Stamp, bands, spread},
     memo::{films, key, memo},
     model::{Film, SIDE, deep, lights, lit, look, shade, view},
-    pixels::{Level, Small, blit, crop, halvings, join, lift, meet, nudge, shows, solid, spin, straight, under, wider, wipe},
+    pixels::{KEPT, Level, Small, blit, crop, halvings, join, lift, meet, nudge, shows, solid, spin, straight, under, wider, wipe},
     place::{alpha, drifts, frozen, grown, held, live, nth, part, place, plain, seat, stays, steady, unmoved, values, within},
     shade::{Lamp, Lens, Map, Sheds, Up, inked, up},
     shape,
@@ -657,7 +657,7 @@ fn shrunk<'a>([now, was]: &'a mut [Shrunk; 2], px: &'a Px, size: (usize, usize),
         let Some((px, mut levels, [most, before])) = was.remove(at) else {
             return (Arc::downgrade(px), vec![], [0.; 2]);
         };
-        let larger = halvings(most).0.saturating_sub(1 + (most != before) as usize);
+        let larger = halvings(most).0.saturating_sub(1 + (most != before) as usize).min(KEPT - 1);
         levels.iter_mut().take(larger).for_each(|l| *l = Level::default());
         (px, levels, [0., most])
     });
@@ -2694,6 +2694,7 @@ mod tests {
     use super::*;
     use crate::{
         export::hold,
+        pixels::READ,
         tests::{TIDY, clip, film, scratch, script, timeline},
     };
     use std::process::Command;
@@ -4635,6 +4636,24 @@ stack(stack(rect(60, 40, { color: '#ff8800' })).merge().depth(1).opacity(t => Ma
         held(&[0.1]);
         held(&[0.1]);
         assert_eq!(sizes(held(&[0.1])), [0, 0, 256]);
+    }
+
+    // a layer growing from nothing or shrinking to nothing reads its picture three times or so for all its copies
+    #[test]
+    fn growing_layers_read_their_picture_a_few_times() {
+        let (w, h) = (70, 90);
+        let px: Px = Arc::new(vec![255; w * h * 4]);
+        let grown: Vec<f64> = (0..=60).map(|i| (i as f64 / 60.).powi(4)).collect();
+        for ks in [grown.clone(), grown.into_iter().rev().collect()] {
+            let mut small: [Shrunk; 2] = Default::default();
+            READ.set(0);
+            for k in ks {
+                small[1] = std::mem::take(&mut small[0]);
+                shrunk(&mut small, &px, (w, h), k);
+            }
+            let read = READ.get();
+            assert!((w * h..w * h * 7 / 2).contains(&read), "{read} pixels read");
+        }
     }
 
     // while playing, a blurred clip shown small is blurred at that small size, close to the exact still picture
