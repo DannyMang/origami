@@ -1,5 +1,6 @@
 use crate::{
     cast::{Depth, Mips, Sheet, cast, halve},
+    export::{FILL, synced},
     fx, grade,
     lut::{self, Stamp, bands, spread},
     memo::{films, key, memo},
@@ -454,7 +455,23 @@ pub fn thumb(path: &str, t: f64, w: usize, h: usize, native: bool) -> Option<Vec
 const DAY: &str = if cfg!(test) { "60" } else { "86400" };
 
 pub fn peaks(path: &str) -> Vec<f32> {
-    let args = ["-v", "error", "-i", path, "-t", DAY, "-ac", "1", "-ar", "4000", "-f", "u8", "-"];
+    let args = [
+        "-v",
+        "error",
+        "-i",
+        path,
+        "-t",
+        DAY,
+        "-af",
+        &format!("{},aresample={FILL}", synced(0.)),
+        "-ac",
+        "1",
+        "-ar",
+        "4000",
+        "-f",
+        "u8",
+        "-",
+    ];
     let made = start(
         ffmpeg()
             .args(args)

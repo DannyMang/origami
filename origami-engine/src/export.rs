@@ -127,6 +127,12 @@ fn tempo(mut s: f64) -> String {
     out.join(",")
 }
 
+pub(crate) const FILL: &str = "first_pts=0:min_comp=0:min_hard_comp=0.025";
+
+pub(crate) fn synced(late: f64) -> String {
+    format!("asetpts='PTS-if(lt(STARTPTS*TB-{late},0.025),STARTPTS,{late}/TB)'")
+}
+
 fn piped(tl: &Timeline, o: &Opts) -> bool {
     let many = tl.clips.iter().filter(|c| c.video).count() > 64;
     many || span(tl, o) != (0., tl.duration) || !tl.clips.iter().all(|c| plain(c) && c.opacity == Val::Fixed(1.))
@@ -269,7 +275,8 @@ fn graph(
         let (tw, th, x, y) = place(c, size, k);
         let solid =
             c.kind == Kind::Color && text::rgba(&c.src)[3] == 255 && c.fade == (0., 0.) && (tw, th, x, y) == (size.0, size.1, 0., 0.);
-        let (video, mut cut, mut pick, mut ahead) = (video && tw >= 1. && th >= 1., String::new(), String::new(), String::new());
+        let (video, mut cut, mut pick, mut trim, mut late) =
+            (video && tw >= 1. && th >= 1., String::new(), String::new(), String::new(), 0.);
         let layer = match c.kind {
             Kind::Image if video && c.native => picture(&c.src, tw as usize, th as usize).map(|px| ("image", px)),
             Kind::Text | Kind::Rect | Kind::Line | Kind::Path | Kind::Star | Kind::Color if video && !solid => {
@@ -293,14 +300,17 @@ fn graph(
                     Some((top, step)) if video && c.video && from > top + 1e-6 => top - step / 2.,
                     _ => from,
                 };
+                late = from - at;
                 if at < from {
-                    ahead = format!("atrim=start={},asetpts=PTS-STARTPTS,", from - at);
+                    trim = format!("atrim=start={late},");
                 }
                 let slack = lead(&c.src);
                 let whole = at < head(&c.src);
                 let lead = if whole { at } else { slack.min(at) };
                 if slack > 0. || whole {
+                    late += lead;
                     cut = format!("trim=start={}:duration={},", lead - 2e-5, len * c.speed);
+                    trim = format!("atrim=start={}:duration={},", late - 2e-5, len * c.speed);
                 }
                 let span = len * c.speed + (lead + slack + from - at);
                 let tb = rate(&c.src, tl.fps as f64).2;
@@ -418,9 +428,13 @@ fn graph(
                 ),
                 false => tempo(c.speed),
             };
+            let (pace, rate) = match c.speed == 1. {
+                true => (String::new(), format!("48000:{FILL}")),
+                false => (format!("aresample={FILL},{pace},"), "48000".into()),
+            };
             let mut s = format!(
-                "[{n}:a]{ahead}{}asetpts=PTS-STARTPTS,{pace},volume='{}*if(eq(nb_channels,1),sqrt(2),1)',aresample=48000,aformat=channel_layouts=stereo",
-                cut.replace("trim", "atrim"),
+                "[{n}:a]{trim}{},{pace}volume='{}*if(eq(nb_channels,1),sqrt(2),1)',aresample={rate},aformat=channel_layouts=stereo",
+                synced(late),
                 c.gain
             );
             if c.fade.0 > skip {
@@ -1496,6 +1510,65 @@ mod tests {
             clicks(own(&["-i", &out, "-f", "f32le", "-ar", "48000", "-ac", "2", "-"])),
             vec![100]
         );
+    }
+
+    // sound after a gap inside a file, and sound that starts later than its picture, stays with the picture at
+    // every speed in the export, in playback and in the drawn waveform
+    #[test]
+    fn sound_gaps_stay_in_step() {
+        let _tidy = TIDY.read();
+        let dir = scratch("sound-gap");
+        film(&dir.join("tone.mov"), "sine=r=48000:d=1", &["-c:a", "pcm_s16le"]);
+        fs::write(
+            dir.join("list.txt"),
+            "file tone.mov
+duration 1.6
+file tone.mov
+",
+        )
+        .unwrap();
+        let (list, path) = (dir.join("list.txt").to_string_lossy().to_string(), dir.join("gap.mkv"));
+        let tones = ["-itsoffset", "0.3", "-f", "concat", "-i", &list, "-c:a", "copy"];
+        film(&path, "color=gray:s=64x36:r=30:d=3", &tones);
+        let edges = |loud: Vec<f64>| {
+            let edge = |j: usize| j == 0 || loud[j] - loud[j - 1] > 0.1;
+            let ends = (0..loud.len()).filter(|&j| edge(j) || j + 1 == loud.len() || edge(j + 1));
+            ends.map(|j| loud[j]).collect::<Vec<_>>()
+        };
+        let heard = |args: Vec<String>| {
+            let pcm = origami_lang::output(ffmpeg().args(["-v", "error"]).args(args)).unwrap().stdout;
+            let samples = pcm.chunks_exact(8).map(|s| f32::from_le_bytes(s[..4].try_into().unwrap()));
+            edges(
+                samples
+                    .enumerate()
+                    .filter(|s| s.1.abs() > 0.03)
+                    .map(|s| s.0 as f64 / 48000.)
+                    .collect(),
+            )
+        };
+        let near = |made: &[f64], want: &[f64]| made.len() == want.len() && made.iter().zip(want).all(|(a, b)| (a - b).abs() < 0.07);
+        for (from, speed) in [(0., 1.), (0., 0.5), (0.1, 2.), (0.5, 4.), (1.5, 1.), (1.5, 2.)] {
+            let tl = script(
+                &dir,
+                &format!("settings({{ size: [64, 36] }})\nvideo('gap.mkv').trim({from}, 3).speed({speed})"),
+            );
+            let out = dir.join("gap.mp4").to_string_lossy().to_string();
+            render(&tl, &out, &Opts::default(), |_| {}).unwrap();
+            let want: Vec<f64> = match from < 1.3 {
+                true => vec![0.3f64.max(from), 1.3, 1.9, 2.9],
+                false => vec![1.9, 2.9],
+            };
+            let want: Vec<f64> = want.iter().map(|t| (t - from) / speed).collect();
+            let made = heard(own(&["-i", &out, "-f", "f32le", "-ar", "48000", "-ac", "2", "-"]));
+            let played = heard(audio_args(&tl, 0., 48000, 1.));
+            assert!(
+                near(&made, &want) && near(&played, &want),
+                "{from} {speed}: {want:?} {made:?} {played:?}"
+            );
+        }
+        let drawn = crate::peaks(&path.to_string_lossy());
+        let drawn = edges(drawn.iter().enumerate().filter(|p| *p.1 > 0.3).map(|p| p.0 as f64 / 20.).collect());
+        assert!(near(&drawn, &[0.3, 1.25, 1.9, 2.85]), "{drawn:?}");
     }
 
     // a looped sound cut short by a later .for(), and a trimmed sound given a longer .for(), stop at the same
