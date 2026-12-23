@@ -605,7 +605,8 @@ impl Origami {
                 this.fine = None;
                 if !(rough && fast) {
                     let cost = (whole.0 * whole.1) as f64 / (w * h) as f64 * if rough { 3. } else { 1. };
-                    this.toil = began.elapsed().mul_f64(cost);
+                    let took = began.elapsed().mul_f64(cost);
+                    this.toil = if still { took } else { took.max(this.toil) };
                 }
                 if this.halt.swap(false, Ordering::Relaxed) {
                     this.busy = false;

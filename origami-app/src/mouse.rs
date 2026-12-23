@@ -1218,7 +1218,7 @@ mod tests {
     }
 
     // stepping to another frame draws it in full at once. after slow pictures a smaller one comes first,
-    // and the full one follows once the playhead rests. a full picture never turns back into a smaller one,
+    // however quick it is, and the full one follows once the playhead rests. a full picture never turns back into a smaller one,
     // and an edit still shows one at playback's size first
     #[gpui::test]
     fn steps_draw_in_full_unless_that_is_slow(cx: &mut gpui::TestAppContext) {
@@ -1235,6 +1235,7 @@ mod tests {
             });
             assert_eq!(first, Some(full), "{t}");
             cx.run_until_parked();
+            assert!(full || view.update(cx, |o, _| o.toil >= crate::SLOW), "{t}");
             view.update_in(cx, |o, window, cx| {
                 o.sought = o.sought.map(|s| (s.0 - Duration::from_secs(1), s.1));
                 o.tick(window, cx);
