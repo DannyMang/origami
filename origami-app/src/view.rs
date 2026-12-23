@@ -9,15 +9,16 @@ use crate::{
     quill::trail,
     release::{VERSION, back},
     settings::gear,
+    ship::{hint, quiet},
     stage::{draw, letterbox},
     windows::label,
     words::mark,
 };
 use gpui::{
     AnyElement, App, Bounds, ClipboardItem, Context, Div, DragMoveEvent, ElementId, ElementInputHandler, ExternalPaths, FontWeight,
-    GlobalElementId, HighlightStyle, InspectorElementId, IntoElement, KeyDownEvent, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ObjectFit, ParentElement, Path, PathBuilder, Pixels, Render, ScrollWheelEvent, Stateful, Styled, StyledImage, StyledText,
-    Window, canvas, deferred, div, img, point, prelude::*, px, relative, rgb, rgba,
+    GlobalElementId, HighlightStyle, InspectorElementId, IntoElement, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ObjectFit, ParentElement, Path, PathBuilder, Pixels, Render, ScrollWheelEvent, Stateful, Styled, StyledImage, StyledText, Window,
+    canvas, deferred, div, img, point, prelude::*, px, relative, rgb, rgba,
 };
 use origami_engine::Look;
 use origami_lang::{Clip, Kind, Timeline};
@@ -138,6 +139,16 @@ fn chip(label: &'static str) -> Stateful<Div> {
         .text_color(rgb(TEXT))
         .cursor_pointer()
         .child(label)
+}
+
+pub fn header() -> Div {
+    let bar = div().h(px(34.)).flex_none().flex().items_center().gap_2();
+    bar.bg(rgb(BAR)).border_b_1().border_color(rgb(BORDER))
+}
+
+pub fn footer() -> Div {
+    let bar = div().h(px(28.)).flex_none().flex().items_center().justify_between().px_3();
+    bar.bg(rgb(BAR)).border_t_1().border_color(rgb(BORDER))
 }
 
 fn strip() -> Div {
@@ -586,17 +597,7 @@ impl Origami {
             .unwrap_or(1800.);
         let ticks = ((pan / step).ceil() as usize..=((pan + d) / step) as usize).map(|i| i as f64 * step);
         let lead = self.lead();
-        let label = |s: String| {
-            div()
-                .w(px(lead))
-                .flex_none()
-                .pl_3()
-                .flex()
-                .items_center()
-                .text_size(px(11.))
-                .text_color(rgb(DIM))
-                .child(s)
-        };
+        let label = |s: String| hint(&s).w(px(lead)).flex_none().pl_3().flex().items_center();
         let mark = |t: f64, s: String| {
             div()
                 .absolute()
@@ -1079,16 +1080,8 @@ impl Origami {
                         .on_mouse_down(MouseButton::Left, Self::touch(cx, move |this, _, _, _| this.flip(i)))
                 };
                 let bad = self.seeker.is_none() && !q.is_empty();
-                div()
-                    .h(px(30.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_3()
-                    .bg(rgb(PANEL))
-                    .border_b_1()
-                    .border_color(rgb(BORDER))
+                strip()
+                    .text_size(px(13.))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, _, cx| {
@@ -1109,12 +1102,7 @@ impl Origami {
                     .child(mode("Aa", 0))
                     .child(mode("wd", 1))
                     .child(mode(".*", 2))
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(rgb(DIM))
-                            .child(format!("{}/{hits}", (self.hit + 1).min(hits))),
-                    )
+                    .child(hint(&format!("{}/{hits}", (self.hit + 1).min(hits))))
                     .child(step("\u{2039}", false))
                     .child(step("\u{203a}", true))
             }))
@@ -1179,16 +1167,7 @@ impl Origami {
             _ => (MUTED, String::new()),
         };
         let keys = format!("{}{}", self.count, self.pending.map(String::from).unwrap_or_default());
-        div()
-            .h(px(28.))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_between()
-            .px_3()
-            .bg(rgb(BAR))
-            .border_t_1()
-            .border_color(rgb(BORDER))
+        footer()
             .child(
                 div()
                     .flex()
@@ -1241,6 +1220,14 @@ impl Origami {
                 .cursor_pointer()
                 .child(label)
         };
+        let news = |said: String| {
+            div()
+                .text_size(px(12.))
+                .text_color(rgb(BLUE))
+                .underline()
+                .cursor_pointer()
+                .child(said)
+        };
         let recent = self.recent.iter().filter(|p| p.exists()).map(|p| {
             let (path, (name, dir)) = (p.clone(), label(p));
             div()
@@ -1259,21 +1246,13 @@ impl Origami {
                     cx.listener(move |this, _, window, cx| this.switch(path.clone(), window, cx)),
                 )
                 .child(name)
-                .child(div().text_size(px(11.)).text_color(rgb(DIM)).child(dir))
+                .child(hint(&dir))
         });
         let recent: Vec<Div> = recent.collect();
-        self.listen(div(), cx)
-            .size_full()
-            .flex()
-            .flex_col()
+        self.listen(cx)
             .items_center()
             .justify_center()
             .gap(px(28.))
-            .bg(rgb(BG))
-            .text_color(rgb(TEXT))
-            .text_size(px(13.))
-            .font_family(FONT)
-            .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| this.typed(e, window, cx)))
             .child(
                 div()
                     .flex()
@@ -1282,17 +1261,12 @@ impl Origami {
                     .gap(px(4.))
                     .child(div().text_size(px(22.)).child("origami"))
                     .child(match self.latest.clone() {
-                        Some((tag, url, _)) => div()
-                            .text_size(px(12.))
-                            .text_color(rgb(BLUE))
-                            .underline()
-                            .cursor_pointer()
-                            .on_mouse_down(MouseButton::Left, move |_, _, cx| cx.open_url(&url))
-                            .child(if back(&tag) {
-                                format!("v{VERSION} withdrawn \u{b7} get v{tag}")
-                            } else {
-                                format!("v{VERSION} \u{b7} v{tag} available")
-                            }),
+                        Some((tag, url, _)) => news(if back(&tag) {
+                            format!("v{VERSION} withdrawn \u{b7} get v{tag}")
+                        } else {
+                            format!("v{VERSION} \u{b7} v{tag} available")
+                        })
+                        .on_mouse_down(MouseButton::Left, move |_, _, cx| cx.open_url(&url)),
                         None => div()
                             .text_size(px(12.))
                             .text_color(rgb(DIM))
@@ -1301,14 +1275,9 @@ impl Origami {
                             .child(format!("v{VERSION}")),
                     })
                     .children(self.crashed.then(|| {
-                        div()
-                            .text_size(px(12.))
-                            .text_color(rgb(BLUE))
-                            .underline()
-                            .cursor_pointer()
+                        news("Origami quit unexpectedly last time \u{b7} Report a Bug".into())
                             .debug_selector(|| "crashed".into())
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.open_url(&journal::mail()))
-                            .child("Origami quit unexpectedly last time \u{b7} Report a Bug")
                     })),
             )
             .child(
@@ -1339,7 +1308,7 @@ impl Origami {
                     .flex()
                     .flex_col()
                     .text_size(px(13.))
-                    .child(div().px_3().pb_1().text_size(px(11.)).text_color(rgb(DIM)).child("Recent"))
+                    .child(hint("Recent").px_3().pb_1())
                     .children(recent)
             }))
             .children(self.consent(cx))
@@ -1351,15 +1320,10 @@ impl Origami {
                     .child(self.tool(gear(), cx, |t, _, cx| t.tuning(cx))),
             )
             .child(
-                div()
+                quiet("created by daniel ung")
                     .absolute()
                     .bottom(px(20.))
-                    .text_size(px(12.))
-                    .text_color(rgb(DIM))
-                    .cursor_pointer()
-                    .hover(|s| s.text_color(rgb(TEXT)))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.open_url("https://x.com/danielung19"))
-                    .child("created by daniel ung"),
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.open_url("https://x.com/danielung19")),
             )
             .children(self.starter(cx))
     }
@@ -1473,15 +1437,8 @@ impl Render for Origami {
             cx.notify();
         };
         let root = self
-            .listen(div(), cx)
-            .size_full()
-            .flex()
-            .flex_col()
+            .listen(cx)
             .bg(rgb(if self.full { 0 } else { BG }))
-            .text_color(rgb(TEXT))
-            .text_size(px(13.))
-            .font_family(FONT)
-            .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| this.typed(e, window, cx)))
             .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
                 (this.cursor, this.anchor) = (None, None);
                 this.kept = this.knobbed.take();
@@ -1551,16 +1508,8 @@ impl Render for Origami {
             return root.child(stage).children(self.bar(window, cx));
         }
         root.child(
-            div()
-                .h(px(34.))
-                .flex_none()
-                .flex()
-                .items_center()
+            header()
                 .pl(px(72.))
-                .gap_2()
-                .bg(rgb(BAR))
-                .border_b_1()
-                .border_color(rgb(BORDER))
                 .child(
                     div()
                         .flex()

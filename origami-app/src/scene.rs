@@ -2,6 +2,7 @@ use crate::{
     Origami,
     complete::{called, faces},
     motion::{ATTRS, Cord, FOLLOWS, Form, Link, Pull, Row, STILL, curve, name, secs},
+    ship::hint,
     view::{BAR, BG, BLUE, BORDER, DIM, MUTED, ORANGE, RULER, TEXT, card, tint},
 };
 use gpui::{
@@ -805,16 +806,7 @@ impl Origami {
                 .on_scroll_wheel(roll)
                 .child(find.h(px(20.)).mb_1())
                 .child(div().h(px(FACES as f32 * 20.)).flex().flex_col().children(items))
-                .child(
-                    div()
-                        .h(px(18.))
-                        .px_2()
-                        .flex()
-                        .items_center()
-                        .text_size(px(11.))
-                        .text_color(rgb(DIM))
-                        .child(note),
-                ),
+                .child(hint(&note).h(px(18.)).px_2().flex().items_center()),
         )
     }
 
@@ -874,11 +866,7 @@ impl Origami {
             true => "no named clip is defined above this one in the script".to_string(),
             false => format!("{} follows", title(at.1)),
         };
-        Some(
-            sheet(48., up)
-                .child(div().h(px(18.)).px_2().text_size(px(11.)).text_color(rgb(DIM)).child(head))
-                .children(lines),
-        )
+        Some(sheet(48., up).child(hint(&head).h(px(18.)).px_2()).children(lines))
     }
 
     pub fn cable(&self) -> Option<Div> {

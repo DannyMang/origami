@@ -3,12 +3,12 @@ use crate::{
     prefs::{COMMANDS, Prefs},
     pulse,
     release::{Update, VERSION, back, latest},
-    view::DOCS,
+    view::{BG, DOCS, FONT, TEXT},
     windows::{front, label, lift},
 };
 use gpui::{
     Action, App, Bounds, ClipboardItem, Context, Div, ElementInputHandler, KeyBinding, KeyDownEvent, Keystroke, Menu, MenuItem, OsAction,
-    PathPromptOptions, Pixels, PromptButton, PromptLevel, Window, actions, canvas, prelude::*, px, size,
+    PathPromptOptions, Pixels, PromptButton, PromptLevel, Window, actions, canvas, div, prelude::*, px, rgb, size,
 };
 use std::{
     env,
@@ -291,7 +291,7 @@ impl Origami {
         .detach();
     }
 
-    pub fn listen(&self, root: Div, cx: &mut Context<Self>) -> Div {
+    pub fn listen(&self, cx: &mut Context<Self>) -> Div {
         let chord = |this: &mut Self, Chord(keys): &Chord, window: &mut Window, cx: &mut Context<Self>| {
             let keystroke = Keystroke::parse(keys).unwrap();
             this.key(&KeyDownEvent { keystroke, is_held: false }, window, cx);
@@ -302,7 +302,16 @@ impl Origami {
             let near = Bounds::new(window.mouse_position(), size(px(0.), px(20.)));
             window.handle_input(&focus, ElementInputHandler::new(near, me), cx);
         };
-        root.track_focus(&self.focus)
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(BG))
+            .text_color(rgb(TEXT))
+            .text_size(px(13.))
+            .font_family(FONT)
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| this.typed(e, window, cx)))
+            .track_focus(&self.focus)
             .children(self.heard.then(|| canvas(|_, _, _| (), hear).absolute()))
             .capture_any_mouse_down(cx.listener(|this, _, _, _| this.keyed = false))
             .on_action(cx.listener(|this, _: &Close, window, cx| this.leave(window, cx)))

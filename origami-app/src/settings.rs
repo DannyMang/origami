@@ -7,12 +7,12 @@ use crate::{
     pulse,
     release::newer,
     scene::LINE,
-    ship::{CODECS, GRADES, SIZES, button, home},
-    view::{BAR, BG, BLUE, BORDER, DIM, FONT, GREEN, INK, MUTED, ORANGE, PANEL, RED, TEXT, card},
+    ship::{CODECS, GRADES, SIZES, button, hint, home, quiet},
+    view::{BAR, BG, BLUE, BORDER, DIM, GREEN, INK, MUTED, ORANGE, PANEL, RED, TEXT, card, footer, header},
 };
 use gpui::{
-    Animation, AnimationExt, App, Bounds, ClipboardItem, Context, Div, FontWeight, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent,
-    PathBuilder, PathPromptOptions, Pixels, PromptLevel, Stateful, Window, canvas, deferred, div, point, prelude::*, px, rgb, rgba,
+    Animation, AnimationExt, App, Bounds, ClipboardItem, Context, Div, FontWeight, Keystroke, MouseButton, MouseDownEvent, PathBuilder,
+    PathPromptOptions, Pixels, PromptLevel, Stateful, Window, canvas, deferred, div, point, prelude::*, px, rgb, rgba,
 };
 use origami_engine::{Preview, forget, inputs, outputs, remembered};
 use std::{fs, path::PathBuf, time::Instant};
@@ -856,18 +856,13 @@ impl Origami {
             .w(px(14.))
             .flex_none()
             .children(changed.then(|| div().size(px(6.)).rounded_full().bg(rgb(BLUE))));
-        let reset = div()
-            .text_size(px(12.))
-            .text_color(rgb(DIM))
-            .cursor_pointer()
-            .hover(|s| s.text_color(rgb(TEXT)));
         let row = div()
             .h(px(36.))
             .flex()
             .items_center()
             .child(dot)
             .child(div().flex_1().child(label))
-            .children((changed && default != key).then(|| reset.mr(px(14.)).child("Reset").on_mouse_down(MouseButton::Left, undo)))
+            .children((changed && default != key).then(|| quiet("Reset").mr(px(14.)).on_mouse_down(MouseButton::Left, undo)))
             .child(slot.cursor_pointer().on_mouse_down(MouseButton::Left, hear));
         let Some((_, new, by)) = page.clash.as_ref().filter(|c| c.0 == id) else {
             return row.border_b_1().border_color(rgb(LINE));
@@ -925,8 +920,7 @@ impl Origami {
         let (mut out, mut group) = (vec![], "");
         for c in COMMANDS.iter().filter(met) {
             if std::mem::replace(&mut group, c.1) != c.1 {
-                let head = div().pt(px(18.)).pb(px(6.)).text_size(px(11.)).text_color(rgb(DIM));
-                out.push(head.child(c.1.to_uppercase()));
+                out.push(hint(&c.1.to_uppercase()).pt(px(18.)).pb(px(6.)));
             }
             out.push(self.shortcut(page, *c, cx));
         }
@@ -977,17 +971,12 @@ impl Origami {
             true => ("Search", "Settings and shortcuts that match."),
             false => PANES[pane],
         };
-        let undo = div()
-            .text_size(px(12.))
-            .text_color(rgb(DIM))
-            .cursor_pointer()
-            .hover(|s| s.text_color(rgb(TEXT)))
-            .child(if pane == KEYBOARD {
-                "Reset all shortcuts"
-            } else {
-                "Reset this page"
-            })
-            .on_mouse_down(MouseButton::Left, set(cx, None, move |p| restore(p, pane)));
+        let undo = quiet(if pane == KEYBOARD {
+            "Reset all shortcuts"
+        } else {
+            "Reset this page"
+        });
+        let undo = undo.on_mouse_down(MouseButton::Left, set(cx, None, move |p| restore(p, pane)));
         let head = div()
             .flex()
             .items_end()
@@ -1119,45 +1108,15 @@ impl Origami {
                     .children(body),
             );
         let bar = |text: String| div().text_size(px(12.)).text_color(rgb(DIM)).child(text);
-        self.listen(div(), cx)
-            .size_full()
-            .flex()
-            .flex_col()
-            .bg(rgb(BG))
-            .text_color(rgb(TEXT))
-            .text_size(px(13.))
-            .font_family(FONT)
-            .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| this.typed(e, window, cx)))
+        self.listen(cx)
             .on_mouse_down(
                 MouseButton::Left,
                 turn(cx, |page| (page.open, page.port, page.hearing) = ("", None, None)),
             )
-            .child(
-                div()
-                    .h(px(34.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .pl(px(74.))
-                    .gap(px(8.))
-                    .bg(rgb(BAR))
-                    .border_b_1()
-                    .border_color(rgb(BORDER))
-                    .child(back)
-                    .child(div().text_color(rgb(DIM)).child("Settings")),
-            )
+            .child(header().pl(px(74.)).child(back).child(div().text_color(rgb(DIM)).child("Settings")))
             .child(div().flex().flex_1().min_h_0().child(side).child(sheet))
             .child(
-                div()
-                    .h(px(28.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .px_3()
-                    .bg(rgb(BAR))
-                    .border_t_1()
-                    .border_color(rgb(BORDER))
+                footer()
                     .child(bar(home(&file())))
                     .child(bar("changes save as you make them \u{b7} esc closes".into())),
             )

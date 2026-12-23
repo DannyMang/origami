@@ -2,7 +2,8 @@ use crate::{
     Origami,
     knob::{TRACK, rail},
     motion::{ATTRS, EASES, Form, Key, Pull, Row, bend, curve, handle, secs},
-    scene::{FOOT, LEAD, lozenge, option, tick, track},
+    scene::{FOOT, LEAD, lozenge, option, tick, title, track},
+    ship::hint,
     view::{BAR, BLUE, DIM, GREEN, MUTED, ORANGE, PANEL, PURPLE, RED, RULER, TEXT, card},
 };
 use gpui::{
@@ -28,8 +29,8 @@ impl Origami {
         });
         let keyed: Vec<(&'static str, &[Key], u32)> = keyed.collect();
         let Some(c) = c.filter(|_| !keyed.is_empty()) else {
-            let hint = "select a clip and click a diamond to key a property: its curve shows here";
-            return div().p_3().text_size(px(11.)).text_color(rgb(DIM)).child(hint);
+            let told = "select a clip and click a diamond to key a property: its curve shows here";
+            return hint(told).p_3();
         };
         let (d, pan, fps, z, start, len) = (self.span(), self.pan, self.fps(), c.z, c.start, c.end - c.start);
         let ((lo, hi), room) = (self.reach(c, rows), (self.dock - RULER - FOOT - TOP - BASE).max(1.));
@@ -150,13 +151,12 @@ impl Origami {
         });
         let labels: Vec<Div> = labels.collect();
         let legend = keyed.iter().map(|&(name, _, ink)| {
-            let label = ATTRS.iter().find(|a| a.0 == name).map_or(name, |a| a.1);
             div()
                 .flex()
                 .items_center()
                 .gap(px(6.))
                 .child(div().w(px(14.)).h(px(2.)).bg(rgb(ink)))
-                .child(label)
+                .child(title(name))
         });
         div()
             .size_full()

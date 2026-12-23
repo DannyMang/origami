@@ -1,6 +1,7 @@
 use crate::{
     Origami, bitmap, feel,
     keys::secs,
+    ship::hint,
     view::{BLUE, BORDER, DIM, GREEN, INK, RED, TEXT, card},
 };
 use gpui::{
@@ -733,13 +734,10 @@ impl Origami {
         });
         let rows: Vec<Div> = match curve {
             true => vec![
-                div()
+                hint("drag a point \u{b7} click to add \u{b7} double-click to remove")
                     .h(px(24.))
                     .flex()
-                    .items_center()
-                    .text_size(px(11.))
-                    .text_color(rgb(DIM))
-                    .child("drag a point \u{b7} click to add \u{b7} double-click to remove"),
+                    .items_center(),
             ],
             false => rows.collect(),
         };

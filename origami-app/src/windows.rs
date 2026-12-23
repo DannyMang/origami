@@ -4,7 +4,8 @@ use crate::{
     journal, menu, mouse,
     prefs::Prefs,
     pulse, release,
-    view::{BORDER, DIM, TEXT, card},
+    ship::hint,
+    view::{BORDER, TEXT, card},
 };
 use gpui::{
     AnyWindowHandle, App, AppContext, Bounds, Context, Div, MouseButton, MouseDownEvent, Pixels, TitlebarOptions, Window, WindowBounds,
@@ -151,25 +152,16 @@ impl Origami {
     }
 
     pub fn projects(&self, cx: &mut Context<Self>) -> Div {
-        let heading = |s: &'static str| {
-            div()
-                .px(px(8.))
-                .pt(px(6.))
-                .pb(px(2.))
-                .text_size(px(11.))
-                .text_color(rgb(DIM))
-                .child(s)
-        };
+        let heading = |s: &str| hint(s).px(px(8.)).pt(px(6.)).pb(px(2.));
         let line = |p: &Path| {
             let (name, held) = label(p);
-            let held = div().text_size(px(11.)).text_color(rgb(DIM)).child(held);
             div()
                 .flex_1()
                 .flex()
                 .justify_between()
                 .gap_4()
                 .child(div().text_color(rgb(TEXT)).child(name))
-                .child(held)
+                .child(hint(&held))
         };
         let here = div().h(px(26.)).px(px(8.)).flex().items_center().child(line(&self.script));
         let others: Vec<Div> = self

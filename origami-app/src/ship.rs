@@ -5,7 +5,7 @@ use crate::{
     keys::stamp,
     menu::place,
     pulse,
-    view::{BAR, BG, BLUE, BORDER, DIM, INK, MUTED, PANEL},
+    view::{BAR, BG, BLUE, BORDER, DIM, INK, MUTED, PANEL, TEXT},
 };
 use gpui::{
     AnyElement, App, Context, Div, MouseButton, MouseDownEvent, PromptLevel, SharedString, Stateful, Window, div, prelude::*, px, rgb, rgba,
@@ -81,6 +81,11 @@ fn hit(
 
 pub fn hint(text: &str) -> Div {
     div().text_size(px(11.)).text_color(rgb(DIM)).child(text.to_string())
+}
+
+pub fn quiet(text: &str) -> Div {
+    let link = div().text_size(px(12.)).text_color(rgb(DIM)).cursor_pointer();
+    link.hover(|s| s.text_color(rgb(TEXT))).child(text.to_string())
 }
 
 pub fn row(label: &str, body: Div) -> Div {
@@ -468,7 +473,7 @@ impl Origami {
                         .gap(px(10.))
                         .child(switch)
                         .child("Include audio")
-                        .child(div().text_size(px(11.)).text_color(rgb(DIM)).child("AAC 256 kb/s")),
+                        .child(hint("AAC 256 kb/s")),
                 ),
             ));
         let shut = |this: &mut Self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>| {
