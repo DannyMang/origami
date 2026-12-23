@@ -358,22 +358,30 @@ fn cues(text: &str) -> Vec<(usize, &str, &str, String)> {
     let (lines, web) = (text.split('\n').collect::<Vec<_>>(), text.starts_with("WEBVTT"));
     let blank = |i: usize| lines[i].trim().is_empty();
     let clock = |t: &str| t.contains(':') && t.bytes().all(|b| b.is_ascii_digit() || b":.,".contains(&b));
+    let exact = |t: &str| clock(t) && t.contains(['.', ',']);
     let mut found: Vec<(usize, usize, bool, &str, &str)> = vec![];
     for (i, line) in lines.iter().enumerate() {
-        let Some((a, z)) = line
-            .split_once("-->")
-            .map(|(a, z)| (a.trim(), z.split_whitespace().next().unwrap_or_default()))
-        else {
-            continue;
-        };
         let bare = found.last().is_some_and(|c| c.1 + 2 == i && !c.2);
-        let counted = i > 0 && !bare && lines[i - 1].trim().parse::<u64>().is_ok();
+        let above = i > 0 && !bare && !blank(i - 1) && found.last().is_none_or(|c| c.1 + 1 < i);
+        let titled = above && (i == 1 || blank(i - 2));
+        let counted = titled || above && lines[i - 1].trim().parse::<u64>().is_ok();
         let head = i - usize::from(counted);
         let fresh = head == 0 || blank(head - 1);
         let followed = i + 1 < lines.len() && !blank(i + 1);
-        let named = followed && (found.is_empty() || fresh && (counted || a.starts_with(|c: char| c.is_ascii_digit())));
-        if !a.is_empty() && !z.is_empty() && !a.contains(char::is_whitespace) && (named || clock(a) && clock(z)) {
+        let numbered = counted && lines[i - 1].trim().parse::<u64>().is_ok();
+        let (a, z) = line.split_once("-->").unwrap_or_default();
+        let (a, z) = (a.trim(), z.split_whitespace().next().unwrap_or_default());
+        let named = followed && (found.is_empty() || fresh && (numbered || !titled && a.starts_with(|c: char| c.is_ascii_digit())));
+        let timed = clock(a) && clock(z) && (fresh || exact(a));
+        if !a.is_empty() && !z.is_empty() && !a.contains(char::is_whitespace) && (named || timed) {
             found.push((head, i, counted, a, z));
+        } else if fresh {
+            let told: String = line.split_whitespace().collect();
+            let parts = told.split(['-', '\u{2013}', '\u{2014}', '>', '\u{2192}']).filter(|p| !p.is_empty());
+            let parts: Vec<&str> = parts.take(3).collect();
+            if parts.len() == 2 && parts.iter().all(|p| exact(p)) {
+                found.push((head, i, counted, line.trim(), ""));
+            }
         }
     }
     let ends = found.iter().skip(1).map(|c| c.0).chain([lines.len()]);
@@ -4233,6 +4241,57 @@ stack(road, ...Array.from({ length: 40 }, (_, i) => rect(20, 20).follow(road, i 
                     .iter()
                     .all(|c| srt.split('\n').nth(c.0 - 1) == Some(&format!("{} --> {}", c.1, c.2)))
             );
+        }
+    }
+
+    // numbers written another way, names and hidden marks above a time line are left out, and a range of
+    // hours inside a caption stays in its words
+    #[test]
+    fn captions_leave_out_the_line_above() {
+        let (a, b) = ("00:00:01,000 --> 00:00:02,000", "00:00:02,000 --> 00:00:03,000");
+        for top in [
+            "2.",
+            "#2",
+            "2:",
+            "[2]",
+            "1.5",
+            "verse",
+            "2 verse",
+            "\u{200e}2",
+            "\u{662}",
+            "\u{ff12}",
+            "\u{feff}1",
+            "-1",
+        ] {
+            let srt = format!("1\n{a}\none\n\n{top}\n{b}\ntwo\n");
+            assert_eq!(cues(&srt).iter().map(|c| c.3.as_str()).collect::<Vec<_>>(), ["one", "two"], "{top}");
+        }
+        let srt = format!("1\n{a}\none\n10:00 --> 11:00\nopen\n\n2\n{b}\n9:00 --> 17:00\n");
+        let words: Vec<_> = cues(&srt).into_iter().map(|c| c.3).collect();
+        assert_eq!(words, ["one\n10:00 --> 11:00\nopen", "9:00 --> 17:00"]);
+        assert_eq!(cues(&format!("{a}\n{b}\ntwo")).len(), 1);
+    }
+
+    // a time line with a mistyped arrow or spaces in its times leaves out its caption, with a note
+    #[test]
+    fn mistyped_time_lines_are_noted() {
+        let dir = scratch("mistyped");
+        for odd in [
+            "00:00:02,000 -> 00:00:03,000",
+            "00:00:02,000 ---> 00:00:03,000",
+            "00:00:02,000 \u{2013}> 00:00:03,000",
+            "00: 00: 02, 000 --> 00: 00: 03, 000",
+        ] {
+            fs::write(
+                dir.join("a.srt"),
+                format!("1\n00:00:01,000 --> 00:00:02,000\none\n\n2\n{odd}\ntwo\n"),
+            )
+            .unwrap();
+            let t = run(&dir, "captions('a.srt')").unwrap();
+            let says = format!(
+                "line 1: captions(\"a.srt\") line 6: {odd} is not a time range like 00:00:01,000 --> 00:00:04,000, so this caption is left out"
+            );
+            assert_eq!((t.clips.len(), t.clips[0].src.as_str(), t.note), (1, "one", says));
         }
     }
 

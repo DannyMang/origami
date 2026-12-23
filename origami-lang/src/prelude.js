@@ -607,6 +607,7 @@
       if (!cues.length) hint(`captions("${p}") has no captions: each one needs a line with its times, like 00:00:01,000 --> 00:00:04,000`)
       return pile(cues.map(([row, a, z, s]) => {
         at = n
+        if (!z) return hint(`captions("${p}") line ${row}: ${a} is not a time range like 00:00:01,000 --> 00:00:04,000, so this caption is left out`)
         const where = `captions("${p}") line ${row}: ${a} --> ${z}`, long = t(z) - t(a)
         if (long === 0) return hint(`${where} ends when it starts, so this caption is left out`)
         must(long > 0, `${where} is not a time range like 00:00:01,000 --> 00:00:04,000`)

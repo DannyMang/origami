@@ -96,7 +96,7 @@ A caption wraps at `width: 0.9`, nine tenths of the frame's width, unless you gi
 
 Loads every caption from an .srt file. The file can be up to 16 MB and 262,144 lines, saved as UTF-8 or UTF-16.
 
-A caption starts at the line with its times and runs to the next one, blank lines included. The number above the times is left out. A caption that ends when it starts is left out with a note naming its line.
+A caption starts at the line with its times and runs to the next one, blank lines included. A number or name just above the times is left out. A caption that ends when it starts, or whose times are mistyped, is left out with a note naming its line.
 
 A caption written on several lines in the file shows on several lines. Style marks in the file, `<i>`, `<b>`, `<u>`, `<font>` and position marks like `{\an8}`, are left out: every caption shows as plain words.
 
