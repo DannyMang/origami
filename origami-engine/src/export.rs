@@ -9,6 +9,7 @@ use crate::{
 use anyhow::{Result, anyhow, bail};
 use origami_lang::{Clip, Kind, Timeline, Val, ffmpeg, literal, lost, picture, start, stop};
 use std::{
+    cell::Cell,
     collections::BTreeMap,
     env,
     fs::{self, DirBuilder},
@@ -76,8 +77,15 @@ fn span(tl: &Timeline, o: &Opts) -> (f64, f64) {
 
 static ROOMS: AtomicUsize = AtomicUsize::new(0);
 static LIVE: Mutex<Vec<(u32, String, PathBuf)>> = Mutex::new(vec![]);
+thread_local! {
+    pub(crate) static CEASED: Cell<bool> = const { Cell::new(false) };
+}
 const CHECK: Duration = Duration::from_secs(10);
 const STALL: Duration = Duration::from_secs(if cfg!(test) { 5 } else { 30 });
+
+pub fn cease() {
+    CEASED.set(true);
+}
 
 pub fn halt() {
     model::halt();
@@ -664,6 +672,7 @@ pub fn render(tl: &Timeline, out: &str, o: &Opts, mut progress: impl FnMut(f64))
         );
     }
     guard(tl, out)?;
+    CEASED.set(false);
     let mut films = 0.;
     wait(tl, (from, to), |k, n| {
         films = n as f64 * 8. / (n as f64 * 8. + (to - from) * tl.fps as f64);
@@ -762,6 +771,9 @@ pub fn render(tl: &Timeline, out: &str, o: &Opts, mut progress: impl FnMut(f64))
             at = us.to_string();
             if let Ok(us) = us.parse::<f64>() {
                 progress(films + (1. - films) * (us / 1e6 / (to - from)).clamp(0., 1.));
+            }
+            if CEASED.get() {
+                stop(pid);
             }
         }
         err.join().unwrap_or_default()
@@ -1050,6 +1062,34 @@ stack(color('#000000'), video('w.mp4').scale(0.8).pos(-0.5, 0), video('w.mp4').s
         };
         let (whole, late) = (loud(0., 48000), loud(1., 0));
         assert!((late / whole - 1.).abs() < 0.1, "{whole} {late}");
+    }
+
+    // an export told to stop ends early, leaves the older file as it was and nothing half-made beside it, and the next
+    // export runs to its end
+    #[test]
+    fn ceased_exports_keep_the_older_file() {
+        let _tidy = TIDY.read();
+        let dir = scratch("cease");
+        let out = dir.join("out.mp4");
+        let made = |src: &str, stop: bool| {
+            let tl = script(&dir, &format!("settings({{ size: [64, 36] }})\n{src}"));
+            let _ = fs::write(&out, "older");
+            let mut far = 0.;
+            let done = render(&tl, &out.to_string_lossy(), &Opts::default(), |p| {
+                far = p;
+                if stop {
+                    cease();
+                }
+            });
+            let left = fs::read_dir(&dir)
+                .unwrap()
+                .filter(|f| f.as_ref().unwrap().file_name().to_string_lossy().starts_with('.'));
+            (done.is_ok(), far, left.count(), fs::read(&out).unwrap() == b"older")
+        };
+        let (done, far, left, kept) = made("color('#fff').for(3000)", true);
+        assert!(!done && far < 0.9 && left == 0 && kept, "{done} {far} {left} {kept}");
+        let (done, _, left, kept) = made("color('#fff').for(1)", false);
+        assert!(done && left == 0 && !kept);
     }
 
     // a fade written after loop runs once over all the repeats, in picture and in sound, from any start and when for()

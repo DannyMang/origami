@@ -33,6 +33,7 @@ What changed in each version of Origami. The launch screen shows the version you
 - Help › Copy Agent Setup Command connects Claude Code in every folder, and agents can read the 3D page.
 - **Changes existing projects:** `fade` written after `loop` fades once over the whole clip, not on every repeat. For the old look, write `fade` before `loop`.
 - `fade` on a merged group fades its sound with its picture.
+- Closing a window while its export runs stops the export, also when another window stays open.
 - Playback started inside a sound's fade-out is as quiet as the export there. Before, it started at full level.
 - The Editor docs are split in two: Editor, and Shortcuts and settings.
 

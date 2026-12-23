@@ -360,7 +360,7 @@ The dialog shows an estimate of the file's size. In a short window the choices s
 
 - If the file already exists, Origami asks first. Replace writes over it, Keep Both saves the new export next to it as `name 2.mp4`, and Cancel goes back to the dialog.
 - While the script has an error, Origami shows the error and asks whether to export the last version that worked.
-- One export runs at a time. Its progress shows in the status bar. To stop it, close the window or quit, and answer Quit.
+- One export runs at a time. Its progress shows in the status bar. To stop it, close the window or quit, and answer Quit. A file the export was going to replace is left as it was.
 - A failed or stopped export leaves any file that was already there untouched. The export is written to a hidden file beside the destination and moved into place when it finishes. The hidden file is removed even if Origami is force-quit or crashes.
 - A failed export stays in the status bar until Esc: see [Troubleshooting](troubleshooting.html#an-export-fails-or-stops).
 

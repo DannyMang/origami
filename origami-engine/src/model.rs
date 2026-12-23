@@ -1,4 +1,5 @@
 use crate::{
+    export::CEASED,
     memo::{self, films, home},
     place::{held, live, nth, opens},
     preview::{known, probe},
@@ -567,7 +568,7 @@ pub fn wait(tl: &Timeline, (from, to): (f64, f64), mut seen: impl FnMut(usize, u
         if states.iter().all(|s| matches!(s, Film::Ready(_))) {
             return Ok(());
         }
-        if HALTS.load(Relaxed) != halts {
+        if HALTS.load(Relaxed) != halts || CEASED.get() {
             bail!("stopped while the 3D models were being drawn");
         }
         thread::sleep(Duration::from_millis(50));
