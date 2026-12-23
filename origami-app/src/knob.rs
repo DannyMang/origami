@@ -966,7 +966,7 @@ mod tests {
         use gpui::{Modifiers, MouseButton, point};
         let (view, cx) = cx.add_window_view(|_, cx| {
             let mut app = crate::fresh(cx.focus_handle(), vec![]);
-            app.script = "/tmp/origami-pad-test.js".into();
+            app.script = std::env::temp_dir().join("origami-pad-test.js");
             app.lines = vec![
                 "stack(".into(),
                 "  color(\"#203040\").for(2).curve(\"red\", [[0, 0], [0.45, 0.53], [1, 1]]),".into(),
@@ -1021,7 +1021,7 @@ mod tests {
         use gpui::{Modifiers, MouseButton, point};
         let (view, cx) = cx.add_window_view(|_, cx| {
             let mut app = crate::fresh(cx.focus_handle(), vec![]);
-            app.script = "/tmp/origami-square-test.js".into();
+            app.script = std::env::temp_dir().join("origami-square-test.js");
             app.lines = vec!["stack(".into(), "  color(\"#203040\").for(2),".into(), ")".into()];
             app
         });
@@ -1053,7 +1053,7 @@ mod tests {
         for q in ['\'', '"'] {
             let (view, cx) = cx.add_window_view(|_, cx| {
                 let mut app = crate::fresh(cx.focus_handle(), vec![]);
-                app.script = "/tmp/origami-quotes-test.js".into();
+                app.script = std::env::temp_dir().join("origami-quotes-test.js");
                 app.lines = vec!["stack(".into(), format!("  color({q}#203040{q}).for(2),"), ")".into()];
                 app
             });
