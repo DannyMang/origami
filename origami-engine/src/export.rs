@@ -1,5 +1,5 @@
 use crate::place::{place, plain};
-use crate::preview::{Preview, exact, flat, head, last, lead, learn, probe, rate, recheck, sealed, warm, zero};
+use crate::preview::{Preview, exact, flat, head, last, lead, learn, probe, rate, recheck, sealed, track, warm, zero};
 use crate::{
     grade,
     lut::Lut,
@@ -334,7 +334,8 @@ fn graph(
                         if let Some((r, ..)) = run {
                             pick = format!("trim=duration={span},");
                             f.push(format!(
-                                "[{n}:v]split={}{}",
+                                "[{n}:{}]split={}{}",
+                                track(&c.src),
                                 r.len(),
                                 r.iter().map(|j| format!("[x{j}]")).collect::<String>()
                             ));
@@ -387,7 +388,11 @@ fn graph(
                         _ => (String::new(), String::new(), 1., "", 0),
                     };
                     let at = c.start + skip;
-                    let input = run.map_or(format!("[{n}:v]"), |_| format!("[x{i}]"));
+                    let input = match (run, c.kind) {
+                        (Some(_), _) => format!("[x{i}]"),
+                        (_, Kind::Video) => format!("[{n}:{}]", track(&c.src)),
+                        _ => format!("[{n}:v]"),
+                    };
                     let mut s = format!("{input}{flat}{pick}{pad}setpts=(PTS-STARTPTS)/{pace}+{at}/TB+1e-6,scale={tw}:{th}{fine}");
                     if lut.is_some() || mask.is_some() {
                         s += ",format=bgra";
