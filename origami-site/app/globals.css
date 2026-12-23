@@ -1257,6 +1257,20 @@ html:has(.menu:popover-open) {
   gap: 8px 24px;
 }
 
+@media (min-width: 801px) {
+  .columns {
+    margin-top: 72px;
+  }
+
+  .section:has(.features) {
+    padding-top: 236px;
+  }
+
+  .features {
+    margin-top: 246px;
+  }
+}
+
 @media (max-width: 800px) {
   .nav {
     gap: 16px;

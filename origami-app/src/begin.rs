@@ -86,6 +86,9 @@ impl Origami {
         let Some(b) = &mut self.begin else { return };
         let name = b.name.trim().to_string();
         let path = b.dir.join(&name).join("edit.js");
+        if self.take.is_some() {
+            return b.note = "Finish the voiceover before creating a project.".into();
+        }
         if name.is_empty() {
             return b.note = "Give the project a name.".into();
         }

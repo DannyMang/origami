@@ -1,7 +1,7 @@
 use crate::{
     lut::spread,
     pixels::shows,
-    shade::{Lamp, Sheds, near, onto},
+    shade::{Lamp, Sheds, near, onto, seen},
     space::{Eye, Flat},
 };
 use std::sync::{
@@ -10,6 +10,7 @@ use std::sync::{
 };
 
 const STEP: usize = 16;
+const FEW: usize = 4;
 
 type Level = (Arc<Vec<u8>>, Vec<Option<bool>>, (usize, usize), [usize; 4], [usize; 4]);
 
@@ -832,17 +833,26 @@ type Near = (
 
 #[inline(never)]
 fn glow(p: [f64; 3], (own, x, y): (usize, usize, usize), (sheets, lamps, sheds, e): &Shot, near: &mut [Near], mid: (f64, f64)) -> [f64; 3] {
+    let at = seen(p, e, mid);
     lamps
         .iter()
         .zip(*sheds)
         .zip(near)
         .fold([1.; 3], |lit, ((l, (lod, _, falls, ends)), (near, mine))| {
-            let (row, from, some) = mine[own].get_or_insert_with(|| (onto(near, falls[own].as_deref(), y), usize::MAX, vec![]));
-            if *from != x / STEP {
+            let (row, from, some) = mine[own].get_or_insert_with(|| {
+                let mut row = onto(near, falls[own].as_deref(), y);
+                row.retain(|n| falls[own].is_some() || !l.behind(&sheets[own], &ends[n.0], e, mid));
+                (row, usize::MAX, vec![])
+            });
+            if row.len() > FEW && *from != x / STEP {
                 *from = x / STEP;
                 let (a, b) = ((*from * STEP) as f64, ((*from + 1) * STEP) as f64);
                 some.clear();
                 some.extend(row.iter().filter(|n| n.1 <= b && n.2 >= a));
+            }
+            let some = if row.len() > FEW { some } else { row };
+            if !l.meets(p, (own, &sheets[own]), some, at) {
+                return lit;
             }
             let left = l.left(p, sheets, own, (*lod, some, ends), e, mid);
             [0, 1, 2].map(|i| lit[i] * left[i])

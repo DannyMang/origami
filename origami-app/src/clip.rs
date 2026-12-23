@@ -362,6 +362,9 @@ impl Origami {
     }
 
     pub fn lay(&mut self) {
+        if self.locked() {
+            return;
+        }
         if self.copied.is_empty() {
             return self.note = "nothing copied yet: select a clip and press cmd+c".into();
         }
@@ -459,6 +462,22 @@ mod tests {
             "lay" => o.lay(),
             _ => o.delete(),
         }
+    }
+
+    // pasting a clip or dropping a file while a conflict is open says it was refused, not that it worked
+    #[gpui::test]
+    fn conflicts_refuse_new_clips(cx: &mut TestAppContext) {
+        let (view, cx) = crate::tests::window(cx, "clip-rift", "color(\"#000\").for(1)");
+        view.update(cx, |o, _| {
+            (o.rifts, o.clash, o.copied) = (vec![(0, 1, 0)], true, "text(\"a\")".into());
+            let adds: [fn(&mut Origami); 2] = [Origami::lay, |o| o.land(&["a.srt"], 0.)];
+            for add in adds {
+                o.note.clear();
+                add(o);
+                assert_eq!((o.lines.len(), o.sel), (1, None));
+                assert!(o.note.starts_with("the file changed on disk"), "{}", o.note);
+            }
+        });
     }
 
     // split, duplicate, copy, cut, paste and delete change the script the way you would by hand and keep clip times,

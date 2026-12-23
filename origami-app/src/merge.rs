@@ -171,6 +171,25 @@ mod tests {
         });
     }
 
+    // saving twice and typing on, before the script has run again, is not a conflict with your own save
+    #[gpui::test]
+    fn your_own_save_is_no_conflict(cx: &mut TestAppContext) {
+        let (view, cx) = window(cx, "merge-own", "color(\"#000\").for(1)\n// b\n");
+        view.update(cx, |o, cx| o.watch(cx));
+        cx.run_until_parked();
+        view.update(cx, |o, cx| {
+            for text in ["// bc", "// bcd"] {
+                o.draft(|o| o.lines[1] = text.into());
+                o.store();
+            }
+            o.draft(|o| o.lines[1] = "// bcde".into());
+            o.watch(cx);
+        });
+        cx.run_until_parked();
+        let shown = view.update(cx, |o, _| (o.lines[1..].join(" "), o.rifts.clone(), o.clash, o.dirty));
+        assert_eq!(shown, ("// bcde".into(), vec![], false, true));
+    }
+
     // a conflict where you deleted a line that changed on disk stays open, and keeping yours saves the deletion
     #[gpui::test]
     fn conflicts_stay_unsaved(cx: &mut TestAppContext) {
