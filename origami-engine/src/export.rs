@@ -9,6 +9,7 @@ use crate::{
 use anyhow::{Result, anyhow, bail};
 use origami_lang::{Clip, Kind, Timeline, Val, ffmpeg, literal, lost, picture, start, stop};
 use std::{
+    collections::HashMap,
     env,
     fs::{self, DirBuilder},
     io::{self, BufRead, BufReader, ErrorKind, Read, Write},
@@ -23,7 +24,7 @@ use std::{
     path::{Path, PathBuf},
     process::{self, Child, Command, Stdio},
     sync::{
-        Mutex,
+        Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
         mpsc::{self, RecvTimeoutError},
     },
@@ -606,7 +607,7 @@ pub fn render(tl: &Timeline, out: &str, o: &Opts, mut progress: impl FnMut(f64))
             drop(say);
         }
         if let Some(mut pipe) = pipe {
-            let ((send, take), idle) = (mpsc::sync_channel::<Vec<u8>>(1), beat.clone());
+            let ((send, take), idle) = (mpsc::sync_channel::<Arc<Vec<u8>>>(1), beat.clone());
             s.spawn(move || {
                 loop {
                     match take.recv_timeout(STALL / 2) {
@@ -620,8 +621,13 @@ pub fn render(tl: &Timeline, out: &str, o: &Opts, mut progress: impl FnMut(f64))
                 let (mut pv, fps) = (Preview::default(), tl.fps as f64);
                 (pv.room, pv.wait) = (hold(tl, size, k), true);
                 warm(tl, from);
-                ((from * fps).round() as u32..(to * fps).round() as u32)
-                    .try_for_each(|k| send.send(pv.frame(tl, k as f64 / fps, size)).ok())
+                let (mut again, mut last) = (None, HashMap::new());
+                ((from * fps).round() as u32..(to * fps).round() as u32).try_for_each(|k| {
+                    let t = k as f64 / fps;
+                    let px = again.take().unwrap_or_else(|| Arc::new(pv.frame(tl, t, size)));
+                    again = Preview::repeats(tl, 0, (t, (k + 1) as f64 / fps), &mut last).then(|| px.clone());
+                    send.send(px).ok()
+                })
             });
         }
         let mut at = String::new();
