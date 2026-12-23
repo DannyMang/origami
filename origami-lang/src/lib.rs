@@ -17,6 +17,7 @@ use boa_engine::{
     script::Script,
     string::{CodePoint, JsStr},
 };
+use disk::slurp;
 pub use disk::{load, save};
 pub use error::Error;
 pub use fonts::fonts;
@@ -325,17 +326,62 @@ fn probe(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
 
 fn read(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
     host(args, cx, "__read", find, |_, path| {
-        let text = Some(load(path)?)
-            .filter(|t| t.lines().count() <= 1 << 18)
-            .ok_or_else(|| anyhow!("the file has over {} lines", 1 << 18))?
-            .replace('\r', "");
-        let rows = text.split("\n\n").scan(1, |row, b| {
-            let at = *row;
-            *row += b.matches('\n').count() + 2;
-            Some((at, b))
-        });
-        Ok(serde_json::to_string(&rows.collect::<Vec<_>>())?)
+        let text = Some(
+            decoded(slurp(path)?)?
+                .replace("\r\r\n", "\n")
+                .replace("\r\n", "\n")
+                .replace('\r', "\n"),
+        )
+        .filter(|t| t.lines().count() <= 1 << 18)
+        .ok_or_else(|| anyhow!("the file has over {} lines", 1 << 18))?;
+        Ok(serde_json::to_string(&cues(&text))?)
     })
+}
+
+fn decoded(raw: Vec<u8>) -> Result<String> {
+    let wide = |two: fn([u8; 2]) -> u16| {
+        raw[2..]
+            .chunks(2)
+            .map(|c| two([c[0], c.get(1).copied().unwrap_or(0)]))
+            .collect::<Vec<_>>()
+    };
+    let text = match raw[..] {
+        [0xff, 0xfe, ..] => String::from_utf16(&wide(u16::from_le_bytes)).ok(),
+        [0xfe, 0xff, ..] => String::from_utf16(&wide(u16::from_be_bytes)).ok(),
+        _ => String::from_utf8(raw).ok(),
+    };
+    text.ok_or_else(|| anyhow!("the file is not saved as UTF-8 text: open it in a text editor and save it as UTF-8"))
+}
+
+fn cues(text: &str) -> Vec<(usize, &str, &str, String)> {
+    let text = text.trim_start_matches('\u{feff}');
+    let (lines, web) = (text.split('\n').collect::<Vec<_>>(), text.starts_with("WEBVTT"));
+    let blank = |i: usize| lines[i].trim().is_empty();
+    let clock = |t: &str| t.contains(':') && t.bytes().all(|b| b.is_ascii_digit() || b":.,".contains(&b));
+    let mut found: Vec<(usize, usize, bool, &str, &str)> = vec![];
+    for (i, line) in lines.iter().enumerate() {
+        let Some((a, z)) = line
+            .split_once("-->")
+            .map(|(a, z)| (a.trim(), z.split_whitespace().next().unwrap_or_default()))
+        else {
+            continue;
+        };
+        let bare = found.last().is_some_and(|c| c.1 + 2 == i && !c.2);
+        let counted = i > 0 && !bare && lines[i - 1].trim().parse::<u64>().is_ok();
+        let head = i - usize::from(counted);
+        let fresh = head == 0 || blank(head - 1);
+        let followed = i + 1 < lines.len() && !blank(i + 1);
+        let named = followed && (found.is_empty() || fresh && (counted || a.starts_with(|c: char| c.is_ascii_digit())));
+        if !a.is_empty() && !z.is_empty() && !a.contains(char::is_whitespace) && (named || clock(a) && clock(z)) {
+            found.push((head, i, counted, a, z));
+        }
+    }
+    let ends = found.iter().skip(1).map(|c| c.0).chain([lines.len()]);
+    let words = found.iter().zip(ends).map(|(&(_, i, _, a, z), end)| {
+        let end = (i + 1..end).find(|&j| web && blank(j)).unwrap_or(end);
+        (i + 1, a, z, lines[i + 1..end].join("\n").trim().to_string())
+    });
+    words.filter(|c| !c.3.is_empty()).collect()
 }
 
 fn model(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
@@ -4154,6 +4200,97 @@ stack(road, ...Array.from({ length: 40 }, (_, i) => rect(20, 20).follow(road, i 
         );
     }
 
+    // a caption starts at its time line, so blank lines, lines of spaces and numbers stay in its words, and
+    // only a whole number just above a time line is left out
+    #[test]
+    fn captions_start_at_their_time_line() {
+        let (a, b, c) = (
+            "00:00:01,000 --> 00:00:02,000",
+            "00:00:02,000 --> 00:00:03,000",
+            "00:00:03,000 --> 00:00:04,000",
+        );
+        for (srt, words) in [
+            (format!("1\n{a}\nhello\n \t\n2\n{b}\nworld"), vec!["hello", "world"]),
+            (format!("1\n{a}\nfirst\n\nsecond\n\n2\n{b}\nok"), vec!["first\n\nsecond", "ok"]),
+            (format!("1\n{a}\nhello\n2\n{b}\nworld"), vec!["hello", "world"]),
+            (format!("1\n{a}\n42\n\n2\n{b}\n7\n8\n\n3\n{c}\n9"), vec!["42", "7\n8", "9"]),
+            (format!("{a}\nhello\n\n{b}\n42\n{c}\nok"), vec!["hello", "42", "ok"]),
+            (format!("1\n{a}\n\n2\n{b}\nok"), vec!["ok"]),
+            (
+                format!("1\n{a}\ngo\n\nx --> y\nz\n1 --> 2\n\n2\n{b}\nok"),
+                vec!["go\n\nx --> y\nz\n1 --> 2", "ok"],
+            ),
+            (format!("1\n{a}\ngo\n\n7\nx --> y\n\n2\n{b}\nok"), vec!["go\n\n7\nx --> y", "ok"]),
+            (
+                format!("WEBVTT\n\nNOTE a\n\nintro\n{a}\nhello\n\nNOTE b\n\n{b}\nok"),
+                vec!["hello", "ok"],
+            ),
+        ] {
+            let found = cues(&srt);
+            assert_eq!(found.iter().map(|c| c.3.as_str()).collect::<Vec<_>>(), words, "{srt}");
+            assert!(
+                found
+                    .iter()
+                    .all(|c| srt.split('\n').nth(c.0 - 1) == Some(&format!("{} --> {}", c.1, c.2)))
+            );
+        }
+    }
+
+    // subtitle files saved as UTF-16 or with old line ends load, and any other encoding says what to do
+    #[test]
+    fn captions_read_other_encodings() {
+        let dir = scratch("encodings");
+        let srt = "1\n00:00:01,000 --> 00:00:02,000\nh\u{e9}llo \u{1f600}\n\n2\n00:00:02,000 --> 00:00:03,000\ntwo\nrows\n";
+        let wide = |two: fn(u16) -> [u8; 2]| format!("\u{feff}{srt}").encode_utf16().flat_map(two).collect::<Vec<_>>();
+        for raw in [
+            srt.into(),
+            srt.replace('\n', "\r").into(),
+            srt.replace('\n', "\r\n").into(),
+            srt.replace('\n', "\r\r\n").into(),
+            wide(u16::to_le_bytes),
+            wide(u16::to_be_bytes),
+        ] {
+            fs::write(dir.join("a.srt"), raw).unwrap();
+            let t = run(&dir, "captions('a.srt')").unwrap();
+            let words: Vec<_> = t.clips.iter().map(|c| c.src.as_str()).collect();
+            assert_eq!((words, t.note), (vec!["h\u{e9}llo \u{1f600}", "two\nrows"], String::new()));
+        }
+        let says = "line 1: captions(\"a.srt\"): the file is not saved as UTF-8 text: open it in a text editor and save it as UTF-8";
+        for raw in [&b"1\n00:00:01,000 --> 00:00:02,000\nh\xe9llo\n"[..], b"\xff\xfe\x00\xd8"] {
+            fs::write(dir.join("a.srt"), raw).unwrap();
+            assert_eq!(fails(&dir, "captions('a.srt')"), says);
+        }
+    }
+
+    // a caption that ends when it starts is left out with a note, one that ends earlier is refused, and a
+    // file without captions is noted
+    #[test]
+    fn captions_that_never_show_are_noted() {
+        let dir = scratch("unseen");
+        let two = "\n\n2\n00:00:02,000 --> 00:00:03,000\nok\n";
+        fs::write(dir.join("a.srt"), format!("1\n00:00:01,000 --> 00:00:01,000\nzero{two}")).unwrap();
+        let t = run(&dir, "text('a')\ncaptions('a.srt')").unwrap();
+        assert_eq!(
+            (t.clips.len(), t.clips[0].src.as_str(), t.note.as_str()),
+            (
+                1,
+                "ok",
+                "line 2: captions(\"a.srt\") line 2: 00:00:01,000 --> 00:00:01,000 ends when it starts, so this caption is left out"
+            )
+        );
+        fs::write(dir.join("a.srt"), format!("1\n00:00:01,000 --> 00:00:00,000\nback{two}")).unwrap();
+        assert!(fails(&dir, "captions('a.srt')").starts_with("line 1: captions(\"a.srt\") line 2: 00:00:01,000 --> 00:00:00,000 is not"));
+        fs::write(dir.join("a.srt"), "hello\n").unwrap();
+        let t = run(&dir, "stack(color('#fff').for(1), captions('a.srt'))").unwrap();
+        assert_eq!(
+            (t.clips.len(), t.note.as_str()),
+            (
+                1,
+                "line 1: captions(\"a.srt\") has no captions: each one needs a line with its times, like 00:00:01,000 --> 00:00:04,000"
+            )
+        );
+    }
+
     // caption() wraps at nine tenths of the frame's width unless width: null turns that off, text() wraps
     // only when given a width, and a width that looks like pixels is refused with a hint
     #[test]
@@ -4322,7 +4459,7 @@ stack(caption('a'), caption('b', { width: null }), text('c'), text('d', { width:
             ),
             (
                 "text('a')\n\ncaptions('i.png')",
-                "line 3: captions(\"i.png\"): stream did not contain valid UTF-8",
+                "line 3: captions(\"i.png\"): the file is not saved as UTF-8 text: open it in a text editor and save it as UTF-8",
             ),
         ] {
             assert_eq!(fails(&dir, src), says);
