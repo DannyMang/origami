@@ -1,5 +1,5 @@
 use crate::place::{place, plain};
-use crate::preview::{Preview, exact, flat, head, last, lead, learn, mark, probe, rate, recheck, sealed, torn, warm, zero};
+use crate::preview::{Preview, exact, flat, head, last, lead, learn, mark, probe, rate, recheck, sealed, torn, track, warm, zero};
 use crate::{
     grade,
     lut::Lut,
@@ -127,6 +127,16 @@ fn tempo(mut s: f64) -> String {
     }
     out.push(if s == 1. { "anull".into() } else { format!("atempo={s}") });
     out.join(",")
+}
+
+pub(crate) const FILL: &str = "first_pts=0:min_comp=0.00001:min_hard_comp=0.025:max_soft_comp=0.00125";
+
+pub(crate) fn synced(late: f64, speed: f64) -> String {
+    let start = format!("if(lt(STARTPTS*TB-{late},0.025),STARTPTS,{late}/TB)");
+    let short = format!("if(N,ld(0),st(0,NB_SAMPLES*lt(NB_SAMPLES,{})))", speed / 2.);
+    let slide = "st(4,ld(3)-ld(1));if(N*lte(abs(ld(4)-ld(2)),0.025/TB),st(2,ld(2)+(ld(4)-ld(2))*NB_SAMPLES*TB/20),st(1,ld(3));st(2,0))";
+    let place = "st(3,ld(1)+(ld(2)-clip(ld(2),-0.01/TB,0.01/TB)))";
+    format!("asetpts='st(3,PTS-{start}-{short});{slide};{place};st(1,ld(1)+NB_SAMPLES);ld(3)'")
 }
 
 fn piped(tl: &Timeline, o: &Opts) -> bool {
@@ -269,7 +279,8 @@ fn graph(
         let (tw, th, x, y) = place(c, size, k);
         let solid =
             c.kind == Kind::Color && text::rgba(&c.src)[3] == 255 && c.fade == (0., 0.) && (tw, th, x, y) == (size.0, size.1, 0., 0.);
-        let (video, mut cut, mut pick, mut ahead) = (video && tw >= 1. && th >= 1., String::new(), String::new(), String::new());
+        let (video, mut cut, mut pick, mut trim, mut late) =
+            (video && tw >= 1. && th >= 1., String::new(), String::new(), String::new(), 0.);
         let layer = match c.kind {
             Kind::Image if video && c.native => picture(&c.src, tw as usize, th as usize).map(|px| ("image", px)),
             Kind::Text | Kind::Rect | Kind::Line | Kind::Path | Kind::Star | Kind::Color if video && !solid => {
@@ -293,14 +304,17 @@ fn graph(
                     Some((top, step)) if video && c.video && from > top + 1e-6 => top - step / 2.,
                     _ => from,
                 };
+                late = from - at;
                 if at < from {
-                    ahead = format!("atrim=start={},asetpts=PTS-STARTPTS,", from - at);
+                    trim = format!("atrim=start={late},");
                 }
                 let slack = lead(&c.src);
                 let whole = at < head(&c.src);
                 let lead = if whole { at } else { slack.min(at) };
                 if slack > 0. || whole {
+                    late += lead;
                     cut = format!("trim=start={}:duration={},", lead - 2e-5, len * c.speed);
+                    trim = format!("atrim=start={}:duration={},", late - 2e-5, len * c.speed);
                 }
                 let span = len * c.speed + (lead + slack + from - at);
                 let tb = rate(&c.src, tl.fps as f64).2;
@@ -322,7 +336,8 @@ fn graph(
                         if let Some((r, ..)) = run {
                             pick = format!("trim=duration={span},");
                             f.push(format!(
-                                "[{n}:v]split={}{}",
+                                "[{n}:{}]split={}{}",
+                                track(&c.src),
                                 r.len(),
                                 r.iter().map(|j| format!("[x{j}]")).collect::<String>()
                             ));
@@ -379,7 +394,11 @@ fn graph(
                     };
                     let at = c.start + skip;
                     let [left, top, wide, high] = crate::place::part(c, (tw, th, x, y), (size.0 as usize, size.1 as usize));
-                    let input = run.map_or(format!("[{n}:v]"), |_| format!("[x{i}]"));
+                    let input = match (run, c.kind) {
+                        (Some(_), _) => format!("[x{i}]"),
+                        (_, Kind::Video) => format!("[{n}:{}]", track(&c.src)),
+                        _ => format!("[{n}:v]"),
+                    };
                     let mut s = format!("{input}{flat}{pick}{pad}setpts=(PTS-STARTPTS)/{pace}+{at}/TB+1e-6,scale={tw}:{th}{fine}");
                     if [left, top, wide, high] != [0, 0, tw as usize, th as usize] {
                         s += &format!(",crop={wide}:{high}:{left}:{top}:exact=1");
@@ -418,17 +437,13 @@ fn graph(
             b0 += 1;
         }
         if part.is_none() && c.audio && c.gain > 0. {
-            let pad = (c.speed / 2.).ceil();
-            let pace = match c.speed > 2. && !cut.is_empty() && !flat(&c.src).is_empty() {
-                true => format!(
-                    "aresample=first_pts=-{pad}:min_comp=0,{},atrim=start_sample={pad},asetpts=PTS-STARTPTS",
-                    tempo(c.speed)
-                ),
-                false => tempo(c.speed),
+            let (pace, rate) = match c.speed == 1. {
+                true => (String::new(), format!("48000:{FILL}")),
+                false => (format!("aresample={FILL},{},", tempo(c.speed)), "48000".into()),
             };
             let mut s = format!(
-                "[{n}:a]{ahead}{}asetpts=PTS-STARTPTS,{pace},volume='{}*if(eq(nb_channels,1),sqrt(2),1)',aresample=48000,aformat=channel_layouts=stereo",
-                cut.replace("trim", "atrim"),
+                "[{n}:a]{trim}{},{pace}volume='{}*if(eq(nb_channels,1),sqrt(2),1)',aresample={rate},aformat=channel_layouts=stereo",
+                synced(late, c.speed),
                 c.gain
             );
             if c.fade.0 > skip {
@@ -561,7 +576,7 @@ fn args(tl: &Timeline, out: &str, o: &Opts, dir: &Path, cut: bool) -> Vec<String
 
 pub fn audio_args(tl: &Timeline, t: f64, rate: u32, speed: f64) -> Vec<String> {
     let (mut a, f) = graph(tl, false, None, t, &env::temp_dir(), (1., (tl.size.0 as usize, tl.size.1 as usize)));
-    let f = format!("{f};[a]{}[o]", tempo(speed));
+    let f = format!("{f};[a]{},aresample={FILL},{}[o]", synced(0., speed), tempo(speed));
     let tail = [
         "-filter_complex",
         &f,
@@ -1623,6 +1638,144 @@ stack(color('#000000'), video('w.mp4').scale(0.8).pos(-0.5, 0), video('w.mp4').s
             clicks(own(&["-i", &out, "-f", "f32le", "-ar", "48000", "-ac", "2", "-"])),
             vec![100]
         );
+    }
+
+    // sound whose clock runs a little faster or slower than the file's plays on without a click, in the export and in playback
+    #[test]
+    fn drifting_sound_plays_on() {
+        let _tidy = TIDY.read();
+        let dir = scratch("sound-drift");
+        for (name, pace) in [("even", 1.), ("slow", 1.001), ("fast", 0.999)] {
+            let tone = format!("sine=r=48000:d=120,asetpts=PTS*{pace}");
+            film(
+                &dir.join(format!("{name}.mkv")),
+                "color=gray:s=64x36:r=5:d=120",
+                &["-f", "lavfi", "-i", &tone, "-c:a", "pcm_s16le"],
+            );
+        }
+        let step = |args: Vec<String>| {
+            let pcm = origami_lang::output(ffmpeg().args(["-v", "error"]).args(args)).unwrap().stdout;
+            let samples: Vec<f32> = pcm
+                .chunks_exact(8)
+                .map(|s| f32::from_le_bytes(s[..4].try_into().unwrap()))
+                .collect();
+            let mid = &samples[4800..118 * 48000];
+            mid.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0., f32::max)
+        };
+        let heard = |name: &str| {
+            let tl = script(&dir, &format!("settings({{ size: [64, 36] }})\nvideo('{name}.mkv').trim(0, 119)"));
+            let out = dir.join("out.mp4").to_string_lossy().to_string();
+            render(&tl, &out, &Opts::default(), |_| {}).unwrap();
+            let made = step(own(&["-i", &out, "-f", "f32le", "-ar", "48000", "-ac", "2", "-"]));
+            (made, step(audio_args(&tl, 0., 48000, 1.)))
+        };
+        let even = heard("even");
+        for name in ["slow", "fast"] {
+            let (made, played) = heard(name);
+            assert!(
+                made < even.0 * 1.2 && played < even.1 * 1.2,
+                "{name}: {made} {played}, even {even:?}"
+            );
+        }
+    }
+
+    // small gaps far apart in a file's sound do not add up: the sound stays within a tenth of a second of its picture
+    #[test]
+    fn small_sound_gaps_stay_in_step() {
+        let _tidy = TIDY.read();
+        let dir = scratch("sound-small-gaps");
+        let tone = "aevalsrc='sin(2*PI*440*t)*gt(t,95)/2':s=48000:d=99,asetpts='PTS+floor(T/10)*0.015/TB'";
+        let sound = ["-f", "lavfi", "-i", tone, "-c:a", "pcm_s16le"];
+        film(&dir.join("gaps.mkv"), "color=gray:s=64x36:r=5:d=100", &sound);
+        let tl = script(&dir, "settings({ size: [64, 36] })\nvideo('gaps.mkv')");
+        let out = dir.join("out.mp4").to_string_lossy().to_string();
+        render(&tl, &out, &Opts::default(), |_| {}).unwrap();
+        let made = own(&["-i", &out, "-f", "f32le", "-ar", "48000", "-ac", "2", "-"]);
+        for args in [made, audio_args(&tl, 0., 48000, 1.)] {
+            let pcm = origami_lang::output(ffmpeg().args(["-v", "error"]).args(args)).unwrap().stdout;
+            let loud = |s: &[u8]| f32::from_le_bytes(s[..4].try_into().unwrap()).abs() > 0.1;
+            let heard = pcm.chunks_exact(8).position(loud).unwrap() as f64 / 48000.;
+            assert!((heard - 95.135).abs() < 0.1, "{heard}");
+        }
+    }
+
+    // sound after a gap inside a file, and sound that starts later than its picture, stays with the picture at
+    // every speed in the export, in playback and in the drawn waveform
+    #[test]
+    fn sound_gaps_stay_in_step() {
+        let _tidy = TIDY.read();
+        let dir = scratch("sound-gap");
+        film(&dir.join("tone.mov"), "sine=r=48000:d=1", &["-c:a", "pcm_s16le"]);
+        fs::write(
+            dir.join("list.txt"),
+            "file tone.mov
+duration 1.6
+file tone.mov
+",
+        )
+        .unwrap();
+        let (list, path) = (dir.join("list.txt").to_string_lossy().to_string(), dir.join("gap.mkv"));
+        let tones = ["-itsoffset", "0.3", "-f", "concat", "-i", &list, "-c:a", "copy"];
+        film(&path, "color=gray:s=64x36:r=30:d=3", &tones);
+        let edges = |loud: Vec<f64>| {
+            let edge = |j: usize| j == 0 || loud[j] - loud[j - 1] > 0.1;
+            let ends = (0..loud.len()).filter(|&j| edge(j) || j + 1 == loud.len() || edge(j + 1));
+            ends.map(|j| loud[j]).collect::<Vec<_>>()
+        };
+        let heard = |args: Vec<String>| {
+            let pcm = origami_lang::output(ffmpeg().args(["-v", "error"]).args(args)).unwrap().stdout;
+            let samples = pcm.chunks_exact(8).map(|s| f32::from_le_bytes(s[..4].try_into().unwrap()));
+            edges(
+                samples
+                    .enumerate()
+                    .filter(|s| s.1.abs() > 0.03)
+                    .map(|s| s.0 as f64 / 48000.)
+                    .collect(),
+            )
+        };
+        let near = |made: &[f64], want: &[f64]| made.len() == want.len() && made.iter().zip(want).all(|(a, b)| (a - b).abs() < 0.07);
+        for (from, speed) in [(0., 1.), (0., 0.5), (0.1, 2.), (0.5, 4.), (1.5, 1.), (1.5, 2.)] {
+            let tl = script(
+                &dir,
+                &format!("settings({{ size: [64, 36] }})\nvideo('gap.mkv').trim({from}, 3).speed({speed})"),
+            );
+            let out = dir.join("gap.mp4").to_string_lossy().to_string();
+            render(&tl, &out, &Opts::default(), |_| {}).unwrap();
+            let want: Vec<f64> = match from < 1.3 {
+                true => vec![0.3f64.max(from), 1.3, 1.9, 2.9],
+                false => vec![1.9, 2.9],
+            };
+            let want: Vec<f64> = want.iter().map(|t| (t - from) / speed).collect();
+            let made = heard(own(&["-i", &out, "-f", "f32le", "-ar", "48000", "-ac", "2", "-"]));
+            let played = heard(audio_args(&tl, 0., 48000, 1.));
+            assert!(
+                near(&made, &want) && near(&played, &want),
+                "{from} {speed}: {want:?} {made:?} {played:?}"
+            );
+        }
+        let drawn = crate::peaks(&path.to_string_lossy());
+        let drawn = edges(drawn.iter().enumerate().filter(|p| *p.1 > 0.3).map(|p| p.0 as f64 / 20.).collect());
+        assert!(near(&drawn, &[0.3, 1.25, 1.9, 2.85]), "{drawn:?}");
+    }
+
+    // a very short piece of sound at a high speed exports and plays, also when its first block of sound is one sample
+    #[test]
+    fn short_fast_sounds_export() {
+        let _tidy = TIDY.read();
+        let dir = scratch("short-fast");
+        film(
+            &dir.join("a.mov"),
+            "color=gray:s=64x36:r=30:d=4",
+            &["-f", "lavfi", "-i", "sine=r=48000:d=4", "-c:a", "aac"],
+        );
+        for (speed, by) in [(1, 1), (4, 1), (8, 1), (8, 3), (16, 7)] {
+            let from = (1024 * 150 - by) as f64 / 48000.;
+            let src = format!("settings({{ size: [64, 36] }})\nvideo('a.mov').trim({from:.6}, 3.8).speed({speed})");
+            let tl = script(&dir, &src);
+            render(&tl, &dir.join("out.mp4").to_string_lossy(), &Opts::default(), |_| {}).unwrap();
+            let played = origami_lang::output(ffmpeg().args(["-v", "error"]).args(audio_args(&tl, 0., 48000, 4.))).unwrap();
+            assert!(played.status.success(), "{speed} {by}");
+        }
     }
 
     // a looped sound cut short by a later .for(), and a trimmed sound given a longer .for(), stop at the same
