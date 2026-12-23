@@ -23,6 +23,14 @@ What changed in each version of Origami. The launch screen shows the version you
 - Working out a script's animated values stops at the documented 30 seconds; a large script could stop sooner before. Quitting Origami or the `origami` command also stops scripts still running in the background.
 - A trim shorter than 0.04 s keeps its length, and one that starts inside a video's last frame shows that frame instead of nothing.
 - These stop with an error on their line instead of doing something else: a second matte on a clip (a misspelt mode gets a guess), two numbers in `scale`, an animated colour, a picture setting on a sound, a dash without a width, `dashOffset` without a dash and a speed outside 0.001 to 1000. Opacity outside 0 to 1 is raised or lowered to fit, with a note.
+- Resting the pointer on a line that ends in an accented letter, an emoji or another non-English character no longer closes Origami.
+- Unsaved code from a crash is offered back even when another program changed the script afterwards.
+- Saving twice while a slow script runs no longer shows a conflict with your own save.
+- While a conflict is open, dragging clips, points and controls, pasting, dropping files and finishing a shape are refused with a message. Before, some of them changed the script and accepting a side could remove the wrong lines. A voiceover finished then is kept in `voice`, and the message says how to add it.
+- A new project cannot be created while a voiceover is recording. Before, the take was added to the new project.
+- An export name keeps everything after a dot: `cut v1.2` is saved as `cut v1.2.mp4`.
+- A crash in a session started with `ORIGAMI_NO_TELEMETRY` is no longer reported the next time Origami opens.
+- Help › Copy Agent Setup Command connects Claude Code in every folder, and agents can read the 3D page.
 
 ## 0.4.0 (Dec 18, 2026)
 

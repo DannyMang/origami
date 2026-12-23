@@ -12,7 +12,7 @@ Claude Code:
 claude mcp add --scope user --transport http origami http://127.0.0.1:47600/mcp
 ```
 
-`--scope user` makes Origami available in every folder. Help › Copy Agent Setup Command copies the line without it, which connects only the folder you run it in. Add `--scope user` before you run a copied line.
+Help › Copy Agent Setup Command copies this line. `--scope user` makes Origami available in every folder. In Origami 0.4.0 and earlier the copied line lacks it and connects only the folder you run it in, so add it yourself.
 
 Codex:
 
@@ -35,7 +35,7 @@ When another program already uses the port, Help › Copy Agent Setup Command sa
 
 | Tool | Answer |
 | --- | --- |
-| `get_guide` | How to work in Origami and every function and method, or one of these pages in full: Basics, Video, Arranging, Methods, Color, Motion, Supported formats, Editor. The [3D](space.html) page is not included |
+| `get_guide` | How to work in Origami and every function and method, or one of these pages in full: Basics, Video, Arranging, Methods, Color, Motion, 3D, Supported formats, Editor |
 | `list_projects` | The project in the front window and the ones opened recently |
 | `open_project` | Opens a script in the front window, or brings forward the window that already has it. Origami asks you first when you have unsaved changes. Your account must own the script, and no other account on this Mac may be able to change it. A script on a network share, or on a drive that ignores who owns files, is refused |
 | `get_project` | Script path, frame rate, size, duration, playhead, selected clip, the script error and warnings |
