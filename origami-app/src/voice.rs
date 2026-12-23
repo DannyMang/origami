@@ -478,6 +478,35 @@ mod tests {
         assert_eq!(files(), ["take-1.wav"]);
     }
 
+    // a new project cannot be created while a voiceover is recording, so the take stays with the script it was made for
+    #[gpui::test]
+    fn recording_blocks_a_new_project(cx: &mut gpui::TestAppContext) {
+        let dir = crate::tests::scratch("voice-new");
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            let mut app = crate::fresh(cx.focus_handle(), vec![]);
+            app.script = dir.join("edit.js");
+            app.prefs.folder = dir.to_string_lossy().into();
+            app.take = Some(Take {
+                n: 1,
+                from: 0.,
+                start: None,
+                mic: None,
+            });
+            app.create();
+            window.focus(&app.focus);
+            app
+        });
+        cx.simulate_input("next");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(!dir.join("next").exists());
+        let kept = view.update(cx, |o, _| (o.script.clone(), o.take.take().is_some(), o.begin.is_some()));
+        assert_eq!(kept, (dir.join("edit.js"), true, true));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(dir.join("next/edit.js").exists());
+    }
+
     // a take file name that is already a link is skipped, so a failed recording never deletes the link
     #[test]
     fn skips_linked_takes() {
