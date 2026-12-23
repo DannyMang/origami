@@ -554,12 +554,7 @@ pub mod tests {
         let src = "settings({ size: [64, 36] })\ncat(color('#ff0000').for(1), color('#00ff00').for(1))";
         fs::write(dir.join("edit.js"), src).unwrap();
         let tl = origami_lang::eval(&dir.join("edit.js"), false, origami_engine::footprint).unwrap();
-        let (view, cx) = cx.add_window_view(|window, cx| {
-            let mut app = crate::fresh(cx.focus_handle(), vec![]);
-            (app.script, app.tl) = (dir.join("edit.js"), Arc::new(tl));
-            window.focus(&app.focus);
-            app
-        });
+        let (view, cx) = crate::tests::shown(cx, true, |app, _| (app.script, app.tl) = (dir.join("edit.js"), Arc::new(tl)));
         view.update(cx, |o, _| {
             (o.prefs.codec, o.prefs.grade, o.prefs.audio) = (2, 50, false);
             o.ask();
@@ -625,21 +620,11 @@ pub mod tests {
         let _ = fs::remove_file(crash::kept(&bad, "export"));
         fs::write(&good, "settings({ size: [64, 36] })\ncolor('#ff0000').for(1)").unwrap();
         fs::write(&bad, "stack(\n  text('a'.for(1),\n").unwrap();
-        let (view, cx) = cx.add_window_view(|window, cx| {
-            let mut app = crate::fresh(cx.focus_handle(), vec![]);
-            app.open(good.clone(), cx);
-            window.focus(&app.focus);
-            app
-        });
-        let settle = |cx: &mut gpui::VisualTestContext| {
-            cx.run_until_parked();
-            view.update(cx, |o, cx| o.watch(cx));
-            cx.run_until_parked();
-        };
-        settle(cx);
+        let (view, cx) = crate::tests::shown(cx, true, |app, cx| app.open(good.clone(), cx));
+        crate::tests::settle(&view, cx);
         assert_eq!(view.update(cx, |o, _| o.tl.duration), 1.);
         view.update(cx, |o, cx| o.open(bad.clone(), cx));
-        settle(cx);
+        crate::tests::settle(&view, cx);
         view.update(cx, |o, _| {
             assert!(!o.err.is_empty() && o.tl.clips.is_empty() && o.image.is_none());
             o.ask();
@@ -677,12 +662,7 @@ pub mod tests {
             fs::create_dir_all(script.parent().unwrap()).unwrap();
             fs::write(script, format!("settings({{ size: [64, 36] }})\ncolor('{tone}').for(1)")).unwrap();
         }
-        let (view, cx) = cx.add_window_view(|window, cx| {
-            let mut app = crate::fresh(cx.focus_handle(), vec![]);
-            app.open(a.clone(), cx);
-            window.focus(&app.focus);
-            app
-        });
+        let (view, cx) = crate::tests::shown(cx, true, |app, cx| app.open(a.clone(), cx));
         cx.run_until_parked();
         view.update(cx, |o, cx| {
             o.ask();
@@ -702,11 +682,7 @@ pub mod tests {
         let dir = env::temp_dir().join("origami-ship-test").join("far");
         fs::create_dir_all(dir.join(".origami")).unwrap();
         fs::write(dir.join(".origami/export.json"), r#"["http://127.0.0.1:9/a.ts",0,0,80,true]"#).unwrap();
-        let (view, cx) = cx.add_window_view(|_, cx| {
-            let mut app = crate::fresh(cx.focus_handle(), vec![]);
-            app.script = dir.join("edit.js");
-            app
-        });
+        let (view, cx) = crate::tests::shown(cx, false, |app, _| app.script = dir.join("edit.js"));
         let kept = view.update(cx, |o, _| o.kept());
         fs::create_dir_all(kept.parent().unwrap()).unwrap();
         let far = dir.join("x.mp4");

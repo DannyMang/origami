@@ -1126,23 +1126,11 @@ impl Origami {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::menu::install;
+    use crate::menu::tests::project;
     use gpui::{Entity, TestAppContext, VisualTestContext};
-    use std::sync::Arc;
 
     fn open<'a>(cx: &'a mut TestAppContext, name: &str) -> (Entity<Origami>, &'a mut VisualTestContext, PathBuf) {
-        let path = fs::canonicalize(crate::tests::scratch(name)).unwrap().join("edit.js");
-        let src = "stack(\n  color(\"#203040\").for(4),\n)";
-        fs::write(&path, src).unwrap();
-        let tl = origami_lang::eval(&path, false, origami_engine::footprint).unwrap();
-        cx.update(install);
-        let (view, cx) = cx.add_window_view(|window, cx| {
-            let mut app = crate::fresh(cx.focus_handle(), vec![]);
-            (app.script, app.lines, app.tl) = (path.clone(), src.lines().map(String::from).collect(), Arc::new(tl));
-            window.focus(&app.focus);
-            window.activate_window();
-            app
-        });
+        let (view, cx, path) = project(cx, name, "stack(\n  color(\"#203040\").for(4),\n)");
         cx.run_until_parked();
         (view, cx, path)
     }

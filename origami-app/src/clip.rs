@@ -450,12 +450,7 @@ mod tests {
         for (file, src) in [("a.wav", "sine=d=10"), ("v.mp4", "color=black:s=64x64:r=30:d=10")] {
             crate::tests::film(&dir.join(file), src, &[]);
         }
-        cx.add_window_view(|window, cx| {
-            let mut app = crate::fresh(cx.focus_handle(), vec![]);
-            app.script = dir.join("edit.js");
-            window.focus(&app.focus);
-            app
-        })
+        crate::tests::shown(cx, true, |app, _| app.script = dir.join("edit.js"))
     }
 
     fn sync(view: &Entity<Origami>, cx: &mut VisualTestContext) -> Vec<(f64, f64)> {

@@ -164,7 +164,7 @@ mod tests {
             let src = format!("color={ink}:s=320x180:r=30000/1001:d=4");
             crate::tests::film(&dir.join(file), &src, &["-f", "mp4"]);
         }
-        let (view, cx) = cx.add_window_view(|_, cx| crate::fresh(cx.focus_handle(), vec![]));
+        let (view, cx) = crate::tests::shown(cx, false, |_, _| {});
         let ink = |cx: &mut gpui::VisualTestContext, src: &str| {
             std::fs::write(dir.join("edit.js"), src).unwrap();
             let tl = origami_lang::eval(&dir.join("edit.js"), false, footprint).unwrap();
@@ -307,10 +307,8 @@ mod tests {
     fn picks(cx: &mut gpui::TestAppContext) {
         let path = std::env::temp_dir().join("origami-tune-test.js");
         let src = "settings({ fps: 24 })\nstack(color(\"#203040\").for(4))";
-        let (view, cx) = cx.add_window_view(|_, cx| {
-            let mut app = crate::fresh(cx.focus_handle(), vec![]);
-            (app.script, app.lines) = (path.clone(), src.lines().map(String::from).collect());
-            app
+        let (view, cx) = crate::tests::shown(cx, false, |app, _| {
+            (app.script, app.lines) = (path.clone(), src.lines().map(String::from).collect())
         });
         let (edge, mid) = view.update_in(cx, |o, window, _| {
             window.focus(&o.focus);

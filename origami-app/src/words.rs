@@ -353,11 +353,8 @@ mod tests {
         let path = dir.join(format!("{name}.js"));
         fs::write(&path, src).unwrap();
         let tl = origami_lang::eval(&path, false, footprint).unwrap();
-        let (view, cx) = cx.add_window_view(|window, cx| {
-            let mut app = crate::fresh(cx.focus_handle(), vec![]);
-            (app.script, app.lines, app.tl, app.t) = (path, src.lines().map(String::from).collect(), Arc::new(tl), 1.);
-            window.focus(&app.focus);
-            app
+        let (view, cx) = crate::tests::shown(cx, true, |app, _| {
+            (app.script, app.lines, app.tl, app.t) = (path, src.lines().map(String::from).collect(), Arc::new(tl), 1.)
         });
         cx.run_until_parked();
         (view, cx)
@@ -568,12 +565,7 @@ mod tests {
     fn escape_keeps_a_change_from_disk(cx: &mut TestAppContext) {
         let path = crate::tests::scratch("words-disk").join("edit.js");
         fs::write(&path, "stack(\n  color(\"#203040\").for(4),\n  rect(40, 20),\n  rect(20, 20),\n)\n").unwrap();
-        let (view, cx) = cx.add_window_view(|window, cx| {
-            let mut app = crate::fresh(cx.focus_handle(), vec![]);
-            app.open(path.clone(), cx);
-            window.focus(&app.focus);
-            app
-        });
+        let (view, cx) = crate::tests::shown(cx, true, |app, cx| app.open(path.clone(), cx));
         cx.run_until_parked();
         view.update(cx, |o, cx| o.print(o.sheet().center(), cx));
         cx.run_until_parked();

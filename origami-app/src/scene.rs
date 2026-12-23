@@ -950,11 +950,8 @@ stack(a, b, c)";
         std::fs::write(dir.join(format!("{evil}.ttf")), "").unwrap();
         let tl = origami_lang::eval(&dir.join("edit.js"), false, origami_engine::footprint).unwrap();
         let lines: Vec<String> = src.lines().map(String::from).collect();
-        let (view, cx) = cx.add_window_view(|window, cx| {
-            let mut app = crate::fresh(cx.focus_handle(), vec![]);
-            (app.script, app.lines, app.tl) = (dir.join("edit.js"), lines.clone(), std::sync::Arc::new(tl));
-            window.focus(&app.focus);
-            app
+        let (view, cx) = crate::tests::shown(cx, true, |app, _| {
+            (app.script, app.lines, app.tl) = (dir.join("edit.js"), lines.clone(), std::sync::Arc::new(tl))
         });
         let click = |cx: &mut VisualTestContext, x: f32, y: f32| cx.simulate_click(point(px(x), px(y)), Modifiers::default());
         let open = |cx: &mut VisualTestContext, row: usize| {
@@ -1068,13 +1065,10 @@ stack(a, b, c)";
             .lines()
             .map(String::from)
             .collect();
-        let (view, cx) = cx.add_window_view(|window, cx| {
-            let mut app = crate::fresh(cx.focus_handle(), vec![]);
+        let (view, cx) = crate::tests::shown(cx, true, |app, _| {
             let z = tl.clips[1].z;
             (app.motion, app.sel, app.open) = (true, Some(z), vec![z]);
             (app.script, app.lines, app.tl) = (dir.join("edit.js"), lines, std::sync::Arc::new(tl));
-            window.focus(&app.focus);
-            app
         });
         cx.run_until_parked();
         let linked = view.update(cx, |o, _| {

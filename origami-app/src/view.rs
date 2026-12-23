@@ -1614,12 +1614,10 @@ mod tests {
         let (path, src) = (dir.join("edit.js"), "stack(sound(\"s.wav\"))");
         fs::write(&path, src).unwrap();
         let tl = origami_lang::eval(&path, false, origami_engine::footprint).unwrap();
-        let (view, cx) = cx.add_window_view(|_, cx| {
-            let mut app = crate::fresh(cx.focus_handle(), vec![]);
+        let (view, cx) = crate::tests::shown(cx, false, |app, _| {
             (app.script, app.lines, app.tl) = (path.clone(), vec![src.into()], std::sync::Arc::new(tl));
             app.assets
                 .insert(app.tl.clips[0].src.clone(), Some(crate::Asset::Wave(vec![0.5; 80])));
-            app
         });
         let mut draw = |f: &dyn Fn(&mut crate::Origami)| {
             view.update(cx, |o, cx| {
@@ -1651,12 +1649,10 @@ mod tests {
         let path = dir.join("edit.js");
         fs::write(&path, &src).unwrap();
         let tl = origami_lang::eval(&path, false, origami_engine::footprint).unwrap();
-        let (view, cx) = cx.add_window_view(|_, cx| {
-            let mut app = crate::fresh(cx.focus_handle(), vec![]);
+        let (view, cx) = crate::tests::shown(cx, false, |app, _| {
             (app.script, app.lines, app.tl) = (path.clone(), vec![src.clone()], std::sync::Arc::new(tl));
             app.assets
                 .insert(app.tl.clips[0].src.clone(), Some(crate::Asset::Wave(vec![0.5; 80])));
-            app
         });
         let mut draw = || {
             view.update(cx, |_, cx| cx.notify());
@@ -1674,11 +1670,7 @@ mod tests {
         let path = std::env::temp_dir().join("origami-toolbar-test.js");
         fs::write(&path, "color('#000').for(700)").unwrap();
         let tl = origami_lang::eval(&path, false, origami_engine::footprint).unwrap();
-        let (view, cx) = cx.add_window_view(|_, cx| {
-            let mut app = crate::fresh(cx.focus_handle(), vec![]);
-            (app.script, app.tl) = (path.clone(), std::sync::Arc::new(tl));
-            app
-        });
+        let (view, cx) = crate::tests::shown(cx, false, |app, _| (app.script, app.tl) = (path.clone(), std::sync::Arc::new(tl)));
         let mut laid = |w: f32, side: f32| {
             cx.simulate_resize(gpui::size(gpui::px(w), gpui::px(600.)));
             view.update(cx, |o, cx| {
@@ -1710,12 +1702,7 @@ mod tests {
     // the help panel stays inside the window with a margin, at the default and the smallest window size
     #[gpui::test]
     fn help_fits(cx: &mut gpui::TestAppContext) {
-        let (view, cx) = cx.add_window_view(|window, cx| {
-            let mut app = crate::fresh(cx.focus_handle(), vec![]);
-            app.script = "edit.js".into();
-            window.focus(&app.focus);
-            app
-        });
+        let (view, cx) = crate::tests::shown(cx, true, |app, _| app.script = "edit.js".into());
         cx.simulate_keystrokes("escape : h e l p enter");
         assert!(view.update(cx, |o, _| o.help));
         for (w, h) in [(1512., 900.), (680., 330.)] {
@@ -1733,7 +1720,7 @@ mod tests {
     // when an export finishes while the script has an error, the status bar shows the export result too
     #[gpui::test]
     fn export_result_shows_beside_an_error(cx: &mut gpui::TestAppContext) {
-        let (view, cx) = cx.add_window_view(|_, cx| crate::fresh(cx.focus_handle(), vec![]));
+        let (view, cx) = crate::tests::shown(cx, false, |_, _| {});
         let said = view.update_in(cx, |o, window, cx| {
             let job = ("exported out.mp4".to_string(), true);
             (o.err, o.export) = ("line 1: wrong".into(), Some(std::sync::Arc::new(std::sync::Mutex::new(job))));
@@ -1775,7 +1762,7 @@ mod tests {
     // thumbnails not shown recently are let go so memory does not keep growing, while waveforms are kept
     #[gpui::test]
     fn thumbnails_stay_bounded(cx: &mut gpui::TestAppContext) {
-        let (view, cx) = cx.add_window_view(|_, cx| crate::fresh(cx.focus_handle(), vec![]));
+        let (view, cx) = crate::tests::shown(cx, false, |_, _| {});
         let (held, kept) = view.update_in(cx, |o, window, cx| {
             o.assets.insert("s.wav".into(), Some(crate::Asset::Wave(vec![0.5])));
             let show = |o: &mut crate::Origami, i: usize| {
@@ -1800,7 +1787,7 @@ mod tests {
     // when a thumbnail finishes, the next one waiting starts at once instead of at the next frame
     #[gpui::test]
     fn thumbnails_start_as_others_finish(cx: &mut gpui::TestAppContext) {
-        let (view, cx) = cx.add_window_view(|_, cx| crate::fresh(cx.focus_handle(), vec![]));
+        let (view, cx) = crate::tests::shown(cx, false, |_, _| {});
         view.update(cx, |o, cx| {
             o.jobs = (0..6)
                 .map(|i| (format!("gone.mp4@{i}.0"), "gone.mp4".into(), Some(i as f64)))
@@ -1814,10 +1801,8 @@ mod tests {
     // folds, warnings and search matches in the code update when the script, a fold, the error or the search changes
     #[gpui::test]
     fn scans_follow_the_script(cx: &mut gpui::TestAppContext) {
-        let (view, cx) = cx.add_window_view(|_, cx| {
-            let mut app = crate::fresh(cx.focus_handle(), vec![]);
-            app.lines = ["stack(", "  text('a')),", "  text('b'),", ")"].map(String::from).into();
-            app
+        let (view, cx) = crate::tests::shown(cx, false, |app, _| {
+            app.lines = ["stack(", "  text('a')),", "  text('b'),", ")"].map(String::from).into()
         });
         view.update(cx, |o, _| {
             let first = o.scans();
@@ -1840,8 +1825,7 @@ mod tests {
         std::fs::write(&path, "color('#000').for(1)").unwrap();
         let mut tl = origami_lang::eval(&path, false, origami_engine::footprint).unwrap();
         (tl.clips[0].kind, tl.clips[0].total, tl.clips[0].line) = (origami_lang::Kind::Video, 5., 5);
-        let (view, cx) = cx.add_window_view(|_, cx| {
-            let mut app = crate::fresh(cx.focus_handle(), vec![]);
+        let (view, cx) = crate::tests::shown(cx, false, |app, _| {
             let src = [
                 "stack(",
                 "  text('a').opacity(3),",
@@ -1850,7 +1834,6 @@ mod tests {
                 ")",
             ];
             app.lines = src.map(String::from).into();
-            app
         });
         view.update(cx, |o, _| {
             let all = |o: &crate::Origami| o.issues().into_iter().map(|i| (i.row, i.span, i.text)).collect::<Vec<_>>();
@@ -1894,7 +1877,7 @@ mod tests {
     // the code editor stays fast on one enormous line, with an error, many search matches or many words
     #[gpui::test]
     fn huge_lines_draw_quickly(cx: &mut gpui::TestAppContext) {
-        let (view, cx) = cx.add_window_view(|_, cx| crate::fresh(cx.focus_handle(), vec![]));
+        let (view, cx) = crate::tests::shown(cx, false, |_, _| {});
         view.update(cx, |o, cx| {
             let mut took = |o: &mut crate::Origami, line: &str, n: usize| {
                 o.lines = vec![line.repeat(n)];

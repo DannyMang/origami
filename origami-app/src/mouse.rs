@@ -367,11 +367,9 @@ mod tests {
         let (a, b) = (dir.join("a.js"), dir.join("b.js"));
         fs::write(&a, "stack(text(\"a\"),\n  text(\"b\"))\n").unwrap();
         fs::write(&b, "text(\"c\").for(1)\n").unwrap();
-        let (view, cx) = cx.add_window_view(|_, cx| {
-            let mut app = crate::fresh(cx.focus_handle(), vec![]);
+        let (view, cx) = crate::tests::shown(cx, false, |app, cx| {
             app.open(a.clone(), cx);
             assert_eq!(app.lines, ["stack(text(\"a\"),", "  text(\"b\"))"]);
-            app
         });
         cx.run_until_parked();
         assert_eq!(view.update(cx, |o, _| o.tl.clips.len()), 2);
@@ -416,11 +414,9 @@ mod tests {
         let made = || origami_lang::eval(&other, true, origami_engine::footprint);
         let stamp = |p: &Path| fs::metadata(p).and_then(|m| m.modified()).ok();
         early(stamp(&a)).send(made()).unwrap();
-        let (view, cx) = cx.add_window_view(|_, cx| {
-            let mut app = crate::fresh(cx.focus_handle(), vec![]);
+        let (view, cx) = crate::tests::shown(cx, false, |app, cx| {
             app.open(a.clone(), cx);
             assert_eq!((app.tl.clips.len(), app.reading), (3, false));
-            app
         });
         assert!(view.update(cx, |o, _| o.image.is_some() && o.boot.is_none()));
         let late = early(stamp(&a));
@@ -444,7 +440,7 @@ mod tests {
         let dir = crate::tests::scratch("unread");
         let (odd, gone) = (dir.join("odd.js"), dir.join("gone.js"));
         fs::write(&odd, b"text(\"caf\xe9\")\n").unwrap();
-        let (view, cx) = cx.add_window_view(|_, cx| crate::fresh(cx.focus_handle(), vec![]));
+        let (view, cx) = crate::tests::shown(cx, false, |_, _| {});
         view.update(cx, |o, cx| o.open(odd.clone(), cx));
         cx.run_until_parked();
         view.update(cx, |o, _| {
@@ -520,7 +516,7 @@ mod tests {
         let film = dir.join("v.mp4");
         crate::tests::film(&film, "color=red:s=64x64:d=1", &[]);
         fs::write(dir.join("a.js"), "video(\"v.mp4\")\n").unwrap();
-        let (view, cx) = cx.add_window_view(|_, cx| crate::fresh(cx.focus_handle(), vec![]));
+        let (view, cx) = crate::tests::shown(cx, false, |_, _| {});
         view.update(cx, |o, cx| o.open(dir.join("a.js"), cx));
         cx.run_until_parked();
         let held = view.update_in(cx, |o, window, cx| {
@@ -549,13 +545,11 @@ mod tests {
         let (a, bad) = (dir.join("a.js"), dir.join("bad.js"));
         fs::write(&a, "text(\"a\").for(2)\n").unwrap();
         fs::write(&bad, "stack(\n").unwrap();
-        let (view, cx) = cx.add_window_view(|_, cx| {
-            let mut app = crate::fresh(cx.focus_handle(), vec![]);
+        let (view, cx) = crate::tests::shown(cx, false, |app, cx| {
             app.open(a.clone(), cx);
             assert_eq!(app.wait(), None);
             app.boot = app.boot.map(|b| (b.0 - Duration::from_millis(200), b.1));
             assert_eq!(app.wait(), Some("loading a.js".into()));
-            app
         });
         cx.run_until_parked();
         assert!(view.update(cx, |o, _| o.image.is_some() && o.wait().is_none()));
@@ -712,12 +706,9 @@ mod tests {
         for path in [&one, &two] {
             fs::write(path, "color('#203040').for(4)").unwrap();
         }
-        let (view, cx) = cx.add_window_view(|window, cx| {
-            let mut app = crate::fresh(cx.focus_handle(), vec![]);
+        let (view, cx) = crate::tests::shown(cx, true, |app, cx| {
             app.prefs.vim = true;
             app.open(one.clone(), cx);
-            window.focus(&app.focus);
-            app
         });
         cx.run_until_parked();
         cx.simulate_keystrokes("escape m a");
@@ -1105,26 +1096,17 @@ mod tests {
         let path = crate::tests::scratch("drag-undo").join("edit.js");
         let src = "stack(\n  text(\"a\").for(2),\n  text(\"b\").for(2).at(1),\n)\n";
         fs::write(&path, src).unwrap();
-        let (view, cx) = cx.add_window_view(|_, cx| {
-            let mut app = crate::fresh(cx.focus_handle(), vec![]);
-            app.open(path.clone(), cx);
-            app
-        });
-        let settle = |cx: &mut gpui::VisualTestContext| {
-            cx.run_until_parked();
-            view.update(cx, |o, cx| o.watch(cx));
-            cx.run_until_parked();
-        };
-        settle(cx);
+        let (view, cx) = crate::tests::shown(cx, false, |app, cx| app.open(path.clone(), cx));
+        crate::tests::settle(&view, cx);
         view.update_in(cx, |o, window, _| {
             let c = o.tl.clips.last().unwrap().clone();
             let x = px(o.lead() + (((c.start + c.end) / 2. - o.pan) / o.per_px(window)) as f32);
             o.grab(&c, x, window);
             o.drag_to(x + px(200.), window);
         });
-        settle(cx);
+        crate::tests::settle(&view, cx);
         fs::write(&path, src.replace("\"a\"", "\"c\"")).unwrap();
-        settle(cx);
+        crate::tests::settle(&view, cx);
         view.update(cx, |o, _| (o.undo(), o.undo()));
         assert_eq!(view.update(cx, |o, _| (o.text(), o.past.len())), (src.into(), 0));
     }
@@ -1138,16 +1120,7 @@ mod tests {
         let (theirs, kept) = ("stack(\n  text(\"b\").for(2).at(1),\n)\n", "stack(text(\"other\").for(3))\n");
         fs::write(&path, "stack(\n  text(\"a\").for(2),\n  text(\"b\").for(2).at(1),\n)\n").unwrap();
         fs::write(&other, kept).unwrap();
-        let (view, cx) = cx.add_window_view(|_, cx| {
-            let mut app = crate::fresh(cx.focus_handle(), vec![]);
-            app.open(path.clone(), cx);
-            app
-        });
-        let settle = |cx: &mut gpui::VisualTestContext| {
-            cx.run_until_parked();
-            view.update(cx, |o, cx| o.watch(cx));
-            cx.run_until_parked();
-        };
+        let (view, cx) = crate::tests::shown(cx, false, |app, cx| app.open(path.clone(), cx));
         let hold = |cx: &mut gpui::VisualTestContext| {
             view.update_in(cx, |o, window, _| {
                 let c = o.tl.clips.last().unwrap().clone();
@@ -1157,18 +1130,18 @@ mod tests {
                 x
             })
         };
-        settle(cx);
+        crate::tests::settle(&view, cx);
         let x = hold(cx);
         fs::write(&path, theirs).unwrap();
-        settle(cx);
+        crate::tests::settle(&view, cx);
         view.update_in(cx, |o, window, _| o.drag_to(x + px(200.), window));
-        settle(cx);
+        crate::tests::settle(&view, cx);
         assert_eq!(fs::read_to_string(&path).unwrap(), theirs);
         let x = hold(cx);
         view.update(cx, |o, cx| o.open(other.clone(), cx));
-        settle(cx);
+        crate::tests::settle(&view, cx);
         view.update_in(cx, |o, window, _| o.drag_to(x + px(200.), window));
-        settle(cx);
+        crate::tests::settle(&view, cx);
         assert_eq!(fs::read_to_string(&other).unwrap(), kept);
     }
 

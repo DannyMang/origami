@@ -162,7 +162,7 @@ mod tests {
     // folding stays fast on a hundred thousand lines, and folding everything hides all but the outermost line
     #[gpui::test]
     fn huge_scripts_fold_quickly(cx: &mut gpui::TestAppContext) {
-        let (view, cx) = cx.add_window_view(|_, cx| crate::fresh(cx.focus_handle(), vec![]));
+        let (view, cx) = crate::tests::shown(cx, false, |_, _| {});
         view.update(cx, |o, _| {
             let start = std::time::Instant::now();
             o.lines = vec!["f(".to_string(); 100_000];
@@ -182,7 +182,7 @@ mod tests {
     // so a later use of the clip marks only its own lines
     #[gpui::test]
     fn clips_mark_their_whole_call(cx: &mut gpui::TestAppContext) {
-        let (view, cx) = cx.add_window_view(|_, cx| crate::fresh(cx.focus_handle(), vec![]));
+        let (view, cx) = crate::tests::shown(cx, false, |_, _| {});
         view.update(cx, |o, _| {
             o.lines = [
                 "const a = text(\"hi\").for(3)",
