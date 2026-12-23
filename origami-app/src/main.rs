@@ -554,6 +554,25 @@ impl Origami {
         cx.notify();
     }
 
+    fn gauge(&self, took: Duration, (want, whole): (Shot, (usize, usize)), still: bool, rough: bool, cut: bool) -> Duration {
+        let (t, (w, h)) = (want.0 as f64 / self.fps(), want.2);
+        let blurs = |c: &Clip| c.start <= t && t < c.end && c.fx.iter().any(|f| matches!(f, Fx::Blur(_)));
+        let more = match (rough, still) {
+            (true, _) => 3.,
+            (_, false) if self.tl.clips.iter().any(blurs) => 6.,
+            _ => 1.,
+        };
+        let took = took.mul_f64((whole.0 * whole.1) as f64 / (w * h) as f64 * more);
+        let full = still || want.2 == whole && !rough;
+        let cold = self.shown.is_none_or(|s| s.2 != want.2 || s.0.abs_diff(want.0) > 1);
+        match (cut, full, cold) {
+            (false, true, true) => took / 3,
+            (false, true, false) => took,
+            (false, ..) if took * 2 < SLOW => took,
+            _ => took.max(self.toil),
+        }
+    }
+
     fn refresh(&mut self, cx: &mut Context<Self>) -> bool {
         let (wide, idle, here, near) = (self.wide(), self.idle(), self.here(), self.nearby());
         self.ready
@@ -610,20 +629,7 @@ impl Origami {
                 this.fine = None;
                 let halted = this.halt.swap(false, Ordering::Relaxed);
                 if !(rough && fast) {
-                    let blurs = |c: &Clip| c.start <= t && t < c.end && c.fx.iter().any(|f| matches!(f, Fx::Blur(_)));
-                    let more = match (rough, still) {
-                        (true, _) => 3.,
-                        (_, false) if this.tl.clips.iter().any(blurs) => 6.,
-                        _ => 1.,
-                    };
-                    let cost = (whole.0 * whole.1) as f64 / (w * h) as f64 * more;
-                    let took = began.elapsed().mul_f64(cost);
-                    let cold = this.shown.is_none_or(|s| s.2 != want.2 || s.0.abs_diff(want.0) > 1);
-                    this.toil = match ((still || want.2 == whole && !rough) && !halted, cold) {
-                        (true, true) => took / 3,
-                        (true, false) => took,
-                        _ => took.max(this.toil),
-                    };
+                    this.toil = this.gauge(began.elapsed(), (want, whole), still, rough, halted);
                 }
                 if halted {
                     this.busy = false;
