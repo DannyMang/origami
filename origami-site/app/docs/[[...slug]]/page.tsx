@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { links } from "@/components/links";
 import { Copy } from "../copy";
+import { Moved } from "../moved";
 import { pages } from "../pages";
 import { Search } from "../search";
 import { Spy } from "../spy";
@@ -66,6 +67,7 @@ export default async function Docs({ params }: Props) {
         <aside dangerouslySetInnerHTML={{ __html: `<b>On this page</b>${toc}` }} />
         <main data-pagefind-body dangerouslySetInnerHTML={{ __html: page.body }} />
       </div>
+      {page.slug[0] === "editor" && <Moved />}
       <Spy />
       <Copy />
     </div>

@@ -31,6 +31,7 @@ What changed in each version of Origami. The launch screen shows the version you
 - An export name keeps everything after a dot: `cut v1.2` is saved as `cut v1.2.mp4`.
 - A crash in a session started with `ORIGAMI_NO_TELEMETRY` is no longer reported the next time Origami opens.
 - Help › Copy Agent Setup Command connects Claude Code in every folder, and agents can read the 3D page.
+- The Editor docs are split in two: Editor, and Shortcuts and settings.
 
 ## 0.4.0 (Dec 18, 2026)
 

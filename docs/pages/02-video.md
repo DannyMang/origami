@@ -2,7 +2,7 @@
 
 These functions make clips: footage, sound, pictures, text, colours and shapes. Put them together with [cat and stack](arranging.html), and change them with [methods](methods.html).
 
-Options go in braces after the other values, as in `text("hi", { size: 96 })`. A name Origami does not know, such as `colour` for `color`, is an error on its line that says which option it most likely meant. The same holds for every call that takes options, `settings` included. `video`, `sound`, `image` and `color` take no options, and anything after the first value there is ignored without a message: use [methods](methods.html) such as `.volume(0.5)` instead. `video`, `sound`, `image` and `color` take none: braces after the path or the colour do nothing, and the status bar says what to write instead, like `.volume()` for `{ volume: 0.1 }`.
+Options go in braces after the other values, as in `text("hi", { size: 96 })`. A name Origami does not know, such as `colour` for `color`, is an error on its line that says which option it most likely meant. The same holds for every call that takes options, `settings` included. `video`, `sound`, `image` and `color` take no options: braces after the path or the colour do nothing, and the status bar says which [method](methods.html) to write instead, like `.volume()` for `{ volume: 0.1 }`.
 
 ## video
 
@@ -100,6 +100,7 @@ stack(
 ```
 
 - A caption wraps at nine tenths of the frame's width unless you give another `width`. `width: null` turns wrapping off and keeps it on the rows you typed.
+- The text is 44 pixels unless you give a `size`, whatever the size of the frame. In a small frame give a smaller one.
 - Its top edge sits 0.84 of the way down the frame, so more rows grow downwards. At the default size on a 1920x1080 frame three rows fit and a fourth runs past the bottom edge. For long captions give a smaller `size`, or move them up with `.pos(null, 0.7)`, which keeps them centered across the frame.
 
 ## captions
@@ -123,7 +124,6 @@ captions("subs.srt", { size: 36, background: "#0008", width: 0.7 })
 
 - A caption written on several lines in the file shows on several lines.
 - Style marks in the file, `<i>`, `<b>`, `<u>`, `<font>` and position marks like `{\an8}`, are left out: every caption shows as plain words.
-- The text is 44 pixels unless you give a `size`, whatever the size of the frame. In a small frame give a smaller one.
 - Captions whose times overlap are drawn on top of each other.
 - A WebVTT (`.vtt`) file loads too, but its own tags, such as `<v Bob>`, are drawn as words.
 

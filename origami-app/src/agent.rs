@@ -62,7 +62,7 @@ static LIVE: AtomicBool = AtomicBool::new(false);
 static CALLS: Mutex<Vec<(String, &'static str, Instant)>> = Mutex::new(vec![]);
 const WIDE: f64 = 960.;
 const IDLE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 30 });
-const GUIDES: [(&str, &str); 9] = [
+const GUIDES: [(&str, &str); 10] = [
     ("basics", include_str!("../../docs/pages/01-basics.md")),
     ("video", include_str!("../../docs/pages/02-video.md")),
     ("arranging", include_str!("../../docs/pages/03-arranging.md")),
@@ -72,6 +72,7 @@ const GUIDES: [(&str, &str); 9] = [
     ("3d", include_str!("../../docs/pages/07-space.md")),
     ("formats", include_str!("../../docs/pages/07-supported-formats.md")),
     ("editor", include_str!("../../docs/pages/06-editor.md")),
+    ("shortcuts", include_str!("../../docs/pages/06-shortcuts-and-settings.md")),
 ];
 
 static ASKS: Mutex<Vec<(Option<u32>, mpsc::Sender<Seen>)>> = Mutex::new(vec![]);
@@ -92,7 +93,7 @@ struct Seen {
 #[derive(Deserialize, schemars::JsonSchema)]
 struct Topic {
     #[schemars(
-        description = "Leave out for the workflow and the full list of functions. Or one of: basics, video, arranging, methods, color, motion, 3d, formats, editor."
+        description = "Leave out for the workflow and the full list of functions. Or one of: basics, video, arranging, methods, color, motion, 3d, formats, editor, shortcuts."
     )]
     topic: Option<String>,
 }
@@ -637,7 +638,7 @@ mod tests {
         assert!(text(&call("get_guide", json!({ "topic": "color" }))).starts_with("# Color"));
         assert!(text(&call("get_guide", json!({ "topic": "3d" }))).contains("shutter"));
         assert_eq!(call("get_guide", json!({ "topic": "none" }))["isError"], true);
-        assert!(text(&call("get_guide", json!({ "topic": "none" }))).ends_with("motion, 3d, formats, editor"));
+        assert!(text(&call("get_guide", json!({ "topic": "none" }))).ends_with("motion, 3d, formats, editor, shortcuts"));
         let open: Value = serde_json::from_str(&text(&call("list_projects", json!({})))).unwrap();
         assert_eq!(open["open"], script.to_str().unwrap());
         let state: Value = serde_json::from_str(&text(&call("get_project", json!({})))).unwrap();

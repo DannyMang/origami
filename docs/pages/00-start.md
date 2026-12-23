@@ -45,4 +45,4 @@ stack(
 
 [Supported formats](supported-formats.html) lists the video, picture and sound files Origami reads.
 
-Next: [Basics](basics.html) explains scripts, times and sizes, [Arranging](arranging.html) covers `cat` and `stack`, and [Editor](editor.html) covers the timeline, the shortcuts and the export choices.
+Next: [Basics](basics.html) explains scripts, times and sizes, [Arranging](arranging.html) covers `cat` and `stack`, [Editor](editor.html) covers the timeline and the export choices, and [Shortcuts and settings](shortcuts-and-settings.html) lists every key.

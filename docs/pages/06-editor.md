@@ -7,7 +7,7 @@ The Origami window shows the picture at the top left, the timeline under it and 
 3. Press Space to play.
 4. Press cmd+shift+e, then Enter, to export.
 
-All keys are listed under [Shortcuts](#shortcuts).
+All keys, commands, menus and settings are on [Shortcuts and settings](shortcuts-and-settings.html).
 
 ## Projects
 
@@ -32,14 +32,14 @@ Space, the ▶ button, or a click on the picture plays and pauses. A click on te
 - The left and right arrows step one frame, as do |◀ and ▶|.
 - The speed button beside the red dot steps through 1x, 2x and 0.5x.
 - Click the time at the right end of the timeline bar to copy it in seconds, ready to paste into `at` or `trim`.
-- To play in a loop, switch on Loop playback in [Settings](#settings) or type `:set loop`. See [Commands](#commands).
+- To play in a loop, switch on Loop playback in [Settings](shortcuts-and-settings.html#settings) or type `:set loop`. See [Commands](shortcuts-and-settings.html#commands).
 - To make the preview sharper or faster, pick auto, full, half or quarter beside preview in the ⋯ menu. This writes `settings({ preview })` in the script; auto removes it.
 
 If a video or sound file is moved or deleted after the script was read, playing from then on stops where the playhead is, and the status bar names the clip's line. Playback already running when a file goes keeps going until the next play, seek or loop.
 
 ## Full-screen preview
 
-Press `f`, click the corner icon above the preview, or pick View › Full-screen Preview to fill the window with the picture. Move the mouse to show a bar with play, the time and a line to drag the playhead along. It hides again after two seconds. Space and the arrows still work. In `-- NORMAL --` [mode](#keyboard-mode) only Space does. Esc, `f` or the icon in the bar goes back.
+Press `f`, click the corner icon above the preview, or pick View › Full-screen Preview to fill the window with the picture. Move the mouse to show a bar with play, the time and a line to drag the playhead along. It hides again after two seconds. Space and the arrows still work. In `-- NORMAL --` [mode](shortcuts-and-settings.html#keyboard-mode) only Space does. Esc, `f` or the icon in the bar goes back.
 
 ## Timeline
 
@@ -68,7 +68,7 @@ The ↩, ↪ and ✕ buttons in the timeline bar undo, redo and delete.
 
 ## Cut, copy and split clips
 
-Right-click a clip (a two-finger click) for this menu, or use the [keys](#shortcuts) while you are not typing in the code.
+Right-click a clip (a two-finger click) for this menu, or use the [keys](shortcuts-and-settings.html#shortcuts) while you are not typing in the code.
 
 | Item | What it does |
 |---|---|
@@ -98,7 +98,7 @@ Drag video, sound, picture or `.srt` files from Finder onto the timeline and let
 
 - A blue line shows the time. A dashed outline of each file, as long as the file, sits in the lane it will land in: the first lane of its kind with room for it, or a new lane lit blue. The line turns red when none of the files can go on the timeline.
 - Each file becomes a line such as `const drums = sound("drums.mp3")` below the script's other files and `drums.at(4.2)` in its `stack`. It is named after the file, without clashing with a name the script already uses.
-- A picture stays for the New text clip length from [Settings](#settings), 3 seconds to start with.
+- A picture stays for the New text clip length from [Settings](shortcuts-and-settings.html#settings), 3 seconds to start with.
 - Files in the script's folder are written relative to it, others by their full path.
 - cmd+z removes the whole drop.
 
@@ -106,7 +106,7 @@ Drag video, sound, picture or `.srt` files from Finder onto the timeline and let
 
 Click in the code to type. The picture does not change until you save with cmd+s. Esc leaves the code, so that keys such as Space and `s` work on the video again.
 
-Tab adds 2 spaces, or the tab width from [Settings](#settings). Double-click selects a word and triple-click a line.
+Tab adds 2 spaces, or the tab width from [Settings](shortcuts-and-settings.html#settings). Double-click selects a word and triple-click a line.
 
 ## Autocomplete
 
@@ -190,7 +190,7 @@ cmd+f or ctrl+f opens search in the code pane, and Esc closes it. Typing jumps t
 
 ## Folding
 
-Click a gutter arrow to hide a block or a run of definitions. cmd+opt+[ folds at the caret, cmd+opt+] unfolds. When a script opens, runs of 8 or more definitions or comment lines start folded; Fold long blocks on open in [Settings](#settings) turns that off.
+Click a gutter arrow to hide a block or a run of definitions. cmd+opt+[ folds at the caret, cmd+opt+] unfolds. When a script opens, runs of 8 or more definitions or comment lines start folded; Fold long blocks on open in [Settings](shortcuts-and-settings.html#settings) turns that off.
 
 ## Saving
 
@@ -246,7 +246,7 @@ You cannot yet pick a colour from the preview, or scrub frames to set a time.
 
 Click the T beside the speed button, or press `t`, then click anywhere in the picture and type. Enter saves the words, Esc removes the new text.
 
-Origami adds `text("text").at(<playhead>).for(3).pos(x, y)` to your script, with the top-left corner at the spot you clicked. The 3 seconds is the New text clip length in [Settings](#settings). To change the text later, click its call for the size slider and colour, or drag it in the preview.
+Origami adds `text("text").at(<playhead>).for(3).pos(x, y)` to your script, with the top-left corner at the spot you clicked. The 3 seconds is the New text clip length in [Settings](shortcuts-and-settings.html#settings). To change the text later, click its call for the size slider and colour, or drag it in the preview.
 
 ## Edit text on the picture
 
@@ -337,7 +337,7 @@ Restoring loses nothing: the code that was on screen is kept as a version first,
 | Up to a year | the last of each day |
 | Over a year | none |
 
-Each script keeps at most about 50 MB, dropping the oldest first. History size per project in [Settings](#settings) changes that. Old versions are removed the first time a script is saved after Origami opens.
+Each script keeps at most about 50 MB, dropping the oldest first. History size per project in [Settings](shortcuts-and-settings.html#settings) changes that. Old versions are removed the first time a script is saved after Origami opens.
 
 **Where.** In `~/Library/Application Support/Origami/history`, in a folder named from the script's path, readable only by your account. Versions never go in the project folder, so they do not travel with a shared project, and moving or renaming the project starts a new history. A folder that names another script, such as one copied in by hand, is left alone, and that script keeps no versions. Each version is flushed to disk right after its save, so a power cut loses at most the versions still being written.
 
@@ -356,7 +356,7 @@ Press cmd+shift+e, or pick File › Export… or ⋯ › export. Enter exports, 
 | Range | the whole timeline or the selected clip | Whole timeline |
 | Audio | on or off | on |
 
-The dialog shows an estimate of the file's size. In a short window the choices scroll and the buttons stay in view. Your choices are remembered for the script, except the range, which always opens on the whole timeline. They are kept in `~/Library/Application Support/Origami/export`, not in the project. [Settings](#settings) changes what a new project starts with.
+The dialog shows an estimate of the file's size. In a short window the choices scroll and the buttons stay in view. Your choices are remembered for the script, except the range, which always opens on the whole timeline. They are kept in `~/Library/Application Support/Origami/export`, not in the project. [Settings](shortcuts-and-settings.html#settings) changes what a new project starts with.
 
 - If the file already exists, Origami asks first. Replace writes over it, Keep Both saves the new export next to it as `name 2.mp4`, and Cancel goes back to the dialog.
 - While the script has an error, Origami shows the error and asks whether to export the last version that worked.
@@ -373,163 +373,3 @@ A size that would draw any clip over 16384 pixels on a side, or over 64 million 
 `:export name.mp4` exports straight away beside the script, at the timeline's size, as H.264 in Standard quality with sound. With no name it writes `out.mp4`. It asks the same questions about an existing file or a script error.
 
 `:export --dry-run` writes the ffmpeg command to `export.sh` instead, and asks before replacing one. That command, like the one `origami render --dry-run` prints, reads the pictures of plain text and shapes from a folder named `origami-` and two numbers in the Mac's temporary folder (`$TMPDIR`). Origami leaves that folder there so the command works later; delete it once you have run the command. A timeline with no such pictures leaves no folder.
-
-## Settings
-
-Press cmd+, or click the gear at the top right of the window. The settings page takes the place of the editor. Pick a group on the left, or type to search every setting and shortcut by name. Changes apply and save as you make them. Esc or ← closes the page.
-
-| Group | Setting | Starts as |
-|---|---|---|
-| General | Check for updates on launch | on |
-| | Share usage and crash reports | off until you say yes |
-| | New project folder | `~/Movies/Origami` |
-| | New project frame rate: 24, 30 or 60 | 30 |
-| | Remember window size and layout | on |
-| Editor | Vim mode: see [Keyboard mode](#keyboard-mode) | off |
-| | Font size, 9 to 28 | 13 |
-| | Tab width: 2, 4 or 8 | 2 |
-| | Line numbers, Autocomplete, Fold long blocks on open | on |
-| Timeline | Snapping | on |
-| | Loop playback | off |
-| | Scroll wheel: zooms or pans. With pans, cmd+scroll zooms | zooms |
-| | Thumbnails on video clips, Waveforms on audio clips | on |
-| | New text clip length, 0.5 to 60 seconds: new text and dropped pictures | 3 seconds |
-| Preview | Default quality: Auto, Full, Half or Quarter | Auto |
-| | Use proxy files while scrubbing: a camera's small `.LRF` copy beside the clip | on |
-| | Frame cache memory. Auto is an eighth of the Mac's memory, up to 1 GB | Auto |
-| | Media cache: clear what Origami has read and drawn | |
-| Audio | Output device, Microphone | System default |
-| Export | Format, Quality, Resolution and Include audio that the [Export](#export) dialog starts with | H.264, High, Timeline, on |
-| | ffmpeg | found automatically |
-| Files | Reload when the script changes on disk | on |
-| | Merge disk changes into unsaved code | on |
-| | History size per project: 20, 50 or 200 MB, or 1 GB | 50 MB |
-| | Saved history: clear every project's versions | |
-| Agent | Up to 8 [agents](using-an-agent.html) that called in the last minute, the port (1024 to 65535) and the setup command | 47600 |
-| Plugins | Download, update or remove the 3D objects plugin that draws [models](space.html#model) | not installed |
-| Keyboard | The key for each command | see [Shortcuts](#shortcuts) |
-
-- Reset this page (Reset all shortcuts in Keyboard; Plugins has none) puts one group back to its defaults, and Reset all settings… in General puts back every setting and shortcut.
-- A script's own `settings({ fps, preview, proxy })` wins over the defaults here. Default quality is used when the script says `"auto"` or nothing, and proxies are used only when both allow them.
-- With reloading off, a script that changes on disk leaves the code as it is and a bar above it asks whether to keep yours or use the file's. Unsaved code is still merged while merging is on; switch both off to be asked every time.
-- A different ffmpeg or agent port takes effect the next time Origami opens. The ffmpeg you pick needs `ffprobe` in the same folder, or Origami looks for ffprobe as before.
-
-Settings are kept in `~/Library/Application Support/Origami/settings.json`, a plain file you can also edit by hand while Origami is closed. Reveal in Finder in General shows it. A value Origami cannot read goes back to its default and the rest are kept. If the whole file is not valid JSON, Origami moves it aside as `settings.broken.json` and starts from the defaults.
-
-## Shortcuts
-
-These are the keys Origami starts with. Keys without cmd work while you are not typing in the code: press Esc to leave it.
-
-| Key | What it does | Can be changed |
-|---|---|---|
-| Space | play, pause | yes |
-| ← → | one frame back, forward | yes |
-| f | full-screen preview | yes |
-| s | split the clip at the playhead | yes |
-| delete | delete the clip, or the selected key in the Motion tab | yes |
-| t | type tool | yes |
-| c | comment tool | yes |
-| cmd+d | duplicate the clip | yes |
-| cmd+x, cmd+c, cmd+v | cut, copy, paste: text while the caret is in the code, the clip otherwise | |
-| cmd+z, cmd+shift+z | undo, redo | |
-| cmd+s | save | yes |
-| cmd+f | search the code | yes |
-| cmd+g, cmd+shift+g | next, previous match | |
-| cmd+a | select all the code | |
-| cmd+← cmd+→ | start, end of the line. With shift, selects | |
-| cmd+↑ cmd+↓ | start, end of the script. With shift, selects | |
-| cmd+opt+[, cmd+opt+] | fold, unfold at the caret | yes |
-| cmd+=, cmd+- | bigger, smaller code | yes |
-| cmd+0 | reset the panes, the code size and the timeline's zoom | yes |
-| cmd+n | new project | yes |
-| cmd+o | open a script | yes |
-| cmd+shift+e | export | yes |
-| cmd+y | history | yes |
-| cmd+, | settings | yes |
-| cmd+w | close the window | |
-| cmd+m | minimize | |
-| cmd+h, cmd+opt+h | hide Origami, hide the others | |
-| cmd+q | quit | |
-| : | type a [command](#commands) | |
-
-To change one, open Settings › Keyboard, click the shortcut and press the new keys. Esc cancels.
-
-- A shortcut that has cmd here needs cmd in its new keys. One without it takes a single key without cmd.
-- If another command has the keys, Origami asks. Use here instead takes them. Use here, then set… takes them and goes straight on to recording new keys for the command that lost them.
-- Keys Origami keeps for itself, such as cmd+q and cmd+c, are refused.
-- A blue dot marks a changed shortcut, with Reset beside it. The help sheet (`:help`) shows the starting keys and names every shortcut you changed.
-
-## Keyboard mode
-
-Vim mode drives the timeline with vim-style keys. It is off until you turn it on in [Settings](#settings), under Editor.
-
-The left end of the status bar shows the mode. Origami starts in `-- MOUSE --`, where everything above works. With Vim mode on, press Esc with nothing else open, or click the mode, for `-- NORMAL --`: the mouse no longer edits, and the keys below replace the ones without cmd. `i` or another click goes back.
-
-| Key | What it does |
-|---|---|
-| `h` `l` | one frame back, forward |
-| `H` `L` | one second back, forward |
-| `w` `b` | next, previous clip edge |
-| `0` or `gg`, `$` or `G` | start, end |
-| `j` `k` | pick which of the clips under the playhead is selected |
-| `<` `>` | move the selected clip one frame earlier, later |
-| `x` | delete the selected clip |
-| space | play, pause |
-| `m` + letter, `'` + letter | set a mark at the playhead, jump to it |
-| `v` | start a range at the playhead. `v` again or Esc drops it |
-| `y` | copy the selected clip as code, such as `intro.trim("0:02.00", "0:05.00")`. With a range, only that part |
-| `gd` | open the script at the clip's line in `$EDITOR`, or Zed. It must be an editor with its own window |
-| `/` | search clip names. Enter jumps to the next clip whose name holds the text, then `n` and `N` go to the next and previous |
-| `za` `zM` `zR` | fold at the clip's line, fold all, unfold all |
-| `t` | the [type tool](#type-tool) |
-| `c` | a [comment](#comments) |
-| `.` | run the last command again |
-| `:` | type a [command](#commands) |
-
-A number first repeats a move: `5l` is five frames forward, `3w` three clip edges.
-
-## Commands
-
-Press `:` in either mode while you are not typing in the code, type a command and press Enter.
-
-| Command | What it does |
-|---|---|
-| `:1:05` or `:goto 1:05` | moves the playhead to that time |
-| `:f 1800` | moves the playhead to that frame |
-| `:e other.js` | opens another script in the same folder |
-| `:set loop` | plays in a loop: between marks `a` and `b` when both are set in [Keyboard mode](#keyboard-mode), the whole video otherwise. `:set noloop` stops looping |
-| `:export name.mp4`, `:export --dry-run` | see Export without the dialog, under [Export](#export) |
-| `:history`, `:history clear` | see [History](#history) |
-| `:ir` | writes the timeline as JSON to `.origami/ir.json` in the project folder |
-| `:help` | shows a sheet of keys. Esc closes it |
-| `:q` | closes the window, and quits Origami when it is the last one. With unsaved changes it says so, and `:q!` closes without saving |
-
-## Layout
-
-Drag the edge between panes to resize. cmd+0 resets the panes, the code size and the timeline's zoom.
-
-The ⋯ menu in the timeline bar has zoom in, zoom out, full screen, bigger code, smaller code, reset layout, export and the preview quality.
-
-When the left pane is too narrow for the whole timeline bar, the bar leaves out what does not fit, in this order: the timecode (the status bar still shows it), then undo, redo, delete and the microphone, then the speed, T, ✎, comment and + buttons. The tabs, the transport buttons, the record button and ⋯ always stay, and everything comes back when the pane is wide enough.
-
-## Menus
-
-The menu bar shows each item's shortcut beside it.
-
-| Menu | Items |
-|---|---|
-| Origami | About Origami, Check for Updates…, Settings…, Share Usage and Crash Reports, Hide Origami, Hide Others, Quit Origami |
-| File | New, Open…, Open Recent, Save, History…, Export…, Close Window |
-| Edit | Undo, Redo, Cut, Copy, Paste, Duplicate, Select All, Find |
-| View | Full-screen Preview, Bigger Text, Smaller Text, Actual Size, Fold, Unfold |
-| Window | Minimize, Zoom |
-| Help | Origami Docs, What's New, Copy Agent Setup Command, Report a Bug…, Show Crash Log |
-
-- **Origami Docs** opens these pages.
-- **About Origami** shows the version, the copyright, the licence and a button for the third-party notices.
-- **Check for Updates…** says whether a newer version is out, with a Download button, or "Could not check for updates" when it cannot reach origami.video. Origami also checks when it opens, unless Check for updates on launch is switched off in Settings. When the version you run is no longer supported, an alert says so each time it opens, with Download and Later; Origami keeps working either way. Starting it with `ORIGAMI_NO_UPDATE_CHECK=1` set skips the check.
-- **Share Usage and Crash Reports** turns anonymous usage and crash reports on or off; a tick shows they are on. The launch screen asks once, Yes or No thanks, and nothing is sent before a yes. Starting Origami with `ORIGAMI_NO_TELEMETRY=1` set turns them off and hides the question and the menu item. [Privacy](privacy.html) lists exactly what is sent.
-- **Actual Size** does the same as cmd+0: it resets the panes and the timeline's zoom as well as the code size.
-- **What's New** opens the [changelog](changelog.html).
-- **Copy Agent Setup Command** copies the line that connects a coding agent to Origami: see [Agents](using-an-agent.html).
-- **Report a Bug…** opens a message to support@origami.video in your mail app with the Origami and macOS versions filled in. **Show Crash Log** shows `~/Library/Logs/Origami` in Finder. See [Troubleshooting](troubleshooting.html).

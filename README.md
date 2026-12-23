@@ -65,7 +65,7 @@ The app is also the `origami` command-line tool, which renders a script without 
 
 Read the guide and language reference at https://origami.video/docs/, where every example is rendered and the links between pages work.
 
-Their source is in [`docs/pages`](docs/pages), one Markdown file per page: [Intro](docs/pages/00-intro.md), [Get started](docs/pages/00-start.md), [Basics](docs/pages/01-basics.md), [Video](docs/pages/02-video.md), [Arranging](docs/pages/03-arranging.md), [Methods](docs/pages/04-methods.md), [Color](docs/pages/05-color.md), [Editor](docs/pages/06-editor.md), [Motion](docs/pages/07-motion.md), [3D](docs/pages/07-space.md), [Agents](docs/pages/07-using-an-agent.md), [Supported formats](docs/pages/07-supported-formats.md), [Troubleshooting](docs/pages/07-troubleshooting.md), the [Changelog](docs/pages/08-changelog.md) and [Privacy](docs/pages/09-privacy.md).
+Their source is in [`docs/pages`](docs/pages), one Markdown file per page: [Intro](docs/pages/00-intro.md), [Get started](docs/pages/00-start.md), [Basics](docs/pages/01-basics.md), [Video](docs/pages/02-video.md), [Arranging](docs/pages/03-arranging.md), [Methods](docs/pages/04-methods.md), [Color](docs/pages/05-color.md), [Editor](docs/pages/06-editor.md), [Shortcuts and settings](docs/pages/06-shortcuts-and-settings.md), [Motion](docs/pages/07-motion.md), [3D](docs/pages/07-space.md), [Agents](docs/pages/07-using-an-agent.md), [Supported formats](docs/pages/07-supported-formats.md), [Troubleshooting](docs/pages/07-troubleshooting.md), the [Changelog](docs/pages/08-changelog.md) and [Privacy](docs/pages/09-privacy.md).
 
 `CONTRIBUTING.md` maps the code and `docs/README.md` explains how to build the docs.
 
