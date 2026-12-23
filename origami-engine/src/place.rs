@@ -120,20 +120,31 @@ pub fn steady(c: &Clip) -> bool {
         && c.vals().all(fixed)
 }
 
-pub fn frozen(c: &Clip) -> bool {
-    let fixed = |v: &Val| matches!(v, Val::Fixed(_));
+pub fn stays(c: &Clip) -> bool {
     matches!(
         c.kind,
         Kind::Text | Kind::Color | Kind::Rect | Kind::Line | Kind::Path | Kind::Star | Kind::Image
     ) && c.parts.is_empty()
         && c.matte.is_none()
         && c.fx.is_empty()
-        && c.fade == (0., 0.)
         && c.depth.is_none()
         && c.grade.as_ref().is_none_or(|g| g.input_lut.is_none() && g.look.is_none())
+}
+
+pub fn frozen(c: &Clip) -> bool {
+    let fixed = |v: &Val| matches!(v, Val::Fixed(_));
+    stays(c)
+        && c.fade == (0., 0.)
         && c.points.iter().all(|p| fixed(&p.0) && fixed(&p.1))
         && c.dash.iter().all(fixed)
         && c.vals().all(|v| fixed(v.1))
+}
+
+pub fn values(c: &Clip, t: f64, fps: f64) -> Vec<u64> {
+    let t = held(c, t);
+    let (i, points) = (nth(c, t, fps) as usize, c.points.iter().flat_map(|p| [&p.0, &p.1]));
+    let all = points.chain(&c.dash).chain(c.vals().map(|v| v.1));
+    [alpha(c, t).to_bits()].into_iter().chain(all.map(|v| v.at(i).to_bits())).collect()
 }
 
 pub fn drifts(c: &Clip) -> bool {
