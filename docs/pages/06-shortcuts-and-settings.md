@@ -39,7 +39,7 @@ Press cmd+, or click the gear at the top right of the window. The settings page 
 
 - Reset this page (Reset all shortcuts in Keyboard; Plugins has none) puts one group back to its defaults, and Reset all settings… in General puts back every setting and shortcut.
 - A script's own `settings({ fps, preview, proxy })` wins over the defaults here. Default quality is used when the script says `"auto"` or nothing, and proxies are used only when both allow them.
-- With reloading off, a script that changes on disk leaves the code as it is and a bar above it asks whether to keep yours or use the file's. Unsaved code is still merged while merging is on; switch both off to be asked every time.
+- With reloading off, a script that changes on disk leaves the code as it is and a bar above it asks whether to keep yours or use the file's. The same goes when you have unsaved code, whether merging is on or off.
 - A different ffmpeg or agent port takes effect the next time Origami opens. The ffmpeg you pick needs `ffprobe` in the same folder, or Origami looks for ffprobe as before.
 
 Settings are kept in `~/Library/Application Support/Origami/settings.json`, a plain file you can also edit by hand while Origami is closed. Reveal in Finder in General shows it. A value Origami cannot read goes back to its default and the rest are kept. If the whole file is not valid JSON, Origami moves it aside as `settings.broken.json` and starts from the defaults.

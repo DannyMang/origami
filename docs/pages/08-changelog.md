@@ -36,6 +36,7 @@ What changed in each version of Origami. The launch screen shows the version you
 - `fade` on a merged group fades its sound with its picture.
 - Captions from a file whose times overlap are stacked instead of drawn over each other.
 - Closing a window while its export runs stops the export, also when another window stays open.
+- With "Reload when the script changes on disk" off, a change on disk asks which code to keep. Before, it was merged into unsaved code.
 - Playback started inside a sound's fade-out is as quiet as the export there. Before, it started at full level.
 - The Editor docs are split in two: Editor, and Shortcuts and settings.
 

@@ -216,6 +216,8 @@ If you also have unsaved changes in Origami, it merges the two. Changes to diffe
 
 Until the last conflict is settled the code cannot be edited and the picture shows the file on disk. The top of the code pane says how many are left. If the file changes again meanwhile, the merge starts over from your unsaved code and the new file.
 
+With reloading or merging switched off in [Settings](shortcuts-and-settings.html#settings), under Files, Origami does not merge: your code stays as it is and the bar asks, keep mine or use disk.
+
 If the file is deleted or cannot be read while it is open, your code stays on screen and the bar asks: keep mine or use disk.
 
 ## Click controls
