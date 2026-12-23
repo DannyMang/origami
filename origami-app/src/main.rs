@@ -48,7 +48,7 @@ use gpui::{App, Application, Bounds, Context, FocusHandle, Keystroke, Pixels, Po
 use image::{Frame, RgbaImage};
 use mouse::Grab;
 use origami_engine::{Film, Look, Player, Preview, film, fontless, footprint, halt, near, peaks, pressure, thumb, warm};
-use origami_lang::{Clip, Kind, Timeline};
+use origami_lang::{Clip, Fx, Kind, Timeline};
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
@@ -610,10 +610,16 @@ impl Origami {
                 this.fine = None;
                 let halted = this.halt.swap(false, Ordering::Relaxed);
                 if !(rough && fast) {
-                    let cost = (whole.0 * whole.1) as f64 / (w * h) as f64 * if rough { 3. } else { 1. };
+                    let blurs = |c: &Clip| c.start <= t && t < c.end && c.fx.iter().any(|f| matches!(f, Fx::Blur(_)));
+                    let more = match (rough, still) {
+                        (true, _) => 3.,
+                        (_, false) if this.tl.clips.iter().any(blurs) => 6.,
+                        _ => 1.,
+                    };
+                    let cost = (whole.0 * whole.1) as f64 / (w * h) as f64 * more;
                     let took = began.elapsed().mul_f64(cost);
                     let cold = this.shown.is_none_or(|s| s.2 != want.2 || s.0.abs_diff(want.0) > 1);
-                    this.toil = match (still && !halted, cold) {
+                    this.toil = match ((still || want.2 == whole && !rough) && !halted, cold) {
                         (true, true) => took / 3,
                         (true, false) => took,
                         _ => took.max(this.toil),

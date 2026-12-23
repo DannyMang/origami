@@ -1385,7 +1385,7 @@ mod tests {
     // or after one of another size has its layers to rebuild, so its time does not count in full
     #[gpui::test]
     fn slow_pictures_draw_no_frames_early(cx: &mut gpui::TestAppContext) {
-        let src = "settings({ size: [64, 36], fps: 30 })\nstack(color(\"#f00\")).for(4)";
+        let src = "settings({ size: [64, 36], fps: 30 })\nstack(color(\"#f00\"), rect(20, 20).depth(0)).for(4)";
         let (view, cx) = window(cx, "slow-frames", src);
         view.update_in(cx, |o, window, _| {
             window.activate_window();
@@ -1422,13 +1422,17 @@ mod tests {
         });
         assert_eq!(after, (true, false, 2));
         assert!(starts(cx, Duration::ZERO));
-        view.update_in(cx, |o, window, cx| {
+        let tl = view.update(cx, |o, _| {
             o.toil = slow;
-            o.seek(0.);
-            o.tick(window, cx);
+            o.halt.store(true, std::sync::atomic::Ordering::Relaxed);
+            std::mem::take(&mut o.tl)
         });
         cx.run_until_parked();
-        assert!(view.update(cx, |o, _| o.toil >= slow));
+        view.update(cx, |o, _| {
+            assert!(o.toil >= slow && !o.busy);
+            o.tl = tl;
+            o.seek(0.);
+        });
         for (was, size, cut, counts) in [
             (1, (8, 8), false, false),
             (1, (64, 36), false, true),
@@ -1436,7 +1440,7 @@ mod tests {
             (1, (8, 8), true, true),
         ] {
             view.update_in(cx, |o, window, cx| {
-                (o.toil, o.rev, o.ready) = (Duration::ZERO, o.rev + 1, vec![]);
+                (o.toil, o.pace, o.rev, o.ready) = (Duration::ZERO, 0.5, o.rev + 1, vec![]);
                 (o.shown, o.sought) = (Some((was, o.rev, size)), Some((Instant::now(), true)));
                 o.tick(window, cx);
                 assert!(o.busy && o.fine.is_some());
@@ -1447,6 +1451,43 @@ mod tests {
                 assert_eq!(o.toil >= crate::SLOW, counts, "{was} {size:?} {cut}");
                 o.tick(window, cx);
                 assert_eq!(o.busy, !counts, "{was} {size:?} {cut}");
+            });
+            cx.run_until_parked();
+        }
+    }
+
+    // after a slow picture a step can still be drawn at full size: without depth, or in 3D that plays at full size.
+    // when that is quick, frames are drawn early again. a blur is drawn small there, so its time counts six times
+    #[gpui::test]
+    fn quick_flat_pictures_draw_frames_early_again(cx: &mut gpui::TestAppContext) {
+        let src = "settings({ size: [64, 36], fps: 30 })\nstack(color(\"#f00\").for(4), rect(20, 20).blur(4).for(2), rect(20, 20).depth(0).for(1).at(3))";
+        let (view, cx) = window(cx, "flat-frames", src);
+        view.update_in(cx, |o, window, _| {
+            window.activate_window();
+            o.seek(1.);
+        });
+        cx.run_until_parked();
+        rested(&view, cx);
+        for (t, slow) in [(1., true), (2.5, false), (3.5, false)] {
+            view.update_in(cx, |o, window, cx| {
+                (o.toil, o.pace, o.ready) = (Duration::from_secs(1), 1., vec![]);
+                o.seek(t);
+                o.shown = Some((o.here().0 - 1, o.rev, (64, 36)));
+                o.tick(window, cx);
+                assert!(o.busy && o.fine.is_none());
+            });
+            let preview = view.update(cx, |o, _| o.preview.clone());
+            let held = std::thread::spawn(move || {
+                let _preview = preview.lock().unwrap();
+                std::thread::sleep(Duration::from_millis(40));
+            });
+            std::thread::sleep(Duration::from_millis(20));
+            cx.run_until_parked();
+            held.join().unwrap();
+            view.update_in(cx, |o, window, cx| {
+                assert_eq!(o.toil >= crate::SLOW, slow, "{t} {:?}", o.toil);
+                o.tick(window, cx);
+                assert_eq!((o.sharp(), o.busy), (true, !slow), "{t}");
             });
             cx.run_until_parked();
         }
