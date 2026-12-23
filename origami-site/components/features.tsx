@@ -64,7 +64,7 @@ const features = [
     ),
   },
   {
-    title: "Keep a revision history.",
+    title: "Never lose your work.",
     body: "See what changed between versions and bring an earlier cut back with one click.",
     shot: (
       <div className="history">
@@ -79,7 +79,7 @@ export function Features() {
   return (
     <section className="section bleed">
       <div className="section-head">
-        <h2>Building the simplest way to create media.</h2>
+        <h2>The simplest way to create media.</h2>
         <p>We give all the tools you are familiar with, alongside a simple and performant interface.</p>
       </div>
       <div className="features">

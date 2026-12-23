@@ -261,7 +261,8 @@ pub fn calls(line: &str) -> impl Iterator<Item = (String, usize, usize, Vec<Knob
 pub fn knobs(line: &str, at: usize) -> Option<(String, usize, usize, Vec<Knob>)> {
     let on = calls(line).filter(|c| c.1 <= at && at <= c.2 && live(&c.0, &c.3));
     let from = line.len() - line.trim_start().len();
-    let loose = || (String::new(), from, line.len().saturating_sub(1), scan(line, "", from, line.len()));
+    let last = line.char_indices().last().map_or(0, |c| c.0);
+    let loose = || (String::new(), from, last, scan(line, "", from, line.len()));
     let (call, name, end, mut found) = on.max_by_key(|c| c.1).unwrap_or_else(loose);
     let dye = found.iter().find(|k| k.label == "#" && k.span.0 <= at && at < k.span.1);
     if let Some(span) = dye.map(|k| k.span) {
@@ -900,6 +901,27 @@ mod tests {
         assert_eq!(part(&slides("a.temperature(-250)", 3, None)[0]), 0.);
         let pushed = slides("a.displace({ amount: 50 })", 3, None);
         assert_eq!((part(&pushed[0]), print("displace", &pushed, 0, 80.)), (0.5, "80".into()));
+    }
+
+    // resting the pointer on a line with a value to drag underlines it to its last letter, even an accented one or an emoji
+    #[gpui::test]
+    fn underlines_to_the_last_letter(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| crate::fresh(cx.focus_handle(), vec![]));
+        for (line, from) in [
+            ("const accent = \"#ff6b35\" // orange", 0),
+            ("const accent = \"#ff6b35\" // orang\u{e9}", 0),
+            ("  size: 90, // big \u{1f3ac}", 2),
+            ("  font: name(\"a\"), size: 90, // caf\u{e9}", 2),
+        ] {
+            let all = line.chars().count();
+            for col in 0..=all {
+                let seen = view.update(cx, |o, _| {
+                    (o.lines, o.hover) = (vec![line.into()], Some((0, col)));
+                    o.lined(0)
+                });
+                assert_eq!(seen, Some((from, all)), "{line} {col}");
+            }
+        }
     }
 
     // on the colour curve pad, dragging moves a point, clicking adds one and double-clicking removes one,
