@@ -129,8 +129,10 @@ fn tempo(mut s: f64) -> String {
 
 pub(crate) const FILL: &str = "first_pts=0:min_comp=0:min_hard_comp=0.025";
 
-pub(crate) fn synced(late: f64) -> String {
-    format!("asetpts='PTS-if(lt(STARTPTS*TB-{late},0.025),STARTPTS,{late}/TB)'")
+pub(crate) fn synced(late: f64, speed: f64) -> String {
+    let start = format!("if(lt(STARTPTS*TB-{late},0.025),STARTPTS,{late}/TB)");
+    let short = format!("if(N,ld(0),st(0,NB_SAMPLES*lt(NB_SAMPLES,{})))", speed / 2.);
+    format!("asetpts='PTS-{start}-{short}'")
 }
 
 fn piped(tl: &Timeline, o: &Opts) -> bool {
@@ -420,21 +422,13 @@ fn graph(
             b0 += 1;
         }
         if part.is_none() && c.audio && c.gain > 0. {
-            let pad = (c.speed / 2.).ceil();
-            let pace = match c.speed > 2. && !cut.is_empty() && !flat(&c.src).is_empty() {
-                true => format!(
-                    "aresample=first_pts=-{pad}:min_comp=0,{},atrim=start_sample={pad},asetpts=PTS-STARTPTS",
-                    tempo(c.speed)
-                ),
-                false => tempo(c.speed),
-            };
             let (pace, rate) = match c.speed == 1. {
                 true => (String::new(), format!("48000:{FILL}")),
-                false => (format!("aresample={FILL},{pace},"), "48000".into()),
+                false => (format!("aresample={FILL},{},", tempo(c.speed)), "48000".into()),
             };
             let mut s = format!(
                 "[{n}:a]{trim}{},{pace}volume='{}*if(eq(nb_channels,1),sqrt(2),1)',aresample={rate},aformat=channel_layouts=stereo",
-                synced(late),
+                synced(late, c.speed),
                 c.gain
             );
             if c.fade.0 > skip {
@@ -567,7 +561,7 @@ fn args(tl: &Timeline, out: &str, o: &Opts, dir: &Path, cut: bool) -> Vec<String
 
 pub fn audio_args(tl: &Timeline, t: f64, rate: u32, speed: f64) -> Vec<String> {
     let (mut a, f) = graph(tl, false, None, t, &env::temp_dir(), (1., (tl.size.0 as usize, tl.size.1 as usize)));
-    let f = format!("{f};[a]{}[o]", tempo(speed));
+    let f = format!("{f};[a]{},aresample={FILL},{}[o]", synced(0., speed), tempo(speed));
     let tail = [
         "-filter_complex",
         &f,
@@ -1569,6 +1563,26 @@ file tone.mov
         let drawn = crate::peaks(&path.to_string_lossy());
         let drawn = edges(drawn.iter().enumerate().filter(|p| *p.1 > 0.3).map(|p| p.0 as f64 / 20.).collect());
         assert!(near(&drawn, &[0.3, 1.25, 1.9, 2.85]), "{drawn:?}");
+    }
+
+    // a very short piece of sound at a high speed exports and plays, also when its first block of sound is one sample
+    #[test]
+    fn short_fast_sounds_export() {
+        let _tidy = TIDY.read();
+        let dir = scratch("short-fast");
+        film(
+            &dir.join("a.mov"),
+            "color=gray:s=64x36:r=30:d=4",
+            &["-f", "lavfi", "-i", "sine=r=48000:d=4", "-c:a", "aac"],
+        );
+        for (speed, by) in [(1, 1), (4, 1), (8, 1), (8, 3), (16, 7)] {
+            let from = (1024 * 150 - by) as f64 / 48000.;
+            let src = format!("settings({{ size: [64, 36] }})\nvideo('a.mov').trim({from:.6}, 3.8).speed({speed})");
+            let tl = script(&dir, &src);
+            render(&tl, &dir.join("out.mp4").to_string_lossy(), &Opts::default(), |_| {}).unwrap();
+            let played = origami_lang::output(ffmpeg().args(["-v", "error"]).args(audio_args(&tl, 0., 48000, 4.))).unwrap();
+            assert!(played.status.success(), "{speed} {by}");
+        }
     }
 
     // a looped sound cut short by a later .for(), and a trimmed sound given a longer .for(), stop at the same

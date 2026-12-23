@@ -463,7 +463,7 @@ pub fn peaks(path: &str) -> Vec<f32> {
         "-t",
         DAY,
         "-af",
-        &format!("{},aresample={FILL}", synced(0.)),
+        &format!("{},aresample={FILL}", synced(0., 1.)),
         "-ac",
         "1",
         "-ar",
