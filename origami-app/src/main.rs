@@ -608,12 +608,18 @@ impl Origami {
             let (px, rough, fast) = draw.await;
             this.update(cx, |this, cx| {
                 this.fine = None;
+                let halted = this.halt.swap(false, Ordering::Relaxed);
                 if !(rough && fast) {
                     let cost = (whole.0 * whole.1) as f64 / (w * h) as f64 * if rough { 3. } else { 1. };
                     let took = began.elapsed().mul_f64(cost);
-                    this.toil = if still { took } else { took.max(this.toil) };
+                    let cold = this.shown.is_none_or(|s| s.2 != want.2 || s.0.abs_diff(want.0) > 1);
+                    this.toil = match (still && !halted, cold) {
+                        (true, true) => took / 3,
+                        (true, false) => took,
+                        _ => took.max(this.toil),
+                    };
                 }
-                if this.halt.swap(false, Ordering::Relaxed) {
+                if halted {
                     this.busy = false;
                     this.refresh(cx);
                     return;

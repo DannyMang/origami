@@ -1381,7 +1381,8 @@ mod tests {
     }
 
     // when a full picture takes long, nothing is drawn early: one slow frame stops the next,
-    // and a cancelled one never makes the pictures look quicker than they are
+    // and a cancelled one never makes the pictures look quicker than they are. the first full picture after a jump
+    // or after one of another size has its layers to rebuild, so its time does not count in full
     #[gpui::test]
     fn slow_pictures_draw_no_frames_early(cx: &mut gpui::TestAppContext) {
         let src = "settings({ size: [64, 36], fps: 30 })\nstack(color(\"#f00\")).for(4)";
@@ -1401,17 +1402,20 @@ mod tests {
                 o.busy
             })
         };
+        let hold = |cx: &mut gpui::VisualTestContext| {
+            let (held, preview) = (std::sync::mpsc::channel(), view.update(cx, |o, _| o.preview.clone()));
+            let hold = std::thread::spawn(move || {
+                let _preview = preview.lock().unwrap();
+                held.0.send(()).unwrap();
+                std::thread::sleep(crate::SLOW);
+            });
+            held.1.recv().unwrap();
+            cx.run_until_parked();
+            hold.join().unwrap();
+        };
         assert!(!starts(cx, slow));
         assert!(starts(cx, Duration::ZERO));
-        let (held, preview) = (std::sync::mpsc::channel(), view.update(cx, |o, _| o.preview.clone()));
-        let hold = std::thread::spawn(move || {
-            let _preview = preview.lock().unwrap();
-            held.0.send(()).unwrap();
-            std::thread::sleep(crate::SLOW);
-        });
-        held.1.recv().unwrap();
-        cx.run_until_parked();
-        hold.join().unwrap();
+        hold(cx);
         let after = view.update_in(cx, |o, window, cx| {
             o.tick(window, cx);
             (o.toil >= crate::SLOW, o.busy, o.ready.len())
@@ -1425,6 +1429,27 @@ mod tests {
         });
         cx.run_until_parked();
         assert!(view.update(cx, |o, _| o.toil >= slow));
+        for (was, size, cut, counts) in [
+            (1, (8, 8), false, false),
+            (1, (64, 36), false, true),
+            (9, (64, 36), false, false),
+            (1, (8, 8), true, true),
+        ] {
+            view.update_in(cx, |o, window, cx| {
+                (o.toil, o.rev, o.ready) = (Duration::ZERO, o.rev + 1, vec![]);
+                (o.shown, o.sought) = (Some((was, o.rev, size)), Some((Instant::now(), true)));
+                o.tick(window, cx);
+                assert!(o.busy && o.fine.is_some());
+                o.halt.store(cut, std::sync::atomic::Ordering::Relaxed);
+            });
+            hold(cx);
+            view.update_in(cx, |o, window, cx| {
+                assert_eq!(o.toil >= crate::SLOW, counts, "{was} {size:?} {cut}");
+                o.tick(window, cx);
+                assert_eq!(o.busy, !counts, "{was} {size:?} {cut}");
+            });
+            cx.run_until_parked();
+        }
     }
 
     // a 3D model replaced on disk drops the frames kept ready, even when the model is not under the playhead
