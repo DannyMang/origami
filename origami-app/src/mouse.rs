@@ -111,6 +111,7 @@ impl Origami {
         (self.comments, self.commenting, self.writing, self.recalled) = (comment::read(&self.script), false, None, None);
         self.marks.clear();
         (self.tl, self.rev, self.shown, self.boot) = (Arc::default(), self.rev + 1, None, Some((Instant::now(), false)));
+        self.walls.clear();
         if let Some(old) = self.image.take() {
             cx.drop_image(old, None);
         }
@@ -1257,6 +1258,11 @@ mod tests {
     }
 
     fn rested(view: &gpui::Entity<crate::Origami>, cx: &mut gpui::VisualTestContext) -> Vec<i64> {
+        view.update(cx, |o, _| o.walls.clear());
+        calm(view, cx)
+    }
+
+    fn calm(view: &gpui::Entity<crate::Origami>, cx: &mut gpui::VisualTestContext) -> Vec<i64> {
         for _ in 0..30 {
             let done = view.update_in(cx, |o, window, cx| {
                 let past = Duration::from_secs(1);
@@ -1277,6 +1283,18 @@ mod tests {
             assert!(!o.busy && o.ready.iter().all(|r| r.0.1 == o.rev && r.1 == o.look));
             frames
         })
+    }
+
+    fn slowly(view: &gpui::Entity<crate::Origami>, cx: &mut gpui::VisualTestContext) {
+        let (held, preview) = (std::sync::mpsc::channel(), view.update(cx, |o, _| o.preview.clone()));
+        let hold = std::thread::spawn(move || {
+            let _preview = preview.lock().unwrap();
+            held.0.send(()).unwrap();
+            std::thread::sleep(crate::SLOW);
+        });
+        held.1.recv().unwrap();
+        cx.run_until_parked();
+        hold.join().unwrap();
     }
 
     fn fresh(o: &crate::Origami, frame: i64) -> Vec<u8> {
@@ -1401,20 +1419,9 @@ mod tests {
                 o.busy
             })
         };
-        let hold = |cx: &mut gpui::VisualTestContext| {
-            let (held, preview) = (std::sync::mpsc::channel(), view.update(cx, |o, _| o.preview.clone()));
-            let hold = std::thread::spawn(move || {
-                let _preview = preview.lock().unwrap();
-                held.0.send(()).unwrap();
-                std::thread::sleep(crate::SLOW);
-            });
-            held.1.recv().unwrap();
-            cx.run_until_parked();
-            hold.join().unwrap();
-        };
         assert!(!starts(cx, slow));
         assert!(starts(cx, Duration::ZERO));
-        hold(cx);
+        slowly(&view, cx);
         let after = view.update_in(cx, |o, window, cx| {
             o.tick(window, cx);
             (o.toil >= crate::SLOW, o.busy, o.ready.len())
@@ -1439,7 +1446,7 @@ mod tests {
                 o.tick(window, cx);
                 assert!(o.busy && o.fine.is_some());
             });
-            hold(cx);
+            slowly(&view, cx);
             view.update_in(cx, |o, window, cx| {
                 assert_eq!(o.toil >= crate::SLOW, counts, "{was} {size:?}");
                 o.tick(window, cx);
@@ -1447,6 +1454,76 @@ mod tests {
             });
             cx.run_until_parked();
         }
+    }
+
+    // a frame that took long to draw early is not started again after an edit, nor is any beyond it.
+    // the ones before it and on the other side still are. once it is drawn quickly, is far away, or the size, the view
+    // or the project is another, it is drawn early like the rest
+    #[gpui::test]
+    fn a_slow_frame_is_not_drawn_early_again(cx: &mut gpui::TestAppContext) {
+        let src = "settings({ size: [64, 36], fps: 30 })\nstack(color(\"#f00\"), rect(20, 20).depth(0)).for(4)";
+        let (view, cx) = window(cx, "walled-frames", src);
+        view.update_in(cx, |o, window, _| {
+            window.activate_window();
+            o.seek(1.);
+        });
+        cx.run_until_parked();
+        rested(&view, cx);
+        view.update_in(cx, |o, window, cx| {
+            o.ready.retain(|r| r.0.0 < 33);
+            o.tick(window, cx);
+            assert!(o.busy);
+        });
+        slowly(&view, cx);
+        assert_eq!(view.update(cx, |o, _| o.walls.iter().map(|w| w.0).collect::<Vec<_>>()), [33]);
+        assert_eq!(calm(&view, cx), (26..=38).collect::<Vec<_>>());
+        let edit = |cx: &mut gpui::VisualTestContext| {
+            view.update_in(cx, |o, window, cx| {
+                o.took(Ok((*o.tl).clone()), cx);
+                o.tick(window, cx);
+            });
+            cx.run_until_parked();
+        };
+        for _ in 0..2 {
+            view.update(cx, |o, _| o.walls.retain(|w| w.0 == 33));
+            edit(cx);
+            assert_eq!(calm(&view, cx), (26..=32).collect::<Vec<_>>());
+        }
+        let step = |cx: &mut gpui::VisualTestContext, to: f64| {
+            let sharp = view.update_in(cx, |o, window, cx| {
+                o.toil = Duration::ZERO;
+                o.seek(to / 30.);
+                o.tick(window, cx);
+                o.fine.is_some() || o.shown == Some(o.here())
+            });
+            cx.run_until_parked();
+            sharp
+        };
+        assert!(step(cx, 32.) && !step(cx, 33.));
+        assert_eq!(calm(&view, cx), (29..=41).collect::<Vec<_>>());
+        step(cx, 31.);
+        edit(cx);
+        assert_eq!(calm(&view, cx), (27..=39).collect::<Vec<_>>());
+        step(cx, 33.);
+        let wall = |cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |o, _| {
+                let f = o.here().0 + 2;
+                o.ready.retain(|r| r.0.0 < f);
+                o.walls = vec![(f, (64, 36), o.look)];
+            });
+            assert!(!calm(&view, cx).contains(&view.update(cx, |o, _| o.here().0 + 2)));
+        };
+        wall(cx);
+        view.update(cx, |o, _| o.look = Some(crate::Look::Free(10., 0.)));
+        assert_eq!(calm(&view, cx), (29..=41).collect::<Vec<_>>());
+        wall(cx);
+        step(cx, 80.);
+        step(cx, 33.);
+        assert_eq!(calm(&view, cx).len(), 13);
+        wall(cx);
+        let script = view.update(cx, |o, _| o.script.clone());
+        view.update(cx, |o, cx| o.open(script, cx));
+        assert!(view.update(cx, |o, _| o.walls.is_empty()));
     }
 
     // any picture tells how long a full one takes. a small one counts by its area, a rough one three times and a
