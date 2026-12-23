@@ -1558,7 +1558,8 @@ mod tests {
     }
 
     // after a slow picture a step can still be drawn at full size: without depth, or in 3D that plays at full size.
-    // when that is quick, frames are drawn early again. a blur is drawn small there, so its time counts six times
+    // when that is quick, frames are drawn early again. a blur is drawn small there, so its time counts six times.
+    // a busy machine can make a quick picture slow, so that one gets up to 20 tries
     #[gpui::test]
     fn quick_flat_pictures_draw_frames_early_again(cx: &mut gpui::TestAppContext) {
         let src = "settings({ size: [64, 36], fps: 30 })\nstack(color(\"#f00\").for(4), rect(20, 20).blur(4).for(2), rect(20, 20).depth(0).for(1).at(3))";
@@ -1570,21 +1571,27 @@ mod tests {
         cx.run_until_parked();
         rested(&view, cx);
         for (t, slow) in [(1., true), (2.5, false), (3.5, false)] {
-            view.update_in(cx, |o, window, cx| {
-                (o.toil, o.pace, o.ready) = (Duration::from_secs(1), 1., vec![]);
-                o.seek(t);
-                o.shown = Some((o.here().0 - 1, o.rev, (64, 36)));
-                o.tick(window, cx);
-                assert!(o.busy && o.fine.is_none());
-            });
-            let preview = view.update(cx, |o, _| o.preview.clone());
-            let held = std::thread::spawn(move || {
-                let _preview = preview.lock().unwrap();
-                std::thread::sleep(Duration::from_millis(40));
-            });
-            std::thread::sleep(Duration::from_millis(20));
-            cx.run_until_parked();
-            held.join().unwrap();
+            for turn in 0..20 {
+                view.update_in(cx, |o, window, cx| {
+                    (o.toil, o.pace, o.ready) = (Duration::from_secs(1), 1., vec![]);
+                    o.seek(t - 0.1);
+                    o.seek(t);
+                    o.shown = Some((o.here().0 - 1, o.rev, (64, 36)));
+                    o.tick(window, cx);
+                    assert!(o.busy && o.fine.is_none());
+                });
+                let preview = view.update(cx, |o, _| o.preview.clone());
+                let held = std::thread::spawn(move || {
+                    let _preview = preview.lock().unwrap();
+                    std::thread::sleep(Duration::from_millis(40));
+                });
+                std::thread::sleep(Duration::from_millis(20));
+                cx.run_until_parked();
+                held.join().unwrap();
+                if slow || turn > 18 || view.update(cx, |o, _| o.toil < crate::SLOW) {
+                    break;
+                }
+            }
             view.update_in(cx, |o, window, cx| {
                 assert_eq!(o.toil >= crate::SLOW, slow, "{t} {:?}", o.toil);
                 o.tick(window, cx);
