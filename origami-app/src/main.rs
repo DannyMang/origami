@@ -506,7 +506,7 @@ impl Origami {
         let wait = Duration::from_millis(300);
         let stepped = self.ready.len() > 1 || self.sought.is_some_and(|(since, moved)| moved && since.elapsed() < wait);
         let rested = stepped || self.rest.is_some_and(|r| r.elapsed() > wait);
-        if self.busy || !rested || !self.sharp() {
+        if self.busy || !rested || self.toil >= SLOW || !self.sharp() {
             return;
         }
         let (here, fps) = (self.here(), self.fps());
@@ -525,6 +525,7 @@ impl Origami {
         let want = (f, here.1, here.2);
         (self.busy, self.fine) = (true, Some((want, Instant::now() - SLOW)));
         let (preview, tl, look, halt) = (self.preview.clone(), self.tl.clone(), self.look, self.halt.clone());
+        let began = Instant::now();
         let draw = cx.background_executor().spawn(async move {
             let mut preview = preview.lock().unwrap();
             (preview.look, preview.live, preview.halt, preview.fast) = (look, false, halt, false);
@@ -533,8 +534,10 @@ impl Origami {
         cx.spawn(async move |this, cx| {
             let (px, rough) = draw.await;
             this.update(cx, |this, cx| {
+                let (took, halted) = (began.elapsed(), this.halt.swap(false, Ordering::Relaxed));
+                this.toil = if halted { took.max(this.toil) } else { took };
                 (this.busy, this.fine) = (false, None);
-                if !this.halt.swap(false, Ordering::Relaxed) && !rough {
+                if !halted && !rough {
                     this.ready.push((want, look, bitmap(px, want.2.0, want.2.1)));
                 }
                 this.refresh(cx);
@@ -664,8 +667,8 @@ impl Origami {
         let media = tl
             .clips
             .iter()
-            .filter(|c| matches!(c.kind, Kind::Video | Kind::Sound | Kind::Image))
-            .map(|c| &c.src);
+            .filter(|c| matches!(c.kind, Kind::Video | Kind::Sound | Kind::Image | Kind::Model))
+            .flat_map(|c| [&c.src, &c.light]);
         let looks = tl
             .clips
             .iter()
