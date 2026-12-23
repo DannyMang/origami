@@ -956,7 +956,7 @@ pub mod tests {
         env, fs,
         path::{Path, PathBuf},
         process::Command,
-        sync::{Arc, Mutex},
+        sync::{Arc, RwLock},
         thread,
         time::Duration,
     };
@@ -967,7 +967,7 @@ pub mod tests {
 
     thread_local!(pub static MUTE: Cell<bool> = const { Cell::new(false) });
 
-    pub static ALONE: Mutex<()> = Mutex::new(());
+    pub static ALONE: RwLock<()> = RwLock::new(());
 
     pub fn spent() -> f32 {
         let mut at = [0; 2];
