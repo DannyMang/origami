@@ -1,6 +1,6 @@
 # Origami
 
-A video editor where the edit is a short JavaScript file. Write the script, watch the preview, and drag clips, keys and sliders in the app: every click rewrites the script, so the file is always the whole project.
+A video editor where the edit is a short JavaScript file. Write the script, watch the preview, and drag clips, keys and sliders in the app. Each edit you make with the mouse rewrites the script, so the file always holds the whole edit.
 
 ```js
 settings({ fps: 30, size: [1920, 1080] })
@@ -19,12 +19,12 @@ Origami runs on Macs with Apple silicon (M1 or later) and macOS 15 or later. The
 
 ### Download
 
-1. Download [Origami.dmg](https://origami.video/Origami.dmg) from [origami.video](https://origami.video), open it and drag Origami to Applications. It is for Apple silicon only (M1 or later), macOS 15 or later.
+1. Download [Origami.dmg](https://origami.video/Origami.dmg) from [origami.video](https://origami.video), open it and drag Origami to Applications.
 2. Open Origami from Applications. It is signed with an Apple Developer ID and notarized, so macOS asks once whether to open an app downloaded from the internet: click **Open**.
 
 ### Build from source
 
-You need the Xcode Command Line Tools (`xcode-select --install`), Rust from [rustup.rs](https://rustup.rs) and ffmpeg (`brew install ffmpeg`): only the downloaded app includes ffmpeg, so a build from source and the tests use the one on your PATH.
+You need the Xcode Command Line Tools (`xcode-select --install`), Rust from [rustup.rs](https://rustup.rs) and ffmpeg (`brew install ffmpeg`). `cargo run` and the tests use the ffmpeg on your PATH.
 
 ```
 git clone https://github.com/DannyMang/origami.git
@@ -32,7 +32,7 @@ cd origami
 cargo run --release --manifest-path origami-app/Cargo.toml -- path/to/edit.js
 ```
 
-With no script it opens the launch screen. To make an app you can keep in Applications, run `./bundle.sh`: it builds `dist/Origami.app` and `dist/Origami.dmg`.
+With no script it opens the launch screen. To make an app you can keep in Applications, run `./bundle.sh`. It builds an ffmpeg to put inside, then `dist/Origami.app` and `dist/Origami.dmg`.
 
 ## Your first project
 
@@ -51,11 +51,11 @@ With no script it opens the launch screen. To make an app you can keep in Applic
 
 3. Press ⌘S. The timeline now holds three seconds of the video, then three more with "hello" over the last two.
 4. Drag the end of a clip on the timeline: the numbers in `.trim(…)` change with it.
-5. Press ⇧⌘E to export an MP4.
+5. Press ⇧⌘E, then click Export to make an MP4.
 
 To open a script later, use ⌘O, or Control-click it in Finder and choose Open With › Origami.
 
-The app is also the `origami` command-line tool, which renders a script without opening a window. `origami` in the app is a link to the app itself:
+The app is also the `origami` command-line tool, which renders a script without opening a window:
 
 ```
 /Applications/Origami.app/Contents/MacOS/origami render edit.js out.mp4
@@ -74,15 +74,15 @@ Their source is in [`docs/pages`](docs/pages), one Markdown file per page: [Intr
 Your scripts, footage and exports stay on your Mac. Origami keeps:
 
 - `origami.lock` next to each script, which records the media the script uses.
-- Saved versions of each script, unsaved code kept after a crash, your export choices, the Open Recent list, the folder you last made a project in and your answer about reports, in `~/Library/Application Support/Origami`.
-- A crash log in `~/Library/Logs/Origami`.
-- What ffmpeg said about your footage (frame rates, timings and where each clip's first frame lands), in `~/Library/Caches/Origami/media.json`, so the next launch does not ask again. It lists the paths of the media files you have used. It is safe to delete, and macOS may clear it.
+- Saved versions of each script, unsaved code, your comments, export choices, the Open Recent list, the folder you last made a project in, your settings, the 3D plugin and your answer about reports, in `~/Library/Application Support/Origami`.
+- A log of crashes, failed exports, failed saves and failed plugin downloads in `~/Library/Logs/Origami`. It can contain file names.
+- What ffmpeg said about your footage (frame rates, timings and where each clip's first frame lands), with the paths of the media files you have used, and drawn 3D models, in `~/Library/Caches/Origami`. It is safe to delete, and macOS may clear it.
 
 What it sends, in short:
 
 - **Update check.** Each time it opens, Origami downloads one small file from origami.video to see if a newer version is out. Turn it off in Settings, or start it with `ORIGAMI_NO_UPDATE_CHECK=1`.
 - **Usage and crash reports, only if you say yes.** The launch screen asks once. After a yes, a few anonymous events go to PostHog with a random install id and no script contents, file names, paths or user name. Origami › Share Usage and Crash Reports turns them off, and `ORIGAMI_NO_TELEMETRY=1` sends nothing and never asks. A copy you build yourself never asks and never sends reports.
-- **3D plugin.** Downloaded from origami.video only when you ask for it in Settings.
+- **3D plugin.** Opening Settings, under Plugins, downloads a small list from origami.video to see which version is out. The plugin itself is downloaded only when you click Download or Update.
 
 The [privacy page](https://origami.video/privacy) lists every request, every event and field, what the website records, and how to delete what Origami keeps.
 
@@ -100,7 +100,7 @@ Report security problems privately, as [SECURITY.md](SECURITY.md) describes, not
 
 ## Uninstall
 
-Quit Origami and drag it from Applications to the Trash. To remove what it keeps, also delete `~/Library/Application Support/Origami` (saved versions, recovered code, export choices, Open Recent and your answer about reports), `~/Library/Logs/Origami` and `~/Library/Caches/Origami`. Your scripts, the `origami.lock` beside each one, your footage and your exports stay where they are.
+Quit Origami and drag it from Applications to the Trash. To remove what it keeps, also delete `~/Library/Application Support/Origami`, `~/Library/Logs/Origami` and `~/Library/Caches/Origami`. Your scripts, the `origami.lock` beside each one, your footage and your exports stay where they are.
 
 ## Licence
 

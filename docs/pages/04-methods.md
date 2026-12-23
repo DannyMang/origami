@@ -1,29 +1,45 @@
 # Methods
 
+A method changes one thing about a clip: `clip.trim(0, 3).fade(1)`. Each call returns a new clip, so methods chain. On a `stack` or `cat`, most methods go to each clip inside; [merge](arranging.html#merge) makes them change the group as one picture.
+
+Writing the same method twice on one clip:
+
+- `speed`, `volume`, `scale` and `opacity` multiply: `.speed(2).speed(2)` is four times as fast. A muted clip stays silent.
+- `shift` adds up, and each [effect](#effects) is applied again.
+- For most others the last call wins. A second [loop](#loop) can repeat the first, and a second [matte](arranging.html#matte) is an error.
+
+The colour methods are on [Color](color.html), and the 3D ones on [3D](space.html).
+
 ## trim
 
-Keeps the source between two times. With one time, it keeps from there to the end of the file. It works on one clip: on a `stack` or `cat` it is an error, so trim the clips inside. An end at or before the start, or a start past the end of the file, is an error too. A start before 0 plays from the start of the file, with a note: to keep the last 2 seconds of a 20-second file, write `trim(18)`. An end more than 0.05 s past the end of the file gets a note, and the clip plays to the file's end.
+Keeps the part of a file between two times. With one time, it keeps from there to the end of the file.
 
 ```origami
 video("clips/waterfall.mp4").trim("0:02", "0:05")
 ```
 
+- An end at or before the start, or a start past the end of the file, is an error.
+- A start before 0 plays from the start of the file, with a note: to keep the last 2 seconds of a 20-second file, write `trim(18)`.
+- An end more than 0.05 s past the end of the file gets a note, and the clip plays to the file's end.
+- On a `stack` or `cat` it is an error: trim the clips inside.
+
 ## for
 
 Sets how long the clip lasts. On a `stack` or `cat`, clips inside that would run longer are cut at its end, sound included.
-
-On a trimmed video or sound, `for` can shorten the clip but never plays past the end of the trim: `video("a.mp4").trim(0, 2).for(1)` lasts 1 second, and with `.for(4)` it still lasts 2 seconds and the status bar says "line 1: for(4) is longer than the trim, which lasts 2 seconds". A trim with one time ends at the end of the file, and `speed` counts: a 2-second trim at `.speed(2)` lasts 1 second.
-
-Written after [`loop`](#loop), `for` sets the length of the whole clip instead of one repeat.
 
 ```origami
 settings({ size: [640, 360] })
 text("hi").for(3)
 ```
 
+- On a trimmed video or sound, `for` can shorten the clip but never plays past the end of the trim. `video("a.mp4").trim(0, 2).for(1)` lasts 1 second. With `.for(4)` it still lasts 2 seconds and the status bar says "line 1: for(4) is longer than the trim, which lasts 2 seconds".
+- A trim with one time ends at the end of the file, and `speed` counts: a 2-second trim at `.speed(2)` lasts 1 second.
+- On a video with no `trim`, a `for` longer than the file holds the last frame until the end.
+- Written after [`loop`](#loop), `for` sets the length of the whole clip instead of one repeat.
+
 ## at
 
-Sets when the clip starts inside its group.
+Sets when the clip starts inside its `stack` or `cat`, counted from where that one starts.
 
 ```origami
 stack(
@@ -34,7 +50,7 @@ stack(
 
 ## shift
 
-Moves the clip later, or earlier if negative.
+Moves the clip later by a number of seconds, or earlier if negative. In a `cat`, the clips after it stay where they are.
 
 ```origami
 cat(
@@ -70,16 +86,39 @@ stack(
 
 This is not `settings({ fps })`, which sets the frame rate of the whole video.
 
+To freeze a frame, start a trim at its time and give it a very low `fps`. `for` is how long it holds, up to the length of the file left after that time:
+
+```origami
+const clip = video("clips/surf.mp4")
+cat(
+  clip.trim(0, 2),
+  clip.trim(2).fps(0.001).for(2).mute(),
+  clip.trim(2, 4),
+)
+```
+
 ## volume
 
 Scales loudness: 1 leaves it as it is, 0.5 is half, 2 is double, 0 is silent.
 
-Range: 0 to 1000. A volume outside it is an error on the clip's line.
+Range: 0 to 1000. A volume outside it is an error on the clip's line. It takes a plain number, not keys.
 
 ```origami
 settings({ size: [640, 360] })
 const music = sound("music/track.mp3").trim(0, 3)
 music.volume(0.4)
+```
+
+To lower music while somebody speaks, play it quietly all the way through and add a second, louder copy where nobody speaks. The copies line up when `at` is the time the second one is trimmed from. Here the speech runs from 3 to 6 seconds:
+
+```origami
+const music = sound("music/track.mp3")
+stack(
+  video("clips/waterfall.mp4").trim(0, 9).mute(),
+  music.trim(0, 9).volume(0.2),
+  music.trim(0, 3).volume(0.8).fade(0, 0.3),
+  music.trim(6, 9).at(6).volume(0.8).fade(0.3, 0),
+)
 ```
 
 ## mute
@@ -92,25 +131,39 @@ video("clips/surf.mp4").trim(0, 3).mute()
 
 ## fade
 
-Fades in and out, in seconds. One number fades both ends by that much.
+Fades in and out, in seconds: `.fade(1, 2)` fades in over 1 second and out over 2. One number fades both ends by that much. The picture fades to see-through and the sound to silence.
 
 ```origami
 video("clips/waterfall.mp4").trim(0, 4).fade(1, 2)
 ```
 
+- With [loop](#loop), every repeat fades, also when `fade` is written last. To fade looped music out once, write the last repeat as its own clip: `stack(music.trim(0, 12), music.trim(0, 3).at(12).fade(0, 2))`.
+- On a [merged group](arranging.html#merge), only the picture fades. Put `fade` on the sound clips inside to fade them too.
+
 ## scale
 
-Resizes the picture.
+Resizes the picture: 1 leaves it as it is, 0.5 is half as wide and half as tall. Takes [keys](motion.html#keys).
 
 ```origami
 video("clips/surf.mp4").trim(0, 2).scale(0.5)
 ```
 
+At scale 1 a video or image is drawn as big as fits inside the frame with nothing cut off, whatever its size in pixels. When its shape differs from the frame's, the rest of the frame stays empty.
+
+To fill the frame instead, divide the wider shape by the narrower one. 16:9 footage in a 9:16 frame needs (16 / 9) / (9 / 16), which is 3.17, and loses its sides:
+
+```origami
+settings({ size: [360, 640] })
+video("clips/surf.mp4").trim(0, 2).scale(3.17)
+```
+
+Text and shapes are not fitted: their sizes are in pixels of the video.
+
 ## pos
 
-Places the top-left corner, as fractions of the frame. null centers that axis. Numbers in pixels, like `pos(640, 360)`, put a clip far outside the frame where it is not seen, and the status bar says so.
+Places the clip's top-left corner, in shares of the frame, not pixels: `0, 0` is the top left of the frame, `1, 1` the bottom right. `null` centres the clip on that axis. Both take [keys](motion.html#keys).
 
-`.centered()` makes `pos` place the clip's middle instead of its corner, which is how After Effects places a layer and the easier way to place clips in [3D](space.html): `text("hi").pos(0.25, 0.5).centered()`.
+`.pos(640, 360)` puts the clip 640 frames to the right, out of sight, and the status bar says so. For a place in pixels, divide by the size: `.pos(640 / 1920, 360 / 1080)`.
 
 ```origami
 const clip = video("clips/surf.mp4").trim(0, 3)
@@ -121,9 +174,13 @@ stack(
 )
 ```
 
+Add `.centered()` to make `pos` place the clip's middle instead of its corner: `text("hi").pos(0.25, 0.5).centered()`. After Effects places a layer this way, and it is the easier way to place clips in [3D](space.html).
+
 ## opacity
 
 How solid the picture is: 1 is solid, 0.5 half see-through, 0 invisible. Takes [keys](motion.html#keys).
+
+Range: 0 to 1. A number outside it is brought to the nearest end, and the status bar says so.
 
 ```origami
 stack(
@@ -160,21 +217,24 @@ video("clips/waterfall.mp4").trim(0, 1).loop(3)
 
 ## Effects
 
-The next seven methods change a clip's picture: `lens`, `blur`, `levels`, `noise`, `fractal`, `roughen` and `displace`. They work on video, image, text, caption, color, rect, line, path and a [merged group](arranging.html#merge).
+The next seven methods change a clip's picture: `lens`, `blur`, `levels`, `noise`, `fractal`, `roughen` and `displace`. They work on video, image, text, caption, color, rect, line, path, star and a [merged group](arranging.html#merge).
 
 - They run in the order you write them, after the colour methods, on the clip's own picture before it is placed and turned.
 - Calling one twice applies it twice: `.blur(4).blur(4)` is blurrier than `.blur(4)`.
 - Sizes are in pixels of the finished video. An export at a bigger size, or a smaller preview, scales them to match.
 - An effect stays inside the clip's own picture. Text and shapes are only as big as they look, so a blur or a wobble stops in a hard line at their box. Put them in a merged `stack` to give the effect the whole frame: `stack(text("glow")).merge().blur(10)`.
 - On a `stack` or `cat` that is not merged, each clip inside gets the effect on its own.
-- Values marked "takes keys" also take keys or a function of time. The others take a plain number.
-- A number outside an effect's range is brought to the nearest value inside it, and the status bar says so. Keys and functions of time for `lens` are held inside its range the same way.
+- Values marked "takes keys" also take [keys](motion.html#keys) or a [function of time](motion.html#functions-of-time). The others take a plain number.
+- A number outside an effect's range is brought to the nearest value inside it, and the status bar says so. Keys and functions of time for `lens` and `blur` are held at the top of their range the same way, and for `lens` at the bottom too.
 
 ## lens
 
-Bends the picture as a wide lens would. The number is the lens's field of view in degrees: how wide an angle it sees. A positive number curves the picture into a barrel, like a fisheye lens: it shrinks toward the middle, more at the edges, and the corners turn see-through. A negative number pinches the other way: the edges stretch outward past the frame.
+Bends the picture as a wide lens would. The number is the lens's field of view in degrees: how wide an angle it sees.
 
-Range: -170 to 170, 0 changes nothing. 30 is gentle, 90 strong. A value past either end, whether written as a number, as keys or as a function of time, is held at 170 or -170, and the status bar says so. Takes keys.
+- A positive number curves the picture into a barrel, like a fisheye lens. It shrinks toward the middle, more at the edges, and the corners turn see-through.
+- A negative number pinches the other way: the edges stretch outward past the frame.
+
+Range: -170 to 170, 0 changes nothing. 30 is gentle, 90 strong. Takes keys.
 
 ```origami
 video("clips/waterfall.mp4").trim(0, 3).lens(keys([0, 0], [3, 90]))
@@ -184,7 +244,7 @@ video("clips/waterfall.mp4").trim(0, 3).lens(keys([0, 0], [3, 90]))
 
 Softens the picture. The number is the radius in pixels: how far each pixel spreads. The clip's own edges blur too and turn see-through, so what is behind it shows at the border.
 
-Range: 0 and up, 0 changes nothing. 2 to 30 is typical. A value over 16384, whether written as a number, as keys or as a function of time, is lowered to 16384, and the status bar says so. Takes keys.
+Range: 0 to 16384, 0 changes nothing. 2 to 30 is typical. Takes keys.
 
 While the preview plays, a clip drawn at half its largest size or smaller is blurred at about the size it is drawn, which is quicker and very slightly different. A paused frame and the export are blurred exactly.
 
@@ -218,7 +278,9 @@ stack(
 
 ## noise
 
-Adds grain: each pixel gets lighter or darker by a random amount, the same for red, green and blue. The first number is the strength. The second, the seed, picks the random pattern. With a fixed seed the grain stands still, like dust on the lens. Give the seed a function of time so the grain changes every frame, like film: at 30 frames a second, `t => t * 30` gives each frame a new seed.
+Adds grain: each pixel gets lighter or darker by a random amount, the same for red, green and blue. The first number is the strength. The second, the seed, picks the random pattern.
+
+With a fixed seed the grain stands still, like dust on the lens. To change it every frame, like film, give the seed a function of time: at 30 frames a second, `t => t * 30` gives each frame a new seed.
 
 Range: amount 0 to 1, about 0.05 to 0.2 for grain. Seed: default 0, takes keys, rounded down to a whole number.
 
@@ -230,7 +292,10 @@ video("clips/waterfall.mp4").trim(0, 3).noise(0.12, t => t * 30)
 
 Replaces the picture's colours with soft grey clouds, made of noise at several sizes. The clip keeps its shape: text stays text, filled with clouds. It is meant as a texture: blend it with `"multiply"`, or use it as a `"luma"` [matte](arranging.html#matte).
 
-Options: `scale` is the size of the biggest clouds in pixels, 1 or more, default 100. `seed` picks the pattern, default 0. The seed takes keys and is rounded down to a whole number, so the clouds jump to a new pattern rather than drift.
+| Option | What it does | Default |
+|---|---|---|
+| `scale` | the size of the biggest clouds, in pixels. 1 or more | 100 |
+| `seed` | picks the pattern. Takes keys, rounded down to a whole number, so the clouds jump to a new pattern rather than drift | 0 |
 
 ```origami
 stack(

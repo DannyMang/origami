@@ -1,5 +1,7 @@
 # Arranging
 
+`cat` plays clips one after another and `stack` plays them at the same time. Either can go inside the other, so a whole edit is usually one `stack` with a `cat` of footage in it.
+
 ## cat
 
 Plays clips one after another.
@@ -28,9 +30,9 @@ A clip with no length of its own, such as text, lasts until the longest clip in 
 
 ## merge
 
-Turns a `stack` or `cat` into a group: its clips are drawn together into one picture the size of the frame, and methods on the group change that picture as a whole.
+Turns a `stack` or `cat` into a merged group: its clips are drawn together into one picture the size of the frame, and methods on the group change that picture as a whole.
 
-Without `merge`, a method on a `stack` or `cat` goes to each clip inside on its own. Below, both pairs of circles are made half see-through. The top pair is not merged, so where the circles overlap you see both layers. The bottom pair is merged, so it fades as one shape.
+Without `merge`, a method on a `stack` or `cat` goes to each clip inside on its own. Below, both pairs of circles are half see-through. The top pair is not merged, so where the circles overlap you see both layers. The bottom pair is merged, so it fades as one shape.
 
 ```origami
 settings({ size: [640, 360] })
@@ -51,13 +53,14 @@ stack(
 
 - On a merged group, `scale`, `pos`, `rotate`, `opacity`, `fade`, `blend`, `matte`, `fps`, the colour methods and the [effects](methods.html#effects) change the whole picture. `scale` and `rotate` work around the middle of the frame.
 - `volume` and `mute` still go to each clip inside. `at` and `shift` move the whole group.
-- `for` sets how long the group lasts: clips inside that would run longer are cut at its end, sound included. `loop` repeats the whole group, and a `for` written after `loop` is the length of all the repeats together: see [loop](methods.html#loop).
-- `trim` is for one clip, and `speed` goes before `merge`, as in `stack(a, b).speed(2).merge()`, which speeds up each clip inside. On a merged group either one stops the script with an error on its line.
-- Groups and mattes can sit inside each other up to 16 deep. One more is an error on its line.
+- `fade` on a merged group fades only the picture. To fade the sound too, put `fade` on the sound clips inside.
+- `for` sets how long the group lasts: clips inside that would run longer are cut at its end, sound included. `loop` repeats the whole group. A `for` written after `loop` is the length of all the repeats together: see [loop](methods.html#loop).
+- `trim` and `speed` on a merged group stop the script with an error on their line. Trim the clips inside, and write `speed` before `merge`, as in `stack(a, b).speed(2).merge()`, which speeds up each clip inside.
+- Merged groups and mattes can sit inside each other up to 16 deep. One more is an error on its line.
 
 ## matte
 
-Shows a clip only through another clip, called its matte. A matte works like a stencil: where the matte is drawn, the clip shows; everywhere else the clip is hidden and what is behind it shows instead. The matte itself is never drawn.
+Shows a clip only through another clip, called its matte. It works like a stencil: where the matte is drawn, the clip shows, and everywhere else you see what is behind the clip. The matte itself is never drawn.
 
 ```origami
 settings({ size: [640, 360] })
@@ -80,17 +83,37 @@ A second argument picks how the matte is read. Luma means brightness.
 clip.matte(title, "alphaInverted")   // the clip everywhere except the title's letters
 ```
 
+To round a picture's corners, use a `rect` of the size the picture is drawn at. A 16:9 picture [fits](methods.html#scale) this 640 by 360 frame exactly, so at `scale(0.6)` it is 384 by 216:
+
+```origami
+settings({ size: [640, 360] })
+stack(
+  color("#203040").for(3),
+  image("valley.jpg").scale(0.6).matte(rect(384, 216, { radius: 20 })),
+)
+```
+
 - Any clip can be a matte: text, a shape, an image, a video, or a `stack` of them. It can move and animate like any clip.
 - A matte cuts where it is drawn, in the frame. It does not follow the depth, parent or turns of the clip it cuts: to cut a clip in 3D, give the matte the same ones, as in [Mattes in 3D](space.html#mattes-in-3d).
+- To move a clip and its matte together, merge them: `stack(clip.matte(shape)).merge().pos(0.1, 0)`.
+- A clip takes one matte. To show it through either of two, stack them: `.matte(stack(a, b))`. To show it only where both are drawn, give the matte its own: `.matte(a.matte(b))`.
 - A matte that is a [merged group](#merge), or that has a matte of its own, cuts with its whole finished picture: its scale, place, effects and own matte included.
 - The matte starts when its clip starts, and its keys count from there. `at` and `shift` on the matte move it later or earlier from there.
-- A matte with no length of its own, such as text or a shape, lasts as long as the clip. One with its own length ends then, or where the clip ends if that comes first: a matte never makes the video longer. While the matte is not there, before it starts or after it ends, the clip is hidden, or shows in full with an inverted mode.
+- A matte with no length of its own, such as text or a shape, lasts as long as the clip. One with its own length ends then, or where the clip ends if that comes first: a matte never makes the video longer.
+- Before the matte starts and after it ends, the clip is hidden, or shows in full with an inverted mode.
 - A matte is never heard: a video used as a matte gives only its picture.
 - The [pen tool](editor.html#pen-tool) draws a shape to use as a matte.
 
 ## blend
 
-Sets how a clip mixes with what is under it, called its blend mode. `"normal"`, the default, covers what is under it. `"multiply"` multiplies the colours: white leaves the picture below as it is, black makes it black, and a colour tints it like coloured glass. Use it for shadows, colour washes, and paper or dirt textures.
+Sets how a clip mixes with what is under it, called its blend mode.
+
+| Mode | What it does |
+|---|---|
+| `"normal"` | covers what is under it. The default |
+| `"multiply"` | multiplies the colours: white leaves the picture below as it is, black makes it black, and a colour tints it like coloured glass |
+
+Use `"multiply"` for shadows, colour washes, and paper or dirt textures.
 
 ```origami
 stack(

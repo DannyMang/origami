@@ -1,36 +1,38 @@
 # Changelog
 
-What changed in each version of Origami. The launch screen shows the version you are running under the name, and clicking it opens that version's release on GitHub; when a newer one is out, that line turns blue and underlined, and clicking it opens the download page.
+What changed in each version of Origami. The launch screen shows the version you are running under the name, and clicking it opens that version's release on GitHub; when a newer one is out, that line turns blue and underlined, and clicking it downloads the new version.
 
 ## Next (not yet released)
 
 ### Dec 19
 
 - The project's name at the top left of a window opens a list of this project, the projects opened recently and Open…. Another project opens in a window of its own, and one that is already open comes to the front.
-- Each window holds one project. Closing a window closes only that project, Origami quits when the last one closes, and Quit asks in each window that has unsaved changes.
+- Each window holds one project. Closing a window closes only that project, Origami quits when the last one closes, and Quit asks in each window that has unsaved changes. `:q` closes the window. Settings changed in one window reach the others when they come to the front.
 - A project is shown by its folder's name when its script is called `edit.js`, in the title bar, the launch screen and Open Recent. Before, every such project showed as `edit.js`.
 - 3D plugin 0.1.1, which Origami offers in Settings, under Plugins: a model reads only the plain files it names, and films with motion blur render about 40% faster. It is signed by Origami's developer team, which 0.4.0 and later require.
 - Following a centred clip, as in `b.pos(a.pos)`, follows the point `a.pos` places: its middle. Before, it read the top-left corner, so a layout that follows a centred clip moves.
 - `delay(a.scale, 0.5)` holds back a followed value, like After Effects' `valueAtTime`, and a `keys` value can be read inside a function as `k(t)`.
 - Text sets up to 9% narrower: letter advances are no longer rounded up, so centred and width-dependent text in existing projects shifts slightly, and wrapped text can fit one more word on a row.
-- Letters scaled past about 3x, and groups zoomed 4x or more, get their full soft edge instead of a cut one.
-- Motion blur no longer smears a jump between held keys.
+- Letters scaled past about 3x, and groups zoomed 4x or more, no longer have hard, cut-off edges.
+- At a jump between held keys, motion blur shows the clip in both places instead of smearing across. Jumps that come from a parent, a followed value or a function of time are still smeared.
 - 3D clips are drawn at the size they show on screen, so far layers use much less memory, and a huge 3D clip that casts no shadow is drawn soft instead of refused.
 - Out-of-focus points in depth of field blend into soft discs instead of dots or slanted strokes. Scenes with depth of field render about 12–38% slower.
 - The top, front and side views frame the whole scene over the timeline and hold still as it plays. Lights no longer shrink the scene.
-- Clips sharing a function that uses `Math.random()` or `Date.now()` each get their own numbers again, and random numbers no longer repeat across cores after an early `Math.random()`.
+- Clips sharing a function that uses `Math.random()` or `Date.now()` each get their own numbers again, also when the script calls `Math.random()` before it makes them.
 - Faster exports: many small mattes about 7x, glow about 2.7x, dashed strokes about a third, motion-blurred 3D about 2x, and curved paths that move no longer slow down with the square of their length. Scripts with tens of thousands of animated values use every core.
-- Working out a script's animated values stops at the documented 30 seconds; a large script could stop sooner before. The helper processes stop when Origami or the `origami` command quits.
+- Working out a script's animated values stops at the documented 30 seconds; a large script could stop sooner before. Quitting Origami or the `origami` command also stops scripts still running in the background.
 - A trim shorter than 0.04 s keeps its length, and one that starts inside a video's last frame shows that frame instead of nothing.
 - These stop with an error on their line instead of doing something else: a second matte on a clip (a misspelt mode gets a guess), two numbers in `scale`, an animated colour, a picture setting on a sound, a dash without a width, `dashOffset` without a dash and a speed outside 0.001 to 1000. Opacity outside 0 to 1 is raised or lowered to fit, with a note.
+- Resting the pointer on a line that ends in an accented letter, an emoji or another non-English character no longer closes Origami.
+- Unsaved code from a crash is offered back even when another program changed the script afterwards.
+- Saving twice while a slow script runs no longer shows a conflict with your own save.
+- While a conflict is open, dragging clips, points and controls, pasting, dropping files and finishing a shape are refused with a message. Before, some of them changed the script and accepting a side could remove the wrong lines. A voiceover finished then is kept in `voice`, and the message says how to add it.
+- A new project cannot be created while a voiceover is recording. Before, the take was added to the new project.
+- An export name keeps everything after a dot: `cut v1.2` is saved as `cut v1.2.mp4`.
+- A crash in a session started with `ORIGAMI_NO_TELEMETRY` is no longer reported the next time Origami opens.
+- Help › Copy Agent Setup Command connects Claude Code in every folder, and agents can read the 3D page.
 
-## 0.4.0 (Dec 14, 2026)
-
-### Dec 16
-
-- Click the project's name at the top left of the window for a list of the projects opened recently. Clicking one opens it in a new window, and Open… at the bottom picks any script to open in a new window. Each window holds one project: opening a project that is already open in another window, from the list, Open Recent, Finder or an agent, brings that window forward instead of loading it twice.
-- Projects are shown by name instead of as `edit.js`: the title bar, the window title, the launch screen and Open Recent show a project's name, which for an `edit.js` is its folder's name, beside the folder that holds it.
-- Closing a window closes only that window; closing the last one, or Quit, quits Origami. `:q` closes the window. Settings changed in one window reach the others when they come to the front, and the window that closes last no longer writes back older settings.
+## 0.4.0 (Dec 18, 2026)
 
 ### Dec 14
 
