@@ -1568,10 +1568,11 @@ fn finish(out: &str, kept: Vec<Vec<f32>>, files: Vec<(u32, PathBuf)>, note: Stri
         bail!("{e}");
     }
     let frame = (tl.size.0 as f64, tl.size.1 as f64);
+    let sizes = measure(&tl.clips, frame);
     if let Some((c, (w, h))) = tl
         .clips
         .iter()
-        .zip(measure(&tl.clips, frame))
+        .zip(sizes.iter().copied())
         .find(|(c, (w, h))| !c.projected() && (w.max(*h) > 16384. || w * h > 64e6_f64.max(frame.0 * frame.1)))
     {
         let fix = if c.flat() {
@@ -1658,6 +1659,30 @@ fn finish(out: &str, kept: Vec<Vec<f32>>, files: Vec<(u32, PathBuf)>, note: Stri
         && let Some(m) = models().find(|m| (0..frames(&m.scale)).all(|i| m.scale.at(i) == 0.))
     {
         tl.note = format!("line {}: {} is at scale 0, so it is not seen", m.line, m.name());
+    }
+    let unseen = |(c, (w, h)): &(&Clip, (f64, f64))| {
+        let (fixed, reach) = (|v: &Val| matches!(v, Val::Fixed(_)), w.hypot(*h) / 2.);
+        let past = |p: &Option<Val>, size: f64, long: f64| {
+            let mid = p.as_ref().map_or(0.5, |p| p.at(0)) * size + if c.mid { 0. } else { long / 2. };
+            mid - reach > size || mid + reach < 0.
+        };
+        c.far > 0
+            && c.video
+            && c.depth.is_none()
+            && c.rig.is_empty()
+            && c.parts.is_empty()
+            && [&c.pos.0, &c.pos.1].into_iter().flatten().all(fixed)
+            && (past(&c.pos.0, frame.0, *w) || past(&c.pos.1, frame.1, *h))
+    };
+    if tl.note.is_empty()
+        && !tl.clips.iter().any(|c| c.kind == Kind::Camera)
+        && let Some((c, _)) = tl.clips.iter().zip(sizes).find(unseen)
+    {
+        tl.note = format!(
+            "line {}: {} is far outside the frame, so it is not seen: pos takes shares of the frame, and 0.5 is the middle",
+            c.far,
+            c.name()
+        );
     }
     tl.note = tl.note.chars().take(1000).collect();
     if !tl.note.is_empty() && !note.is_empty() {
@@ -5096,6 +5121,38 @@ cat(a, model('room.gltf', { animation: 'Run' }).trim(1, 4).speed(2), model('case
             fails(&dir, "model('room')"),
             "line 1: model is written model(\"case.glb\", { light: \"studio.exr\", unit: 1 }), the file named with its extension: .glb, .gltf, .fbx or .obj"
         );
+    }
+
+    // a clip placed in pixels, where pos takes shares of the frame, is noted on the line of its pos, and one
+    // that could come into view or stands a little way out is not
+    #[test]
+    fn clips_far_outside_the_frame_are_noted() {
+        let said = |n: u32, who: &str| {
+            format!("line {n}: {who} is far outside the frame, so it is not seen: pos takes shares of the frame, and 0.5 is the middle")
+        };
+        for (src, n, who) in [
+            ("stack(color('#203040'), text('hi')\n  .pos(640, 360)\n  .for(3))", 2, "hi"),
+            ("text('hi').for(1).pos(null, 360)", 1, "hi"),
+            ("text('hi').for(1).pos(-640, 0.5).centered()", 1, "hi"),
+            ("stack(text('a'), rect(9, 9)).for(1)\n  .pos(300, 200)", 2, "a"),
+            ("stack(text('hi').pos(640, 360)).merge().for(1)", 1, "hi"),
+            ("text('hi').for(1).pos(() => 640, 0.5)", 1, "hi"),
+        ] {
+            assert_eq!(tl(src).note, said(n, who), "{src}");
+        }
+        for src in [
+            "text('hi').for(1).pos(1.2, 0.5)",
+            "text('hi').for(1).pos(-9, 9)",
+            "text('hi').for(1).pos(640, 360).pos(0.5, 0.5)",
+            "text('hi').for(1).pos(keys([0, 640], [1, 0.5]), 0.5)",
+            "text('hi').for(1).pos(640, t => t)",
+            "text('hi').for(1).pos(640, 360).depth(1)",
+            "settings({ size: [100, 100] })\ntext('hi').for(1).scale(30).pos(-10, 0.5)",
+            "const p = empty().pos(640, 360)\nstack(p, text('hi').parent(p)).for(1)",
+            "stack(camera(), text('hi').pos(640, 360)).for(1)",
+        ] {
+            assert_eq!(tl(src).note, "", "{src}");
+        }
     }
 
     // a trim that starts where a model's animation has already ended is noted on its line

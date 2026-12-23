@@ -287,6 +287,8 @@ pub struct Clip {
     pub aim: Option<[Val; 3]>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mid: bool,
+    #[serde(default, skip_serializing)]
+    pub far: u32,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub light: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
