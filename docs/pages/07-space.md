@@ -1,6 +1,6 @@
 # 3D
 
-Clips stay flat pictures, but they can sit at different distances, tip over, and be looked at through a camera. The model follows After Effects' 3D layers.
+Place clips at different distances, tip them over and look at them through a camera. The clips stay flat pictures, as After Effects' 3D layers do. A [model](#model) is the exception.
 
 ## depth
 
@@ -206,7 +206,7 @@ Limits:
 - At each pixel a model has one distance, that of its nearest surface. Seen through the model's own glass, a clip is sorted against the glass, not against the part behind it.
 - A model's picture holds only what the camera sees. Where a blurred part in front has a soft edge, what shows through it is the part right beside that edge, not what is hidden behind it, and a blurred part behind does not spread out from under a sharp part in front.
 - A model's motion blur is drawn by the plugin, around the middle of each frame. Clips around it are sorted against where the model is at that middle moment, so a clip that passes through a fast model has a harder edge there than between two flat clips.
-- Files packed with Draco, Meshopt or KTX2 are not read: export them without compression.
+- Files that need Draco, Meshopt, KTX2 or WebP textures are not read: export them without compression, with PNG or JPEG textures.
 - In the `free`, `top`, `front` and `side` views a model shows as its outline only.
 
 ## light
@@ -267,7 +267,7 @@ const room = model("room.glb").casts().for(4)
 stack(color("#000000"), room, room.camera("Camera"), room.light("Sun", { shadow: true }), room.light("Spot")).for(4)
 ```
 
-- `m.camera()` takes the first camera in the file and `m.camera("Top")` the one of that name. It has the file's field of view as its lens. A name the file does not have stops the script with the names it has.
+- `m.camera()` takes the first camera in the file, and `m.camera("Top")` the one of that name. The clip has the file's field of view as its lens. A name the file does not have stops the script with the names it has.
 - `m.light()` and `m.light("Key")` do the same for lights, with the file's kind, colour, power, cone and inner cone. Its second argument takes the options of `light`, to turn on `shadow` or change anything the file says: `m.light("Key", { shadow: true, power: 2 })`.
 - They are read from the file each time the script runs, so a camera moved in the file moves here too. After Effects copies them once.
 - The camera and lights follow the animation that plays: the first in the file, or the one named in the model's `animation`. `trim` and `speed` on the model shift them with it.

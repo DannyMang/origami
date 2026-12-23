@@ -1,6 +1,8 @@
 # Supported formats
 
-Origami reads video and sound with the ffmpeg inside the app, which includes the dav1d AV1 decoder, and HEIC, AVIF, JPEG XL and WebP pictures with macOS itself. Everything listed here was tried on an M3 Mac with macOS 15.6.
+The video, picture, 3D and sound files you can use in a script, and what Origami exports. Every video, picture, 3D and sound format listed here was tried on an M3 Mac with macOS 15.6.
+
+The ffmpeg inside the app reads video, sound and most pictures. It includes the dav1d AV1 decoder. macOS reads HEIC, AVIF, JPEG XL and WebP pictures.
 
 ## Video
 
@@ -15,11 +17,11 @@ These work in `video`, in the preview and in exports:
 - MPEG-2, MPEG-4, Motion JPEG and WMV
 - GIF and animated PNG
 
-in MP4, MOV, MKV, WebM, MTS, TS, MPG, AVI, FLV and WMV files.
+The video can be in an MP4, MOV, MKV, WebM, MTS, TS, MPG, AVI, FLV or WMV file. Playlist files (`.m3u8`, `.m3u`) are refused.
 
 Transparency stored in ProRes 4444 video is kept: what lies under the clip shows through. Transparency stored in HEVC or VP9 video is dropped: the clip shows solid.
 
-AV1 video is decoded by the Mac's own AV1 hardware where it takes the film, which is 8-bit and 10-bit 4:2:0 on an M3 or later chip, and by dav1d everywhere else: on M1 and M2 Macs and for 4:4:4 films. The M1 and M2 path has not been run on those Macs.
+On an M3 or later chip, the Mac's own hardware decodes 8-bit and 10-bit 4:2:0 AV1. dav1d decodes 4:4:4 AV1, and all AV1 on M1 and M2 Macs. AV1 has not been tried on an M1 or M2 Mac.
 
 ## Pictures
 
@@ -34,7 +36,7 @@ These work in `image`, in the preview and in exports:
 
 HEIC, AVIF, JPEG XL and WebP pictures, and JPEGs with a rotation tag, are read by macOS. Their colours are converted to sRGB, so a wide-colour (Display P3) or HDR photo looks as it does in Preview on a normal screen.
 
-SVG pictures are not supported: export them as PNG first. An animated GIF goes in `video`, not `image`. Camera RAW files have not been tried.
+SVG pictures are not supported: export them as PNG first. An animated GIF or PNG goes in `video`, not `image`. Camera RAW files have not been tried.
 
 ## 3D objects
 
@@ -45,15 +47,23 @@ These work in [`model`](space.html#model), with the 3D plugin from Settings, und
 - FBX (`.fbx`), binary or text, with meshes, materials, textures, animation, skins and blend shapes
 - OBJ (`.obj`), with its `.mtl` and texture files beside it
 
-glTF keeps materials best; FBX and OBJ materials are matched to it as well as they allow. Blender scenes (`.blend`) and USD files are not supported: export them as `.glb` first. Files packed with Draco, Meshopt or KTX2 are not read either.
+glTF keeps materials best. FBX and OBJ materials are matched to it as well as they allow.
+
+Blender scenes (`.blend`) and USD files are not supported: export them as `.glb` first. glTF files that need Draco, Meshopt, KTX2 or WebP textures are not read: export them again without compression, with PNG or JPEG textures.
 
 ## Sound
 
 These work in `sound`, and as the sound of a video: MP3, AAC, ALAC, FLAC, WAV, AIFF, AC-3, E-AC-3, Opus, Vorbis and WMA.
 
+## Captions, LUTs and fonts
+
+- `captions` reads `.srt` files, up to 16 MB and 262,144 lines. WebVTT (`.vtt`) is not supported: its captions and times load, but tags such as `<v Bob>` are drawn as words. Convert the file to `.srt`.
+- `look` and `inputLut` read `.cube` files with a 0 to 1 domain.
+- `font` takes the name of a `.ttf`, `.otf` or `.ttc` font that is installed, next to the script or in a `fonts` folder beside it.
+
 ## When a file cannot be read
 
-The first time a script uses a file, Origami decodes one frame of it. A file that fails gives an error on its line that names the format and what to do, such as:
+The first time a script uses a file, Origami decodes one frame of it. A file that fails gives an error on its line, such as:
 
 ```
 line 3: image("logo.svg"): SVG pictures are not supported: export it as PNG first
@@ -61,10 +71,12 @@ line 2: video("clip.mkv"): this is unrecognised video, which Origami cannot read
 line 5: video("take.mp4"): this H264 video cannot be read: the file may be damaged
 ```
 
-The check runs once for each file and again when the file changes. It reads the first frame only, so a file damaged further in still shows blank from that point.
+The check runs once for each file, and again when the file changes. It reads only the first frame, so a video damaged further in is accepted. From the damaged point the last good picture holds, with silence, and the export finishes without a message. [Troubleshooting](troubleshooting.html#a-file-is-not-found-or-will-not-play) lists more messages and their fixes.
 
 ## Exports
 
-Exports are H.264, HEVC or ProRes video with AAC sound.
+Exports are H.264 or HEVC in an `.mp4` file, or ProRes 422 in a `.mov` file, with AAC sound. An H.264 export more than 4096 pixels wide or tall is written as HEVC.
 
-The ffmpeg inside the app reads every format ffmpeg can, but is built to write only what Origami and its tools write: MP4, MOV, MKV and a few older containers, and stills such as PNG, JPEG, TIFF, BMP, OpenEXR and DPX from `origami frame`. To run the ffmpeg command from `:export --dry-run` with other encoders, use your own ffmpeg.
+`origami frame` writes stills such as PNG, JPEG, TIFF, BMP, OpenEXR and DPX.
+
+The ffmpeg inside the app reads every format ffmpeg can, but writes only MP4, MOV, MKV, a few older containers and stills. To run the command from `:export --dry-run` with other encoders, use your own ffmpeg.

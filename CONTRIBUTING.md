@@ -1,7 +1,7 @@
 # Contributing to Origami
 
 Origami is a programmatic video editor: you describe an edit in a small JavaScript script, and the app previews and exports it.
-This file is the map of the project for people and coding agents.
+This file maps the project for people and coding agents.
 
 ## Sending changes
 
@@ -9,7 +9,7 @@ Report a bug with the [issue form](https://github.com/DannyMang/origami/issues/n
 
 ## Layout
 
-Four Rust crates sit side by side. Each has its own `Cargo.toml` and `Cargo.lock`; there is no workspace.
+Four Rust crates sit side by side. Each has its own `Cargo.toml` and `Cargo.lock`. There is no workspace.
 The later crates depend on the earlier ones by relative path.
 
 | Crate | What it does | Depends on |
@@ -39,6 +39,9 @@ The later crates depend on the earlier ones by relative path.
 | `disk.rs` | `save` and `load`: whole-file saves that never cut a script short |
 | `grade.rs` | Colour grade types carried on a clip |
 | `error.rs` | Errors a script author can fix, each with the script line |
+| `kin.rs` | Shares working out animated values between copies of the program, one per core |
+| `sites.rs` | Finds the script line each clip and call comes from |
+| `trust.rs` | Checks that the 3D plugin is signed by the team that signed the app |
 | `tool.rs` | Finds `ffmpeg` and `ffprobe`: next to the program, then `PATH`, then the usual Homebrew and MacPorts folders |
 | `picture.rs` | Reads HEIC, AVIF, JPEG XL, WebP and rotated JPEG pictures with macOS ImageIO, in a copy of the program started for each picture so a bad file cannot crash the app |
 
@@ -72,14 +75,19 @@ The later crates depend on the earlier ones by relative path.
 | `main.rs` | The `Origami` state struct, the 60 Hz `tick`, script loading, preview frame requests. Started under the name `origami`, it runs the engine's command-line tool instead of the app: in the bundle `origami` is a link to `origami-app` |
 | `view.rs` | All rendering: preview stage, timeline, code pane, status bar, launch screen |
 | `mouse.rs` | Scrub, clip drag and trim, zoom, pane resize, opening a script |
+| `windows.rs` | One window per project: opening, finding and raising them, and the list of projects |
 | `menu.rs` | Menu bar, its actions and key bindings, New/Open/Open Recent, files opened from Finder, quitting |
 | `keys.rs` | Key handling, vim mode, `:` commands, script rewrites |
+| `input.rs` | Text typed through macOS input methods, such as accents and Japanese |
 | `edit.rs` | Code pane text editing, selection, undo and redo |
 | `complete.rs` | Autocomplete and the list of script functions (`DEFS`) |
 | `merge.rs` | Three-way merge of unsaved code with a script changed on disk, and accepting one side of each conflict |
 | `agent.rs` | The MCP server a coding agent connects to while the app is open: its tools, and `agent.md`, the guide it hands the agent |
 | `knob.rs` | Sliders, colour wheel and curve editor for numbers in the script |
 | `lint.rs` | Inline warnings and hover tips |
+| `warn.rs` | Finds loops and functions that can never end |
+| `site.rs` | Finds a clip's place in the script, to rewrite its timing |
+| `land.rs` | Files dropped on the window: which kinds are taken and where they land |
 | `fold.rs`, `search.rs` | Code folding and find |
 | `shelf.rs` | History store: a version of the script on every save, written off the main thread to `~/Library/Application Support/Origami/history` under a name made from the script's path, thinning and the line diff |
 | `saves.rs` | History panel: the list, the diff against the code on screen and restore |
@@ -101,14 +109,16 @@ The later crates depend on the earlier ones by relative path.
 | `ship.rs` | Export dialog: where to save, resolution, format, quality, range, and starting the export |
 | `comment.rs` | Comments pinned to the picture for an agent: the tool, the list, and where they are kept |
 | `settings.rs`, `prefs.rs` | The settings page, and the stored settings and shortcuts in `settings.json` |
-| `plug.rs` | The 3D plugin: its feed at `https://origami.video/plugins/3d.json`, download, SHA-256 check and removal |
+| `plug.rs` | The 3D plugin: its feed at `https://origami.video/plugins/3d.json`, download, SHA-256 and signature check, and removal |
 | `feel.rs` | How controls move and respond: timings, hover and press, shared by every button, switch and menu |
 | `release.rs` | Update check: fetches `https://origami.video/latest.json` and compares versions |
-| `crash.rs` | Panic hook: saves unsaved code to `~/Library/Application Support/Origami/recovered`, under a name made from the script's path, and logs to `~/Library/Logs/Origami/origami.log`; a quit that could not ask saves it there too |
+| `crash.rs` | Panic hook: saves unsaved code to `~/Library/Application Support/Origami/recovered`, under a name made from the script's path; a quit that could not ask saves it there too |
+| `journal.rs` | The log in `~/Library/Logs/Origami/origami.log`, and the Report a Bug email |
+| `basics.rs` | Tests of the app's basic actions, run without a window on screen |
 
 ## Build, run, test
 
-You need Rust (edition 2024), `ffmpeg` and `ffprobe` on your PATH, and macOS (GPUI, VideoToolbox, system fonts). Only the app that `./bundle.sh` builds carries its own ffmpeg: `cargo run` and the tests use the one on your PATH, such as Homebrew's, and pass with either. The AV1 films in `origami-engine/tests/av1` are kept in the repository because the included ffmpeg cannot make them: they were encoded once with Homebrew's ffmpeg (libsvtav1) and, for the 4:4:4 one, aomenc.
+You need macOS, Rust (edition 2024), and `ffmpeg` and `ffprobe` on your PATH. Only the app that `./bundle.sh` builds carries its own ffmpeg: `cargo run` and the tests use the one on your PATH, such as Homebrew's, and pass with either.
 
 ```
 cargo run --release --manifest-path origami-app/Cargo.toml -- path/to/edit.js
@@ -116,11 +126,41 @@ cargo run --release --manifest-path origami-engine/Cargo.toml -- render path/to/
 cargo test --manifest-path origami-lang/Cargo.toml
 ```
 
-Running the app with no argument opens the launch screen. Run `cargo test` and `cargo fmt` in each crate you touch; a build must produce zero warnings.
-Set `ORIGAMI_NO_UPDATE_CHECK` (any value) to stop the app checking for a newer version at startup.
-A build from source sends no usage or crash reports and never asks to, unless `ORIGAMI_POSTHOG_KEY` is set when it is compiled; `./bundle.sh` reads it from a gitignored `.env` at the repo root when that file exists.
+- Running the app with no argument opens the launch screen.
+- Run `cargo test` and `cargo fmt` in each crate you touch. A build must produce zero warnings.
+- The AV1 films in `origami-engine/tests/av1` are kept in the repository because the included ffmpeg cannot make them. They were encoded once with Homebrew's ffmpeg (libsvtav1) and, for the 4:4:4 one, aomenc.
+- Set `ORIGAMI_NO_UPDATE_CHECK` (any value) to stop the app checking for a newer version, at startup and from the menu.
+- A build from source sends no usage or crash reports and never asks to, unless `ORIGAMI_POSTHOG_KEY` is set when it is compiled; `./bundle.sh` reads it from a gitignored `.env` at the repo root when that file exists.
 
-`./bundle.sh` builds `dist/Origami.app` and `dist/Origami.dmg`, with `LICENSE`, `THIRD-PARTY.md` and the icon `Origami.icns` in the app's Resources. It first runs `./ffmpeg.sh`, which downloads the FFmpeg release named at its top from ffmpeg.org, refuses it unless it has the SHA-256 written there, and builds `ffmpeg` and `ffprobe` from it for Apple silicon with one outside library compiled into them, the dav1d AV1 decoder, whose release it downloads from videolan.org and checks the same way, so they are under the LGPL and link only to macOS itself. The two share nearly all their code, so the script links them into one program that runs as ffprobe when it is started under that name, and `ffprobe` is a link to `ffmpeg`; this takes a few minutes the first time and nothing after that, until a version, a checksum or the flags in the script change. The program, its link, the two source files and the lines they were built with are kept in the git-ignored `ffmpeg` folder, the program and the link are put into the app next to `origami-app`, and the source files are copied to `dist` beside the dmg. To move to another FFmpeg release, change `VERSION` and `SHA256` in `ffmpeg.sh` and the ffmpeg paragraph of `THIRD-PARTY.md`, which `./bundle.sh` checks against what was built. dav1d's own build needs meson, which nothing else here does, so `ffmpeg.sh` compiles it with clang alone from three things written out by hand: the lists of files, the compiler flags and `config.h`. To move to another dav1d release, change `DAV1D` and `DAV1D_SHA256` and the dav1d paragraph of `THIRD-PARTY.md`, then check those three against the new source: the lists against `src/meson.build` (the plain files, the `_tmpl` files compiled once for 8 and once for 16 bits, and the `arm/64` assembly), the flags against the release defaults in `meson.build`, and `config.h` against the one `meson setup build` writes on an Apple silicon Mac, or, without meson, against each `cdata.set` in `meson.build`, running its compiler checks by hand. A file missing from the lists stops the build when ffmpeg is linked. Without `SIGN_ID` the app is signed ad-hoc, which runs on any Apple silicon Mac once its owner allows it in Privacy & Security; `SIGN_ID="Developer ID Application: …"` with `NOTARY_PROFILE=<notarytool keychain profile>` signs with that identity, notarises and staples instead. Both use the hardened runtime and `origami.entitlements`.
+### Building the app
+
+`./bundle.sh` builds `dist/Origami.app` and `dist/Origami.dmg`, with `LICENSE`, `THIRD-PARTY.md` and the icon `Origami.icns` in the app's Resources. Both ways of signing use the hardened runtime and `origami.entitlements`:
+
+- Without `SIGN_ID` the app is signed ad-hoc. It runs on any Apple silicon Mac once its owner allows it in Privacy & Security.
+- `SIGN_ID="Developer ID Application: …"` with `NOTARY_PROFILE=<notarytool keychain profile>` signs with that identity, notarises and staples.
+
+### The included ffmpeg
+
+`./bundle.sh` first runs `./ffmpeg.sh`. It takes a few minutes the first time, and nothing after that until a version, a checksum or the flags in the script change.
+
+1. It downloads the FFmpeg release named at its top from ffmpeg.org, and the dav1d AV1 decoder from videolan.org. It refuses either unless it has the SHA-256 written in the script.
+2. It builds `ffmpeg` and `ffprobe` for Apple silicon, with dav1d compiled in as the only outside library. They are under the LGPL and link only to macOS itself.
+3. The two share nearly all their code, so it links them into one program that runs as ffprobe when it is started under that name. `ffprobe` is a link to `ffmpeg`.
+4. It keeps the program, its link, the two source files and the lines they were built with in the git-ignored `ffmpeg` folder.
+
+`./bundle.sh` puts the program and the link into the app next to `origami-app`, and copies the source files to `dist` beside the dmg.
+
+To move to another FFmpeg release, change `VERSION` and `SHA256` in `ffmpeg.sh` and the ffmpeg paragraph of `THIRD-PARTY.md`, which `./bundle.sh` checks against what was built.
+
+dav1d's own build needs meson, which nothing else here does. `ffmpeg.sh` compiles it with clang alone, from three things written out by hand. To move to another dav1d release, change `DAV1D`, `DAV1D_SHA256` and the dav1d paragraph of `THIRD-PARTY.md`, then check those three against the new source:
+
+| Written by hand | Check it against |
+| --- | --- |
+| The lists of files | `src/meson.build`: the plain files, the `_tmpl` files compiled once for 8 and once for 16 bits, and the `arm/64` assembly. A file missing from the lists stops the build when ffmpeg is linked |
+| The compiler flags | The release defaults in `meson.build` |
+| `config.h` | The one `meson setup build` writes on an Apple silicon Mac. Without meson, each `cdata.set` in `meson.build`, running its compiler checks by hand |
+
+### Third-party notices
 
 Update `THIRD-PARTY.md` when a `Cargo.lock` gains or changes a crate.
 

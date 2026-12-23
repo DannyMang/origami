@@ -1,6 +1,6 @@
 # Privacy
 
-Last updated December 12, 2026.
+Last updated December 23, 2026.
 
 Origami has no account and no sign-in. Your scripts, footage and exports stay on your Mac. This page lists every request the app and this website make, what each one carries, and how to turn it off.
 
@@ -49,7 +49,7 @@ Your answer and the install id are kept in `~/Library/Application Support/Origam
 
 ### 3D plugin
 
-When you open Settings › Plugins, Origami downloads a small list from `https://origami.video/plugins/3d.json` to see which version is out. When you click Download or Update, it downloads the plugin from an address under `https://origami.video/` and keeps it only if its SHA-256 matches the one in the list. Neither request carries an id. `ORIGAMI_NO_UPDATE_CHECK=1` skips the list.
+When you open Settings › Plugins, Origami downloads a small list from `https://origami.video/plugins/3d.json` to see which version is out. When you click Download or Update, it downloads the plugin from an address under `https://origami.video/` and keeps it only if its SHA-256 matches the one in the list and it is signed by the team that signed the app. Neither request carries an id. The site records both as described under [This website](#this-website). `ORIGAMI_NO_UPDATE_CHECK=1` skips the list when you open Settings › Plugins. Clicking Download or Update still downloads the list, then the plugin.
 
 ### Environment variables
 
@@ -63,10 +63,10 @@ Links to the docs, the changelog, a download or the author's page open in your b
 
 None of this is sent anywhere. A backup, or anyone who can read your account's files, can see it.
 
-- **Next to your script.** `origami.lock`, which records the media the script uses, and `voice/take-N.wav` for each voiceover you record.
+- **Next to your script.** `origami.lock`, which records the media the script uses, and `voice/take-N.wav` for each voiceover you record. The commands `:ir` and `:export --dry-run` write `.origami/ir.json` and `export.sh` there.
 - **`~/Library/Application Support/Origami`.** Saved versions of each script (`history`), unsaved code, kept until you save it (`recovered`), your export choices (`export`), comments pinned on the picture (`comments`), the Open Recent list (`recent`), your settings (`settings.json`), your answer about reports and the install id (`pulse`), and the 3D plugin (`plugins`).
-- **`~/Library/Logs/Origami`.** A crash log with the error and where in the code it happened. It can contain file paths. The log itself is never sent; a crash report, described above, is built from it only after a yes.
-- **`~/Library/Caches/Origami`.** What ffmpeg reported about your footage, with the paths of the media files you used, and drawn frames of 3D models. It is safe to delete.
+- **`~/Library/Logs/Origami`.** A log of crashes, failed exports with the end of what ffmpeg said, failed saves and failed plugin downloads, in `origami.log` and `origami.log.old`. It can contain file paths. The log itself is never sent; a crash report, described above, is built from it only after a yes.
+- **`~/Library/Caches/Origami`.** What ffmpeg reported about your footage, with the paths of the media files you used, and drawn frames of 3D models. This folder is safe to delete.
 
 History keeps text you later deleted, so a password pasted into a script stays in its saved versions. To remove one script's versions, use clear in the History list or `:history clear`; [History](editor.html#history) says how long versions are kept.
 
@@ -78,20 +78,20 @@ Origami uses the microphone only while you record a voiceover. The take is saved
 
 ## Coding agents
 
-While it is open, Origami listens for coding agents on `127.0.0.1`, port 47600 unless you change it in Settings. That address is reachable only from programs on your Mac, not from the network, and requests sent by a web page are refused. Whatever an agent reads through it, your script, file paths and pictures of your video, goes wherever that agent sends what it reads. See [Agents](using-an-agent.html).
+While it is open, Origami listens for coding agents on `127.0.0.1`, port 47600 unless you change it in Settings. That address is reachable only from programs on your Mac, not from the network, and requests sent by a web page are refused. There is no password: any program on this Mac can use it while Origami is open, including programs run by other accounts. Whatever an agent reads goes wherever that agent sends it: your script, file paths, clip times, recent projects, comments and pictures of your video. See [Agents](using-an-agent.html).
 
 ## Scripts
 
-A script is code that Origami runs. It can read any file your account can read when it names it, as footage, sound, images, captions, fonts or LUTs, and what it reads can show in the preview and the export. It cannot use the network: web addresses are refused, and ffmpeg is started with only local files allowed. Open scripts from people you trust, as you would any document that runs code.
+A script is code that Origami runs. It can read any file your account can read when it names it, as footage, sound, images, captions, fonts, LUTs or 3D models, and what it reads can show in the preview and the export. It cannot use the network: web addresses are refused, and ffmpeg is started with only local files allowed. Open scripts from people you trust, as you would any document that runs code.
 
 ## This website
 
 `origami.video` is hosted on Cloudflare.
 
 - **Cookies.** The site sets none.
-- **Downloads.** When the disk image or a plugin file is downloaded, the site records the request method, which build of the file was served, the country Cloudflare derived from the address, the referrer and the browser's user agent. It does not record the IP address. These records are kept in an analytics store for about three months and are used to count downloads.
+- **Downloads.** When the disk image, the plugin list or a plugin file is downloaded, the site records the request method, which build of the file was served, the country Cloudflare derived from the address, the referrer and the browser's user agent. It does not record the IP address. These records are kept in an analytics store for about three months and are used to count downloads.
 - **Cloudflare.** As the host, Cloudflare sees the IP address of every request and keeps request logs for the site.
-- **Page analytics.** The pages use Cloudflare Web Analytics to count page views and measure load times. Its script is loaded from Cloudflare at `static.cloudflareinsights.com`. It uses no cookies, stores nothing in your browser, does not fingerprint visitors and does not track them across other sites.
+- **Page analytics.** The pages use Cloudflare Web Analytics to count page views and measure load times. The script comes from Cloudflare at `static.cloudflareinsights.com`. It uses no cookies, stores nothing in your browser, does not fingerprint visitors and does not track them across other sites.
 - **Other parties.** Apart from that, the pages load no fonts, scripts or embeds from other servers. Fonts and videos are served from `origami.video`. The download page starts the download of the disk image by itself.
 
 ## Contact
