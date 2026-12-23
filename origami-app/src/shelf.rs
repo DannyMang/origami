@@ -674,8 +674,8 @@ pub mod tests {
             end: log.len() as u64,
             ..again.list()[0].clone()
         };
-        let start = Instant::now();
-        assert_eq!((long.read(&e), start.elapsed() < Duration::from_secs(1)), (None, true));
+        let start = crate::tests::spent();
+        assert_eq!((long.read(&e), crate::tests::spent() - start < 1.), (None, true));
     }
 
     // two windows saving the same script never lose or overwrite each other's versions

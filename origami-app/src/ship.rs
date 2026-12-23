@@ -41,7 +41,12 @@ fn bits(o: &Opts) -> f64 {
 }
 
 fn suffix(path: &Path, codec: Codec) -> PathBuf {
-    path.with_extension(if codec == Codec::ProRes { "mov" } else { "mp4" })
+    let film = path
+        .extension()
+        .is_some_and(|e| ["mp4", "mov"].iter().any(|k| e.eq_ignore_ascii_case(k)));
+    let mut name = if film { path.with_extension("") } else { path.to_path_buf() }.into_os_string();
+    name.push(if codec == Codec::ProRes { ".mov" } else { ".mp4" });
+    name.into()
 }
 
 fn free(path: &Path) -> PathBuf {
@@ -310,7 +315,12 @@ impl Origami {
             if let Some(e) = done.as_ref().err().filter(|e| !e.to_string().starts_with("line ")) {
                 journal::log(&format!("export failed: {}", e.root_cause()));
             }
-            *job.lock().unwrap() = (done.map_or_else(|e| e.to_string(), |_| format!("exported {out}")), true);
+            let name = Path::new(&out).file_name().unwrap_or_default().to_string_lossy();
+            let told = |notes: Vec<String>| match notes.is_empty() {
+                true => format!("exported {out}"),
+                false => format!("exported {name} \u{b7} {}", notes.join(" \u{b7} ")),
+            };
+            *job.lock().unwrap() = (done.map_or_else(|e| e.to_string(), told), true);
         };
         cx.background_executor().spawn(work).detach();
     }
@@ -496,6 +506,31 @@ pub mod tests {
 
     pub static ONE: Mutex<()> = Mutex::new(());
 
+    // an export that reaches the part a damaged film is missing says so after the name of the file it made
+    #[gpui::test]
+    fn damaged_films_are_noted(cx: &mut gpui::TestAppContext) {
+        let _one = ONE.lock();
+        let dir = env::temp_dir().join("origami-torn-test");
+        fs::create_dir_all(&dir).unwrap();
+        let whole = dir.join("whole.mp4");
+        crate::tests::film(&whole, "testsrc=s=64x36:r=30:d=4", &["-movflags", "+faststart"]);
+        let data = fs::read(&whole).unwrap();
+        let cut = dir.join("cut.mp4");
+        fs::write(&cut, &data[..data.len() * 3 / 5]).unwrap();
+        let src = format!("settings({{ size: [64, 36] }})\nvideo('{}')", cut.display());
+        let (view, cx) = crate::tests::window(cx, "torn", &src);
+        view.update(cx, |o, cx| {
+            o.send(dir.join("out.mp4").to_string_lossy().into(), Default::default(), cx)
+        });
+        cx.run_until_parked();
+        let job = view.update(cx, |o, _| o.export.clone().unwrap());
+        let (note, done) = job.lock().unwrap().clone();
+        assert!(
+            done && note.starts_with("exported out.mp4 \u{b7} line 2: cut.mp4 stops at "),
+            "{note}"
+        );
+    }
+
     // the export dialog starts from the defaults in settings, enter exports what was picked, escape cancels,
     // and exporting onto an existing file asks whether to cancel, keep both or replace
     #[gpui::test]
@@ -603,6 +638,20 @@ pub mod tests {
         let job = view.update(cx, |o, _| o.export.clone().unwrap());
         assert_eq!(job.lock().unwrap().0, "nothing to export: the timeline is empty");
         assert!(!dir.join("stale.mp4").exists());
+    }
+
+    // an export name keeps everything after a dot, and only a film extension is replaced
+    #[test]
+    fn names_keep_their_dots() {
+        let named = |name: &str, codec| suffix(&Path::new("/a.b").join(name), codec);
+        for (name, codec, want) in [
+            ("cut v1.2", Codec::H264, "/a.b/cut v1.2.mp4"),
+            ("cut v1.2.mp4", Codec::ProRes, "/a.b/cut v1.2.mov"),
+            ("cut.MOV", Codec::Hevc, "/a.b/cut.mp4"),
+            ("cut", Codec::ProRes, "/a.b/cut.mov"),
+        ] {
+            assert_eq!(named(name, codec), Path::new(want));
+        }
     }
 
     // opening another project closes the export dialog, so enter cannot export it under the old name

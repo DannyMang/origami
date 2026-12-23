@@ -5,13 +5,13 @@ use fontdue::{
 use lru::LruCache;
 use origami_lang::{Clip, Kind};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fs,
     num::NonZeroUsize,
     os::unix::fs::MetadataExt,
     sync::{Arc, LazyLock, Mutex},
 };
-use ttf_parser::Face;
+use ttf_parser::{Face, PlatformId, cmap};
 
 const SPARE: &str = "/System/Library/Fonts/Supplemental/Arial Unicode.ttf";
 const PLAIN: &str = "/System/Library/Fonts/HelveticaNeue.ttc";
@@ -19,28 +19,43 @@ const TYPED: [char; 7] = ['\n', '\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\
 
 type Kept = (Arc<Font>, BTreeSet<char>);
 
-static FONTS: LazyLock<Mutex<LruCache<Option<(u64, u64)>, Kept>>> =
+static FONTS: LazyLock<Mutex<LruCache<Option<(u64, u64, u32)>, Kept>>> =
     LazyLock::new(|| Mutex::new(LruCache::new(NonZeroUsize::new(16).unwrap())));
 
-fn few(mut data: Vec<u8>, asked: &BTreeSet<char>) -> Option<Font> {
+fn mapped(cmap: Option<cmap::Table>, asked: &BTreeSet<char>, glyphs: u16) -> Option<BTreeMap<u32, u32>> {
     let (mut map, mut fits) = (BTreeMap::new(), true);
-    let face = Face::parse(&data, 0).ok()?;
-    for sub in face.tables().cmap.iter().flat_map(|t| t.subtables) {
+    let all: Vec<_> = cmap.iter().flat_map(|t| t.subtables).collect();
+    let unicode = all.iter().any(|s| s.is_unicode());
+    let symbol = all.iter().filter(|s| s.platform_id == PlatformId::Windows && s.encoding_id == 0);
+    let mac = all.iter().filter(|s| s.platform_id == PlatformId::Macintosh);
+    for (sub, wide) in symbol
+        .chain(all.iter().filter(|s| s.is_unicode()))
+        .map(|s| (s, true))
+        .chain(mac.map(|s| (s, false)))
+    {
         sub.codepoints(|cp| {
-            if let (Some(g), Some(c)) = (sub.glyph_index(cp).filter(|g| g.0 > 0), char::from_u32(cp)) {
-                fits &= g.0 < face.number_of_glyphs();
-                if asked.contains(&c) {
+            let c = char::from_u32(cp).filter(|c| wide || !unicode || c.is_ascii());
+            if let (Some(g), Some(c)) = (sub.glyph_index(cp).filter(|g| g.0 > 0), c) {
+                fits &= g.0 < glyphs;
+                if asked.contains(&c) && (wide || !map.contains_key(&cp)) {
                     map.insert(cp, g.0 as u32);
                 }
             }
         });
     }
-    let at = if data.starts_with(b"ttcf") {
-        u32::from_be_bytes(data[12..16].try_into().unwrap()) as usize
+    fits.then_some(map)
+}
+
+fn few(mut data: Vec<u8>, at: u32, asked: &BTreeSet<char>) -> Option<Font> {
+    let face = Face::parse(&data, at).ok()?;
+    let map = mapped(face.tables().cmap, asked, face.number_of_glyphs())?;
+    let from = if data.starts_with(b"ttcf") {
+        let row = 12 + 4 * at as usize;
+        u32::from_be_bytes(data[row..row + 4].try_into().unwrap()) as usize
     } else {
         0
     };
-    let mut rows = (0..u16::from_be_bytes([data[at + 4], data[at + 5]]) as usize).map(|i| at + 12 + 16 * i);
+    let mut rows = (0..u16::from_be_bytes([data[from + 4], data[from + 5]]) as usize).map(|i| from + 12 + 16 * i);
     if let Some(row) = rows.find(|r| &data[*r..*r + 4] == b"cmap") {
         let (n, to) = (map.len() as u32, data.len() as u32);
         let head = [1, 0x3_000a, 12, 0xc_0000, 16 + 12 * n, 0, n];
@@ -50,35 +65,36 @@ fn few(mut data: Vec<u8>, asked: &BTreeSet<char>) -> Option<Font> {
         data[row + 12..row + 16].copy_from_slice(&(28 + 12 * n).to_be_bytes());
     }
     let settings = FontSettings {
+        collection_index: at,
         load_substitutions: false,
         ..Default::default()
     };
-    Font::from_bytes(data, settings).ok().filter(|_| fits)
+    Font::from_bytes(data, settings).ok()
 }
 
-fn face(path: &str, text: &str) -> Option<Arc<Font>> {
-    found(path, text, PLAIN)
+fn face(path: &str, at: u32, text: &str) -> Option<Arc<Font>> {
+    found(path, at, text, PLAIN)
 }
 
-fn found(path: &str, text: &str, plain: &str) -> Option<Arc<Font>> {
+fn found(path: &str, at: u32, text: &str, plain: &str) -> Option<Arc<Font>> {
     let id = fs::metadata(path)
         .ok()
         .filter(|m| m.is_file() && m.len() < 1 << 27)
-        .map(|m| (m.dev(), m.ino()));
+        .map(|m| (m.dev(), m.ino(), at));
     let mut fonts = FONTS.lock().unwrap();
     if let Some(f) = fonts.get(&id).filter(|f| text.chars().all(|c| f.1.contains(&c))) {
         return Some(f.0.clone());
     }
     let mut asked = fonts.pop(&id).map_or_else(|| (' '..='~').collect(), |f| f.1);
     asked.extend(text.chars());
-    let load = |p: &str| few(fs::read(p).ok()?, &asked).map(Arc::new);
-    let font = id.and_then(|_| load(path)).or_else(|| load(plain))?;
+    let load = |p: &str, at| few(fs::read(p).ok()?, at, &asked).map(Arc::new);
+    let font = id.and_then(|_| load(path, at)).or_else(|| load(plain, 0))?;
     fonts.put(id, (font.clone(), asked));
     Some(font)
 }
 
 pub fn fontless(all: &[Clip]) -> Option<String> {
-    let bare = all.iter().any(|c| c.kind == Kind::Text && face(&c.font, "").is_none());
+    let bare = all.iter().any(|c| c.kind == Kind::Text && face(&c.font, c.face, "").is_none());
     bare.then(|| format!("text cannot be drawn: the system font {PLAIN} is missing or unreadable"))
 }
 
@@ -87,16 +103,16 @@ fn lacks(font: &Font, text: &str) -> String {
 }
 
 pub fn learn(all: &[Clip]) {
-    let mut said: BTreeMap<&str, String> = BTreeMap::new();
+    let mut said: BTreeMap<(&str, u32), String> = BTreeMap::new();
     for c in all.iter().filter(|c| c.kind == Kind::Text) {
-        *said.entry(&c.font).or_default() += &c.src;
+        *said.entry((&c.font, c.face)).or_default() += &c.src;
     }
     let odd: String = said
         .iter()
-        .filter_map(|(font, text)| Some(lacks(&*face(font, text)?, text)))
+        .filter_map(|((font, at), text)| Some(lacks(&*face(font, *at, text)?, text)))
         .collect();
     if !odd.is_empty() {
-        face(SPARE, &odd);
+        face(SPARE, 0, &odd);
     }
 }
 
@@ -144,13 +160,19 @@ pub struct Glyph {
     pub px: Arc<Vec<u8>>,
 }
 
-pub fn glyphs(c: &Clip, k: f64, ink: bool) -> (Vec<Glyph>, usize, usize) {
+fn laid(
+    c: &Clip,
+    k: f64,
+    mut make: impl FnMut(usize, (usize, usize), &Font, &GlyphPosition<usize>) -> Glyph,
+) -> (Vec<Glyph>, usize, usize) {
     let mut layout = Layout::new(CoordinateSystem::PositiveYDown);
-    let Some(main) = face(&c.font, &c.src) else { return (vec![], 0, 0) };
+    let Some(main) = face(&c.font, c.face, &c.src) else {
+        return (vec![], 0, 0);
+    };
     let (odd, size) = (lacks(&main, &c.src), c.size * c.scale.max().max(0.) * k);
     let fonts: Vec<Arc<Font>> = [main]
         .into_iter()
-        .chain(Some(&odd).filter(|o| !o.is_empty()).and_then(|o| face(SPARE, o)))
+        .chain(Some(&odd).filter(|o| !o.is_empty()).and_then(|o| face(SPARE, 0, o)))
         .collect();
     let pick = |ch| (fonts[0].lookup_glyph_index(ch) == 0 && fonts.get(1).is_some_and(|f| f.lookup_glyph_index(ch) != 0)) as usize;
     let mut runs: Vec<(usize, usize)> = vec![];
@@ -257,7 +279,7 @@ pub fn glyphs(c: &Clip, k: f64, ink: bool) -> (Vec<Glyph>, usize, usize) {
             .unwrap_or(0)
     };
     let widths: Vec<usize> = rows.iter().map(wide).collect();
-    let (w, [r, g, b, a]) = (widths.iter().copied().max().unwrap_or(0), rgba(&c.color));
+    let w = widths.iter().copied().max().unwrap_or(0);
     let (lean, pad) = (
         ["left", "", "right"].iter().position(|a| *a == c.align).unwrap_or(1),
         if c.background.is_empty() {
@@ -267,19 +289,10 @@ pub fn glyphs(c: &Clip, k: f64, ink: bool) -> (Vec<Glyph>, usize, usize) {
         },
     );
     let starts: Vec<usize> = c.src.char_indices().map(|(i, _)| i).collect();
-    let glyph = |(n, p): (usize, &GlyphPosition<usize>)| Glyph {
-        i: starts.partition_point(|i| *i < p.user_data + p.byte_offset),
-        x: xs[n] as usize + pad.0 + widths.get(rows.partition_point(|r| r.1 < n)).map_or(0, |rw| (w - rw) * lean / 2),
-        y: p.y as usize + pad.1,
-        w: p.width,
-        h: p.height,
-        px: Arc::new(
-            ink.then(|| fonts[p.font_index].rasterize_config(p.key).1)
-                .into_iter()
-                .flatten()
-                .flat_map(|v| [b, g, r, (v as u32 * a as u32 / 255) as u8])
-                .collect(),
-        ),
+    let glyph = |(n, p): (usize, &GlyphPosition<usize>)| {
+        let x = xs[n] as usize + pad.0 + widths.get(rows.partition_point(|r| r.1 < n)).map_or(0, |rw| (w - rw) * lean / 2);
+        let i = starts.partition_point(|i| *i < p.user_data + p.byte_offset);
+        make(i, (x, p.y as usize + pad.1), &fonts[p.font_index], p)
     };
     (
         layout
@@ -292,6 +305,122 @@ pub fn glyphs(c: &Clip, k: f64, ink: bool) -> (Vec<Glyph>, usize, usize) {
         w + 2 * pad.0,
         layout.height().ceil() as usize + 2 * pad.1,
     )
+}
+
+pub fn glyphs(c: &Clip, k: f64, ink: bool) -> (Vec<Glyph>, usize, usize) {
+    let [r, g, b, a] = rgba(&c.color);
+    laid(c, k, |i, (x, y), font, p| Glyph {
+        i,
+        x,
+        y,
+        w: p.width,
+        h: p.height,
+        px: Arc::new(
+            ink.then(|| font.rasterize_config(p.key).1)
+                .into_iter()
+                .flatten()
+                .flat_map(|v| [b, g, r, (v as u32 * a as u32 / 255) as u8])
+                .collect(),
+        ),
+    })
+}
+
+pub fn fine(c: &Clip, k: f64) -> (Vec<Glyph>, usize, usize) {
+    let (a, mut big, mut made) = (rgba(&c.color)[3] as u32, false, HashMap::new());
+    let text = laid(c, k, |i, (x, y), font, p| {
+        big |= p.width * p.height > 1 << 18;
+        let (m, px) = match big || p.width == 0 {
+            true => Default::default(),
+            false => made
+                .entry(p.key)
+                .or_insert_with(|| {
+                    let (m, cover) = font.rasterize_indexed(p.key.glyph_index, p.key.px * 4.);
+                    let rows = cover.chunks_exact(m.width.max(1));
+                    let runs = rows.flat_map(|row| row.chunk_by(|a, b| a == b)).flat_map(|run| run.chunks(255));
+                    let px: Vec<u8> = runs.flat_map(|run| [(run[0] as u32 * a / 255) as u8, run.len() as u8]).collect();
+                    (m, Arc::new(px))
+                })
+                .clone(),
+        };
+        let one = font.metrics_indexed(p.key.glyph_index, p.key.px);
+        let top = 4 * (one.ymin + one.height as i32) - m.ymin - m.height as i32;
+        Glyph {
+            i,
+            x: 4 * x + (m.xmin - 4 * one.xmin).max(0) as usize,
+            y: 4 * y + top.max(0) as usize,
+            w: m.width,
+            h: m.height,
+            px,
+        }
+    });
+    if big { (vec![], 0, 0) } else { text }
+}
+
+pub fn shifted(
+    c: &Clip,
+    (glyphs, w, h): &(Vec<Glyph>, usize, usize),
+    [left, top, cw, ch]: [usize; 4],
+    [mx, my]: [f64; 2],
+    mut out: Vec<u8>,
+) -> Vec<u8> {
+    let [r, g, b, _] = rgba(&c.color);
+    let taps = |m: f64| {
+        let (whole, part) = ((m * 4.) as usize, (m * 4.).fract() as f32 / 4.);
+        (whole + 1, [part, 0.25, 0.25, 0.25, 0.25 - part])
+    };
+    let ((ox, across), (oy, down)) = (taps(mx), taps(my));
+    let from = 4 * left as i64 - ox as i64;
+    let within = |v: i64| (v - from).clamp((-from).max(0), (4 * *w as i64 - from).min(4 * cw as i64 + 1)) as usize;
+    let seen = |g: &&Glyph| within(g.x as i64) < within((g.x + g.w) as i64) && g.y + g.h + oy > 4 * top && g.y < 4 * (top + ch) + 4;
+    let mut live: Vec<_> = glyphs.iter().filter(seen).map(|g| (g, g.y, g.px.chunks_exact(2))).collect();
+    let (mut line, mut held) = (vec![0; 4 * cw + 1], (usize::MAX, false));
+    let (mut sums, mut row) = (vec![0f32; cw], vec![0f32; cw]);
+    for (y, px) in (top..).zip(out.chunks_exact_mut(cw * 4)) {
+        row.fill(0.);
+        for (j, v) in down.iter().enumerate().filter(|(_, v)| **v > 0.) {
+            let Some(at) = (4 * y + j).checked_sub(oy).filter(|at| *at < 4 * h) else {
+                continue;
+            };
+            if held.0 != at {
+                line.fill(0);
+                held = (at, false);
+                for (g, next, runs) in &mut live {
+                    while *next <= at && *next < g.y + g.h {
+                        let mut x = g.x;
+                        while x < g.x + g.w
+                            && let Some(&[ink, long]) = runs.next()
+                        {
+                            let run = within(x as i64)..within((x + long as usize) as i64);
+                            x += long as usize;
+                            if *next < at || ink == 0 || run.is_empty() {
+                                continue;
+                            }
+                            held.1 = true;
+                            match ink {
+                                255 => line[run].fill(255),
+                                _ => line[run]
+                                    .iter_mut()
+                                    .for_each(|d| *d += (ink as u32 * (255 - *d as u32) / 255) as u8),
+                            }
+                        }
+                        *next += 1;
+                    }
+                }
+                if held.1 {
+                    for (x, d) in sums.iter_mut().enumerate() {
+                        *d = line[4 * x..][..5].iter().zip(&across).map(|(s, u)| *s as f32 * u).sum();
+                    }
+                }
+            }
+            if held.1 {
+                row.iter_mut().zip(&sums).for_each(|(d, s)| *d += v * s);
+            }
+        }
+        px.chunks_exact_mut(4)
+            .zip(&row)
+            .for_each(|(p, v)| p.copy_from_slice(&[b, g, r, v.round() as u8]));
+    }
+    out
 }
 
 pub fn raster(c: &Clip, k: f64) -> (Vec<u8>, usize, usize) {
@@ -315,8 +444,8 @@ pub fn raster(c: &Clip, k: f64) -> (Vec<u8>, usize, usize) {
 mod tests {
     use super::*;
 
-    fn face(path: &str, text: &str) -> Arc<Font> {
-        super::face(path, text).unwrap()
+    fn face(path: &str, at: u32, text: &str) -> Arc<Font> {
+        super::face(path, at, text).unwrap()
     }
 
     // hex colours like #f80 or #ff880080 are understood, with or without transparency, and bad ones rejected
@@ -358,7 +487,7 @@ mod tests {
             ..crate::tests::clip("text", "")
         };
         let (g, ..) = glyphs(&c, 1., true);
-        let wide = face(SPARE, "日").metrics('日', 50.);
+        let wide = face(SPARE, 0, "日").metrics('日', 50.);
         assert_eq!(g.iter().map(|g| g.i).collect::<Vec<_>>(), [0, 1, 2, 3]);
         assert!(g[1].w == g[0].w && g[1].h > g[0].h);
         assert_eq!((g[2].w, g[2].h), (wide.width, wide.height));
@@ -383,6 +512,42 @@ mod tests {
             rows.last_mut().unwrap().push(said[p.i]);
         }
         rows.iter().map(|r| r.trim_end().to_string()).collect()
+    }
+
+    // text drawn part of a pixel along sits exactly that far from the plain text, with the same letters and nothing
+    // where a line breaks, and a window on it holds the same pixels as the whole
+    #[test]
+    fn parts_of_a_pixel_move_the_letters() {
+        let mass = |px: &[u8], n: usize| {
+            let at = |(i, p): (usize, &[u8])| (p[3] as f64, (i % n) as f64, (i / n) as f64);
+            px.chunks(4)
+                .enumerate()
+                .map(at)
+                .fold([0.; 3], |s, (a, x, y)| [s[0] + a, s[1] + a * x, s[2] + a * y])
+        };
+        for font in ["", "Georgia"] {
+            let c = Clip {
+                font: font.into(),
+                ..said("Wavy fox,\n\tjig", 0.)
+            };
+            let ((px, w, h), fine) = (raster(&c, 1.), fine(&c, 1.));
+            let (n, whole) = (w + 1, [0, 0, w + 1, h + 1]);
+            let same = shifted(&c, &fine, whole, [0., 0.], vec![9; n * (h + 1) * 4]);
+            assert!((0..w * h).all(|i| px[i * 4 + 3].abs_diff(same[(i / w * n + i % w) * 4 + 3]) <= 3));
+            let plain = mass(&same, n);
+            for m in [[0.02, 0.], [0.25, 0.], [0.5, 0.61], [0.99, 0.37]] {
+                let all = shifted(&c, &fine, whole, m, vec![9; n * (h + 1) * 4]);
+                let [a, x, y] = mass(&all, n);
+                let off = [x / a - plain[1] / plain[0], y / a - plain[2] / plain[0]];
+                assert!(
+                    (a / plain[0] - 1.).abs() < 0.01 && off.iter().zip(m).all(|(o, m)| (o - m).abs() < 0.01),
+                    "{m:?} {off:?}"
+                );
+                let part = shifted(&c, &fine, [30, 40, 50, 33], m, vec![9; 50 * 33 * 4]);
+                let rows = part.chunks_exact(200).zip(all.chunks_exact(n * 4).skip(40));
+                assert!(rows.fold(0, |k, (a, b)| k + (a == &b[120..320]) as usize) == 33);
+            }
+        }
     }
 
     // text given a width breaks at its spaces into rows no wider than that, and text that already fits
@@ -449,7 +614,7 @@ mod tests {
     // those advances pass the width
     #[test]
     fn letters_keep_the_font_advances() {
-        let pen = |ch| face(PLAIN, "").metrics(ch, 40.).advance_width as f64;
+        let pen = |ch| face(PLAIN, 0, "").metrics(ch, 40.).advance_width as f64;
         let (src, line) = ("ii ".repeat(10), 20. * pen('i') + 9. * pen(' '));
         let g = glyphs(&said(src.trim_end(), 0.), 1., false).0;
         assert_eq!(g[28].x - g[0].x, (line - pen('i')).round() as usize);
@@ -460,7 +625,7 @@ mod tests {
     // each row takes every word that fits, and the space after its last word does not count against the width
     #[test]
     fn rows_take_every_word_that_fits() {
-        let font = face(PLAIN, "");
+        let font = face(PLAIN, 0, "");
         let em = font.units_per_em();
         let wide = |s: &str| s.chars().map(|ch| font.metrics(ch, em).advance_width).sum::<f32>();
         let src = "aaaa bbbb cccc dd e ffffff gg hhh i jjjj kk l mmmmm";
@@ -569,9 +734,28 @@ mod tests {
             "/System/Library/Fonts/Supplemental/Georgia Bold.ttf",
             "/System/Library/Fonts//Supplemental/./Georgia Bold.ttf",
         );
-        assert!(Arc::ptr_eq(&face(bold, ""), &face(spelled, "")));
-        let a = |path| face(path, "").metrics('a', 40.);
+        assert!(Arc::ptr_eq(&face(bold, 0, ""), &face(spelled, 0, "")));
+        let a = |path| face(path, 0, "").metrics('a', 40.);
         assert_eq!([a("/nowhere.ttf"), a("")], [a("/System/Library/Fonts/HelveticaNeue.ttc"); 2]);
+    }
+
+    // each face of a font collection is drawn with its own letters, and a face the file does not have falls back to
+    // the default font
+    #[test]
+    fn collections_draw_the_asked_face() {
+        let _tidy = crate::tests::TIDY.read();
+        let path = "/System/Library/Fonts/Menlo.ttc";
+        let whole = |at| {
+            let settings = FontSettings {
+                collection_index: at,
+                ..Default::default()
+            };
+            Font::from_bytes(fs::read(path).unwrap(), settings).unwrap().rasterize('a', 40.)
+        };
+        let drawn = |at| face(path, at, "a").rasterize('a', 40.);
+        assert_eq!([drawn(0), drawn(1)], [whole(0), whole(1)]);
+        assert_ne!(whole(0), whole(1));
+        assert_eq!(drawn(u32::MAX), face(PLAIN, 0, "a").rasterize('a', 40.));
     }
 
     // when neither the asked font nor the system's own can be read, text is left out and a message says why,
@@ -579,8 +763,8 @@ mod tests {
     #[test]
     fn a_missing_system_font_is_reported() {
         let _tidy = crate::tests::TIDY.write();
-        assert!(found("/nowhere.ttf", "\u{f8fe}", "/nowhere.ttc").is_none());
-        assert!(found("/nowhere.ttf", "a", PLAIN).is_some() && fontless(&[crate::tests::clip("text", "")]).is_none());
+        assert!(found("/nowhere.ttf", 0, "\u{f8fe}", "/nowhere.ttc").is_none());
+        assert!(found("/nowhere.ttf", 0, "a", PLAIN).is_some() && fontless(&[crate::tests::clip("text", "")]).is_none());
     }
 
     // only the letters actually used are loaded from a font, and they look exactly like the full font's letters
@@ -589,7 +773,7 @@ mod tests {
         let _tidy = crate::tests::TIDY.read();
         let path = "/System/Library/Fonts/Supplemental/Georgia.ttf";
         let whole = Font::from_bytes(fs::read(path).unwrap(), FontSettings::default()).unwrap();
-        let few = face(path, "é");
+        let few = face(path, 0, "é");
         assert!(few.chars().len() < 100 && whole.chars().len() > 500 && !few.has_glyph('Ж'));
         let said = |src: &str| Clip {
             src: src.into(),
@@ -597,11 +781,35 @@ mod tests {
             ..crate::tests::clip("text", "")
         };
         learn(&[said("Ж"), said("ω")]);
-        let more = face(path, "Ж");
-        assert!(Arc::ptr_eq(&more, &face(path, "éω")));
+        let more = face(path, 0, "Ж");
+        assert!(Arc::ptr_eq(&more, &face(path, 0, "éω")));
         for ch in "géЖω".chars() {
             assert_eq!(more.rasterize(ch, 40.), whole.rasterize(ch, 40.));
         }
+    }
+
+    // letters come from a font's Unicode tables, and its Mac tables give only the plain ASCII letters the Unicode
+    // ones lack, never their other byte codes read as Unicode; a symbol font with no Unicode table keeps every code
+    // of its symbol and Mac tables
+    #[test]
+    fn unicode_tables_come_first() {
+        let map = |tables: &[(u16, u16, u16, &[u16])], glyphs| {
+            let (mut records, mut body) = (vec![], vec![]);
+            for (platform, encoding, first, ids) in tables {
+                let at = 4 + 8 * tables.len() + 2 * body.len();
+                records.extend([*platform, *encoding, (at >> 16) as u16, at as u16]);
+                body.extend([6, 10 + 2 * ids.len() as u16, 0, *first, ids.len() as u16]);
+                body.extend(*ids);
+            }
+            let head = [0, tables.len() as u16];
+            let bytes: Vec<u8> = head.into_iter().chain(records).chain(body).flat_map(u16::to_be_bytes).collect();
+            mapped(cmap::Table::parse(&bytes), &"a·éü\u{f0fc}".chars().collect(), glyphs)
+        };
+        let text = [(0, 3, 0xb7, &[5][..]), (1, 0, 0x61, &[7]), (1, 0, 0xe9, &[8]), (1, 29, 0xb7, &[9])];
+        assert_eq!(map(&text, 10), Some(BTreeMap::from([(0x61, 7), (0xb7, 5)])));
+        assert_eq!(map(&text, 7), None);
+        let symbol = [(1, 0, 0x61, &[6][..]), (1, 0, 0xfc, &[3]), (3, 0, 0x61, &[2]), (3, 0, 0xf0fc, &[4])];
+        assert_eq!(map(&symbol, 10), Some(BTreeMap::from([(0x61, 2), (0xfc, 3), (0xf0fc, 4)])));
     }
 
     // trying many different fonts in a row does not keep using more and more memory
@@ -617,7 +825,7 @@ mod tests {
             .collect();
         small.sort();
         let names: Vec<String> = small.iter().take(24).map(|p| p.to_string_lossy().into()).collect();
-        let last = names.iter().map(|n| face(n, "")).last().unwrap();
-        assert!(names.len() == 24 && FONTS.lock().unwrap().len() <= 16 && Arc::ptr_eq(&last, &face(&names[23], "")));
+        let last = names.iter().map(|n| face(n, 0, "")).last().unwrap();
+        assert!(names.len() == 24 && FONTS.lock().unwrap().len() <= 16 && Arc::ptr_eq(&last, &face(&names[23], 0, "")));
     }
 }

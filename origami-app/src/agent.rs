@@ -12,7 +12,7 @@ use hyper_util::{
     service::TowerToHyperService,
 };
 use image::{ExtendedColorType, codecs::jpeg::JpegEncoder};
-use origami_engine::{Film, Preview, film};
+use origami_engine::{Film, Preview, look};
 use origami_lang::{Kind, Timeline};
 use rmcp::{
     ServerHandler,
@@ -375,14 +375,14 @@ impl Agent {
         if !(0.0..tl.duration.max(f64::MIN_POSITIVE)).contains(&t) {
             return Err(format!("{t} is outside the video, which is {} s long", tl.duration));
         }
-        let (image, w, h) = picture(&self.0, &tl, t, None)?;
         let models = tl.clips.iter().filter(|c| c.kind == Kind::Model && c.start <= t && t < c.end);
-        let drawn = match models.map(|c| film(&tl, c)).find(|f| !matches!(f, Film::Ready(_))) {
+        let drawn = match models.map(|c| look(&tl, c, t, true, true)).find(|f| !matches!(f, Film::Ready(_))) {
             None => "",
             Some(Film::Missing) => ", a 3D model is not drawn: the 3D plugin is not installed",
             Some(Film::Failed(_)) => ", a 3D model could not be drawn and shows as an outline",
             Some(_) => ", a 3D model is still being drawn and shows as an outline: ask again in a moment",
         };
+        let (image, w, h) = picture(&self.0, &tl, t, None)?;
         Ok(CallToolResult::success(vec![
             image,
             ContentBlock::text(format!("{t} s of {} s, {w}x{h}{drawn}", tl.duration)),
@@ -502,6 +502,7 @@ pub fn serve(port: u16) {
                 .enforce_origin_validation();
             let (preview, open) = (Arc::<Mutex<Preview>>::default(), Arc::new(()));
             preview.lock().unwrap().wait = true;
+            preview.lock().unwrap().once = true;
             preview.lock().unwrap().room = 1 << 26;
             let service = StreamableHttpService::new(move || Ok(Agent(preview.clone())), Arc::new(NeverSessionManager::default()), config);
             loop {

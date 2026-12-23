@@ -183,7 +183,7 @@ pub fn lut(g: &Grade) -> Option<Arc<Lut>> {
     LUTS.lock().unwrap().get_or_insert(key, bake).clone()
 }
 
-pub fn mask(v: &Vignette, w: usize, h: usize) -> Arc<Vec<u8>> {
+pub fn mask(v: &Vignette, (w, h): (usize, usize), [x0, y0, cw, ch]: [usize; 4]) -> Arc<Vec<u8>> {
     let draw = || {
         let (round, tone) = (v.roundness / 100., if v.amount > 0. { 255 } else { 0 });
         let (p, r) = (2. + 6. * (-round).max(0.), w.max(h) as f64 / 2.);
@@ -196,13 +196,13 @@ pub fn mask(v: &Vignette, w: usize, h: usize) -> Arc<Vec<u8>> {
         );
         let alpha = |i: usize| {
             let (dx, dy) = (
-                ((i % w) as f64 + 0.5 - w as f64 / 2.) / sx,
-                ((i / w) as f64 + 0.5 - h as f64 / 2.) / sy,
+                ((x0 + i % cw) as f64 + 0.5 - w as f64 / 2.) / sx,
+                ((y0 + i / cw) as f64 + 0.5 - h as f64 / 2.) / sy,
             );
             let d = (dx.abs().powf(p) + dy.abs().powf(p)).powf(1. / p);
             (top * smooth(edge - soft, edge + soft, d)).round() as u8
         };
-        let mut px = vec![0; w * h * 4];
+        let mut px = vec![0; cw * ch * 4];
         spread(&mut px, 4, |from, part| {
             for (i, p) in (from / 4..).zip(part.chunks_exact_mut(4)) {
                 p.copy_from_slice(&[tone, tone, tone, alpha(i)]);
@@ -210,11 +210,15 @@ pub fn mask(v: &Vignette, w: usize, h: usize) -> Arc<Vec<u8>> {
         });
         Arc::new(px)
     };
-    MASKS.lock().unwrap().get_or_insert(format!("{v:?}|{w}x{h}"), draw).clone()
+    MASKS
+        .lock()
+        .unwrap()
+        .get_or_insert(format!("{v:?}|{w}x{h}|{x0},{y0},{cw}x{ch}"), draw)
+        .clone()
 }
 
-pub fn paint(g: &Grade, px: Arc<Vec<u8>>, (w, h): (usize, usize), out: Vec<u8>) -> Arc<Vec<u8>> {
-    let (lut, mask) = (lut(g), g.vignette.as_ref().map(|v| mask(v, w, h)));
+pub fn paint(g: &Grade, px: Arc<Vec<u8>>, size: (usize, usize), at: [usize; 4], out: Vec<u8>) -> Arc<Vec<u8>> {
+    let (lut, mask) = (lut(g), g.vignette.as_ref().map(|v| mask(v, size, at)));
     if lut.is_none() && mask.is_none() {
         return px;
     }

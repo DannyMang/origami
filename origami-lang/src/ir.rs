@@ -3,7 +3,7 @@ use serde::{
     Deserialize, Deserializer, Serialize,
     de::{self, DeserializeSeed, Error as _, SeqAccess, Visitor},
 };
-use std::{fmt, mem, path::PathBuf};
+use std::{fmt, mem, path::PathBuf, sync::OnceLock};
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -176,6 +176,10 @@ fn yes() -> bool {
     true
 }
 
+fn first(face: &u32) -> bool {
+    *face == 0
+}
+
 fn flat(v: &Val) -> bool {
     *v == zero()
 }
@@ -223,6 +227,8 @@ pub struct Clip {
     pub color: String,
     #[serde(default)]
     pub font: String,
+    #[serde(default, skip_serializing_if = "first")]
+    pub face: u32,
     #[serde(default)]
     pub radius: f64,
     #[serde(default)]
@@ -281,6 +287,8 @@ pub struct Clip {
     pub aim: Option<[Val; 3]>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mid: bool,
+    #[serde(default, skip_serializing)]
+    pub far: u32,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub light: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -301,6 +309,8 @@ pub struct Clip {
     pub casts: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub accepts: String,
+    #[serde(skip)]
+    pub bounds: OnceLock<[f64; 4]>,
 }
 
 impl Clip {
@@ -310,8 +320,11 @@ impl Clip {
     }
 
     pub fn projected(&self) -> bool {
+        self.casts.is_empty() && self.flat()
+    }
+
+    pub fn flat(&self) -> bool {
         self.depth.is_some()
-            && self.casts.is_empty()
             && matches!(
                 self.kind,
                 Kind::Rect | Kind::Line | Kind::Path | Kind::Star | Kind::Image | Kind::Color

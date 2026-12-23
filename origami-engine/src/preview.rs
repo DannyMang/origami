@@ -1,24 +1,26 @@
 use crate::{
-    cast::{Depth, Mips, Sheet, cast, halve},
+    cast::{Depth, Mips, Sheet, Shot, cast, halve},
+    export::{FILL, synced},
     fx, grade,
     lut::{self, Stamp, bands, spread},
     memo::{films, key, memo},
-    model::{Film, SIDE, deep, film, lights, lit, shade, view},
-    pixels::{blit, crop, join, lift, meet, nudge, spin, straight, wipe},
-    place::{alpha, frozen, grown, live, part, place, plain, seat, steady},
-    shade::{Lamp, Lens, Map, Sheds, inked},
+    model::{Film, SIDE, deep, lights, lit, look, shade, view},
+    pixels::{blit, crop, join, lift, meet, nudge, shows, solid, spin, straight, under, wider, wipe},
+    place::{alpha, drifts, frozen, grown, held, live, nth, part, place, plain, seat, stays, steady, unmoved, values, within},
+    shade::{Lamp, Lens, Map, Sheds, Up, inked, up},
     shape,
-    space::{Eye, Flat, Look, drift, eye, framed, frustum, inverse, mul, plane, pose, sharp},
+    space::{Eye, Flat, Look, ahead, drift, eye, flip, framed, frustum, inverse, mul, plane, pose, sharp, window},
     text::{self, Glyph, rgba},
-    timing::{index, seam, stamp},
+    timing::{index, seam, stamp, us},
 };
 use lru::LruCache;
-use origami_lang::{Clip, Fx, Kind, Part, Timeline, Val, ffmpeg, ffprobe, literal, output, picture, start, watch};
+use origami_lang::{Clip, Fx, Kind, Timeline, Val, ffmpeg, ffprobe, literal, output, picture, start, watch};
 use std::{
-    collections::{HashMap, HashSet},
+    array,
+    collections::{BTreeMap, HashMap, HashSet},
     ffi::{c_char, c_void},
     fs,
-    hash::Hash,
+    hash::{DefaultHasher, Hash, Hasher},
     io::{BufReader, Read},
     num::NonZeroUsize,
     os::{
@@ -26,25 +28,30 @@ use std::{
         unix::net::UnixStream,
     },
     path::Path,
-    process::{Child, Command, Stdio},
+    process::{Child, Command, Output, Stdio},
     ptr,
     sync::{
         Arc, LazyLock, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::AtomicBool,
         mpsc::{self, Receiver, Sender, TryRecvError},
     },
     thread::{self, JoinHandle},
     time::SystemTime,
 };
 
-type Key = (String, usize, usize);
+type Key = (String, usize, usize, [usize; 4]);
 type Px = Arc<Vec<u8>>;
+type Copied = ((u64, (usize, usize), u64, bool), Vec<(usize, u32)>, (Px, [usize; 4]), Trail);
 type Layer = (Px, (usize, usize), (i64, i64), [usize; 4]);
 type Laid = Arc<(Vec<Glyph>, usize, usize)>;
 type Held = (Vec<Clip>, Option<(Px, [usize; 4])>, (String, Px, [usize; 4]), Trail);
+type Backdrop = (Vec<Clip>, (usize, usize, u64), Vec<u8>, Trail, Vec<Pose>);
+type Pose = (Vec<u64>, Vec<Fx>);
 type Spot = (u32, (usize, usize), u64, Option<(u64, bool, bool, u32)>);
 type Trail = (Vec<[Option<Stamp>; 4]>, bool, HashSet<String>, HashSet<Spot>);
 type Flat3<'a> = (&'a Clip, f64, f64, bool, Arc<Mips>, (f64, f64), (f64, f64), Option<Arc<Depth>>);
+type Mask<'a> = (Vec<&'a Clip>, Vec<u8>, [usize; 4]);
+type Cut = (Px, [usize; 4], (bool, bool), Option<Arc<Mips>>);
 
 type Info = (
     &'static [&'static str],
@@ -57,6 +64,7 @@ type Info = (
     f64,
     Arc<[(f64, bool)]>,
     bool,
+    usize,
 );
 
 const AGAIN: u32 = 300;
@@ -78,11 +86,20 @@ unsafe extern "C" {
 
 static AV1: LazyLock<bool> = LazyLock::new(|| unsafe { VTIsHardwareDecodeSupported(u32::from_be_bytes(*b"av01")) } != 0);
 
+const CHUNKS: [(i64, u64, u64); 3] = [(i64::MAX, 139, 33), (2, 53, 13), (1, 41, 9)];
+
 static RAM: LazyLock<u64> = LazyLock::new(|| {
     let (mut ram, mut size) = (u64::MAX, size_of::<u64>());
     unsafe { sysctlbyname(c"hw.memsize".as_ptr(), (&raw mut ram).cast(), &mut size, ptr::null(), 0) };
     ram
 });
+
+pub fn pressure() -> u32 {
+    let (mut level, mut size) = (1u32, size_of::<u32>());
+    let name = c"kern.memorystatus_vm_pressure_level".as_ptr();
+    unsafe { sysctlbyname(name, (&raw mut level).cast(), &mut size, ptr::null(), 0) };
+    level.clamp(1, 4)
+}
 
 fn fit(ram: u64) -> (usize, usize) {
     ((ram / 8).clamp(1 << 28, 1 << 30) as usize, if ram > 8 << 30 { 6 } else { 4 })
@@ -99,23 +116,35 @@ fn far(src: &str) -> bool {
     src.ends_with(".mkv") && Path::new(src).starts_with(films())
 }
 
+fn seen(c: &Clip, (pw, ph): (usize, usize), k: f64) -> (usize, usize, [usize; 4]) {
+    let (tw, th, x, y) = place(c, (pw as f64, ph as f64), k);
+    (tw as usize, th as usize, part(c, (tw, th, x, y), (pw, ph)))
+}
+
 fn bytes(key: &Key) -> usize {
-    key.1 * key.2 * if far(&key.0) { 2 } else { 4 }
+    key.3[2] * key.3[3] * if far(&key.0) { 2 } else { 4 }
 }
 
 fn turn(key: String) -> Arc<Mutex<()>> {
     TURNS.lock().unwrap().entry(key).or_default().clone()
 }
 
-fn asking(path: &str, show: &str) -> Command {
-    let args = ["-v", "error", "-select_streams", "v:0", "-show_entries", show, "-of", "csv=p=0"];
+fn asking(path: &str, stream: &str, show: &str) -> Command {
+    let args = ["-v", "error", "-select_streams", stream, "-show_entries", show, "-of", "csv=p=0"];
     let mut cmd = ffprobe();
     cmd.args(lean(path)).args(args).args(literal(path)).arg(path);
     cmd
 }
 
-fn ask(path: &str, show: &str) -> String {
-    let mut cmd = asking(path, show);
+fn ask(path: &str, stream: &str, show: &str) -> String {
+    told(asking(path, stream, show), path)
+}
+
+pub fn track(src: &str) -> String {
+    format!("v:{}", if Path::new(src).is_file() { probe(src).10 } else { 0 })
+}
+
+fn told(mut cmd: Command, path: &str) -> String {
     memo(key(&cmd, path), || {
         let (text, ok) = output(&mut cmd).map_or_else(|_| (vec![], false), |o| (o.stdout, o.status.success()));
         (String::from_utf8_lossy(&text).into(), ok && !text.is_empty())
@@ -146,7 +175,7 @@ fn flags(codec: &str, pix: &str, av1: bool) -> (&'static [&'static str], &'stati
 }
 
 pub fn exact(src: &str, w: usize, h: usize) -> &'static str {
-    let told = ask(src, "stream=width,height,pix_fmt");
+    let told = ask(src, &track(src), "stream=width,height,pix_fmt");
     let (size, pix) = told.trim().rsplit_once(',').unwrap_or_default();
     let halved = pix.starts_with("yuv") && !pix.starts_with("yuva") && !pix.contains("444");
     if halved && size != format!("{w},{h}") {
@@ -179,11 +208,39 @@ fn soft(path: &str) -> bool {
     })
 }
 
+fn scan(path: &str, stream: &str, span: &str) -> Vec<(f64, bool)> {
+    let mut cmd = asking(path, stream, "packet=pts,flags");
+    cmd.args(["-read_intervals", span]);
+    let told = told(cmd, path);
+    let told = told.lines().filter_map(|l| l.split_once(','));
+    told.map(|(pts, flags)| (pts.parse().unwrap_or(f64::NAN), flags.starts_with('K')))
+        .collect()
+}
+
+fn open(packets: &[(f64, bool)]) -> bool {
+    let mut top = f64::MIN;
+    packets.iter().any(|&(pts, key)| {
+        top = if key { pts } else { top };
+        pts < top
+    })
+}
+
+pub fn sealed(src: &str, from: f64, to: f64) -> bool {
+    let ((_, _, n, d, _, tb, ..), zero) = (probe(src), zero(src).trim().parse().unwrap_or(0.));
+    let mut packets = scan(src, &track(src), &format!("{}%{}", zero + from.max(0.), zero + to));
+    let closed = !open(&packets);
+    packets.sort_by(|a, b| a.0.total_cmp(&b.0));
+    closed && packets.len() > 1 && packets.windows(2).all(|w| (w[1].0 - w[0].0 - tb * d / n).abs() <= 1.)
+}
+
 pub fn probe(path: &str) -> Info {
     let make = || {
-        let show = "stream=codec_name,has_b_frames,pix_fmt,r_frame_rate,avg_frame_rate,time_base,start_time,duration:format=format_name,start_time";
-        let text = ask(path, show);
-        let mut cols = text.lines().next().unwrap_or_default().split(',');
+        let show = "stream=codec_name,has_b_frames,pix_fmt,r_frame_rate,avg_frame_rate,time_base,start_time,duration:stream_disposition=default:format=format_name,start_time";
+        let text = ask(path, "v", show);
+        let marked = |l: &&str| l.split(',').nth(8).is_some_and(|d| !d.is_empty());
+        let streams: Vec<&str> = text.lines().filter(marked).collect();
+        let track = streams.iter().position(|l| l.split(',').nth(8) == Some("1")).unwrap_or(0);
+        let mut cols = streams.get(track).copied().unwrap_or_default().split(',');
         let mut col = || cols.next().unwrap_or_default();
         let (codec, late, pix, real, rate) = (col(), col(), col(), col(), col());
         let (tb, first, dur) = (col().strip_prefix("1/"), col(), col());
@@ -192,8 +249,9 @@ pub fn probe(path: &str) -> Info {
         let num = |s: &str| s.parse::<f64>().ok().filter(|n| n.is_finite()).unwrap_or(0.);
         let (n, d, tb, zero) = (num(n), num(d), tb.map_or(0., num), num(zero));
         let (ts, vfr, flv) = (matches!(format, "mpegts" | "mpeg"), real != rate && tb > 0., format == "flv");
+        let stream = format!("v:{track}");
         let packets: Vec<Option<(f64, bool)>> = match ts || vfr || flv {
-            true => ask(path, "packet=pts,flags")
+            true => ask(path, &stream, "packet=pts,flags")
                 .lines()
                 .map(|l| {
                     let (pts, flags) = l.split_once(',')?;
@@ -213,6 +271,8 @@ pub fn probe(path: &str) -> Info {
             (false, true) => 16,
             _ => 0,
         };
+        let clean = stamps.is_sorted_by(|a, b| a.0 < b.0);
+        let early = ts || codec == "hevc" && late > 0 && clean && open(&scan(path, &stream, "%+#512"));
         let (lead, down) = flags(codec, pix, codec == "av1" && *AV1);
         let start = first.parse().ok().filter(|f: &f64| f.is_finite()).map_or(0., |f| f - zero);
         let stamps = if ts || !vfr { vec![] } else { stamps };
@@ -221,7 +281,7 @@ pub fn probe(path: &str) -> Info {
             (true, Some(a), Some(b)) if tb > 0. && n > 0. => (b - a) / tb + d / n,
             _ => num(dur),
         };
-        let info = (lead, down, n, d, dur, tb, late, start, stamps.into(), ts);
+        let info = (lead, down, n, d, dur, tb, late, start, stamps.into(), early, track);
         (info, if text.is_empty() { AGAIN } else { u32::MAX })
     };
     let known = || {
@@ -246,7 +306,7 @@ fn lands(src: &str, at: f64, start: f64) -> f64 {
         let ((seek, cut), mut cmd) = (seek(src, at), ffmpeg());
         cmd.arg("-hide_banner")
             .args(seek)
-            .args(["-i", src, "-map", "0:v:0", "-frames:v", "1"]);
+            .args(["-i", src, "-map", &format!("0:{}", track(src)), "-frames:v", "1"]);
         cmd.args(["-vf", &format!("{cut}showinfo"), "-f", "null", "-"]);
         let finite = |pts: &str| pts.parse::<f64>().ok().filter(|p| p.is_finite());
         let pts = memo(key(&cmd, src), || {
@@ -299,7 +359,7 @@ fn aim<'a>(clips: impl Iterator<Item = &'a Clip>) {
     let mut seeks: Vec<(String, f64, f64)> = clips
         .filter(|c| c.kind == Kind::Video && Path::new(&c.src).is_file())
         .filter_map(|c| match probe(&c.src) {
-            (.., late, start, _, false) if late > 0 => Some((c.src.clone(), c.src_in, start)),
+            (.., late, start, _, false, _) if late > 0 => Some((c.src.clone(), c.src_in, start)),
             _ => None,
         })
         .filter(|(src, at, _)| !LANDS.lock().unwrap().contains_key(&(src.clone(), at.to_bits())))
@@ -333,7 +393,7 @@ fn study(mut new: Vec<String>) {
 }
 
 pub fn head(src: &str) -> f64 {
-    match Path::new(src).is_file() && ask(src, "format=format_name").trim() == "flv" {
+    match Path::new(src).is_file() && ask(src, "v:0", "format=format_name").trim() == "flv" {
         true => probe(src).7 + 0.14,
         false => 0.,
     }
@@ -348,14 +408,18 @@ fn seek(src: &str, at: f64) -> (Vec<String>, String) {
 
 pub fn flat(src: &str) -> String {
     let told = if Path::new(src).is_file() {
-        ask(src, "stream=codec_name,pix_fmt")
+        ask(src, &track(src), "stream=codec_name,pix_fmt")
     } else {
         String::new()
     };
-    match told.trim().split_once(',') {
+    match told.lines().next().unwrap_or_default().split_once(',') {
         Some(("hevc", pix)) if !pix.is_empty() => format!("format={pix},"),
         _ => String::new(),
     }
+}
+
+pub fn zero(src: &str) -> String {
+    ask(src, "v:0", "format=start_time")
 }
 
 pub fn last(src: &str) -> Option<(f64, f64)> {
@@ -365,9 +429,51 @@ pub fn last(src: &str) -> Option<(f64, f64)> {
     }
 }
 
+pub fn mark(src: &str) -> Option<String> {
+    key(&asking(src, "v", "packet=pts_time"), src).map(|k| k + "\ntorn")
+}
+
+pub fn torn(src: &str, was: &str, read: impl Fn(&mut Command) -> Option<Output>) -> Option<(f64, f64)> {
+    let same = || mark(src).as_deref() == Some(was);
+    if !same() {
+        return None;
+    }
+    let told = memo(Some(was.into()), || {
+        let told = torn_at(src, read).filter(|_| same());
+        (told.clone().unwrap_or_default(), told.is_some())
+    });
+    let (stop, whole) = told.split_once(' ')?;
+    Some((stop.parse().ok()?, whole.parse().ok()?))
+}
+
+fn torn_at(src: &str, read: impl Fn(&mut Command) -> Option<Output>) -> Option<String> {
+    let track = track(src);
+    let told = read(&mut asking(src, &track, "stream=start_time,duration:format=duration"))?;
+    let told = String::from_utf8_lossy(&told.stdout).into_owned();
+    let mut nums = told.split(['\n', ',']).map(|n| n.trim().parse::<f64>().ok());
+    let (first, long, whole) = (nums.next()?.unwrap_or(0.), nums.next()?, nums.next()?);
+    let Some(whole) = long.or(whole).filter(|w| *w > 1.) else {
+        return Some(String::new());
+    };
+    let seen = |span: Option<String>| {
+        let mut cmd = asking(src, &track, "packet=pts_time,dts_time,duration_time");
+        let read = read(cmd.args(span.iter().flat_map(|s| ["-read_intervals", s])))?;
+        let ends = String::from_utf8_lossy(&read.stdout).lines().fold(0., |top: f64, l| {
+            let mut n = l.split(',').map(|n| n.parse::<f64>().ok());
+            let (pts, dts, long) = (n.next().flatten(), n.next().flatten(), n.next().flatten());
+            top.max(pts.or(dts).unwrap_or(0.) + long.unwrap_or(0.) - first)
+        });
+        Some((ends, !read.stderr.is_empty()))
+    };
+    let tail = seen(Some(format!("{}%", first + whole - 1.)))?;
+    let (stop, broke) = if tail.0 > whole - 1. { (tail.0, false) } else { seen(None)? };
+    let short = broke && stop < whole - 1.;
+    (stop > 0.).then(|| if short { format!("{stop} {whole}") } else { String::new() })
+}
+
 pub fn lead(src: &str) -> f64 {
     match Path::new(src).is_file().then(|| probe(src)) {
-        Some((_, _, n, d, .., late, _, _, true)) if n > 0. => late as f64 * d / n,
+        Some((_, _, n, d, .., late, _, _, true, _)) if n > 0. => late as f64 * d / n,
         _ => 0.,
     }
 }
@@ -400,9 +506,14 @@ pub fn thumb(path: &str, t: f64, w: usize, h: usize, native: bool) -> Option<Vec
         if t == 0. && png(path) {
             return still(path, w, h, false);
         }
-        let ((lead, down, ..), (seek, cut)) = (probe(path), seek(path, t));
+        let ((lead, down, ..), (seek, cut), stream) = (probe(path), seek(path, t), format!("0:{}", track(path)));
         let (vf, seek): (_, Vec<&str>) = (cut + &sized(path, down, w, h), seek.iter().map(String::as_str).collect());
-        let grab = |seek: &[&str]| raw(&[lead, seek, literal(path), &["-i", path, "-vf", &vf]].concat(), w * h * 4);
+        let grab = |seek: &[&str]| {
+            raw(
+                &[lead, seek, literal(path), &["-i", path, "-map", &stream, "-vf", &vf]].concat(),
+                w * h * 4,
+            )
+        };
         match t > 0. {
             true => grab(&[&["-skip_frame", "nokey"], &seek[..]].concat()).or_else(|| grab(&seek)),
             false => grab(&[]),
@@ -418,7 +529,26 @@ pub fn thumb(path: &str, t: f64, w: usize, h: usize, native: bool) -> Option<Vec
 const DAY: &str = if cfg!(test) { "60" } else { "86400" };
 
 pub fn peaks(path: &str) -> Vec<f32> {
-    let args = ["-v", "error", "-i", path, "-t", DAY, "-ac", "1", "-ar", "4000", "-f", "u8", "-"];
+    let args = [
+        "-v",
+        "error",
+        "-i",
+        path,
+        "-t",
+        DAY,
+        "-af",
+        &format!(
+            "{},aresample=4000,aformat=sample_fmts=u8:channel_layouts=mono,aresample={FILL}",
+            synced(0., 1.)
+        ),
+        "-ac",
+        "1",
+        "-ar",
+        "4000",
+        "-f",
+        "u8",
+        "-",
+    ];
     let made = start(
         ffmpeg()
             .args(args)
@@ -438,20 +568,12 @@ pub fn peaks(path: &str) -> Vec<f32> {
     peaks.into_iter().map(|p| p / top).collect()
 }
 
-fn held(c: &Clip, t: f64) -> f64 {
-    if c.step > 0. {
-        c.start + ((t - c.start) * c.step + 1e-6).floor() / c.step
-    } else {
-        t
-    }
-}
-
 fn reach(src: &str) -> i64 {
     if src.ends_with(".LRF") { 20 } else { 30 }
 }
 
 fn begin(src: &str, from: i64) -> i64 {
-    let (.., late, _, _, ts) = probe(src);
+    let (.., late, _, _, ts, _) = probe(src);
     let open = (late > 0 && !ts).then(|| keys(src)).flatten();
     let open = open.and_then(|(keys, _)| keys.iter().filter(|&&j| j + 2 <= from).max().map(|j| j + 2));
     (from - late).max(open.unwrap_or(0))
@@ -466,18 +588,19 @@ fn keys(src: &str) -> Option<(Arc<[i64]>, i64)> {
         return None;
     }
     known.insert(src.into(), None);
-    let (src, mut cmd) = (src.to_string(), asking(src, "packet=pts,flags"));
-    let stamp = |cmd: &Command, src: &str| key(cmd, src).map(|k| k + "\nkeys");
-    let asked = stamp(&cmd, &src);
+    let src = src.to_string();
+    let stamp = |src: &str| key(&asking(src, "v", "packet=pts,flags"), src).map(|k| k + "\nkeys");
+    let asked = stamp(&src);
     thread::spawn(move || {
         let (_, _, n, d, _, tb, late, ..) = probe(&src);
-        let sized = ask(&src, "stream=width,height,pix_fmt");
+        let track = track(&src);
+        let sized = ask(&src, &track, "stream=width,height,pix_fmt");
         let mut sides = sized.split(',').map(|s| s.parse::<i64>().unwrap_or(0));
         let area = sides.next().unwrap_or(0) * sides.next().unwrap_or(0);
         let mut fresh = true;
         let told = memo(asked.clone(), || {
-            let (told, whole) =
-                output(&mut cmd).map_or_else(|_| (vec![], false), |o| (o.stdout, o.status.success() && o.stderr.is_empty()));
+            let (told, whole) = output(&mut asking(&src, &track, "packet=pts,flags"))
+                .map_or_else(|_| (vec![], false), |o| (o.stdout, o.status.success() && o.stderr.is_empty()));
             let packets: Vec<(f64, bool)> = String::from_utf8_lossy(&told)
                 .lines()
                 .filter_map(|l| {
@@ -493,7 +616,7 @@ fn keys(src: &str) -> Option<(Arc<[i64]>, i64)> {
                 .collect();
             let every = late == 0 && keys.iter().copied().eq(0..packets.len() as i64);
             let kept: Vec<String> = if every { vec![] } else { keys.iter().map(i64::to_string).collect() };
-            fresh = stamp(&cmd, &src) == asked;
+            fresh = stamp(&src) == asked;
             (kept.join(" "), whole && fresh && tb > 0. && n > 0. && d > 0. && !keys.is_empty())
         });
         let keys: Arc<[i64]> = told.split(' ').filter_map(|k| k.parse().ok()).collect();
@@ -540,6 +663,78 @@ fn inside(tl: &Timeline, id: u32, t: f64) -> Vec<&Clip> {
     }
 }
 
+fn same(a: &Clip, b: &Clip) -> bool {
+    let id = |m: u32| b.matte.as_ref().map_or(m, |b| b.0);
+    Clip {
+        id: b.id,
+        into: b.into,
+        z: b.z,
+        matte: a.matte.as_ref().map(|m| (id(m.0), m.1.clone())),
+        ..a.clone()
+    } == *b
+}
+
+struct Kin {
+    cast: BTreeMap<u32, Vec<usize>>,
+    marks: HashMap<u32, u64>,
+    like: HashMap<u64, Vec<(usize, u32)>>,
+}
+
+fn kin(tl: &Timeline, t: f64) -> Kin {
+    let on = || tl.clips.iter().enumerate().filter(|(_, c)| c.video && live(c, t));
+    let (mut cast, mut marks, mut like) = (BTreeMap::<u32, Vec<usize>>::new(), HashMap::new(), HashMap::<u64, Vec<_>>::new());
+    for (n, c) in on().filter(|(_, c)| c.into > 0) {
+        cast.entry(c.into).or_default().push(n);
+    }
+    for (id, all) in cast.iter().rev() {
+        let mut h = DefaultHasher::new();
+        for c in all.iter().map(|n| &tl.clips[*n]) {
+            let i = nth(c, t, tl.fps as f64) as usize;
+            let within = [Some(c.id), c.matte.as_ref().map(|m| m.0)].map(|id| id.and_then(|id| marks.get(&id)));
+            (std::mem::discriminant(&c.kind), c.line, c.w, c.h, &c.src, &c.color, within).hash(&mut h);
+            let ends = [c.start, c.end, c.src_in, c.speed, c.size, c.radius].into_iter().chain(c.ends);
+            let points = c.points.iter().flat_map(|p| [&p.0, &p.1]);
+            let vals = c.vals().map(|v| v.1).chain(points).map(|v| v.at(i));
+            ends.chain(vals).for_each(|v| v.to_bits().hash(&mut h));
+        }
+        marks.insert(*id, h.finish());
+    }
+    for (n, c) in on().filter(|(_, c)| c.kind == Kind::Group && c.scale.max() > 0.) {
+        if let Some(mark) = marks.get(&c.id) {
+            like.entry(*mark).or_default().push((n, c.id));
+        }
+    }
+    Kin { cast, marks, like }
+}
+
+fn alike(tl: &Timeline, cast: &BTreeMap<u32, Vec<usize>>, a: u32, b: u32) -> bool {
+    let [a, b] = [a, b].map(|id| cast.get(&id).map_or(&[][..], |all| all));
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(a, b)| {
+            let (a, b) = (&tl.clips[*a], &tl.clips[*b]);
+            let cut = |(m, n): (&(u32, String), &(u32, String))| alike(tl, cast, m.0, n.0);
+            same(a, b) && (a.kind != Kind::Group || alike(tl, cast, a.id, b.id)) && a.matte.as_ref().zip(b.matte.as_ref()).is_none_or(cut)
+        })
+}
+
+fn rests(tl: &Timeline, c: &Clip, t: f64) -> Option<Pose> {
+    let (fps, cast) = (tl.fps as f64, || {
+        tl.clips.iter().filter(|m| m.into == c.id && m.video && live(m, t))
+    });
+    if frozen(c) {
+        return Some(Pose::default());
+    }
+    let group = c.kind == Kind::Group
+        && c.step == 0.
+        && c.depth.is_none()
+        && c.matte.is_none()
+        && c.parts.is_empty()
+        && c.grade.as_ref().is_none_or(|g| g.input_lut.is_none() && g.look.is_none())
+        && cast().all(frozen);
+    let pose = |t: f64| (values(c, t, fps), fx::now(&c.fx, nth(c, held(c, t), fps) as usize));
+    ((group || stays(c)) && pose(t) == pose(t + 1. / fps)).then(|| pose(t))
+}
+
 fn dated(c: &Clip) -> [Option<Stamp>; 4] {
     let [cube, look] = c.grade.as_ref().map_or([None; 2], grade::files);
     match c.kind {
@@ -569,6 +764,13 @@ fn bare(c: &Clip) -> Clip {
     }
 }
 
+fn chunk(tl: &Timeline, t: f64, px: u64, room: u64) -> i64 {
+    let models = tl.clips.iter().filter(|c| c.kind == Kind::Model && c.video && live(c, t));
+    let (films, sides) = models.fold((0, 0), |(f, s), c| (f + 1, s + lights(tl, c).filter(|l| l.1).count() as u64));
+    let need = |c: &&(i64, u64, u64)| films * px * c.1 + sides * (SIDE * SIDE) as u64 * c.2;
+    CHUNKS.iter().find(|c| need(c) <= room).map_or(1, |c| c.0)
+}
+
 fn showing(tl: &Timeline, t: f64) -> usize {
     let films = |c: &Clip| match c.kind {
         Kind::Video => 1,
@@ -578,9 +780,9 @@ fn showing(tl: &Timeline, t: f64) -> usize {
     tl.clips.iter().filter(|c| c.video && live(c, t)).map(films).sum::<usize>() + 1
 }
 
-fn rate(src: &str, fps: f64) -> (f64, f64, f64) {
-    match probe(src) {
-        (_, _, n, d, _, tb, ..) if n > 0. && d > 0. => (n, d, tb),
+pub fn rate(src: &str, fps: f64) -> (f64, f64, f64) {
+    match Path::new(src).is_file().then(|| probe(src)) {
+        Some((_, _, n, d, _, tb, ..)) if n > 0. && d > 0. => (n, d, tb),
         _ => (fps, 1., 0.),
     }
 }
@@ -589,6 +791,7 @@ struct Decoder {
     child: Option<Child>,
     out: Option<UnixStream>,
     next: i64,
+    end: i64,
     feed: Option<(Receiver<Vec<u8>>, Sender<Vec<u8>>, bool)>,
 }
 
@@ -622,8 +825,10 @@ impl Drop for Decoder {
 
 fn trace(out: &mut [u8], (w, h): (usize, usize), mut line: Vec<(f64, f64)>, ink: [u8; 3]) {
     line.extend((line.len() > 2).then(|| line[0]));
-    let (stroke, mut cover) = (shape::stroke(&line, 0.6, 1., None), vec![0f32; w * h]);
-    spread(&mut cover, w, |top, rows| stroke(rows, [0, top / w, w]));
+    let (stroke, mut cover) = (shape::stroke(&line, 0.6, 1., None, false), vec![0f32; w * h]);
+    spread(&mut cover, w, |top, rows| {
+        stroke([0, top / w, w, rows.len() / w], &mut |n, v| rows[n] = rows[n].max(v))
+    });
     for (d, v) in out.chunks_exact_mut(4).zip(cover).filter(|x| x.1 > 0.) {
         for i in 0..3 {
             d[i] = (d[i] as f32 + (ink[i] as f32 - d[i] as f32) * v) as u8;
@@ -638,12 +843,21 @@ pub struct Preview {
     stills: HashMap<String, Option<Px>>,
     soon: HashMap<String, JoinHandle<Option<Px>>>,
     texts: HashMap<String, Laid>,
+    copies: Vec<Copied>,
+    kin: HashMap<u64, Kin>,
+    most_held: usize,
     was: (HashMap<String, Option<Px>>, HashMap<String, Laid>),
     mips: [HashMap<usize, Arc<Mips>>; 2],
     groups: [HashMap<Spot, Held>; 2],
+    lately: [HashMap<u32, (u8, bool)>; 2],
     twins: Vec<(Clip, String, Px)>,
-    depths: [HashMap<usize, Arc<Depth>>; 2],
+    filmed: Vec<String>,
+    carved: [HashMap<u64, (Arc<Mips>, Arc<Mips>)>; 2],
+    depths: [HashMap<(usize, u64), Arc<Depth>>; 2],
+    ups: [HashMap<usize, (Px, Arc<Up>)>; 2],
     spare: Vec<Vec<u8>>,
+    skip: Vec<(usize, usize)>,
+    blank: Vec<Vec<u8>>,
     stamps: HashMap<String, (Option<(u64, SystemTime)>, Option<bool>)>,
     at: f64,
     back: bool,
@@ -651,12 +865,16 @@ pub struct Preview {
     pub room: usize,
     most: usize,
     shown: usize,
+    chunk: i64,
     pub fast: bool,
     pub live: bool,
     pub rough: bool,
     pub wait: bool,
+    pub once: bool,
     pub look: Option<Look>,
     seen: Option<((usize, usize), Eye)>,
+    pinhole: bool,
+    backdrop: Option<Backdrop>,
     pub halt: Arc<AtomicBool>,
 }
 
@@ -670,12 +888,21 @@ impl Default for Preview {
             stills: HashMap::new(),
             soon: HashMap::new(),
             texts: HashMap::new(),
+            copies: vec![],
+            kin: HashMap::new(),
+            most_held: 0,
             was: Default::default(),
             mips: Default::default(),
             groups: Default::default(),
+            lately: Default::default(),
             twins: vec![],
+            filmed: vec![],
             depths: Default::default(),
+            carved: Default::default(),
+            ups: Default::default(),
             spare: vec![],
+            skip: vec![],
+            blank: vec![],
             stamps: HashMap::new(),
             at: -1.,
             back: false,
@@ -683,12 +910,16 @@ impl Default for Preview {
             room,
             most,
             shown: 0,
+            chunk: i64::MAX,
             fast: false,
             live: false,
             rough: false,
             wait: false,
+            once: false,
             look: None,
             seen: None,
+            pinhole: false,
+            backdrop: None,
             halt: Arc::default(),
         }
     }
@@ -707,25 +938,53 @@ impl Preview {
         (((w * n / 8.) as usize).max(1), ((h * n / 8.) as usize).max(1))
     }
 
-    fn cell(c: &Clip, t: f64, fps: u32, (tw, th): (usize, usize), fast: bool) -> (Key, i64, (f64, f64)) {
+    fn cell(c: &Clip, t: f64, fps: u32, (tw, th, cut): (usize, usize, [usize; 4]), fast: bool) -> (Key, i64, (f64, f64)) {
         let (lrf, fps) = (Path::new(&c.src).with_extension("LRF"), fps as f64);
         let src = if fast && lrf.is_file() {
             lrf.to_string_lossy().into()
         } else {
             c.src.clone()
         };
-        let ((n, d, tb), (.., late, start, stamps, ts)) = (rate(&src, fps), probe(&src));
+        let ((n, d, tb), (.., late, start, stamps, ts, _)) = (rate(&src, fps), probe(&src));
         let src_in = match (late > 0 && !ts, stamps.is_empty()) {
             (true, true) => ((lands(&src, c.src_in, start) - start) * n / d).round() * d / n,
             (true, false) => lands(&src, c.src_in, start) - start,
-            _ => (c.src_in - start).max(0.),
+            _ if start == 0. => c.src_in,
+            _ => (us(c.src_in) - start * 1e6).round().max(0.) / 1e6,
         };
         let i = match stamps.is_empty() {
             true if src_in == c.src_in => index(c, t, fps, (n, d, tb), probe(&c.src).4),
             true => index(&Clip { src_in, ..c.clone() }, t, fps, (n, d, tb), probe(&c.src).4),
-            false => stamp(&Clip { src_in, ..c.clone() }, t, fps, tb, &stamps),
+            false => stamp(&Clip { src_in, ..c.clone() }, t, fps, (n, d, tb), &stamps),
         };
-        ((src, tw, th), i, (n, d))
+        ((src, tw, th, cut), i, (n, d))
+    }
+
+    pub(crate) fn repeats(tl: &Timeline, into: u32, (a, b): (f64, f64), last: &mut HashMap<u32, usize>) -> bool {
+        let (open, fps) = ((tl.shutter / 720.).ceil() as usize, tl.fps as f64);
+        let from = last.get(&into).copied().unwrap_or(0);
+        let mut changes = |i: &usize| {
+            let c = &tl.clips[*i];
+            let rig = matches!(c.kind, Kind::Camera | Kind::Light);
+            if !(c.video && c.into == into || rig) || !live(c, a) && !live(c, b) {
+                return false;
+            }
+            let (at, to) = if rig { (a, b) } else { (held(c, a), held(c, b)) };
+            let [i, j] = [at, to].map(|t| nth(c, t, fps) as usize);
+            let cell = |t: f64| Self::cell(c, t, tl.fps, (0, 0, [0; 4]), false);
+            live(c, a) != live(c, b)
+                || alpha(c, at) != alpha(c, to)
+                || i != j && !unmoved(c, i.saturating_sub(open), j + open)
+                || c.matte.as_ref().is_some_and(|m| !Self::repeats(tl, m.0, (a, b), last))
+                || match c.kind {
+                    Kind::Group => !Self::repeats(tl, c.id, (at, to), last),
+                    Kind::Video => cell(at) != cell(to),
+                    Kind::Model => at != to,
+                    _ => false,
+                }
+        };
+        let found = (a != b).then(|| (from..tl.clips.len()).chain(0..from).find(&mut changes)).flatten();
+        found.map(|i| last.insert(into, i)).is_none()
     }
 
     pub fn seam(c: &Clip, t: f64, fps: u32, seq: bool) -> Option<(f64, f64, f64, f64)> {
@@ -758,7 +1017,7 @@ impl Preview {
     fn near(&self, key: &Key, k: i64) -> Option<usize> {
         self.decoders
             .iter()
-            .position(|(o, d)| o == key && d.next <= k && k <= d.next + reach(&key.0))
+            .position(|(o, d)| o == key && d.next <= k && k <= d.next + reach(&key.0) && k < d.end)
     }
 
     fn onward(&self, key: &Key, k: i64) -> Option<usize> {
@@ -781,11 +1040,15 @@ impl Preview {
     fn gather<'a>(&mut self, tl: &'a Timeline, t: f64, (pw, ph): (usize, usize)) {
         let k = pw as f64 / tl.size.0 as f64;
         let key = |src: &str, tw: usize, th: usize| format!("{src}|{tw}x{th}");
-        let drawn = |c: &&Clip| c.kind == Kind::Image && c.into == 0 && c.video && c.scale.max() > 0.;
         let sized = |c: &'a Clip| {
             let (tw, th, ..) = place(c, (pw as f64, ph as f64), k);
             (c.src.as_str(), tw as usize, th as usize, c.native)
         };
+        let over = |c: &'a Clip| {
+            let (_, tw, th, _) = sized(c);
+            c.depth.is_some() && (tw > pw.max(c.w as usize) || th > ph.max(c.h as usize))
+        };
+        let drawn = |c: &&'a Clip| c.kind == Kind::Image && c.into == 0 && c.video && c.scale.max() > 0. && !over(c);
         let mut new: Vec<_> = tl.clips.iter().filter(drawn).filter(|c| live(c, t)).map(sized).collect();
         new.retain(|(src, tw, th, _)| !self.stills.keys().any(|k| k.starts_with(&key(src, *tw, *th))));
         new.sort();
@@ -847,8 +1110,7 @@ impl Preview {
         self.shown = showing(tl, t);
         let mut all = true;
         for c in tl.clips.iter().filter(shown) {
-            let (tw, th, ..) = place(c, (pw as f64, ph as f64), k);
-            let (key, i, rate) = Self::cell(c, t, tl.fps, (tw as usize, th as usize), false);
+            let (key, i, rate) = Self::cell(c, t, tl.fps, seen(c, (pw, ph), k), false);
             if !self.frames.contains(&(key.clone(), i)) && self.near(&key, i).is_none() {
                 all = false;
                 if (t != self.at || self.decoders.iter().all(|(o, _)| o.0 != key.0))
@@ -892,14 +1154,14 @@ impl Preview {
 
     fn lap(&self, key: &Key, k: i64) -> i64 {
         let back = self.decoders.iter().any(|(o, d)| o == key && k < d.next && d.next <= k + 60);
-        if back { self.block(key) } else { 0 }
+        if back && !self.once { self.block(key) } else { 0 }
     }
 
     fn decoder(&mut self, key: &Key, k: i64, from: i64, (n, d): (f64, f64)) -> Option<()> {
         let found = match self.near(key, k) {
             Some(i) => self.decoders.remove(i),
             None => {
-                let (lead, down, .., tb, _, start, stamps, _) = probe(&key.0);
+                let (lead, down, .., tb, _, start, stamps, _, track) = probe(&key.0);
                 let (at, pick) = match stamps.is_empty() {
                     false => {
                         let k = stamps.iter().take(from as usize + 1).rposition(|s| s.1).unwrap_or(0);
@@ -918,9 +1180,23 @@ impl Preview {
                 let (seek, cut) = seek(&key.0, at);
                 let cores = thread::available_parallelism().map_or(1, usize::from);
                 let share = (self.shown > 2 && from == k).then(|| (cores / (self.shown - 1)).max(1).to_string());
+                let film = Path::new(&key.0).starts_with(films());
+                let end = match (self.once, film) {
+                    (true, _) => k + 1,
+                    (false, true) => from.saturating_add(self.chunk),
+                    (false, false) => i64::MAX,
+                };
+                let stop = (end < i64::MAX).then(|| (end - from).to_string());
+                let to = (film && end < i64::MAX).then(|| ((end as f64 - 0.5) * d / n + start).to_string());
                 let (grid, pix) = match far(&key.0) {
                     true => (format!("scale={}:{}:flags=neighbor", key.1, key.2), "gray16le"),
-                    false => (sized(&key.0, down, key.1, key.2), "bgra"),
+                    false => match key.3 == [0, 0, key.1, key.2] {
+                        true => (sized(&key.0, down, key.1, key.2), "bgra"),
+                        false => {
+                            let [x, y, w, h] = key.3;
+                            (format!("{},crop={w}:{h}:{x}:{y}", sized(&key.0, down, key.1, key.2)), "bgra")
+                        }
+                    },
                 };
                 let out = [
                     "-vf",
@@ -942,13 +1218,16 @@ impl Preview {
                         .args(lead)
                         .args(lean(&key.0))
                         .args(seek)
-                        .args(["-i", &key.0])
+                        .args(to.iter().flat_map(|t| ["-to", t.as_str()]))
+                        .args(["-i", &key.0, "-map", &format!("0:v:{track}")])
+                        .args(stop.iter().flat_map(|n| ["-frames:v", n.as_str()]))
                         .args(out)
                         .stdin(Stdio::null())
                         .stdout(OwnedFd::from(theirs))
                         .stderr(Stdio::null()),
                 )
                 .ok()?;
+                self.decoders.retain(|(o, d)| o != key || d.next < d.end);
                 let back = |d: &Decoder| d.feed.as_ref().is_some_and(|f| f.2);
                 let idle = self.decoders.iter().filter(|(_, d)| !back(d)).count();
                 let mut over = idle.saturating_sub(self.most.max(self.shown) - 1);
@@ -963,6 +1242,7 @@ impl Preview {
                         child: Some(child),
                         out: Some(ours),
                         next: from,
+                        end,
                         feed: None,
                     },
                 )
@@ -1063,7 +1343,7 @@ impl Preview {
                 recycle(&mut self.spare, give, len);
             }
             let Some(px) = d.feed.as_ref().and_then(|f| f.0.recv().ok()) else {
-                let ended = d.feed.as_ref().is_some_and(|f| f.2);
+                let ended = d.feed.as_ref().is_some_and(|f| f.2) || d.next == d.end;
                 let died = !ended && d.child.take().is_some_and(|mut c| c.wait().is_ok_and(|s| !s.success()));
                 if died && soft(&key.0) {
                     self.decoders.retain(|(o, _)| o.0 != key.0);
@@ -1080,15 +1360,29 @@ impl Preview {
             }
             d.next += 1;
         }
+        let on = (!self.once && d.next == d.end).then_some(d.end);
         self.decoders.push((key.clone(), d));
+        if let Some(from) = on {
+            self.decoder(key, from, from, rate);
+        }
         self.frames.get(&(key.clone(), k)).cloned()
     }
 
-    fn layer(&mut self, c: &Clip, t: f64, tl: &Timeline, frame: (f64, f64), k: f64, q: f64) -> Option<Layer> {
+    fn layer(
+        &mut self,
+        c: &Clip,
+        t: f64,
+        tl: &Timeline,
+        frame: (f64, f64),
+        k: f64,
+        q: f64,
+        some: Option<([usize; 4], [usize; 4])>,
+    ) -> Option<Layer> {
         let ((tw, th, x, y), size) = (place(c, frame, k), (frame.0 as usize, frame.1 as usize));
-        let (cut, tw, th, fps) = (part(c, (tw, th, x, y), size), tw as usize, th as usize, tl.fps);
+        let (cut, hole) = some.unwrap_or_else(|| (part(c, (tw, th, x, y), size), [0; 4]));
+        let (tw, th, fps) = (tw as usize, th as usize, tl.fps);
         let len = cut[2] * cut[3] * 4;
-        let i = ((t - c.start) * fps as f64).round() as usize;
+        let i = nth(c, t, fps as f64) as usize;
         if c.kind == Kind::Group {
             let cast = || tl.clips.iter().filter(|m| m.into == c.id && m.video && live(m, t));
             let flat = cast().all(frozen);
@@ -1111,6 +1405,7 @@ impl Preview {
             if let Some(o) = old.as_ref().filter(|_| step.is_some()) {
                 self.carry(&o.3);
             }
+            let most = |w: usize, h: usize| c.depth.is_some() && w * h * 2 > size.0 * size.1;
             let raw = match old {
                 Some(old) if old.2.0 == mark => {
                     let (px, cut) = (old.2.1.clone(), old.2.2);
@@ -1120,19 +1415,39 @@ impl Preview {
                 }
                 old => old.and_then(|o| Some((o.1?, o.3))),
             };
+            let spot = (t.to_bits(), size, k.to_bits(), self.pinhole);
+            let raw = raw.or_else(|| self.copied(tl, c.id, spot, &files));
+            let (fresh, held) = (raw.is_none(), self.copies.len());
             let (raw, trail) = raw.unwrap_or_else(|| {
-                let (mut px, calm) = (vec![0; size.0 * size.1 * 4], std::mem::take(&mut self.rough));
+                let (mut px, calm) = (reuse(&mut self.blank, size.0 * size.1 * 4), std::mem::take(&mut self.rough));
                 let names = |pv: &Self| pv.stills.keys().chain(pv.texts.keys()).cloned().collect::<HashSet<_>>();
                 let (had, spots) = (names(self), self.groups[0].keys().copied().collect::<HashSet<_>>());
-                let drawn = meet(self.draw(&mut px, tl, t, size, k, c.id), whole);
+                let drawn = match meet(self.draw(&mut px, tl, t, size, k, c.id), whole) {
+                    [x0, y0, x1, y1] if most(x1.saturating_sub(x0), y1.saturating_sub(y0)) => whole,
+                    part => part,
+                };
                 let rough = std::mem::replace(&mut self.rough, calm);
                 let spots = self.groups[0].keys().copied().filter(|s| !spots.contains(s)).collect();
-                let px = if drawn == whole { px } else { lift(&px, whole, drawn) };
+                let px = match drawn == whole {
+                    true => px,
+                    false => {
+                        let part = lift(&px, whole, drawn);
+                        wipe(&mut px, size.0, drawn);
+                        self.blank.push(px);
+                        part
+                    }
+                };
                 ((Arc::new(straight(px)), drawn), (files, rough, &names(self) - &had, spots))
             });
+            let uses = if fresh { self.uses(tl, c.id, t) } else { vec![] };
+            if !uses.is_empty() {
+                self.copies.truncate(held);
+                self.hold((spot, uses, raw.clone(), trail.clone()));
+            }
             self.rough |= trail.1;
-            let edge = fx::reach(&now, k).filter(|_| c.depth.is_none() && c.grade.as_ref().is_none_or(|g| g.vignette.is_none()));
             let ([x0, y0, x1, y1], (pw, ph)) = (raw.1, (size.0 as f64, size.1 as f64));
+            let edge =
+                fx::reach(&now, k).filter(|m| (c.depth.is_none() || *m == 0.) && c.grade.as_ref().is_none_or(|g| g.vignette.is_none()));
             let area = match edge {
                 Some(m) if x0 < x1 => [
                     (x0 as f64 - m - 1.).max(0.),
@@ -1150,19 +1465,20 @@ impl Preview {
             } else {
                 Arc::new(lift(&raw.0, raw.1, area))
             };
-            let px = c.grade.as_ref().map_or(px.clone(), |g| grade::paint(g, px, (w, h), vec![]));
+            let px = c
+                .grade
+                .as_ref()
+                .map_or(px.clone(), |g| grade::paint(g, px, (w, h), [0, 0, w, h], vec![]));
             let px = fx::paint(&now, px, (w, h), k);
             let window = Some((px.clone(), size, at, [area[0], area[1], w, h]));
             if !still {
                 return window;
             }
-            let (px, cut) = match c.depth {
-                None => {
-                    let (px, [x, y, w, h]) = crop(px, (w, h));
-                    (px, [area[0] + x, area[1] + y, w, h])
-                }
-                Some(_) => (px, whole),
+            let (px, [x, y, w, h]) = match (now == c.fx || c.depth.is_some()).then(|| crop(px.clone(), (w, h))) {
+                Some(part) if !most(part.1[2], part.1[3]) => part,
+                _ => (px, [0, 0, w, h]),
             };
+            let cut = [area[0] + x, area[1] + y, w, h];
             let raw = (now != c.fx).then_some(raw);
             let room = |g: &Held| g.2.1.len() + g.1.as_ref().map_or(0, |r| r.0.len());
             if self.groups[0].values().map(room).sum::<usize>() + px.len() + raw.as_ref().map_or(0, |r| r.0.len()) > 1 << 27 {
@@ -1183,7 +1499,7 @@ impl Preview {
             Kind::Video => {
                 let tries = [self.fast, false];
                 let ((key, i), px) = tries[..1 + self.fast as usize].iter().find_map(|fast| {
-                    let (key, i, rate) = Self::cell(c, t, fps, (tw, th), *fast);
+                    let (key, i, rate) = Self::cell(c, t, fps, (tw, th, cut), *fast);
                     self.renew(&key.0);
                     Some(((key.clone(), i), self.video(key, i, rate)?))
                 })?;
@@ -1194,7 +1510,7 @@ impl Preview {
                     (tw as f64 / c.w as f64, th as f64 / c.h as f64)
                 };
                 self.rough |= lean.0 > 0.;
-                (if lean.0 > 0. { Arc::new(nudge(&px, tw, lean)) } else { px }, base)
+                (if lean.0 > 0. { Arc::new(nudge(&px, cut[2], lean)) } else { px }, base)
             }
             _ => {
                 let ink = || {
@@ -1210,18 +1526,28 @@ impl Preview {
                         format!("{}|{tw}x{th}", c.src)
                     }
                     _ => format!(
-                        "{}|{}|{:?}|{}|{}|{}|{}|{}|{:?}|{:?}|{:?}|{tw}x{th}|{cut:?}",
+                        "{}|{}|{:?}|{}|{}|{}|{}|{}|{}|{:?}|{}|{:x}|{:?}{:?}|{tw}x{th}|{cut:?}{hole:?}",
                         c.src,
                         c.color,
                         tone.map(|g| (g, grade::files(g))),
                         c.font,
+                        c.face,
                         c.background,
                         c.align,
                         c.wrap,
                         c.radius,
                         c.ends,
-                        shape::outline(c, i),
-                        (c.size, c.closed, c.shown.at(i), c.dash.iter().map(|v| v.at(i)).collect::<Vec<_>>())
+                        c.curve,
+                        c.points
+                            .iter()
+                            .fold(DefaultHasher::new(), |mut h, (x, y)| {
+                                h.write_u64(x.at(i).to_bits());
+                                h.write_u64(y.at(i).to_bits());
+                                h
+                            })
+                            .finish(),
+                        (c.size, c.closed, c.shown.at(i), c.dash.iter().map(|v| v.at(i)).collect::<Vec<_>>()),
+                        (&c.kind, c.w, c.scale.max() * k, (c.kind == Kind::Path).then(|| shape::bounds(c)))
                     ),
                 };
                 if fixed && [&self.stills, &self.was.0].iter().any(|m| m.contains_key(&done(&base))) {
@@ -1231,6 +1557,7 @@ impl Preview {
                 let make = || match c.kind {
                     Kind::Image => still(&c.src, tw, th, c.native).map(Arc::new),
                     Kind::Text | Kind::Color => Some(Arc::new(shape::image(c, frame, k, i).0)),
+                    _ if hole != [0; 4] => Some(Arc::new(shape::rim(c, frame, k, hole, ink()))),
                     _ => (len > 0).then(|| Arc::new(shape::cut(c, frame, k, i, cut, ink()))),
                 };
                 (kept(&mut self.stills, &mut self.was.0, base.clone(), make)?, base)
@@ -1243,7 +1570,7 @@ impl Preview {
             .map(|g| (g, format!("{base}|{g:?}{:?}", grade::files(g))));
         let px = match &graded {
             Some((g, key)) => kept(&mut self.stills, &mut self.was.0, key.clone(), || {
-                Some(grade::paint(g, px, (cut[2], cut[3]), reuse(&mut self.spare, len)))
+                Some(grade::paint(g, px, (tw, th), cut, reuse(&mut self.spare, len)))
             })?,
             None => px,
         };
@@ -1259,7 +1586,7 @@ impl Preview {
                 .clamp(0., (tw.min(th) as f64).log2().floor().max(0.)) as usize,
             false => 0,
         };
-        let shrink = |px: Px| (0..n).fold(px, |px, l| Arc::new(halve(&px, (tw.div_ceil(1 << l), th.div_ceil(1 << l))).0));
+        let shrink = |px: Px| (0..n).fold(px, |px, l| Arc::new(halve(&px, (tw.div_ceil(1 << l), th.div_ceil(1 << l)))));
         let (k, tw, th, len, cut) = match n {
             0 => (k, tw, th, len, cut),
             _ => {
@@ -1301,6 +1628,47 @@ impl Preview {
         (px.len() >= len).then_some((px, (tw, th), (x as i64, y as i64), cut))
     }
 
+    fn copied(
+        &mut self,
+        tl: &Timeline,
+        id: u32,
+        spot: (u64, (usize, usize), u64, bool),
+        files: &[[Option<Stamp>; 4]],
+    ) -> Option<((Px, [usize; 4]), Trail)> {
+        let kin = self.kin.entry(spot.0).or_insert_with(|| kin(tl, f64::from_bits(spot.0)));
+        if let Some(like) = kin.marks.get(&id).and_then(|m| kin.like.get_mut(m)) {
+            like.retain(|g| g.1 != id);
+        }
+        let mut found = None;
+        self.copies.retain_mut(|(at, uses, raw, trail)| {
+            if let Some(n) = uses.iter().position(|g| g.1 == id) {
+                uses.remove(n);
+                if *at == spot {
+                    found = Some((raw.clone(), (files.to_vec(), trail.1, trail.2.clone(), trail.3.clone())));
+                }
+            }
+            !uses.is_empty()
+        });
+        found
+    }
+
+    fn uses(&self, tl: &Timeline, id: u32, t: f64) -> Vec<(usize, u32)> {
+        let Some(kin) = self.kin.get(&t.to_bits()) else {
+            return vec![];
+        };
+        let like = kin.marks.get(&id).and_then(|m| kin.like.get(m));
+        let near = like.into_iter().flatten().take(8);
+        near.filter(|g| alike(tl, &kin.cast, id, g.1)).copied().collect()
+    }
+
+    fn hold(&mut self, copy: Copied) {
+        self.copies.push(copy);
+        while self.copies.iter().map(|c| c.2.0.len()).sum::<usize>() > self.most_held {
+            let last = (0..self.copies.len()).max_by_key(|n| self.copies[*n].1[0].0);
+            last.map(|n| self.copies.remove(n));
+        }
+    }
+
     fn carry(&mut self, (_, _, names, spots): &Trail) {
         for n in names {
             if let Some(px) = self.was.0.remove(n) {
@@ -1317,6 +1685,24 @@ impl Preview {
         }
     }
 
+    fn cover(&mut self, c: &Clip, tl: &Timeline, t: f64, (pw, ph): (usize, usize), k: f64, room: &mut usize) -> Vec<(usize, usize)> {
+        let (t, w, h) = (held(c, t), pw as f64, ph as f64);
+        let (i, large) = (nth(c, t, tl.fps as f64) as usize, |(tw, th, ..): (f64, f64, f64, f64)| {
+            tw * th * 16. >= w * h
+        });
+        let bare = c.fx.is_empty() && c.grade.is_none() && c.matte.is_none() && c.depth.is_none() && c.blend != "multiply";
+        let flat = matches!(c.kind, Kind::Rect | Kind::Star | Kind::Path) && bare && rgba(&c.color)[3] == 255;
+        let still = || c.rotate.at(i) == 0. && grown(c, i as f64) == 1. && !drifts(c) && !plain(c);
+        if !(*room > 0 && flat && alpha(c, t) * c.opacity.at(i) >= 1. && still() && large(place(c, (w, h), k))) {
+            return vec![];
+        }
+        let Some((px, (sw, sh), _, cut)) = self.layer(c, t, tl, (w, h), k, 1., None) else {
+            return vec![];
+        };
+        *room = room.saturating_sub(px.len());
+        solid(&px, (sw, sh), seat(c, (w, h), (sw as f64, sh as f64), i as f64), cut, (pw, ph))
+    }
+
     fn moved(
         &mut self,
         out: &mut [u8],
@@ -1331,6 +1717,7 @@ impl Preview {
     ) -> [usize; 4] {
         let ((w, h), q, turn) = ((pw as f64, ph as f64), grown(c, i as f64), c.rotate.at(i));
         let mul = c.blend == "multiply";
+        let skip = std::mem::take(&mut self.skip);
         let mid = |tw, th| match snap {
             true => {
                 let (.., x, y) = place(c, (w, h), k);
@@ -1338,9 +1725,24 @@ impl Preview {
             }
             false => seat(c, (w, h), (tw as f64, th as f64), i as f64),
         };
+        let key = || {
+            format!(
+                "{}|{}|{}|{}|{}|{}|{}|{}|{:?}{:?}",
+                c.src,
+                c.color,
+                c.font,
+                c.face,
+                c.background,
+                c.align,
+                c.wrap,
+                c.size * c.scale.max() * k,
+                c.grade,
+                c.grade.as_ref().map(grade::files)
+            )
+        };
         if c.kind != Kind::Text || c.parts.is_empty() && c.shown == Val::Fixed(1.) {
             let small = self.live && c.kind != Kind::Group && c.fx.iter().any(|f| matches!(f, Fx::Blur(_)));
-            let Some((px, (sw, sh), _, cut)) = self.layer(c, t, tl, (w, h), k, if small { q } else { 1. }) else {
+            let Some((px, (sw, sh), _, cut)) = self.layer(c, t, tl, (w, h), k, if small { q } else { 1. }, None) else {
                 return [0; 4];
             };
             let (tw, th) = match small {
@@ -1350,17 +1752,53 @@ impl Preview {
                 }
                 false => (sw, sh),
             };
-            return blit(
+            let at = mid(tw, th);
+            if drifts(c) {
+                let key = format!("{}|fine", key());
+                if let Some(text) = self.was.1.remove(&key) {
+                    self.texts.insert(key.clone(), text);
+                }
+                let split = |v: f64| {
+                    let v = (v * 256.).round() / 256.;
+                    (v.floor(), v - v.floor())
+                };
+                let ((x, mx), (y, my)) = (split(at.0 - tw as f64 / 2.), split(at.1 - th as f64 / 2.));
+                if mx + my > 0. {
+                    let fine = kept(&mut self.texts, &mut self.was.1, key.clone(), || Arc::new(text::fine(c, k)));
+                    if !fine.0.is_empty() {
+                        let shows = |v: f64, n: f64, size: f64| {
+                            let from = (-v).clamp(0., n);
+                            (from as usize, ((size - v).clamp(from, n) - from) as usize)
+                        };
+                        let (sw, sh) = (tw + 1, th + 1);
+                        let ((left, wide), (top, high)) = (shows(x, sw as f64, w), shows(y, sh as f64, h));
+                        if wide * high == 0 {
+                            return [0; 4];
+                        }
+                        let cut = [left, top, wide, high];
+                        let spare = &mut self.spare;
+                        let make = || Some(Arc::new(text::shifted(c, &fine, cut, [mx, my], reuse(spare, wide * high * 4))));
+                        let name = format!("{key}|{mx}|{my}|{cut:?}");
+                        let Some(px) = kept(&mut self.stills, &mut self.was.0, name, make) else {
+                            return [0; 4];
+                        };
+                        let at = (x + sw as f64 / 2., y + sh as f64 / 2.);
+                        return blit(out, (pw, ph), &px, (sw, sh), 1., 0., at, a, mul, cut);
+                    }
+                }
+            }
+            return under(
                 out,
                 (pw, ph),
                 &px,
                 (sw, sh),
                 q * tw as f64 / sw as f64,
                 turn,
-                mid(tw, th),
+                at,
                 a,
                 mul,
                 cut,
+                &skip,
             );
         }
         if !c.fx.is_empty() {
@@ -1374,58 +1812,61 @@ impl Preview {
             let px = fx::paint(&fx::now(&c.fx, i), Arc::new(straight(own)), (pw, ph), k);
             return blit(out, (pw, ph), &px, (pw, ph), 1., 0., (w / 2., h / 2.), a, mul, [0, 0, pw, ph]);
         }
-        let key = format!(
-            "{}|{}|{}|{}|{}|{}|{}|{:?}{:?}",
-            c.src,
-            c.color,
-            c.font,
-            c.background,
-            c.align,
-            c.wrap,
-            c.size * c.scale.max() * k,
-            c.grade,
-            c.grade.as_ref().map(grade::files)
-        );
         let tint = |mut g: Glyph| {
-            g.px = c.grade.as_ref().map_or(g.px.clone(), |x| grade::paint(x, g.px, (g.w, g.h), vec![]));
+            g.px = c
+                .grade
+                .as_ref()
+                .map_or(g.px.clone(), |x| grade::paint(x, g.px, (g.w, g.h), [0, 0, g.w, g.h], vec![]));
             g
         };
         let laid = || {
             let (glyphs, tw, th) = text::glyphs(c, k, true);
             Arc::new((glyphs.into_iter().map(tint).collect(), tw, th))
         };
-        let text = kept(&mut self.texts, &mut self.was.1, key, laid);
+        let text = kept(&mut self.texts, &mut self.was.1, key(), laid);
         let (glyphs, tw, th) = &*text;
         let (mid, n) = (mid(*tw, *th), (c.shown.at(i) * c.src.chars().count() as f64).round() as usize);
-        let own = |p: &Part| {
-            let of = glyphs.iter().filter(|g| (p.from..p.to).contains(&g.i) && g.w > 0);
-            let b = of.fold((usize::MAX, usize::MAX, 0, 0), |b, g| {
-                (b.0.min(g.x), b.1.min(g.y), b.2.max(g.x + g.w), b.3.max(g.y + g.h))
-            });
-            ((b.0 + b.2) as f64 / 2., (b.1 + b.3) as f64 / 2.)
+        let mut held: Vec<_> = c
+            .parts
+            .iter()
+            .enumerate()
+            .flat_map(|(j, p)| (p.from..p.to).map(move |ch| (ch, p.to - p.from, j)))
+            .collect();
+        held.sort_unstable();
+        let of = |ch: usize| {
+            held[held.partition_point(|h| h.0 < ch)..]
+                .iter()
+                .take_while(move |h| h.0 == ch)
+                .map(|h| h.2)
         };
+        let mut boxes = vec![(usize::MAX, usize::MAX, 0, 0); c.parts.len()];
+        for g in glyphs.iter().filter(|g| g.w > 0) {
+            for j in of(g.i) {
+                let b = boxes[j];
+                boxes[j] = (b.0.min(g.x), b.1.min(g.y), b.2.max(g.x + g.w), b.3.max(g.y + g.h));
+            }
+        }
         let mut used = [0; 4];
         if !c.background.is_empty() {
             let plate = Arc::new(text::flat(&c.background, tw * th));
             let plate = c
                 .grade
                 .as_ref()
-                .map_or(plate.clone(), |g| grade::paint(g, plate, (*tw, *th), vec![]));
+                .map_or(plate.clone(), |g| grade::paint(g, plate, (*tw, *th), [0, 0, *tw, *th], vec![]));
             used = blit(out, (pw, ph), &plate, (*tw, *th), q, turn, mid, a, mul, [0, 0, *tw, *th]);
         }
         for g in glyphs.iter().filter(|g| g.i < n && g.w > 0) {
-            let (ps, pr, pa, (dx, dy), pc) = match c.parts.iter().find(|p| (p.from..p.to).contains(&g.i)) {
-                Some(p) => (
-                    p.scale.at(i),
-                    p.rotate.at(i),
-                    p.opacity.at(i),
-                    (p.x.at(i) * w, p.y.at(i) * h),
-                    own(p),
-                ),
-                None => (1., 0., 1., (0., 0.), (0., 0.)),
-            };
-            let v = spin((g.x as f64 + g.w as f64 / 2. - pc.0, g.y as f64 + g.h as f64 / 2. - pc.1), ps, pr);
-            let u = spin((pc.0 + v.0 - *tw as f64 / 2., pc.1 + v.1 - *th as f64 / 2.), q, turn);
+            let mut at = (g.x as f64 + g.w as f64 / 2., g.y as f64 + g.h as f64 / 2.);
+            let (mut ps, mut pr, mut pa, mut dx, mut dy) = (1., 0., 1., 0., 0.);
+            for j in of(g.i) {
+                let (p, b) = (&c.parts[j], boxes[j]);
+                let pc = ((b.0 + b.2) as f64 / 2., (b.1 + b.3) as f64 / 2.);
+                let v = spin((at.0 - pc.0, at.1 - pc.1), p.scale.at(i), p.rotate.at(i));
+                at = (pc.0 + v.0, pc.1 + v.1);
+                (ps, pr, pa) = (ps * p.scale.at(i), pr + p.rotate.at(i), pa * p.opacity.at(i));
+                (dx, dy) = (dx + p.x.at(i) * w, dy + p.y.at(i) * h);
+            }
+            let u = spin((at.0 - *tw as f64 / 2., at.1 - *th as f64 / 2.), q, turn);
             let drawn = blit(
                 out,
                 (pw, ph),
@@ -1455,31 +1896,66 @@ impl Preview {
 
     fn scene(&mut self, out: &mut [u8], run: &[&Clip], tl: &Timeline, t: f64, (pw, ph): (usize, usize), k: f64) -> [usize; 4] {
         let (size, fps, mut flats, mut ghosts, mut shades) = ((pw as f64, ph as f64), tl.fps as f64, vec![], vec![], vec![]);
-        let (seen, open) = (self.chart(tl, (pw, ph)), tl.shutter / 360.);
-        let front = seen.unwrap_or_else(|| eye(tl, t, 0., size, None));
-        let ends = [-open / 2., open / 2.].map(|a| seen.unwrap_or_else(|| eye(tl, t, a, size, None)));
+        let (seen, pinhole) = (self.chart(tl, (pw, ph)), self.pinhole);
+        let open = if pinhole { 0. } else { tl.shutter / 360. };
+        let see = |ahead: f64| {
+            seen.unwrap_or_else(|| match eye(tl, t, ahead, size, None) {
+                e if pinhole => Eye { iris: 0., ..e },
+                e => e,
+            })
+        };
+        let later = |n: f64| seen.unwrap_or_else(|| eye(tl, t + n / fps, 0., size, None));
+        let (front, ends) = (see(0.), [-open / 2., open / 2.].map(see));
+        let (gap, least, most) = match (self.live, pw < tl.size.0 as usize) {
+            (true, _) => (3., 2., 8.),
+            (false, true) => (1.5, 4., 16.),
+            (false, false) => (1.5, 4., 32.),
+        };
+        let times = || -> Vec<(f64, Eye)> {
+            let drift: Vec<f64> = (0..5).map(|q| (q as f64 / 4. - 0.5) * open).collect();
+            let mut shut: Vec<f64> = (least as usize..=most as usize)
+                .flat_map(|n| (0..n).map(move |j| ((j as f64 + 0.5) / n as f64 - 0.5) * open))
+                .filter(|s| !drift.contains(s))
+                .collect();
+            shut.sort_by(f64::total_cmp);
+            shut.dedup();
+            match open > 0. {
+                true => drift.into_iter().chain(shut).map(|s| (s, see(s))).collect(),
+                false => vec![(0., front)],
+            }
+        };
+        let (mut eyes, mut stirred): (Option<Vec<(f64, Eye)>>, bool) = (None, false);
         for c in run {
             let at = held(c, t);
-            let i = ((at - c.start) * fps).round() as usize;
+            let i = nth(c, at, fps) as usize;
             let a = (alpha(c, at) * c.opacity.at(i)).clamp(0., 1.);
             let baked = c.kind == Kind::Text && !(c.parts.is_empty() && c.shown == Val::Fixed(1.));
             if c.kind == Kind::Model {
                 match self.film(c, at, tl, (pw, ph), k) {
                     Some((px, far, maps)) if a > 0. => {
-                        let ([now, was], [deep, deeper]) = (&mut self.mips, &mut self.depths);
+                        let ([now, was], [deep, deeper], [ups, upper]) = (&mut self.mips, &mut self.depths, &mut self.ups);
                         let soft = front.iris > 0.;
                         let mips = kept(now, was, Arc::as_ptr(&px) as usize + soft as usize, || {
-                            Arc::new(Mips::new(px, (pw, ph), soft))
+                            Arc::new(Mips::new(px, (pw, ph), [0, 0, pw, ph], [0; 4], soft))
                         });
                         let zoom = eye(tl, c.start, 0., size, None).zoom;
-                        let depth = kept(deep, deeper, Arc::as_ptr(&far) as usize, || {
-                            Arc::new(Depth::new(far, (pw, ph), zoom))
+                        let keep = |f: &Fx| !matches!(f, Fx::Noise(..) | Fx::Fractal { .. } | Fx::Roughen { .. });
+                        let grows: Vec<Fx> = fx::now(&c.fx, i).into_iter().filter(keep).collect();
+                        let spread = fx::reach(&grows, k).unwrap_or(size.0 + size.1);
+                        let depth = kept(deep, deeper, (Arc::as_ptr(&far) as usize, spread.to_bits()), || {
+                            Arc::new(Depth::new(far, (pw, ph), zoom, spread))
                         });
                         let of = Arc::as_ptr(&depth) as usize;
-                        shades.extend(
-                            maps.into_iter()
-                                .filter_map(|(n, px)| Some((*c, i as f64, lights(tl, c).nth(n)?.0, inked(&px, SIDE), px, of))),
-                        );
+                        if c.matte.is_none() {
+                            shades.extend(maps.into_iter().filter_map(|(n, px)| {
+                                let l = lights(tl, c).nth(n)?.0;
+                                let up = match l.diffusion > 0. || soft {
+                                    true => kept(ups, upper, Arc::as_ptr(&px) as usize, || (px.clone(), Arc::new(up(&px, SIDE)))).1,
+                                    false => Arc::default(),
+                                };
+                                Some((*c, i as f64, l, inked(&px, SIDE), px, of, up))
+                            }));
+                        }
                         flats.push((*c, i as f64, a, baked, mips, size, (1., 1.), Some(depth)));
                     }
                     Some(_) => {}
@@ -1487,8 +1963,49 @@ impl Preview {
                 }
                 continue;
             }
+            let kids = match c.kind == Kind::Group {
+                true => inside(tl, c.id, at),
+                false => vec![],
+            };
+            let ((tw, th, ..), warm) = (
+                place(c, size, k),
+                c.kind == Kind::Video || kids.iter().any(|m| matches!(m.kind, Kind::Video | Kind::Model)),
+            );
+            let slim = (c.kind == Kind::Path).then(|| {
+                let [x0, y0, x1, y1] = shape::bounds(c).map(Val::Fixed);
+                Clip {
+                    points: vec![(x0, y0), (x1, y1)],
+                    curve: false,
+                    ..(*c).clone()
+                }
+            });
+            let slim = slim.as_ref().unwrap_or(c);
+            let turn = |s: f64| pose(slim, i as f64 + s, size, (tw, th), baked);
+            if c.kind == Kind::Image {
+                let name = format!("{}|{}x{}", c.src, tw as usize, th as usize);
+                self.stills.extend(self.was.0.remove_entry(&name));
+            }
+            let hidden = !warm
+                && (a <= 0.
+                    || c.casts.is_empty() && ahead(&mul(&front.view, &turn(0.)), &front, size, 4.) == 0 && {
+                        let eyes = eyes.get_or_insert_with(&times);
+                        eyes.iter().all(|(s, e)| ahead(&mul(&e.view, &turn(*s)), e, size, 4.) == 0)
+                    });
+            let (left, whole) = self.lately[1].get(&c.id).copied().unwrap_or_default();
+            if hidden && left == 0 {
+                if a > 0. {
+                    let sheet = |(s, e): &(f64, Eye)| {
+                        let span = if baked { size } else { (tw, th) };
+                        plane(&turn(*s), e, (pw, ph), span).filter(|(_, p)| p[0] < p[1] && p[2] < p[3])
+                    };
+                    let sheets: Vec<_> = eyes.get_or_insert_with(&times).iter().take(5).map(sheet).collect();
+                    stirred |= sheets.iter().any(|p| *p != sheets[0]);
+                }
+                continue;
+            }
+            self.lately[0].insert(c.id, (if hidden { left - 1 } else { 30 }, whole));
             let got = if baked {
-                let ((tw, th, ..), mut own) = (place(c, size, k), vec![0; pw * ph * 4]);
+                let mut own = vec![0; pw * ph * 4];
                 let bare = Clip {
                     depth: None,
                     rig: vec![],
@@ -1496,42 +2013,168 @@ impl Preview {
                     ..(*c).clone()
                 };
                 self.moved(&mut own, &bare, at, tl, (pw, ph), k, i, 1., false);
-                Some((Arc::new(straight(own)), (pw, ph), (tw, th), (1., 1.)))
+                Some((Arc::new(straight(own)), (pw, ph), [0, 0, pw, ph], (tw, th), (1., 1.), [0; 4]))
             } else {
-                let ((tw, th, ..), up) = (
-                    place(c, size, k),
-                    matches!(c.kind, Kind::Text | Kind::Rect | Kind::Line | Kind::Path | Kind::Star),
-                );
+                let up = matches!(c.kind, Kind::Text | Kind::Rect | Kind::Line | Kind::Path | Kind::Star);
                 let seen = [(0., &front), (-open / 2., &ends[0]), (open / 2., &ends[1])]
                     .map(|(a, e)| (pose(c, i as f64 + a, size, (tw, th), false), e));
-                let fine = sharp(&seen, (tw, th), (up, c.projected()));
+                let grain = |m: &Clip| m.fx.iter().any(|f| matches!(f, Fx::Noise(..) | Fx::Fractal { .. }));
+                let small = c.kind == Kind::Group
+                    && c.casts.is_empty()
+                    && !grain(c)
+                    && kids.iter().all(|m| !matches!(m.kind, Kind::Video | Kind::Model) && !grain(m));
+                let most = match c.kind == Kind::Image && c.w > 0 && c.h > 0 && !grain(c) {
+                    true => ((c.w as f64).max(size.0) / tw).min((c.h as f64).max(size.1) / th),
+                    false => f64::INFINITY,
+                };
+                let fine = sharp(&seen, (tw, th), (up, c.projected() || small, c.projected())).min(most);
                 let fill = fine < 1. && matches!(c.kind, Kind::Rect | Kind::Line | Kind::Image | Kind::Color);
-                let got = self.layer(c, at, tl, (size.0 * fine, size.1 * fine), k * fine, 1.);
-                got.map(|(px, s, ..)| match fill {
-                    true => (px, s, (tw, th), (s.0 as f64 / tw, s.1 as f64 / th)),
-                    false => (px, s, (s.0 as f64 / fine, s.1 as f64 / fine), (fine, fine)),
+                let (fit, near) = ((size.0 * fine, size.1 * fine), tw * th * fine * fine / (size.0 * size.1));
+                let full = || {
+                    let (w, h, ..) = place(c, fit, k * fine);
+                    (w as usize, h as usize)
+                };
+                let shape = matches!(c.kind, Kind::Rect | Kind::Line | Kind::Path | Kind::Star) && c.fx.is_empty();
+                let even = c.grade.as_ref().is_none_or(|g| g.vignette.is_none());
+                let hole = (shape && even && near > 1.).then(|| shape::hole(c, full(), k * fine)).flatten();
+                let cut = shape && hole.is_none() && near > 8. && c.casts.is_empty() && front.iris == 0.;
+                let sees = |n: f64| {
+                    let e = later(n);
+                    (mul(&e.view, &turn(n)), e.zoom)
+                };
+                let view = cut
+                    .then(|| {
+                        let poses: Vec<_> = eyes.get_or_insert_with(&times).iter().map(|(s, e)| (turn(*s), e)).collect();
+                        let faced = poses.iter().all(|(m, e)| ahead(&mul(&e.view, m), e, size, 16.) == 4);
+                        faced.then(|| window(&poses, (tw, th), size))
+                    })
+                    .flatten()
+                    .filter(|v| {
+                        !whole
+                            && (v.is_none()
+                                || (-30..31)
+                                    .map(f64::from)
+                                    .filter(|n| live(c, t + n / fps))
+                                    .all(|n| sees(n) == sees(0.)))
+                    });
+                if cut && view.is_none() {
+                    self.lately[0].entry(c.id).and_modify(|l| l.1 = true);
+                }
+                let some = match view {
+                    Some(v) => v.map(|v| (within(v, full()), [0; 4])),
+                    None => hole.map(|h| ([0, 0, full().0 - h[2], full().1 - h[3]], h)),
+                };
+                let got = match view == Some(None) {
+                    true => (full().0 * full().1 > 0).then(|| (Arc::new(vec![]), full(), (0, 0), [0; 4])),
+                    false => self.layer(c, at, tl, fit, k * fine, 1., some),
+                };
+                let hole = hole.unwrap_or([0; 4]);
+                got.map(|(px, s, _, cut)| match fill {
+                    true => (px, s, cut, (tw, th), (s.0 as f64 / tw, s.1 as f64 / th), hole),
+                    false => (px, s, cut, (s.0 as f64 / fine, s.1 as f64 / fine), (fine, fine), hole),
                 })
             };
-            if let Some((px, s, tile, fine)) = got
+            if let Some((px, s, cut, tile, fine, hole)) = got
                 && a > 0.
             {
                 let [now, was] = &mut self.mips;
-                let mips = kept(now, was, Arc::as_ptr(&px) as usize, || Arc::new(Mips::new(px, s, true)));
+                let mips = match px.is_empty() {
+                    true => Arc::new(Mips::new(px, s, cut, hole, true)),
+                    false => kept(now, was, Arc::as_ptr(&px) as usize, || Arc::new(Mips::new(px, s, cut, hole, true))),
+                };
                 flats.push((*c, i as f64, a, baked, mips, tile, fine, None));
             }
         }
-        let (gap, least, most) = match (self.live, pw < tl.size.0 as usize) {
-            (true, _) => (3., 2., 8.),
-            (false, true) => (1.5, 4., 16.),
-            (false, false) => (1.5, 4., 32.),
+        let (mut mask, mut last): (Mask, Px) = Default::default();
+        let ahead: Vec<f64> = (0..5).map(|q| (q as f64 / 4. - 0.5) * open).collect();
+        let to = |m: &Flat, (u, v): (f64, f64)| {
+            let p = m.map(|r| r[0] * u + r[1] * v + r[2]);
+            (p[2] > 0.).then(|| (p[0] / p[2], p[1] / p[2]))
         };
+        let mut cuts: Vec<Option<Cut>> = (flats.iter())
+            .map(|(c, i, _, baked, mips, tile, fine, depth)| {
+                let (id, how) = c.matte.as_ref()?;
+                let ((w, h), how) = (mips.size(), (how.starts_with("luma"), how.ends_with("Inverted")));
+                let lay = |a: f64| {
+                    let world = pose(c, i + a, size, *tile, *baked).map(|r| [r[0] / fine.0, r[1] / fine.1, r[2], r[3]]);
+                    plane(&world, &see(a), (pw, ph), (w, h)).and_then(|(back, _)| Some((back, flip(&back)?)))
+                };
+                let base = lay(0.);
+                let ride = |a: f64, s: (f64, f64)| match depth {
+                    Some(_) => Some(s),
+                    None => to(&lay(a)?.1, to(&base?.0, s)?),
+                };
+                let fits = |a: f64, s: Option<(f64, f64)>, p: Option<(f64, f64)>| {
+                    matches!((s.and_then(|s| ride(a, s)), p), (Some(r), Some(p)) if (r.0 - p.0).hypot(r.1 - p.1) < 1e-3)
+                };
+                let rides = |m: &&Clip| match m.depth {
+                    None => [(0., 0.), (w, 0.), (0., h), (w, h)].iter().all(|&u| {
+                        let s = base.and_then(|b| to(&b.1, u));
+                        depth.is_some() || ahead.iter().all(|&a| fits(a, s, s))
+                    }),
+                    Some(_) => {
+                        let ((tw, th, ..), j) = (place(m, size, k), nth(m, held(m, t), fps));
+                        let side = |a: f64| plane(&pose(m, j + a, size, (tw, th), false), &see(a), (pw, ph), (tw, th)).and_then(|p| flip(&p.0));
+                        let at = |a: f64, u: (f64, f64)| to(&side(a)?, u);
+                        [(0., 0.), (tw, 0.), (0., th), (tw, th)].iter().all(|&u| ahead.iter().all(|&a| fits(a, at(0., u), at(a, u))))
+                    }
+                };
+                let onto = match depth {
+                    _ if front.iris == 0. || w * h == 0. => None,
+                    Some(d) => (d.blur(&front) > 1.).then_some([[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]]),
+                    None => base.map(|b| b.1).filter(|m| {
+                        [(0., 0.), (w, 0.), (0., h), (w, h)].iter().any(|&(u, v)| {
+                            let z = m[2][0] * u + m[2][1] * v + m[2][2];
+                            z <= front.near() || front.soft(z) > 1.
+                        })
+                    }),
+                }
+                .filter(|_| open == 0. || inside(tl, *id, t).iter().all(rides));
+                if self.pinhole != (pinhole || onto.is_some()) {
+                    (self.pinhole, mask.1) = (pinhole || onto.is_some(), vec![]);
+                }
+                if self.matte(&mut mask, tl, t, (pw, ph), k, *id) {
+                    last = Arc::new(lift(&mask.1, [0, 0, pw, ph], mask.2));
+                }
+                let [x0, y0, x1, y1] = mask.2;
+                let at = |x: f64, y: f64| match x >= x0 as f64 && y >= y0 as f64 && x < x1 as f64 && y < y1 as f64 {
+                    true => shows(&last[((y as usize - y0) * (x1 - x0) + x as usize - x0) * 4..][..4], how),
+                    false => shows(&[0; 4], how),
+                };
+                let key = |(x, y): (f64, f64)| {
+                    let (gx, gy) = (x - 0.5, y - 0.5);
+                    let ((ix, iy), (fx, fy)) = ((gx.floor(), gy.floor()), (gx - gx.floor(), gy - gy.floor()));
+                    (at(ix, iy) * (1. - fx) + at(ix + 1., iy) * fx) * (1. - fy)
+                        + (at(ix, iy + 1.) * (1. - fx) + at(ix + 1., iy + 1.) * fx) * fy
+                };
+                let soft = onto.map(|m| {
+                    let mut seal = DefaultHasher::new();
+                    (Arc::as_ptr(mips), &last[..], mask.2, how, m.map(|r| r.map(f64::to_bits))).hash(&mut seal);
+                    let [now, was] = &mut self.carved;
+                    kept(now, was, seal.finish(), || (mips.clone(), Arc::new(mips.cut(|u, v| key(to(&m, (u, v)).unwrap_or((-1., -1.)))))))
+                        .1
+                });
+                Some((last.clone(), mask.2, how, soft))
+            })
+            .collect();
+        self.pinhole = pinhole;
+        for (f, cut) in flats.iter_mut().zip(&mut cuts) {
+            if let Some(m) = cut.as_ref().and_then(|c| c.3.clone()) {
+                (f.4, *cut) = (m, None);
+            }
+        }
+        if !mask.1.is_empty() {
+            wipe(&mut mask.1, pw, mask.2);
+            self.blank.push(mask.1);
+        }
         let lamp = |l: &Clip, e: &Eye, ahead: f64| {
-            let m = mul(&e.view, &pose(l, ((t - l.start) * fps).round() + ahead, size, (0., 0.), false));
+            let m = mul(&e.view, &pose(l, nth(l, t, fps) + ahead, size, (0., 0.), false));
             let (long, back) = ((0..3).map(|r| m[r][2].powi(2)).sum::<f64>().sqrt().max(1e-9), inverse(&e.view));
-            let maps = shades.iter().filter(|s| ptr::eq(s.2, l)).map(|(c, i, _, span, px, of)| {
+            let maps = shades.iter().filter(|s| ptr::eq(s.2, l)).map(|(c, i, _, span, px, of, up)| {
                 let (to, ends) = lit(tl, c, l, (*i, 0.), size);
                 Map {
                     px: px.clone(),
+                    up: up.clone(),
                     n: SIDE,
                     of: *of,
                     span: *span,
@@ -1548,32 +2191,48 @@ impl Preview {
                 dark: l.darkness,
                 glow: [2, 1, 0].map(|i| (rgba(&l.color)[i] as f64 / 255.).powf(2.2) * l.power),
                 soft: l.diffusion * k,
+                cone: (l.lamp == "spot").then(|| {
+                    let inner = if l.inner > 0. { l.inner.min(l.size) } else { l.size * 0.8 };
+                    let edge = (l.size.to_radians() / 2.).cos();
+                    (edge, (inner.to_radians() / 2.).cos().max(edge + 1e-4))
+                }),
                 maps: maps.collect(),
             }
         };
         let shining = |l: &&Clip| l.kind == Kind::Light && l.shadow && l.lamp != "point" && live(l, t) && self.look.is_none();
         let shot = |ahead: f64| {
-            let e = seen.unwrap_or_else(|| eye(tl, t, ahead, size, None));
-            let sheet = |(c, i, a, baked, mips, tile, fine, depth): &'_ Flat3| {
+            let e = see(ahead);
+            let sheet = |((c, i, a, baked, mips, tile, fine, depth), cut): (&'_ Flat3, &Option<Cut>)| {
                 let world = pose(c, i + ahead, size, *tile, *baked).map(|r| [r[0] / fine.0, r[1] / fine.1, r[2], r[3]]);
                 let (back, span) = match depth {
                     Some(d) => ([[0.; 3]; 3], d.span(&e)?),
                     None => plane(&world, &e, (pw, ph), mips.size())?,
                 };
+                let span = match cut {
+                    Some((_, b, (_, false), _)) => [span[0].max(b[0]), span[1].min(b[2]), span[2].max(b[1]), span[3].min(b[3])],
+                    _ => span,
+                };
                 let seen = c.casts != "only" && span[0] < span[1] && span[2] < span[3];
-                (seen || !c.casts.is_empty()).then_some((back, if seen { span } else { [0; 4] }, *a, c.blend == "multiply"))
+                let casts = !c.casts.is_empty() && c.matte.is_none();
+                (seen || casts).then_some((back, if seen { span } else { [0; 4] }, *a, c.blend == "multiply"))
             };
             let lamps: Vec<Lamp> = tl.clips.iter().filter(shining).map(|l| lamp(l, &e, ahead)).collect();
-            (flats.iter().map(sheet).collect::<Vec<_>>(), e, lamps)
+            (flats.iter().zip(&cuts).map(sheet).collect::<Vec<_>>(), e, lamps)
         };
         let poses: Vec<_> = (0..5).map(|q| shot((q as f64 / 4. - 0.5) * open)).collect();
+        let plain = !self.live && poses.iter().all(|(_, e, lamps)| e.iris == 0. && lamps.is_empty());
         let moved = (0..flats.len()).filter_map(|j| {
             let path: Vec<Flat> = poses.iter().filter_map(|s| Some(s.0[j]?.0)).collect();
-            (path.len() > 1).then(|| drift(&path, size))
+            (path.len() > 1).then(|| drift(&path, size, plain.then(|| flats[j].4.size())))
         });
-        let shots = match poses.iter().all(|s| s.0 == poses[0].0) {
+        let shots = match !stirred && poses.iter().all(|s| s.0 == poses[0].0) {
             true => 1,
-            false => (moved.fold(0., f64::max) / gap).ceil().clamp(least, most) as usize,
+            false => moved
+                .map(|(across, own)| {
+                    let asked = (across / gap).ceil().clamp(least, most);
+                    own.map_or(asked, |own| asked.min((own * 2.).ceil().max(8.)))
+                })
+                .fold(least, f64::max) as usize,
         };
         let all: Vec<_> = (0..shots).map(|n| shot(((n as f64 + 0.5) / shots as f64 - 0.5) * open)).collect();
         let taps = match (self.live, shots > 1) {
@@ -1587,43 +2246,48 @@ impl Preview {
         let still: Vec<bool> = (0..flats.len())
             .map(|j| calm && all.iter().all(|s| s.0[j] == all[0].0[j]))
             .collect();
-        let (split, whole) = (shots > 1 && still.contains(&true), [0, pw, 0, ph]);
-        let moving: Vec<[usize; 4]> = all
-            .iter()
-            .flat_map(|s| {
-                s.0.iter()
-                    .zip(&still)
-                    .filter(|f| !split || !f.1)
-                    .filter_map(|f| Some(f.0.as_ref()?.1))
-            })
-            .filter(|s| s[0] < s[1] && s[2] < s[3])
-            .collect();
-        let laid = |(j, s): (usize, &Option<(Flat, [usize; 4], f64, bool)>), cut: [usize; 4]| {
+        let area = |keep: bool| {
+            let held = all[0].0.iter().zip(&still).filter(|f| *f.1 == keep);
+            held.filter_map(|f| Some(f.0.as_ref()?.1))
+                .map(|s| (s[1] - s[0]) * (s[3] - s[2]))
+                .sum::<usize>()
+        };
+        let still = if area(true) * 16 < area(false) {
+            vec![false; flats.len()]
+        } else {
+            still
+        };
+        let laid = |(j, s): (usize, &Option<(Flat, [usize; 4], f64, bool)>)| {
             let ((back, span, alpha, mul), f) = ((*s)?, &flats[j]);
             Some(Sheet {
                 mips: &f.4,
                 depth: f.7.as_deref(),
-                casts: !f.0.casts.is_empty(),
+                casts: !f.0.casts.is_empty() && f.0.matte.is_none(),
                 takes: match f.0.accepts.as_str() {
                     "off" => 0,
                     "only" => 2,
                     _ => 1,
                 },
                 back,
-                span: [span[0].max(cut[0]), span[1].min(cut[1]), span[2].max(cut[2]), span[3].min(cut[3])],
+                span,
                 alpha,
                 mul,
+                cut: cuts[j].as_ref().map(|(px, b, how, _)| (&px[..], *b, *how)),
+                nth: j,
             })
         };
-        let quiet: Vec<Sheet> = (all[0].0.iter().enumerate())
-            .filter(|f| split && still[f.0])
-            .filter_map(|f| laid(f, whole))
-            .collect();
+        let quiet: Vec<Sheet> = (all[0].0.iter().enumerate()).filter(|f| still[f.0]).filter_map(laid).collect();
+        let spans = all
+            .iter()
+            .flat_map(|s| &s.0)
+            .filter_map(|f| Some(f.as_ref()?.1))
+            .map(|s| [s[0], s[2], s[1], s[3]]);
+        let mut used = spans.fold([0; 4], join);
         let (all, mid, halt): (Vec<_>, _, _) = (
             all.iter()
                 .map(|(found, e, lamps)| {
-                    let full = found.iter().enumerate().filter(|_| !split).filter_map(|f| laid(f, whole));
-                    (found, full.collect::<Vec<_>>(), e, lamps)
+                    let loose = found.iter().enumerate().filter(|f| !still[f.0]).filter_map(laid);
+                    (loose.collect::<Vec<_>>(), e, lamps)
                 })
                 .collect(),
             (size.0 / 2., size.1 / 2.),
@@ -1631,7 +2295,7 @@ impl Preview {
         );
         let pairs: Vec<_> = all
             .iter()
-            .flat_map(|(_, sheets, e, lamps)| lamps.iter().map(move |l| (sheets, e, l)))
+            .flat_map(|(sheets, e, lamps)| lamps.iter().map(move |l| (sheets, e, l)))
             .collect();
         let mut flat: Vec<Option<Sheds>> = pairs.iter().map(|_| None).collect();
         spread(&mut flat, 1, |from, part| {
@@ -1640,53 +2304,14 @@ impl Preview {
             }
         });
         let mut flat = flat.into_iter().flatten();
-        let sheds: Vec<Vec<Sheds>> = all.iter().map(|s| flat.by_ref().take(s.3.len()).collect()).collect();
-        let spans = all
+        let sheds: Vec<Vec<Sheds>> = all.iter().map(|s| flat.by_ref().take(s.2.len()).collect()).collect();
+        let shots: Vec<Shot> = all
             .iter()
-            .flat_map(|s| s.0)
-            .filter_map(|f| Some(f.as_ref()?.1))
-            .map(|s| [s[0], s[2], s[1], s[3]]);
-        let mut used = spans.fold([0; 4], join);
+            .zip(&sheds)
+            .map(|((sheets, e, lamps), sheds)| (&sheets[..], &lamps[..], &sheds[..], *e))
+            .collect();
         spread(&mut out[used[1] * pw * 4..used[3] * pw * 4], pw * 4, |from, rows| {
-            let (top, n) = (used[1] + from / (pw * 4), all.len());
-            if halt.load(Ordering::Relaxed) {
-                return;
-            }
-            if n == 1 {
-                return cast(rows, (top, pw), &all[0].1, (all[0].3, &sheds[0], mid), all[0].2, (0, 1, taps), lean);
-            }
-            let (end, wide) = (top + rows.len() / (pw * 4), pw * 4);
-            let cut = moving.iter().filter(|s| s[2] < end && s[3] > top).fold([pw, 0, end, top], |r, s| {
-                [r[0].min(s[0]), r[1].max(s[1]), r[2].min(s[2].max(top)), r[3].max(s[3].min(end))]
-            });
-            let ((x0, x1), (y0, y1)) = ((cut[0] * 4, cut[1].max(cut[0]) * 4), (cut[2], cut[3].max(cut[2])));
-            let band = (y0 - top) * wide..(y1 - top) * wide;
-            let base = rows[band.clone()].to_vec();
-            if split {
-                cast(rows, (top, pw), &quiet, (&[], &[], mid), all[0].2, (0, n, taps), lean);
-            }
-            let (mut sum, mut own) = (vec![0u16; base.len()], base.clone());
-            for (i, (found, full, e, lamps)) in all.iter().enumerate().take_while(|_| !halt.load(Ordering::Relaxed)) {
-                for (o, b) in own.chunks_exact_mut(wide).zip(base.chunks_exact(wide)) {
-                    o[x0..x1].copy_from_slice(&b[x0..x1]);
-                }
-                let near: Vec<Sheet> = (found.iter().enumerate())
-                    .filter(|_| split)
-                    .filter_map(|f| laid(f, cut))
-                    .filter(|s| s.span[0] < s.span[1] && s.span[2] < s.span[3])
-                    .collect();
-                let sheets = if split { &near } else { full };
-                cast(&mut own, (y0, pw), sheets, (lamps, &sheds[i], mid), e, (i, n, taps), lean);
-                for (s, o) in sum.chunks_exact_mut(wide).zip(own.chunks_exact(wide)) {
-                    s[x0..x1].iter_mut().zip(&o[x0..x1]).for_each(|(s, p)| *s += *p as u16);
-                }
-            }
-            for (d, s) in rows[band].chunks_exact_mut(wide).zip(sum.chunks_exact(wide)) {
-                d[x0..x1]
-                    .iter_mut()
-                    .zip(&s[x0..x1])
-                    .for_each(|(d, s)| *d = ((*s as usize + n / 2) / n) as u8);
-            }
+            cast(rows, (used[1] + from / (pw * 4), pw), &quiet, &shots, mid, (taps, lean), &halt);
         });
         for (c, i, a) in ghosts {
             let (m, zoom) = view(tl, c, (i, 0.), size, seen);
@@ -1704,13 +2329,14 @@ impl Preview {
     }
 
     fn film(&mut self, c: &Clip, t: f64, tl: &Timeline, size: (usize, usize), k: f64) -> Option<(Px, Px, Vec<(usize, Px)>)> {
-        let (None, Film::Ready(file)) = (self.look, film(tl, c)) else {
+        let (None, Film::Ready(file)) = (self.look, look(tl, c, t, self.wait, false)) else {
             return None;
         };
         let name = |f: &Path| f.to_string_lossy().into_owned();
         let maps: Vec<usize> = lights(tl, c).enumerate().filter(|l| l.1.1).map(|l| l.0).collect();
         let sides = maps.iter().map(|n| (name(&shade(&file, *n)), (SIDE, SIDE)));
         let sides: Vec<(String, (usize, usize))> = [(name(&deep(&file)), size)].into_iter().chain(sides).collect();
+        self.filmed.extend(sides.iter().map(|s| s.0.clone()).chain([name(&file)]));
         let mut flat = Clip {
             kind: Kind::Video,
             src: name(&file),
@@ -1730,9 +2356,9 @@ impl Preview {
         self.rough |= !open;
         open.then_some(())?;
         flat.src = name(&file);
-        let (_, i, rate) = Self::cell(&flat, t, tl.fps, size, false);
-        let px = self.layer(&flat, t, tl, (size.0 as f64, size.1 as f64), k, 1.)?.0;
-        let mut read = |(src, (w, h)): &(String, (usize, usize))| self.video((src.clone(), *w, *h), i, rate);
+        let (_, i, rate) = Self::cell(&flat, t, tl.fps, (size.0, size.1, [0, 0, size.0, size.1]), false);
+        let px = self.layer(&flat, t, tl, (size.0 as f64, size.1 as f64), k, 1., None)?.0;
+        let mut read = |(src, (w, h)): &(String, (usize, usize))| self.video((src.clone(), *w, *h, [0, 0, *w, *h]), i, rate);
         let far = read(&sides[0])?;
         let shades = maps.iter().zip(&sides[1..]).map(|(n, side)| Some((*n, read(side)?)));
         Some((px, far, shades.collect::<Option<_>>()?))
@@ -1741,58 +2367,91 @@ impl Preview {
     fn draw(&mut self, out: &mut [u8], tl: &Timeline, t: f64, (pw, ph): (usize, usize), k: f64, into: u32) -> [usize; 4] {
         let drawn = |c: &&Clip| c.into == into && c.scale.max() > 0. && (c.kind != Kind::Text || c.size > 0.);
         let (all, mut deep): (Vec<&Clip>, _) = (tl.clips.iter().filter(|c| c.video && live(c, t)).filter(drawn).collect(), 0);
-        let (mut used, mut own, mut mask): (_, (Vec<u8>, _), (Vec<&Clip>, Vec<u8>, _)) = ([0; 4], Default::default(), Default::default());
+        let (mut used, mut own, mut mask): (_, (Vec<u8>, _), Mask) = ([0; 4], Default::default(), Default::default());
+        let (size, poses) = (
+            (pw, ph, k.to_bits()),
+            match into == 0 && self.look.is_none() {
+                true => all.iter().map_while(|c| rests(tl, c, t)).collect(),
+                false => vec![],
+            },
+        );
+        let (still, inside) = (poses.len(), |id: u32| {
+            tl.clips.iter().filter(move |m| m.into == id && m.video && live(m, t))
+        });
+        let cast: Vec<&Clip> = all[..still]
+            .iter()
+            .flat_map(|c| {
+                [*c].into_iter()
+                    .chain(inside(c.id).take(if c.kind == Kind::Group { usize::MAX } else { 0 }))
+            })
+            .collect();
+        let files: Vec<_> = cast.iter().map(|c| dated(c)).collect();
+        if into == 0
+            && let Some(b) = self.backdrop.take()
+            && b.1 == size
+            && b.0.iter().eq(cast.iter().copied())
+            && b.3.0 == files
+            && b.4 == poses
+        {
+            out.copy_from_slice(&b.2);
+            self.carry(&b.3);
+            (deep, self.backdrop) = (still, Some(b));
+        }
+        let (mut over, mut top, mut room) = (vec![vec![]; all.len()], vec![], 1 << 27);
+        for j in (if self.look.is_none() { still } else { all.len() }..all.len()).rev() {
+            over[j].clone_from(&top);
+            if j > still {
+                wider(&mut top, self.cover(all[j], tl, t, (pw, ph), k, &mut room));
+            }
+        }
         for (j, c) in all.iter().enumerate() {
             if j < deep || self.look.is_some() && c.depth.is_none() {
                 continue;
             }
+            if c.depth.is_some() {
+                deep = j + all[j..].iter().take_while(|c| c.depth.is_some()).count();
+                used = join(used, self.scene(out, &all[j..deep], tl, t, (pw, ph), k));
+                continue;
+            }
             let Some((id, how)) = &c.matte else {
-                deep = j + all[j..].iter().take_while(|c| c.depth.is_some() && c.matte.is_none()).count();
-                let drawn = match deep > j {
-                    true => self.scene(out, &all[j..deep], tl, t, (pw, ph), k),
-                    false => self.one(out, c, tl, t, (pw, ph), k),
-                };
-                used = join(used, drawn);
+                if !over[j].is_empty() && !plain(c) {
+                    self.skip = std::mem::take(&mut over[j]);
+                }
+                used = join(used, self.one(out, c, tl, t, (pw, ph), k));
+                self.skip.clear();
+                if j + 1 == still {
+                    let names = self.stills.keys().chain(self.texts.keys()).cloned().collect();
+                    let (cast, spots) = (
+                        cast.iter().map(|c| (*c).clone()).collect(),
+                        self.groups[0].keys().copied().collect(),
+                    );
+                    self.backdrop = Some((cast, size, out.to_vec(), (files.clone(), false, names, spots), poses.clone()));
+                }
                 continue;
             };
             match own.0.is_empty() {
-                true => own.0 = vec![0; out.len()],
+                true => own.0 = reuse(&mut self.blank, out.len()),
                 false => wipe(&mut own.0, pw, own.1),
             }
             own.1 = self.one(&mut own.0, c, tl, t, (pw, ph), k);
             let mine = own.1;
-            let cast: Vec<&Clip> = tl.clips.iter().filter(|m| m.into == *id).collect();
-            let like = |a: &Clip, b: &Clip| {
-                a.kind != Kind::Group
-                    && a.matte.is_none()
-                    && Clip {
-                        id: b.id,
-                        into: b.into,
-                        z: b.z,
-                        ..a.clone()
-                    } == *b
-            };
-            if mask.1.is_empty() || cast.len() != mask.0.len() || !cast.iter().zip(&mask.0).all(|(a, b)| like(a, b)) {
-                match mask.1.is_empty() {
-                    true => mask.1 = vec![0; out.len()],
-                    false => wipe(&mut mask.1, pw, mask.2),
-                }
-                mask.2 = self.draw(&mut mask.1, tl, t, (pw, ph), k, *id);
-                mask.0 = cast;
-            }
+            self.matte(&mut mask, tl, t, (pw, ph), k, *id);
             let (cut, own) = (&mask.1, &own.0);
-            let (mul, luma, flip) = (c.blend == "multiply", how.starts_with("luma"), how.ends_with("Inverted"));
-            let [x0, y0, x1, y1] = if flip { mine } else { meet(mine, mask.2) };
+            let (mul, how) = (c.blend == "multiply", (how.starts_with("luma"), how.ends_with("Inverted")));
+            let [x0, y0, x1, y1] = if how.1 { mine } else { meet(mine, mask.2) };
             let paint = |from: usize, rows: &mut [u8]| {
                 for (y, row) in (y0 + from / (pw * 4)..).zip(rows.chunks_exact_mut(pw * 4)) {
                     let at = (y * pw + x0) * 4..(y * pw + x1) * 4;
                     let pairs = own[at.clone()].chunks_exact(4).zip(cut[at].chunks_exact(4));
                     for (d, (s, m)) in row[x0 * 4..x1 * 4].chunks_exact_mut(4).zip(pairs).filter(|x| x.1.0[3] > 0) {
-                        let key = match luma {
-                            true => 0.0722 * m[0] as f64 + 0.7152 * m[1] as f64 + 0.2126 * m[2] as f64,
-                            false => m[3] as f64,
-                        };
-                        let key = if flip { 255. - key } else { key } / 255.;
+                        let key = shows(m, how);
+                        if key == 0. {
+                            continue;
+                        }
+                        if key == 1. && s[3] == 255 && !mul {
+                            d.copy_from_slice(s);
+                            continue;
+                        }
                         let (sa, back) = (s[3] as f64 * key / 255., 255. - d[3] as f64);
                         for i in 0..3 {
                             let ink = if mul {
@@ -1813,12 +2472,39 @@ impl Preview {
             }
             used = join(used, [x0, y0, x1, y1]);
         }
+        for (mut px, dirty) in [(own.0, own.1), (mask.1, mask.2)].into_iter().filter(|b| !b.0.is_empty()) {
+            wipe(&mut px, pw, dirty);
+            self.blank.push(px);
+        }
         used
     }
 
+    fn matte<'a>(&mut self, mask: &mut Mask<'a>, tl: &'a Timeline, t: f64, (pw, ph): (usize, usize), k: f64, id: u32) -> bool {
+        let cast: Vec<&Clip> = tl.clips.iter().filter(|m| m.into == id).collect();
+        let like = |a: &Clip, b: &Clip| {
+            a.kind != Kind::Group
+                && a.matte.is_none()
+                && Clip {
+                    id: b.id,
+                    into: b.into,
+                    z: b.z,
+                    ..a.clone()
+                } == *b
+        };
+        if !mask.1.is_empty() && cast.len() == mask.0.len() && cast.iter().zip(&mask.0).all(|(a, b)| like(a, b)) {
+            return false;
+        }
+        match mask.1.is_empty() {
+            true => mask.1 = reuse(&mut self.blank, pw * ph * 4),
+            false => wipe(&mut mask.1, pw, mask.2),
+        }
+        mask.2 = self.draw(&mut mask.1, tl, t, (pw, ph), k, id);
+        mask.0 = cast;
+        true
+    }
+
     fn opened(&mut self, c: &Clip, t: f64, tl: &Timeline, size: (usize, usize), k: f64) -> bool {
-        let (tw, th, ..) = place(c, (size.0 as f64, size.1 as f64), k);
-        let (key, i, rate) = Self::cell(c, t, tl.fps, (tw as usize, th as usize), false);
+        let (key, i, rate) = Self::cell(c, t, tl.fps, seen(c, size, k), false);
         self.drain();
         if self.wait || self.frames.iter().any(|(at, _)| at.0 == key) {
             return true;
@@ -1847,17 +2533,14 @@ impl Preview {
     }
 
     fn one(&mut self, out: &mut [u8], c: &Clip, tl: &Timeline, t: f64, (pw, ph): (usize, usize), k: f64) -> [usize; 4] {
-        if c.depth.is_some() {
-            return self.scene(out, &[c], tl, t, (pw, ph), k);
-        }
         let t = held(c, t);
-        let i = ((t - c.start) * tl.fps as f64).round() as usize;
+        let i = nth(c, t, tl.fps as f64) as usize;
         let solid = c.kind == Kind::Video && !probe(&c.src).1.starts_with("premultiply") || c.kind == Kind::Color && rgba(&c.src)[3] == 255;
         let a = (alpha(c, t) * c.opacity.at(i)).clamp(0., 1.);
         if !plain(c) {
             return self.moved(out, c, t, tl, (pw, ph), k, i, a, c.kind == Kind::Text && steady(c));
         }
-        let Some((px, _, (x, y), [left, top, sw, sh])) = self.layer(c, t, tl, (pw as f64, ph as f64), k, 1.) else {
+        let Some((px, _, (x, y), [left, top, sw, sh])) = self.layer(c, t, tl, (pw as f64, ph as f64), k, 1., None) else {
             return [0; 4];
         };
         let (x, y) = (x.saturating_add(left as i64), y.saturating_add(top as i64));
@@ -1866,6 +2549,15 @@ impl Preview {
             y.clamp(0, ph as i64) as usize,
             y.saturating_add(sh as i64).clamp(0, ph as i64) as usize,
         );
+        let mix = |s: u8, d: u8, sa: f64| (s as f64 * sa + d as f64 * (1. - sa)) as u8;
+        let cover = |d: u8, sa: f64| (d as f64 + (255. - d as f64) * sa) as u8;
+        let one = px
+            .first_chunk::<4>()
+            .filter(|s| solid && a < 1. && px.chunks_exact(4).all(|p| p == *s));
+        let flat = one.map(|s| {
+            let blend = |i: usize, d: u8| if i < 3 { mix(s[i], d, a) } else { cover(d, a) };
+            [0, 1, 2, 3].map(|i| array::from_fn::<_, 256, _>(|d| blend(i, d as u8)))
+        });
         let paint = |from: usize, rows: &mut [u8]| {
             for (sy, row) in ((y0 + from / (pw * 4)) as i64 - y..).zip(rows.chunks_exact_mut(pw * 4)) {
                 let dst = &mut row[(x + x0 as i64) as usize * 4..][..(x1 - x0) * 4];
@@ -1874,12 +2566,17 @@ impl Preview {
                     dst.copy_from_slice(src);
                     continue;
                 }
+                if let Some(table) = &flat {
+                    dst.chunks_exact_mut(4)
+                        .for_each(|d| (0..4).for_each(|i| d[i] = table[i][d[i] as usize]));
+                    continue;
+                }
                 for (d, s) in dst.chunks_exact_mut(4).zip(src.chunks_exact(4)).filter(|(_, s)| solid || s[3] > 0) {
                     let sa = a * if solid { 1. } else { s[3] as f64 / 255. };
                     for i in 0..3 {
-                        d[i] = (s[i] as f64 * sa + d[i] as f64 * (1. - sa)) as u8;
+                        d[i] = mix(s[i], d[i], sa);
                     }
-                    d[3] = (d[3] as f64 + (255. - d[3] as f64) * sa) as u8;
+                    d[3] = cover(d[3], sa);
                 }
             }
         };
@@ -1904,20 +2601,28 @@ impl Preview {
             near(tl, t);
         }
         self.gather(tl, t, (pw, ph));
+        self.most_held = pw * ph * 4;
         let ink = if self.look.is_some() { 30 } else { 0 };
         let mut out = [ink, ink, ink, 255].repeat(pw * ph);
         (self.rough, self.back) = (false, !self.fast && t < self.at && self.at - t < 5. / tl.fps as f64);
-        self.shown = showing(tl, t);
+        (self.shown, self.chunk) = (showing(tl, t), chunk(tl, t, (pw * ph) as u64, *RAM / 3));
         let played = self.live && self.at < t && t < self.at + 0.25;
         self.at = t;
         let was = std::mem::replace(&mut self.was, (std::mem::take(&mut self.stills), std::mem::take(&mut self.texts)));
         self.mips[1] = std::mem::take(&mut self.mips[0]);
         self.groups[1] = std::mem::take(&mut self.groups[0]);
+        self.lately[1] = std::mem::take(&mut self.lately[0]);
         self.depths[1] = std::mem::take(&mut self.depths[0]);
+        self.carved[1] = std::mem::take(&mut self.carved[0]);
+        self.ups[1] = std::mem::take(&mut self.ups[0]);
         self.spare
             .extend(was.0.into_values().flatten().filter_map(|px| Arc::try_unwrap(px).ok()));
         self.seen = None;
+        self.filmed.clear();
         self.draw(&mut out, tl, t, (pw, ph), k, 0);
+        let reels = films();
+        self.decoders
+            .retain(|(k, _)| !Path::new(&k.0).starts_with(&reels) || self.filmed.contains(&k.0));
         if let Some(e) = self.chart(tl, (pw, ph)) {
             let size = (pw as f64, ph as f64);
             let deep = |c: &&Clip| c.video && c.depth.is_some() && c.kind != Kind::Model && live(c, t);
@@ -1930,11 +2635,11 @@ impl Preview {
                 trace(&mut out, (pw, ph), line, ink);
             }
         }
-        let soon = |c: &&Clip| c.kind == Kind::Video && t < c.start && c.start < t + 1.;
+        let once = self.once;
+        let soon = |c: &&Clip| !once && c.kind == Kind::Video && t < c.start && c.start < t + 1.;
         let next = tl.clips.iter().filter(soon).map(|c| c.start).fold(f64::MAX, f64::min);
         for c in tl.clips.iter().filter(soon).filter(|c| c.start == next) {
-            let (tw, th, ..) = place(c, (pw as f64, ph as f64), k);
-            let (key, first, rate) = Self::cell(c, c.start, tl.fps, (tw as usize, th as usize), self.fast);
+            let (key, first, rate) = Self::cell(c, c.start, tl.fps, seen(c, (pw, ph), k), self.fast);
             if !self.frames.contains(&(key.clone(), first))
                 && self.decoder(&key, first, first, rate).is_some()
                 && let Some((_, d)) = self.decoders.last_mut()
@@ -1950,13 +2655,15 @@ impl Preview {
         let gone = |c: &&Clip| back && c.kind == Kind::Video && c.video && c.scale.max() > 0. && c.end <= t + 1e-6 && t - 1. < c.end;
         let last = tl.clips.iter().filter(gone).map(|c| c.end).fold(f64::MIN, f64::max);
         for c in tl.clips.iter().filter(gone).filter(|c| c.end == last) {
-            let (tw, th, ..) = place(c, (pw as f64, ph as f64), k);
             let at = (((c.end - 1e-6) * fps).ceil() - 1.) / fps;
-            let (key, end, rate) = Self::cell(c, at, tl.fps, (tw as usize, th as usize), false);
+            let (key, end, rate) = Self::cell(c, at, tl.fps, seen(c, (pw, ph), k), false);
             self.ahead(&key, end + 1, rate);
         }
         self.spare.clear();
+        self.blank.clear();
         self.twins.clear();
+        self.copies.clear();
+        self.kin.clear();
         out
     }
 }
@@ -2249,7 +2956,7 @@ mod tests {
         let (mut back, mut played) = (Preview::default(), Preview::default());
         let shown = |pv: &mut Preview, k: i64| pv.frame(&tl, k as f64 / 30., (64, 36));
         let mut stepped: Vec<_> = (60..=100).rev().map(|k| shown(&mut back, k)).collect();
-        let key = (file.to_string_lossy().into_owned(), 64, 36);
+        let key = (file.to_string_lossy().into_owned(), 64, 36, [0, 0, 64, 36]);
         let kept = (0..500).any(|_| {
             thread::sleep(std::time::Duration::from_millis(10));
             shown(&mut back, 60);
@@ -2282,7 +2989,7 @@ mod tests {
         let (mut back, mut played) = (Preview::default(), Preview::default());
         let shown = |pv: &mut Preview, k: i64| pv.frame(&tl, k as f64 / 30., (64, 36));
         let mut stepped: Vec<_> = (70..=80).rev().map(|k| shown(&mut back, k)).collect();
-        let key = (files[0].to_string_lossy().into_owned(), 64, 36);
+        let key = (files[0].to_string_lossy().into_owned(), 64, 36, [0, 0, 64, 36]);
         let kept = (0..500).any(|_| {
             thread::sleep(std::time::Duration::from_millis(10));
             shown(&mut back, 70);
@@ -2376,6 +3083,40 @@ mod tests {
         assert!(
             thumb(&twin, 0., 64, 36, false).is_some_and(|px| Some(px) == thumb(&dir.join("low.mp4").to_string_lossy(), 0., 64, 36, false))
         );
+    }
+
+    // a single still reads only up to the frame it shows, also from a file it draws twice, so its decoders
+    // stop instead of reading ahead, and it shows the same pictures as the preview, also for a later frame
+    #[test]
+    fn stills_read_only_their_frame() {
+        let file = scratch("still-frame").join("a.mp4");
+        film(&file, "testsrc2=s=320x180:r=30:d=3", &[]);
+        let first = Clip {
+            src: file.to_string_lossy().into(),
+            w: 320,
+            h: 180,
+            end: 2.,
+            ..clip("video", "")
+        };
+        let again = Clip {
+            src_in: 0.1,
+            opacity: Val::Fixed(0.5),
+            ..first.clone()
+        };
+        let tl = timeline(30, (320, 180), 2., vec![first, again]);
+        let mut pv = Preview::default();
+        (pv.wait, pv.once) = (true, true);
+        assert!(pv.frame(&tl, 1., (320, 180)) == Preview::default().frame(&tl, 1., (320, 180)));
+        let from = std::time::Instant::now();
+        let running = |pv: &mut Preview| {
+            let all = pv.decoders.iter_mut().flat_map(|(_, d)| d.child.as_mut());
+            all.map(|c| c.try_wait().unwrap().is_none()).filter(|&r| r).count()
+        };
+        while running(&mut pv) > 0 && from.elapsed() < std::time::Duration::from_secs(10) {
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!((pv.decoders.len(), running(&mut pv)), (2, 0));
+        assert!(pv.frame(&tl, 1.5, (320, 180)) == Preview::default().frame(&tl, 1.5, (320, 180)));
     }
 
     // a video that is open but not being played holds only a little memory
@@ -2520,7 +3261,7 @@ mod tests {
             }
             thread::sleep(std::time::Duration::from_millis(10));
         }
-        let kept = key(&asking(&src, "packet=pts,flags"), &src).map(|k| k + "\nkeys");
+        let kept = key(&asking(&src, "v", "packet=pts,flags"), &src).map(|k| k + "\nkeys");
         assert_eq!(memo(kept, || (String::new(), false)), "0 30");
     }
 
@@ -2530,7 +3271,7 @@ mod tests {
         let file = scratch("changing").join("a.mp4");
         film(&file, "testsrc=s=64x36:r=30:d=2", &["-bf", "2", "-g", "30", "-sc_threshold", "0"]);
         let src: String = file.to_string_lossy().into();
-        let asked = || key(&asking(&src, "packet=pts,flags"), &src).map(|k| k + "\nkeys");
+        let asked = || key(&asking(&src, "v", "packet=pts,flags"), &src).map(|k| k + "\nkeys");
         let kept = |asked: Option<String>| memo(asked, || (String::new(), false));
         let wait = || {
             let busy = || SCANS.lock().unwrap().contains(&src);
@@ -2574,7 +3315,7 @@ mod tests {
         (0..500)
             .take_while(|_| busy())
             .for_each(|_| thread::sleep(std::time::Duration::from_millis(10)));
-        let kept = key(&asking(&src, "packet=pts,flags"), &src).map(|k| k + "\nkeys");
+        let kept = key(&asking(&src, "v", "packet=pts,flags"), &src).map(|k| k + "\nkeys");
         assert!(memo(kept, || ("unread".into(), false)) == "unread" && keys(&src).is_some());
     }
 
@@ -2589,7 +3330,7 @@ mod tests {
         (0..500)
             .take_while(|_| busy())
             .for_each(|_| thread::sleep(std::time::Duration::from_millis(10)));
-        let kept = key(&asking(&src, "packet=pts,flags"), &src).map(|k| k + "\nkeys");
+        let kept = key(&asking(&src, "v", "packet=pts,flags"), &src).map(|k| k + "\nkeys");
         assert!(memo(kept, || ("unread".into(), false)).is_empty() && keys(&src).is_none());
     }
 
@@ -2629,7 +3370,7 @@ mod tests {
     fn file_ends_start_no_decoders() {
         let file = scratch("end").join("a.mp4");
         film(&file, "testsrc=s=64x36:r=30:d=1", &[]);
-        let (mut pv, key) = (Preview::default(), (file.to_string_lossy().into_owned(), 64, 36));
+        let (mut pv, key) = (Preview::default(), (file.to_string_lossy().into_owned(), 64, 36, [0, 0, 64, 36]));
         let mut shown = |ks: std::ops::Range<i64>| ks.filter(|k| pv.video(key.clone(), *k, (30., 1.)).is_some()).count();
         assert_eq!(shown(20..31), 10);
         film(&file, "testsrc=s=64x36:r=30:d=3", &[]);
@@ -2857,6 +3598,76 @@ mod tests {
         (0..301).for_each(|_| drop(probe(&path)));
         assert!(shown(&mut pv) == shown(&mut Preview::default()));
     }
+
+    // a cut in a file whose video starts after its sound shows the same frame in the preview as in the export
+    #[test]
+    fn late_videos_match_export() {
+        let _tidy = TIDY.read();
+        let dir = scratch("late-video");
+        let [base, late] = ["base.mp4", "late.mp4"].map(|f| dir.join(f).to_string_lossy().to_string());
+        let src = "color=black:s=64x36:r=30:d=5,format=yuv420p,geq=lum='16+8*mod(N,25)':cb=128:cr=128";
+        film(Path::new(&base), src, &["-c:v", "mpeg4", "-q:v", "2", "-g", "12"]);
+        let args = ["-v", "error", "-itsoffset", "0.7", "-i", &base, "-f", "lavfi", "-i", "sine=d=6"];
+        let args = [&args[..], &["-c:v", "copy", &late]].concat();
+        assert!(origami_lang::status(ffmpeg().args(args)).unwrap().success());
+        let script = "settings({ size: [64, 36] })\nvideo('late.mp4').trim(4.1667, 4.9).speed(3)";
+        fs::write(dir.join("edit.js"), script).unwrap();
+        let tl = origami_lang::eval(&dir.join("edit.js"), true, crate::footprint).unwrap();
+        let out = dir.join("out.mp4").to_string_lossy().to_string();
+        crate::render(&tl, &out, &Default::default(), |_| {}).unwrap();
+        let args = ["-v", "error", "-i", &out, "-f", "rawvideo", "-pix_fmt", "gray", "-"];
+        let px = output(ffmpeg().args(args)).unwrap().stdout;
+        let frame = |lum: u8| (lum as f64 * 219. / 255. / 8.).round() as i64;
+        let made: Vec<i64> = px.chunks(64 * 36).map(|f| frame(f[18 * 64 + 32])).collect();
+        let shown = |k| frame(Preview::default().frame(&tl, k as f64 / 30., (64, 36))[(18 * 64 + 32) * 4]);
+        assert_eq!(made[0], 5);
+        assert_eq!(made, (0..made.len()).map(shown).collect::<Vec<_>>());
+    }
+
+    // a film with two pictures in it shows the one marked as the default, at its size, in the preview, in
+    // thumbnails and in an export
+    #[test]
+    fn films_show_their_default_picture() {
+        let _tidy = TIDY.read();
+        let dir = scratch("two-films");
+        let path = |name: &str| dir.join(name).to_string_lossy().to_string();
+        film(Path::new(&path("red.mp4")), "color=red:s=128x72:r=30:d=1", &[]);
+        film(Path::new(&path("blue.mp4")), "color=blue:s=64x36:r=30:d=1", &[]);
+        for (name, first, second, blue) in [
+            ("second.mov", "0", "default", true),
+            ("first.mov", "default", "0", false),
+            ("none.mkv", "0", "0", false),
+        ] {
+            let args = [
+                "-v",
+                "error",
+                "-i",
+                &path("red.mp4"),
+                "-i",
+                &path("blue.mp4"),
+                "-map",
+                "0:v",
+                "-map",
+                "1:v",
+                "-c",
+                "copy",
+            ];
+            let marks = ["-disposition:v:0", first, "-disposition:v:1", second, &path(name)];
+            assert!(origami_lang::status(ffmpeg().args(args).args(marks)).unwrap().success());
+            fs::write(dir.join("edit.js"), format!("settings({{ size: [64, 36] }})\nvideo('{name}')")).unwrap();
+            let tl = origami_lang::eval(&dir.join("edit.js"), true, crate::footprint).unwrap();
+            assert_eq!(tl.clips[0].w == 64, blue, "{name}");
+            let out = path("out.mp4");
+            crate::render(&tl, &out, &Default::default(), |_| {}).unwrap();
+            let args = ["-v", "error", "-i", &out, "-f", "rawvideo", "-pix_fmt", "bgra", "-"];
+            let made = output(ffmpeg().args(args)).unwrap().stdout;
+            let shown = Preview::default().frame(&tl, 0.5, (64, 36));
+            let small = thumb(&path(name), 0.5, 64, 36, false).unwrap();
+            let is_blue = |px: &[u8]| px[(18 * 64 + 32) * 4] > px[(18 * 64 + 32) * 4 + 2];
+            assert_eq!([is_blue(&made), is_blue(&shown), is_blue(&small)], [blue; 3], "{name}");
+        }
+    }
+
     // .ts and .mpg videos show the same frames in the preview as in the export, including when trimmed
     #[test]
     fn transport_streams_match_export() {
@@ -2869,6 +3680,10 @@ mod tests {
                 "a.ts",
                 &["-c:v", "h264_videotoolbox", "-allow_sw", "1", "-bf", "3", "-g", "24", "-c:a", "aac"][..],
             ),
+            (
+                "h.ts",
+                &["-c:v", "hevc_videotoolbox", "-allow_sw", "1", "-bf", "2", "-g", "24", "-c:a", "aac"],
+            ),
             ("a.mpg", &["-c:v", "mpeg1video", "-q:v", "3", "-g", "12", "-bf", "2", "-c:a", "ac3"]),
         ] {
             film(
@@ -2879,6 +3694,7 @@ mod tests {
         }
         for (file, fps, trim, frames) in [
             ("a.ts", 30, "trim(0.72, 2.2)", 44),
+            ("h.ts", 30, "trim(0.72, 2.2)", 44),
             ("a.mpg", 30, "trim(2.5)", 45),
             ("a.mpg", 24, "trim(0.72, 2.2)", 36),
         ] {
@@ -2899,6 +3715,63 @@ mod tests {
                 })
                 .collect();
             assert!(px.len() == frames * 64 * 36 && wrong.is_empty(), "{file} {trim} {wrong:?}");
+        }
+    }
+
+    // a clip cut just before a keyframe of an HEVC file with open groups, where that picture is stored after the
+    // keyframe, starts on it in the preview and in an export, also with sound at 8 times the speed, and a file with
+    // closed groups is read as before
+    #[test]
+    fn open_groups_start_on_their_frame() {
+        let _tidy = TIDY.read();
+        let dir = scratch("open-gop");
+        let src = "color=black:s=320x180:r=30:d=3,format=yuv420p,geq=lum='16+2*N':cb=128:cr=128";
+        let codec = [
+            "-c:v",
+            "hevc_videotoolbox",
+            "-allow_sw",
+            "1",
+            "-tag:v",
+            "hvc1",
+            "-b:v",
+            "3M",
+            "-bf",
+            "2",
+            "-g",
+            "30",
+        ];
+        for (file, more, marked) in [("open.mp4", &[][..], true), ("closed.mp4", &["-flags", "+cgop"], false)] {
+            let path = dir.join(file).to_string_lossy().to_string();
+            let inputs = ["-v", "error", "-f", "lavfi", "-i", src, "-f", "lavfi", "-i", "sine=r=48000:d=3"];
+            let args = [&inputs, &codec[..], more, &[&path]].concat();
+            if !origami_lang::status(ffmpeg().args(args)).unwrap().success() {
+                return;
+            }
+            assert_eq!(
+                (lead(&path) > 0., sealed(&path, 1., 3.), sealed(&path, 0., 0.5)),
+                (marked, !marked, true)
+            );
+            let script = format!("settings({{ size: [64, 36] }})\nvideo('{file}').trim(1.966667, 2.1)");
+            fs::write(dir.join("edit.js"), script).unwrap();
+            let tl = origami_lang::eval(&dir.join("edit.js"), true, crate::footprint).unwrap();
+            let out = dir.join("out.mp4").to_string_lossy().to_string();
+            crate::render(&tl, &out, &Default::default(), |_| {}).unwrap();
+            let args = ["-v", "error", "-i", &out, "-f", "rawvideo", "-pix_fmt", "gray", "-"];
+            let px = output(ffmpeg().args(args)).unwrap().stdout;
+            let made: Vec<u8> = px.chunks(64 * 36).map(|f| f[18 * 64 + 32]).collect();
+            let shown = (0..4).map(|k| Preview::default().frame(&tl, k as f64 / 30., (64, 36))[(18 * 64 + 32) * 4]);
+            let frames = |lums: Vec<u8>| lums.iter().map(|l| (*l as f64 * 219. / 510.).round() as i64).collect::<Vec<_>>();
+            assert_eq!(
+                (frames(made), frames(shown.collect())),
+                (vec![59, 60, 61, 62], vec![59, 60, 61, 62]),
+                "{file}"
+            );
+            if marked {
+                let script = format!("settings({{ size: [64, 36] }})\nvideo('{file}').trim(2.133333, 2.4).speed(8)");
+                fs::write(dir.join("edit.js"), script).unwrap();
+                let tl = origami_lang::eval(&dir.join("edit.js"), true, crate::footprint).unwrap();
+                crate::render(&tl, &out, &Default::default(), |_| {}).unwrap();
+            }
         }
     }
 
@@ -3023,6 +3896,37 @@ mod tests {
         assert!(Preview::default().frame(&tl, 0., (0, 0)).is_empty());
     }
 
+    // a turned shape far bigger than the frame is drawn from only the part of it the frame can show,
+    // and looks the same as when drawn from all of it
+    #[test]
+    fn turned_shapes_draw_only_what_shows() {
+        let size = (160., 90.);
+        for (deg, w, h, x) in [
+            (12., 4000, 3000, 0.4),
+            (-33., 300, 40, 0.97),
+            (90., 30, 500, 0.1),
+            (200., 170, 100, 0.5),
+        ] {
+            let c = Clip {
+                w,
+                h,
+                rotate: Val::Fixed(deg),
+                pos: (Some(Val::Fixed(x)), Some(Val::Fixed(0.5))),
+                mid: true,
+                ..clip("rect", "")
+            };
+            let (tw, th, ..) = place(&c, size, 1.);
+            let (tw, th) = (tw as usize, th as usize);
+            let all = shape::cut(&c, size, 1., 0, [0, 0, tw, th], rgba(&c.color));
+            let mut want = [0, 0, 0, 255].repeat(160 * 90);
+            let at = seat(&c, size, (tw as f64, th as f64), 0.);
+            blit(&mut want, (160, 90), &all, (tw, th), 1., deg, at, 1., false, [0, 0, tw, th]);
+            let (tl, mut pv) = (timeline(30, (160, 90), 1., vec![c]), Preview::default());
+            assert_eq!(pv.frame(&tl, 0., (160, 90)), want);
+            assert!(pv.stills.values().flatten().map(|px| px.len()).sum::<usize>() <= (tw * th).min(8 * 160 * 90) * 4);
+        }
+    }
+
     // a mac with 8 gb of memory or less keeps fewer frames and videos in memory than a bigger mac
     #[test]
     fn limits_follow_the_machine() {
@@ -3035,9 +3939,97 @@ mod tests {
             ..Default::default()
         };
         for i in 0..9 {
-            pv.decoder(&(format!("/none/{i}.mp4"), 64, 36), 0, 0, (30., 1.));
+            pv.decoder(&(format!("/none/{i}.mp4"), 64, 36, [0, 0, 64, 36]), 0, 0, (30., 1.));
         }
         assert_eq!(pv.decoders.len(), 4);
+    }
+
+    // text is drawn from its outlines at its exact place for its whole life when only its position moves between
+    // pixels, and not when it is still, moves in whole pixels, or its size or angle changes
+    #[test]
+    fn only_drifting_text_is_drawn_between_pixels() {
+        let dir = scratch("drift");
+        let fine = |how: &str| {
+            let src = format!("settings({{ size: [64, 40] }})\nstack(color('#203040'), text('hi', {{ size: 20 }}){how}).for(1)");
+            let (tl, mut pv) = (script(&dir, &src), Preview::default());
+            let texts = (0..12).map(|i| {
+                let t = i as f64 / 30.;
+                assert!(
+                    pv.frame(&tl, t, (64, 40)) == Preview::default().frame(&tl, t, (64, 40)),
+                    "{how} {t}"
+                );
+                pv.texts.len()
+            });
+            texts.max().unwrap()
+        };
+        let slow = "(t, d, T) => 0.1 + T / 10";
+        assert_eq!(fine(&format!(".pos({slow}, 0.2)")), 1);
+        for how in [
+            ".pos(0.111, 0.222).blend('multiply')".into(),
+            ".pos(() => 0.111, 0.222)".into(),
+            ".pos((t, d, T) => (5 + Math.round(T * 30)) / 64, 0.2)".into(),
+            format!(".pos({slow}, 0.2).scale((t, d, T) => 1 + Math.sin(T * 9) / 9)"),
+            format!(".pos({slow}, 0.2).rotate((t, d, T) => Math.max(0, 5 - T * 30))"),
+        ] {
+            assert_eq!(fine(&how), 0, "{how}");
+        }
+    }
+
+    // an export sends a frame again only while nothing in it changes, whatever makes it change, also in a clip that
+    // starts between two frames
+    #[test]
+    fn unchanged_frames_repeat() {
+        let _tidy = TIDY.read();
+        let dir = scratch("repeats");
+        film(&dir.join("a.mp4"), "testsrc2=s=64x36:r=10:d=1", &[]);
+        let (deep, go) = (
+            "rect(30, 20, { color: '#f04020' }).centered().depth(0.2)",
+            "rect(20, 9, { color: '#40f020' }).pos(t => t, 0.2)",
+        );
+        let calm = "rect(30, 20, { color: '#f04020' }).centered()";
+        for (many, open, src) in [
+            (11, 0, format!("{calm}.rotate(20), {deep}.rotateY(30)")),
+            (
+                11,
+                180,
+                format!("{deep}.rotateY(30), light({{ shadow: true }}), camera().pos(0.4, 0.5)"),
+            ),
+            (6, 0, format!("{deep}.pos(t => t < 0.15 ? t : 0.5, 0.5)")),
+            (5, 180, format!("{deep}.pos(t => t < 0.15 ? t : 0.5, 0.5)")),
+            (10, 0, format!("{deep}, {deep}.pos(0.1, 0.1).at(0.2)")),
+            (9, 0, format!("{deep}.pos(t => t < 0.15 ? 0.2 : 0.5, 0.5).at(0.05)")),
+            (8, 0, format!("{go}.fps(10)")),
+            (8, 0, format!("stack({go}, {calm}).merge().fps(10)")),
+            (8, 0, "video('a.mp4').rotate(5)".into()),
+            (0, 0, format!("stack({go}, {calm}).merge()")),
+            (0, 0, format!("{calm}.matte({go})")),
+            (0, 0, format!("{deep}, light().pos(t => t, 0.5)")),
+            (0, 0, format!("stack({deep}, light().pos(t => t, 0.5)).merge()")),
+            (0, 0, format!("{deep}, camera().pos(t => t, 0.5)")),
+            (0, 0, format!("{deep}, camera({{ focus: t => t }})")),
+            (0, 0, format!("{deep}, camera().aim(t => t, 0.5, 0)")),
+            (0, 0, format!("{deep}.parent(empty().rotate(t => t * 90))")),
+            (0, 0, format!("{calm}.noise(0.4, t => t * 30)")),
+            (0, 0, format!("{calm}.blur(t => 1 + t * 9)")),
+            (0, 0, "text('abcd', { size: 9 }).shown(t => t)".into()),
+            (0, 0, format!("{calm}.fade(0.4)")),
+        ] {
+            let tl = script(
+                &dir,
+                &format!("settings({{ fps: 30, size: [64, 36], shutter: {open} }})\nstack({src}).for(0.4)"),
+            );
+            let mut pv = Preview {
+                wait: true,
+                ..Default::default()
+            };
+            let shown: Vec<_> = (0..12).map(|k| pv.frame(&tl, k as f64 / 30., (64, 36))).collect();
+            let mut last = HashMap::new();
+            let same: Vec<usize> = (0..11)
+                .filter(|&k| Preview::repeats(&tl, 0, (k as f64 / 30., (k + 1) as f64 / 30.), &mut last))
+                .collect();
+            assert_eq!(same.len(), many, "{src} {same:?}");
+            assert!(same.iter().all(|&k| shown[k] == shown[k + 1]), "{src}");
+        }
     }
 
     // a group of clips that do not move is drawn once and reused, and always looks the same as drawing it fresh
@@ -3066,6 +4058,99 @@ mod tests {
             assert!(px[0] != px[1] && px[1] != px[2] && px[1].chunks_exact(4).all(|p| p == [0, 0, 0, 255]));
             assert_eq!((pv.stills.is_empty(), pv.groups[0].len()), (kept, kept as usize));
         }
+    }
+
+    // still layers under a moving one are drawn once, are drawn again when one of them changes or the moving one comes
+    // to rest and joins them, and every frame looks the same as one drawn fresh
+    #[test]
+    fn still_layers_are_drawn_once() {
+        let dir = scratch("backdrop");
+        let tl = script(
+            &dir,
+            "settings({ size: [64, 36] })\nstack(color('#203040'), color('#000000').opacity(0.5), cat(rect(9, 9).for(0.5), text('hi', { size: 9 }).for(0.5)), rect(9, 9, { color: '#ff0000' }).pos(keys([0, 0.1], [1, 0.9]), 0.5)).for(1)",
+        );
+        let (mut pv, mut drawn) = (Preview::default(), 0);
+        for (i, w) in (0..30).map(|i| (i, 64)).chain([(29, 32), (3, 32), (3, 64)]) {
+            let (t, size) = (i as f64 / 30., (w, w * 9 / 16));
+            assert!(pv.frame(&tl, t, size) == Preview::default().frame(&tl, t, size), "{t}");
+            let held = pv.backdrop.as_mut().unwrap();
+            assert_eq!((held.0.len(), pv.stills.len()), (3 + (i == 29) as usize, 4), "{i}");
+            drawn += held.3.2.insert("seen".into()) as usize;
+        }
+        assert_eq!(drawn, 6);
+    }
+
+    // layers that hold still for a while under a moving clip are kept as one picture for as long as they hold, a merged
+    // and blurred group among them, and every frame looks the same as one drawn fresh, in any order, played or stepped
+    #[test]
+    fn layers_at_rest_are_kept() {
+        let dir = scratch("atrest");
+        let tl = script(
+            &dir,
+            "settings({ size: [64, 36] })\nstack(color('#203040'), stack(rect(30, 20, { color: '#ff0000' })).merge().blur(2).scale(1.07).opacity(keys([0, 0], [0.3, 1], [0.7, 1], [0.9, 0.2])), color('#000000').opacity(keys([0, 0], [0.4, 0.5])), rect(9, 9).pos(keys([0, 0.1], [1, 0.9]), 0.5)).for(1)",
+        );
+        let (mut pv, mut kept) = (Preview::default(), vec![]);
+        for (n, i) in (0..30).chain([20, 5, 14, 28, 13, 12, 19]).enumerate() {
+            let (t, live) = (i as f64 / 30., n % 5 == 0);
+            let mut fresh = Preview {
+                live,
+                ..Preview::default()
+            };
+            pv.live = live;
+            assert!(pv.frame(&tl, t, (64, 36)) == fresh.frame(&tl, t, (64, 36)), "{t}");
+            let under = pv.backdrop.as_mut().unwrap();
+            kept.push((under.0.len(), under.3.2.insert("seen".into())));
+        }
+        let whole = |new: bool| kept.iter().filter(|k| **k == (4, new)).count();
+        assert!(
+            kept[5] == (1, false) && kept[16] == (4, false) && kept[29].0 == 5 && (whole(true), whole(false)) == (6, 11),
+            "{kept:?}"
+        );
+    }
+
+    // a still picture under a moving clip and a merged group holding one are drawn once, are drawn again when the file
+    // appears, is replaced, or is written over with another length at the same time of day, and every frame looks the same
+    // as one drawn fresh, played or stepped
+    #[test]
+    fn still_pictures_are_drawn_once() {
+        let (dir, mut first) = (scratch("stillpicture"), vec![]);
+        let file = dir.join("a.png");
+        film(&file, "testsrc=s=64x36", &["-frames:v", "1"]);
+        let tl = script(
+            &dir,
+            "settings({ size: [64, 36] })\nstack(image('a.png'), stack(image('a.png')).merge().blur(3).opacity(keys([0, 0.2], [1, 0.9])), rect(9, 9).pos(keys([0, 0.1], [1, 0.9]), 0.5)).for(1)",
+        );
+        fs::remove_file(&file).unwrap();
+        let (mut pv, mut drawn) = (Preview::default(), [0, 0]);
+        for i in 0..24 {
+            match i {
+                6 => film(&file, "testsrc=s=64x36", &["-frames:v", "1"]),
+                12 => {
+                    first = fs::read(&file).unwrap();
+                    film(&file, "color=red:s=64x36", &["-frames:v", "1"]);
+                }
+                18 => {
+                    let (at, long) = (fs::metadata(&file).unwrap(), first.len() as u64);
+                    fs::write(&file, &first).unwrap();
+                    let now = fs::File::options().write(true).open(&file).unwrap();
+                    now.set_modified(at.modified().unwrap()).unwrap();
+                    assert!(at.len() != long && lut::stamp(&file.to_string_lossy()).is_some_and(|s| s.3 == at.modified().ok()));
+                }
+                _ => {}
+            }
+            let (t, live) = (i as f64 / 30., i % 6 < 3);
+            let mut fresh = Preview {
+                live,
+                ..Preview::default()
+            };
+            pv.live = live;
+            assert!(pv.frame(&tl, t, (64, 36)) == fresh.frame(&tl, t, (64, 36)), "{t}");
+            let (under, group) = (pv.backdrop.as_mut().unwrap(), pv.groups[0].values_mut().next().unwrap());
+            assert_eq!(under.0.len(), 1);
+            drawn[0] += under.3.2.insert("seen".into()) as usize;
+            drawn[1] += group.3.2.insert("seen".into()) as usize;
+        }
+        assert_eq!(drawn, [4, 4]);
     }
 
     // a merged group that does not change is drawn once and kept small, and looks the same as one redrawn every frame
@@ -3101,6 +4186,227 @@ mod tests {
             let ((kept, small), (fresh, none)) = (draw(vec![]), draw(vec![ghost.clone()]));
             assert!(kept == fresh && kept[0] != kept[1] && small < Some(64 * 36 * 2) && none.is_none());
         }
+    }
+
+    // a merged group far away in 3d is drawn at the size it shows instead of the size of the frame, and looks as if drawn at
+    // full size, while one holding noise, fractal noise or a model is drawn at the size of the frame
+    #[test]
+    fn far_groups_are_drawn_at_the_size_they_show() {
+        let dir = scratch("fargroup");
+        fs::write(dir.join("m.glb"), "x").unwrap();
+        let shot = |inner: &str, casts: &str| {
+            let src = format!(
+                "settings({{ fps: 30, size: [640, 360] }})
+stack(color('#000000'), stack(rect(300, 200, {{ color: '#ff8800' }}).centered().pos(0.5, 0.5),
+  text('Far', {{ size: 80 }}).centered().pos(0.5, 0.5){inner}).merge().depth(3){casts}).for(0.1)"
+            );
+            let mut pv = Preview::default();
+            let px = pv.frame(&crate::tests::script(&dir, &src), 0., (640, 360));
+            (px, pv.mips[0].values().map(|m| m.size()).collect::<Vec<_>>())
+        };
+        let ((small, size), (full, whole)) = (shot("", ""), shot("", ".casts()"));
+        let kept = [shot("", ".noise(0.2)"), shot("", ".fractal()"), shot(", model('m.glb')", "")].map(|s| s.1);
+        let off: Vec<_> = small.iter().zip(&full).map(|(a, b)| a.abs_diff(*b) as u64).collect();
+        let (most, sum) = (off.iter().max(), off.iter().sum::<u64>());
+        assert!(
+            size == [(320., 180.)] && whole == [(640., 360.)] && kept.iter().all(|k| *k == whole),
+            "{size:?} {whole:?} {kept:?}"
+        );
+        assert!(most < Some(&96) && sum < off.len() as u64 / 16, "{most:?} {sum}");
+    }
+
+    // a video scaled past the frame is decoded only as far as the frame can show it, with the same pixels as decoding it whole
+    #[test]
+    fn videos_past_the_frame_decode_only_what_shows() {
+        let dir = scratch("pastframe");
+        film(&dir.join("a.mp4"), "testsrc2=s=64x36:r=30:d=1", &["-pix_fmt", "yuv420p"]);
+        let tl = crate::tests::script(&dir, "settings({ fps: 30, size: [64, 36] })\nvideo('a.mp4').scale(4).pos(0.3, 0.6)");
+        let mut pv = Preview::default();
+        let shown = pv.frame(&tl, 0.5, (64, 36));
+        let ((key, i), part) = pv
+            .frames
+            .iter()
+            .max_by_key(|f| f.1.len())
+            .map(|(k, p)| (k.clone(), p.clone()))
+            .unwrap();
+        let ([x, y, w, h], (tw, th)) = (key.3, (key.1, key.2));
+        let whole = pv.video((key.0.clone(), tw, th, [0, 0, tw, th]), i, (30., 1.)).unwrap();
+        assert!(shown.iter().any(|&v| v > 0) && w * h * 3 < tw * th, "{:?}", key.3);
+        assert!(*part == lift(&whole, [0, 0, tw, th], [x, y, x + w, y + h]));
+    }
+
+    // a picture in 3d is drawn no bigger than the larger of its file and the frame, over two frames, unless it has grain
+    #[test]
+    fn pictures_in_3d_are_never_drawn_past_their_size() {
+        let dir = scratch("bigpicture");
+        film(&dir.join("a.png"), "testsrc=s=640x360", &["-frames:v", "1"]);
+        let shot = |extra: &str| {
+            let src = format!("settings({{ fps: 30, size: [320, 180] }})\nstack(color('#04050a'), {extra}camera({{ lens: 24 }})).for(1)");
+            let (tl, mut pv) = (crate::tests::script(&dir, &src), Preview::default());
+            let px = pv.frame(&tl, 0., (320, 180));
+            pv.frame(&tl, 1. / 30., (320, 180));
+            let read = pv.stills.iter().chain(&pv.was.0).filter(|s| s.0.contains("a.png"));
+            (px, read.flat_map(|s| s.1).map(|p| p.len()).max())
+        };
+        let map = |fx: &str| {
+            shot(&format!(
+                "image('a.png').scale(8).centered().pos(0.5, 0.5).depth(0.5).rotateX(60){fx}, "
+            ))
+        };
+        let ((none, _), (flat, most), (_, grain)) = (shot(""), map(""), map(".noise(0.2)"));
+        assert!(flat != none && most == Some(640 * 360 * 4) && grain > most, "{most:?} {grain:?}");
+    }
+
+    // 3d clips behind the camera at every shutter sample, or fully transparent, are not drawn, and the frame stays the same;
+    // a picture behind the camera is read once and kept, and so is a merged group that blinks
+    #[test]
+    fn clips_behind_the_camera_or_unseen_are_not_drawn() {
+        let dir = scratch("behind");
+        film(&dir.join("a.png"), "testsrc=s=64x36", &["-frames:v", "1"]);
+        let shot = |extra: &str| {
+            let src = format!(
+                "settings({{ fps: 30, size: [160, 90], shutter: 180 }})
+const ring = j => path([[0.2, 0.2], [0.8, 0.3 + j * 0.1], [0.5, 0.9]], {{ width: 4, closed: true, color: '#2ad8ff' }})
+stack(color('#04050a'), rect(60, 40, {{ color: '#ff8800' }}).centered().pos(0.5, 0.5).depth(1), {extra}
+  camera({{ lens: 24 }})).for(1)"
+            );
+            let mut pv = Preview::default();
+            let px = pv.frame(&crate::tests::script(&dir, &src), 0.5, (160, 90));
+            (
+                px,
+                pv.stills
+                    .values()
+                    .chain(pv.was.0.values())
+                    .flatten()
+                    .map(|p| p.len())
+                    .sum::<usize>(),
+            )
+        };
+        let moving = |casts: &str| format!("...[0, 1, 2].map(j => ring(j).depth(keys([0, -1 - j], [1, -2 - j])){casts}),");
+        let ((none, bare), (gone, kept), (cast, all)) = (shot(""), shot(&moving("")), shot(&moving(".casts()")));
+        let ((clear, held), (lit, seen)) = (
+            shot("...[0, 1, 2].map(j => ring(j).depth(2).opacity(0)),"),
+            shot("ring(0).depth(2),"),
+        );
+        let (tl, mut pv) = (
+            crate::tests::script(
+                &dir,
+                "settings({ fps: 30, size: [160, 90] })\nstack(image('a.png').depth(-2)).for(1)",
+            ),
+            Preview::default(),
+        );
+        let mut read = |i: usize| {
+            pv.frame(&tl, i as f64 / 30., (160, 90));
+            let px = pv.stills.iter().find(|s| s.0.contains("a.png")).and_then(|s| s.1.as_ref());
+            px.map(Arc::as_ptr)
+        };
+        let first = read(0);
+        assert!(first.is_some() && (1..4).all(|i| read(i) == first));
+        let blink = "settings({ fps: 30, size: [160, 90] })
+stack(stack(rect(60, 40, { color: '#ff8800' })).merge().depth(1).opacity(t => Math.round(t * 30) % 2 ? 0 : 1)).for(1)";
+        let (tl, mut pv) = (crate::tests::script(&dir, blink), Preview::default());
+        let mut group = |i: usize| {
+            pv.frame(&tl, i as f64 / 30., (160, 90));
+            pv.groups[0].values().next().map(|g| Arc::as_ptr(&g.2.1))
+        };
+        let first = group(0);
+        assert!(first.is_some() && (1..4).all(|i| group(i) == first));
+        assert!(gone == cast && kept == bare && all > bare, "{} {kept} {bare} {all}", gone == cast);
+        assert!(
+            clear == none && held == bare && lit != none && seen > bare,
+            "{} {held} {seen}",
+            clear == none
+        );
+    }
+
+    // a big 3d shape is drawn only where it can reach the frame, with or without a vignette, and not at all when it is
+    // off screen, and looks the same
+    #[test]
+    fn shapes_in_3d_draw_only_what_can_be_seen() {
+        let dir = scratch("seenpart");
+        let shot = |clip: String| {
+            let src = format!("settings({{ fps: 30, size: [320, 180] }})\nstack({clip}).for(0.1)");
+            let mut pv = Preview::default();
+            let px = pv.frame(&crate::tests::script(&dir, &src), 0., (320, 180));
+            (px, pv.stills.values().flatten().map(|p| p.len()).sum::<usize>())
+        };
+        let card = |x: f64, casts: &str| {
+            shot(format!(
+                "star(9, 600, 480, {{ color: '#ff8800' }}).centered().pos({x}, 0.5).rotateY(40).depth(0.2){casts}"
+            ))
+        };
+        let floor = |casts: &str| {
+            shot(format!(
+                "path([[-12, -2.3], [13, -2.3], [13, 3.3], [-12, 3.3]], {{ color: '#ff8800' }}).centered().pos(0.5, 0.51).rotateX(89).depth(0.5){casts}"
+            ))
+        };
+        let ((part, kept), (whole, all)) = (card(0.9, ""), card(0.9, ".casts()"));
+        let ((gone, held), (none, had)) = (card(4., ""), card(4., ".casts()"));
+        let ((low, _), (flat, _)) = (floor(""), floor(".casts()"));
+        assert!(part == whole && kept > 0 && kept * 2 < all, "{} {kept} {all}", part == whole);
+        assert!(gone == none && held == 0 && had > 0, "{held} {had}");
+        let vig = ".vignette({ amount: -2, midpoint: 30, feather: 60 })";
+        let ((dim, shown), (dark, every)) = (card(0.9, vig), card(0.9, &format!("{vig}.casts()")));
+        assert!(
+            dim == dark && dim != part && shown > 0 && shown * 2 < every,
+            "{} {shown} {every}",
+            dim == dark
+        );
+        let off = low.iter().zip(&flat).filter(|(a, b)| a != b).count();
+        assert!(off == 0 && flat != none, "{off}");
+        let sea = |shape: &str, casts: &str| {
+            let look = "camera({ lens: 28 }).pos(0.3, 0.45).depth(-0.6).rotateY(-10)";
+            shot(format!("{shape}.pos(0.5, 0.8).rotateX(-82).rotate(12){casts}, {look}")).0
+        };
+        for shape in [
+            "star(40, 2000, 1734, { color: '#d8b070' }).centered()",
+            "path([[-2.6, -4], [3.6, -4], [3.4, 5], [-2.4, 5]], { color: '#d8b070' })",
+        ] {
+            assert!(sea(shape, "") == sea(shape, ".casts()"), "{shape}");
+        }
+    }
+
+    // merged groups drawn one after another in a frame each start from a clear picture, after mattes too
+    #[test]
+    fn merged_groups_start_clear() {
+        let group = |id: u32, opacity: f64| Clip {
+            id,
+            w: 64,
+            h: 36,
+            opacity: Val::Fixed(opacity),
+            ..clip("group", "")
+        };
+        let dot = |into: u32, (x, y): (f64, f64)| Clip {
+            into,
+            w: 8,
+            h: 6,
+            color: "#00ff00".into(),
+            pos: (Some(Val::Fixed(x)), Some(Val::Fixed(y))),
+            ..clip("rect", "")
+        };
+        let cutout = Clip {
+            matte: Some((5, "alpha".into())),
+            ..dot(7, (0.45, 0.45))
+        };
+        let mask = Clip {
+            into: 5,
+            w: 64,
+            h: 36,
+            ..clip("rect", "")
+        };
+        let first = vec![group(7, 0.5), cutout, mask];
+        let second = vec![group(8, 1.), dot(8, (0.1, 0.1)), dot(8, (0.8, 0.8))];
+        let draw = |clips: Vec<Clip>| Preview::default().frame(&timeline(1, (64, 36), 1., clips), 0., (64, 36));
+        let (both, one, two, none) = (
+            draw([first.clone(), second.clone()].concat()),
+            draw(first),
+            draw(second),
+            draw(vec![]),
+        );
+        let px = |f: &Vec<u8>| f.chunks_exact(4).map(<[u8]>::to_vec).collect::<Vec<_>>();
+        let (one, two, none) = (px(&one), px(&two), px(&none));
+        let fair = (0..none.len()).map(|i| if one[i] != none[i] { &one[i] } else { &two[i] });
+        assert!(px(&both).iter().eq(fair) && one != none && two != none);
     }
 
     // a group at a lower frame rate is drawn once a step, looks the same as drawn fresh, and shows edits to its clips and mattes at once
@@ -3181,6 +4487,112 @@ mod tests {
         assert!(blue(&mut pv, 2));
     }
 
+    // a merged group used again in the same frame is drawn once, and every use looks the same as drawing it alone
+    #[test]
+    fn copies_of_a_group_are_drawn_once() {
+        let place = |id: u32, more: &str| Clip {
+            id,
+            w: 64,
+            h: 36,
+            ..clip("group", more)
+        };
+        let cast = |id: u32, ink: &str, cut: bool| {
+            let dot = Clip {
+                into: id,
+                w: 12,
+                h: 8,
+                color: ink.into(),
+                pos: (Some(Val::Frames(1, vec![0.2, 0.4, 0.6], vec![])), None),
+                ..clip("rect", "")
+            };
+            let cutout = Clip {
+                matte: cut.then(|| (id + 2, "alpha".into())),
+                opacity: Val::Fixed(0.5),
+                ..dot.clone()
+            };
+            let hole = Clip {
+                into: id + 2,
+                h: 3,
+                ..dot.clone()
+            };
+            let inner = Clip {
+                into: id,
+                ..place(id + 1, r#","fx":[{"blur":2}]"#)
+            };
+            let deep = Clip {
+                into: id + 1,
+                rotate: Val::Fixed(30.),
+                ..dot.clone()
+            };
+            vec![dot, inner, deep, cutout, hole]
+        };
+        let blurred = place(20, r#","fx":[{"blur":3}]"#);
+        let tl = |ink: &str, cut: bool| {
+            let all = [
+                vec![place(10, "")],
+                cast(10, "#00ff00", true),
+                vec![blurred.clone()],
+                cast(20, ink, cut),
+            ];
+            timeline(30, (64, 36), 1., all.concat())
+        };
+        let split = |ink: &str, cut: bool| {
+            let mut tl = tl(ink, cut);
+            tl.clips.iter_mut().filter(|c| c.into == 20).for_each(|c| c.total += 1.);
+            tl
+        };
+        for (ink, cut, shared) in [("#00ff00", true, true), ("#ff0000", true, false), ("#00ff00", false, false)] {
+            for (tl, shared) in [(tl(ink, cut), shared), (split(ink, cut), false)] {
+                assert_eq!(alike(&tl, &kin(&tl, 0.).cast, 10, 20), shared);
+            }
+            assert!(!shared || kin(&tl(ink, cut), 0.).like.values().any(|g| g.iter().map(|g| g.1).eq([10, 20])));
+            let (mut pv, mut apart) = (Preview::default(), Preview::default());
+            let px = [0, 1, 2].map(|i| pv.frame(&tl(ink, cut), i as f64 / 30., (64, 36)));
+            assert!((0..3).all(|i| px[i] == apart.frame(&split(ink, cut), i as f64 / 30., (64, 36))));
+            assert!(px[0] != px[1] && px[1] != px[2] && pv.copies.is_empty());
+        }
+    }
+
+    // a merged group seen on screen and again as the matte of a 3d clip is drawn for each, as the lens blurs only the one on screen
+    #[test]
+    fn mattes_share_no_blurred_groups() {
+        let dir = crate::tests::scratch("matte-copies");
+        let card = "() => stack(rect(20, 20).centered().pos(0.5, 0.5).depth(0.5), camera({ aperture: 900, focus: 0.1 })).merge()";
+        let frame = |made: String| {
+            let src = format!(
+                "settings({{ size: [64, 36] }})\n{made}\nstack(color('#203040'), rect(64, 36, {{ color: '#ff0000' }}).depth(0.2).matte(a()), b().pos(0.2, 0), camera({{ aperture: 900, focus: 0.2 }})).for(1)"
+            );
+            Preview::default().frame(&crate::tests::script(&dir, &src), 0., (64, 36))
+        };
+        assert!(frame(format!("const a = {card}, b = a")) == frame(format!("const a = {card}\nconst b = {card}")));
+    }
+
+    // pictures of merged groups kept for later in the frame stay under a limit, and those used again soonest are kept
+    #[test]
+    fn held_copies_stay_under_a_limit() {
+        let mut pv = Preview {
+            most_held: 8,
+            ..Default::default()
+        };
+        let copy = |next: usize, len: usize| {
+            (
+                (0, (1, 1), 0, false),
+                vec![(next, 7)],
+                (Arc::new(vec![0; len]), [0; 4]),
+                Trail::default(),
+            )
+        };
+        let mut left = |next: usize, len: usize| {
+            pv.hold(copy(next, len));
+            pv.copies.iter().map(|c| c.1[0].0).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            [left(9, 4), left(5, 4), left(7, 4), left(8, 4)],
+            [vec![9], vec![9, 5], vec![5, 7], vec![5, 7]]
+        );
+        assert!(left(1, 9).is_empty());
+    }
+
     // while playing, a blurred clip shown small is blurred at that small size, close to the exact still picture
     #[test]
     fn small_blurs_play_at_their_drawn_size() {
@@ -3251,9 +4663,12 @@ mod tests {
                 ..c.clone()
             };
             let (tl, mut pv) = (timeline(30, (200, 100), 1., vec![]), Preview::default());
-            let (plain, ..) = pv.layer(c, 0., &tl, (200., 100.), 1., 1.).unwrap();
-            let (got, (w, h), ..) = pv.layer(&graded, 0., &tl, (200., 100.), 1., 1.).unwrap();
-            assert_eq!(*got, *grade::paint(graded.grade.as_ref().unwrap(), plain, (w, h), vec![]));
+            let (plain, ..) = pv.layer(c, 0., &tl, (200., 100.), 1., 1., None).unwrap();
+            let (got, (w, h), ..) = pv.layer(&graded, 0., &tl, (200., 100.), 1., 1., None).unwrap();
+            assert_eq!(
+                *got,
+                *grade::paint(graded.grade.as_ref().unwrap(), plain, (w, h), [0, 0, w, h], vec![])
+            );
         }
     }
 
@@ -3356,6 +4771,47 @@ mod tests {
                 assert!(near, "{size} {w} {more}");
             }
         }
+    }
+
+    // each() calls stack whatever their order: a letter takes every part it is in, the smallest first, with x, y
+    // and rotate added and scale and opacity multiplied, and a word turned whole stays turned whole
+    #[test]
+    fn each_calls_stack() {
+        let dir = scratch("each-stack");
+        let frame = |more: &str| {
+            let src = format!("settings({{ size: [320, 180] }})\ntext('Kinetic art\\nand bold steel', {{ size: 24 }}){more}.for(1)");
+            Preview::default().frame(&script(&dir, &src), 0., (320, 180))
+        };
+        for (a, b) in [
+            (
+                ".each('word', i => ({ y: 0.25 * i })).each('word', () => ({ y: 0.125 }))",
+                ".each('word', i => ({ y: 0.25 * i + 0.125 }))",
+            ),
+            (
+                ".each('char', () => ({ opacity: 0.5 })).each('word', () => ({ opacity: 0.5 }))",
+                ".each('char', () => ({ opacity: 0.25 }))",
+            ),
+            (
+                ".each('word', () => ({ rotate: 90, scale: 2 })).each('char', () => ({}))",
+                ".each('word', () => ({ rotate: 90, scale: 2 }))",
+            ),
+            (
+                ".each('line', () => ({ rotate: 30 })).each('word', () => ({})).each('char', () => ({}))",
+                ".each('line', () => ({ rotate: 30 }))",
+            ),
+            (
+                ".each('line', () => ({ y: 0.0625 })).each('word', () => ({ y: 0.0625 })).each('char', () => ({ y: 0.0625 }))",
+                ".each('char', () => ({ y: 0.1875 }))",
+            ),
+            (
+                ".each('char', () => ({ rotate: 90 })).each('word', () => ({ rotate: 90 }))",
+                ".each('word', () => ({ rotate: 90 })).each('char', () => ({ rotate: 90 }))",
+            ),
+        ] {
+            assert!(frame(a) == frame(b), "{a}");
+        }
+        let turned = frame(".each('word', () => ({ rotate: 90 })).each('char', () => ({ rotate: 90 }))");
+        assert!(turned != frame(".each('word', () => ({ rotate: 180 }))") && turned != frame(""));
     }
 
     // changing only the width of a text redraws it with its new rows, whether it is shown whole or
@@ -3510,6 +4966,14 @@ mod tests {
         assert_eq!(seen, [[f, t, f], [t, f, f], [f, f, t], [t, t, f]]);
     }
 
+    // a model's films are read in short runs only when they would not fit in memory at the size being drawn
+    #[test]
+    fn short_runs_follow_the_drawn_size() {
+        let tl = timeline(30, (3840, 2160), 1., vec![clip("model", "")]);
+        let runs = [(1920, 1080), (2560, 1440), (3840, 2160)].map(|(w, h)| chunk(&tl, 0.5, w * h, 139 * 1920 * 1080));
+        assert_eq!(runs, [i64::MAX, 2, 1]);
+    }
+
     // an export of overlapping slow-motion videos keeps enough frames in memory to never reopen a video
     #[test]
     fn export_cache_fits_the_layers() {
@@ -3586,6 +5050,48 @@ mod tests {
         assert_eq!([at(&far, 20, 18), at(&far, 28, 18)], [vec![0, 0, 0], vec![0, 0, 255]]);
     }
 
+    // a matted clip with a depth is sorted by its distance like the others, and its matte still cuts it
+    #[test]
+    fn matted_deep_clips_are_sorted() {
+        let dir = scratch("matte-deep");
+        let src = "settings({ size: [64, 36] })
+const at = c => c.centered().pos(0.5, 0.5)
+stack(color('#000000'), at(rect(10, 10, { color: '#ffffff' })).depth(0.1),
+  at(rect(60, 30, { color: '#ff0000' })).depth(0.4).matte(at(rect(40, 20)).depth(0.4))).for(1)";
+        let px = Preview::default().frame(&crate::tests::script(&dir, src), 0., (64, 36));
+        let at = |x: usize| px[(18 * 64 + x) * 4..][..3].to_vec();
+        assert_eq!([at(32), at(22), at(12)], [vec![255, 255, 255], vec![0, 0, 255], vec![0, 0, 0]]);
+    }
+
+    // out of focus, a matted clip blurs like the shape its matte cuts would on its own
+    #[test]
+    fn matted_deep_clips_blur_once() {
+        let dir = scratch("matte-blur");
+        let shot = |clip: &str| {
+            let src = format!(
+                "settings({{ size: [128, 72] }})
+const at = c => c.centered().pos(0.5, 0.5).depth(0.8)
+stack(color('#000000'), {clip}, camera({{ aperture: 600, focus: 0.5 }})).for(1)"
+            );
+            Preview::default().frame(&crate::tests::script(&dir, &src), 0., (128, 72))
+        };
+        let cut = shot("at(rect(40, 40, { color: '#ffffff' })).matte(at(rect(40, 40, { radius: 12 })))");
+        let own = shot("at(rect(40, 40, { color: '#ffffff', radius: 12 }))");
+        let most = cut.iter().zip(&own).map(|(a, b)| a.abs_diff(*b)).max();
+        assert!(most < Some(10), "{most:?}");
+    }
+
+    // a camera riding a curved road stays in the road's own plane, where the road has no thickness to see
+    #[test]
+    fn cameras_ride_level_with_a_curved_road() {
+        let dir = scratch("ride");
+        let src = "settings({ size: [480, 270] })
+const road = path([[0.1, 0.4], [0.5, 0.2], [0.9, 0.7]], { width: 3, curve: true }).depth(0.2).rotateX(-90)
+stack(color('#000000'), road, camera({ lens: 35 }).follow(road, 0.2)).for(1)";
+        let px = Preview::default().frame(&crate::tests::script(&dir, src), 0., (480, 270));
+        assert!(px.chunks(4).all(|p| p[..3] == [0; 3]));
+    }
+
     // a light() with shadows puts a clip's shadow where the light throws it,
     // honouring .casts() and .accepts()
     #[test]
@@ -3642,5 +5148,32 @@ stack(color('#0000ff'), rect(60, 32, {{ color: '#ffffff' }}).centered().depth(0.
         let off = full.iter().zip(&lean).map(|(a, b)| a.abs_diff(*b) as usize).sum::<usize>() / full.len();
         assert!(rough && !fine && full != lean && off < 2, "{off}");
         assert_eq!(shot(&Val::Fixed(0.25), true), shot(&Val::Fixed(0.25), false));
+    }
+
+    // two shapes of the same size on screen that are scaled differently, or whose paths reach elsewhere later, each keep
+    // their own corners, points and lines when they are in one frame or follow each other
+    #[test]
+    fn shapes_of_one_size_keep_their_own_corners() {
+        let dir = scratch("corners");
+        for (a, b) in [
+            ("rect(40, 40, { radius: 16 })", "rect(80, 80, { radius: 16 }).scale(0.5)"),
+            ("star(5, 20, 8)", "star(5, 40, 8).scale(0.5)"),
+            (
+                "path([[0.2, 0.2], [0.4, 0.4], [0.4, keys([0, 0.2], [0.9, 0.8])]])",
+                "path([[0.2, 0.2], [0.4, 0.4], [0.4, keys([0, 0.2], [0.9, -0.2])]])",
+            ),
+        ] {
+            let stage = |body: &str| script(&dir, &format!("settings({{ size: [200, 100] }})\nstack({body}).for(1)"));
+            let (one, two) = (format!("{a}.pos(0.05, 0.2)"), format!("{b}.pos(0.55, 0.2)"));
+            let mut pv = Preview::default();
+            pv.frame(&stage(&one), 0., (200, 100));
+            let both = pv.frame(&stage(&format!("{one}, {two}")), 0., (200, 100));
+            let alone = Preview::default().frame(&stage(&two), 0., (200, 100));
+            let right = |px: &[u8]| px.chunks_exact(800).flat_map(|r| r[400..].to_vec()).collect::<Vec<_>>();
+            assert!(
+                right(&both) == right(&alone) && right(&alone).iter().any(|v| *v > 0 && *v < 255),
+                "{b}"
+            );
+        }
     }
 }

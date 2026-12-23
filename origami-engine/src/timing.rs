@@ -1,24 +1,49 @@
 use crate::place::live;
 use origami_lang::Clip;
 
+pub fn lag(speed: f64, fps: f64, (n, d, tb): (f64, f64, f64)) -> i64 {
+    (tb / fps * (1. - fps * d / n / speed).max(0.) / 2.).floor() as i64
+}
+
+pub fn us(s: f64) -> f64 {
+    let us = (s * 1e6).round();
+    us - (us / 1e6 > s) as u8 as f64
+}
+
+fn ticks(s: f64, tb: f64) -> f64 {
+    (us(s) * tb / 1e6).round()
+}
+
+fn first(s: f64, (n, d, tb): (f64, f64, f64)) -> f64 {
+    match tb > 0. {
+        true => ((ticks(s, tb) - 0.5) * n / d / tb - 1e-9).ceil(),
+        false => (s * n / d - 1e-6).ceil(),
+    }
+}
+
 pub fn index(c: &Clip, t: f64, fps: f64, (n, d, tb): (f64, f64, f64), dur: f64) -> i64 {
-    let (rate, per) = (n / d, tb * d / n);
+    let (rate, per, lag) = (n / d, tb * d / n, lag(c.speed, fps, (n, d, tb)));
     let frames = if dur > 0. { (dur * rate + 1e-3).round().max(1.) } else { f64::MAX };
     let (step, at, first) = (
         fps / rate / c.speed,
         (t - c.start) * fps,
-        (c.src_in * rate - 1e-6).ceil().min(frames - 1.),
+        first(c.src_in, (n, d, tb)).min(frames - 1.).max(0.),
     );
-    let tail = frames - first;
-    let last = ((c.end - c.start) * fps / step - 1e-6).ceil().min(tail) - 1.;
-    let i = match tb > 0. && per.fract() == 0. {
+    let len = (c.end - c.start) * c.speed;
+    let last = match tb > 0. {
+        true => (((first * per).round() + ticks(len, tb) - 0.5) / per - 1e-9).ceil() - first,
+        false => (len * rate - 1e-6).ceil(),
+    };
+    let last = last.min(frames - first) - 1.;
+    let i = match tb > 0. {
         true => {
-            let tick = |i: f64| ((i * per / c.speed + c.start / (1. / tb) + 1e-6) as i64 * fps as i64 + tb as i64 / 2) / tb as i64;
+            let pts = |i: f64| ((first + i) * per).round() - (first * per).round();
+            let tick = |i: f64| (((pts(i) / c.speed + c.start / (1. / tb) + 1e-6) as i64 - lag) * fps as i64 + tb as i64 / 2) / tb as i64;
             let (k, mut i) = ((t * fps).round() as i64, (at / step - 3.).floor().max(0.));
             while tick(i + 1.) <= k {
                 i += 1.;
             }
-            while i > 0. && tick(i - 1.) == tick(i) {
+            while i > 0. && tick(i) == k && tick(i - 1.) == k {
                 i -= 1.;
             }
             i
@@ -34,7 +59,7 @@ pub fn index(c: &Clip, t: f64, fps: f64, (n, d, tb): (f64, f64, f64), dur: f64) 
 pub fn seam(c: &Clip, t: f64, fps: f64, (n, d, tb): (f64, f64, f64), dur: f64, seq: bool) -> Option<(f64, f64, f64, f64)> {
     let at = |c: &Clip, t: f64| index(c, t, fps, (n, d, tb), dur);
     let shown = |p: &[&Clip], k: i64| p.iter().rev().find(|c| live(c, k as f64 / fps)).map(|c| at(c, k as f64 / fps));
-    let (a, v, i, first) = (c.src_in, c.speed, at(c, t), |s: f64| (s * n / d - 1e-6).ceil() as i64);
+    let (a, v, i, first) = (c.src_in, c.speed, at(c, t), |s: f64| first(s, (n, d, tb)) as i64);
     let (b, cut) = (a + (c.end - c.start) * v, |f: i64| a + (f - first(a)) as f64 * d / n);
     let span = ((c.start + (cut(i) - 4. * d / n - a) / v) * fps).floor() as i64..(c.end * fps).ceil() as i64 + 2;
     let was: Vec<_> = span.clone().map(|k| shown(&[c], k)).collect();
@@ -109,12 +134,12 @@ pub fn seam(c: &Clip, t: f64, fps: f64, (n, d, tb): (f64, f64, f64), dur: f64, s
     None
 }
 
-pub fn stamp(c: &Clip, t: f64, fps: f64, tb: f64, stamps: &[(f64, bool)]) -> i64 {
-    let at = |s: f64| stamps.partition_point(|p| p.0 < s.round());
-    let first = at(c.src_in * tb).min(stamps.len() - 1);
-    let end = at(stamps[first].0 + (c.end - c.start) * c.speed * tb).max(first + 1);
+pub fn stamp(c: &Clip, t: f64, fps: f64, (n, d, tb): (f64, f64, f64), stamps: &[(f64, bool)]) -> i64 {
+    let (at, lag) = (|s: f64| stamps.partition_point(|p| p.0 < s), lag(c.speed, fps, (n, d, tb)));
+    let first = at(ticks(c.src_in, tb)).min(stamps.len() - 1);
+    let end = at(stamps[first].0 + ticks((c.end - c.start) * c.speed, tb)).max(first + 1);
     let tick = |p: &(f64, bool)| {
-        (((p.0 - stamps[first].0) / c.speed + c.start / (1. / tb) + 1e-6) as i64 * fps as i64 + tb as i64 / 2) / tb as i64
+        ((((p.0 - stamps[first].0) / c.speed + c.start / (1. / tb) + 1e-6) as i64 - lag) * fps as i64 + tb as i64 / 2) / tb as i64
     };
     let (k, kept) = ((t * fps).round() as i64, &stamps[first..end]);
     let (before, by) = (kept.partition_point(|p| tick(p) < k), kept.partition_point(|p| tick(p) <= k));
@@ -126,8 +151,9 @@ mod tests {
     use super::*;
     use crate::tests::clip;
 
-    // the preview shows the same frame of a video as the export does, for trimmed, sped-up and slowed clips
-    // and for footage whose frame rate differs from the project's
+    // the preview shows the same frame of a video as the export does, for trimmed, sped-up and slowed clips,
+    // for footage whose frame rate differs from the project's and for files timed in milliseconds, and frame k
+    // of a sped-up clip is the source frame nearest k times the speed on from its first
     #[test]
     fn frames_match_export() {
         let held = |(start, end, src_in, speed): (f64, f64, f64, f64), fps: f64, rate: (f64, f64, f64), dur: f64, frames: &[i64]| {
@@ -174,7 +200,18 @@ mod tests {
         assert_eq!(held((0., 1., 5.98, 1.), 24., day, 6., &[0, 5]), [143, 143]);
         assert_eq!(held((0., 0.1, 3.99, 1.), 30., thirty, 4., &[0, 2]), [119, 119]);
         assert_eq!(see((0.05, 3.05, 0., 1.), 60., day, &[3, 5, 60, 65]), [0, 1, 23, 25]);
-        assert_eq!(see((0., 2., 0., 2.), 30., thirty, &[0, 1, 2, 30]), [0, 1, 3, 59]);
+        assert_eq!(see((0., 2., 0., 2.), 30., thirty, &[0, 1, 2, 30]), [0, 2, 4, 60]);
+        assert_eq!(see((0., 0.3, 0.2, 4.), 30., thirty, &[0, 1, 2, 3, 8]), [6, 10, 14, 18, 38]);
+        assert_eq!(see((0.05, 1., 0.2, 2.), 30., thirty, &[2, 3, 4, 5]), [7, 9, 11, 13]);
+        assert_eq!(see((0., 1., 0., 1.), 30., (60., 1., 15360.), &[0, 1, 2, 29]), [0, 2, 4, 58]);
+        assert_eq!(
+            see((0., 0.6, 0.2, 1.5), 30., (30., 1., 1000.), &[0, 1, 2, 3, 4, 5]),
+            [6, 7, 9, 11, 12, 13]
+        );
+        assert_eq!(
+            see((0.05, 0.65, 0.2, 0.5), 30., (30., 1., 1000.), &[2, 3, 4, 5, 6, 7]),
+            [6, 7, 7, 7, 8, 8]
+        );
         assert_eq!(see((0.05, 3.05, 0., 1.), 60., (24., 1., 0.), &[5, 60]), [0, 22]);
     }
 
@@ -271,14 +308,14 @@ mod tests {
             early.push(held);
         }
         assert_eq!((changed, early), (vec![0; 20], vec![0; 20]));
-        assert_eq!(longer, [33, 70, 0, 23, 0, 0, 0, 0, 226, 0, 0, 247, 0, 100, 227, 40, 0, 0, 0, 0]);
+        assert_eq!(longer, [12, 187, 0, 23, 0, 0, 0, 0, 111, 0, 0, 247, 0, 117, 251, 40, 0, 0, 0, 0]);
         assert_eq!(refused.iter().sum::<usize>(), 76);
     }
 
     // footage with an uneven frame rate shows the same frame in the preview as in the export
     #[test]
     fn stamps_match_export() {
-        let shown = |stamps: &[(f64, bool)], (start, end, src_in, speed): (f64, f64, f64, f64), fps: f64, frames: &[i64]| {
+        let shown = |(stamps, n): (&[(f64, bool)], f64), (start, end, src_in, speed): (f64, f64, f64, f64), fps: f64, frames: &[i64]| {
             let c = Clip {
                 start,
                 end,
@@ -288,21 +325,22 @@ mod tests {
             };
             frames
                 .iter()
-                .map(|k| stamp(&c, *k as f64 / fps, fps, 15360., stamps))
+                .map(|k| stamp(&c, *k as f64 / fps, fps, (n, 1., 15360.), stamps))
                 .collect::<Vec<_>>()
         };
         let uneven: Vec<_> = (0..180).map(|n| ((n + n / 2) as f64 * 512., n % 24 == 0)).collect();
         let sixty: Vec<_> = (0..480).map(|n| ((n + n / 3 * 2) as f64 * 256., n % 30 == 0)).collect();
+        let (uneven, sixty) = ((&uneven[..], 20.), (&sixty[..], 36.));
         assert_eq!(
-            shown(&uneven, (0., 2.7, 0.5, 1.), 30., &[0, 1, 2, 3, 4, 5, 6, 7]),
+            shown(uneven, (0., 2.7, 0.5, 1.), 30., &[0, 1, 2, 3, 4, 5, 6, 7]),
             [10, 11, 11, 12, 13, 13, 14, 15]
         );
-        assert_eq!(shown(&uneven, (0., 1.334, 1., 1.5), 24., &[0, 1, 2, 3, 31]), [20, 21, 22, 24, 59]);
-        assert_eq!(shown(&uneven, (0., 0.466667, 8.5, 1.), 30., &[0, 1, 2, 13]), [170, 171, 171, 179]);
+        assert_eq!(shown(uneven, (0., 1.334, 1., 1.5), 24., &[0, 1, 2, 3, 31]), [20, 21, 22, 24, 59]);
+        assert_eq!(shown(uneven, (0., 0.466667, 8.5, 1.), 30., &[0, 1, 2, 13]), [170, 171, 171, 179]);
         assert_eq!(
-            shown(&sixty, (0., 3., 0., 1.), 30., &[0, 1, 2, 3, 4, 5, 6, 7]),
-            [0, 1, 2, 3, 5, 6, 7, 8]
+            shown(sixty, (0., 3., 0., 1.), 30., &[0, 1, 2, 3, 4, 5, 6, 7]),
+            [0, 2, 3, 4, 5, 6, 8, 9]
         );
-        assert_eq!(shown(&sixty, (0., 1.98, 1.01, 0.5), 30., &[0, 1, 2, 3, 4]), [37, 38, 38, 38, 39]);
+        assert_eq!(shown(sixty, (0., 1.98, 1.01, 0.5), 30., &[0, 1, 2, 3, 4]), [37, 38, 38, 38, 39]);
     }
 }

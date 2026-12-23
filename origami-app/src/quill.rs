@@ -85,6 +85,9 @@ impl Origami {
     }
 
     pub fn ink(&mut self, open: bool) {
+        if self.locked() {
+            return;
+        }
         let (points, mut row, was) = (self.trace.take().unwrap_or_default(), 0, self.lines.len());
         self.change(|this| row = drawn(&mut this.lines, &points, open));
         self.reveal(row);
@@ -256,6 +259,23 @@ mod tests {
         assert_eq!(view.update(cx, |o, _| o.ghost.clone()), None);
         cx.simulate_keystrokes("cmd-z");
         assert_eq!(view.update(cx, |o, _| o.lines.clone()), lines);
+    }
+
+    // finishing a shape while a conflict is open leaves the code alone and keeps the points, so it can be finished afterwards
+    #[gpui::test]
+    fn shapes_wait_for_a_conflict(cx: &mut TestAppContext) {
+        let (view, cx) = crate::tests::window(cx, "quill-rift", "\nstack(\n  color(\"#000\").for(4),\n)");
+        view.update(cx, |o, _| {
+            let lines = o.lines.clone();
+            (o.rifts, o.clash) = (vec![(2, 1, 0)], true);
+            o.trace = Some(vec![(0.2, 0.2), (0.8, 0.6)]);
+            o.ink(true);
+            assert_eq!((&o.lines, o.trace.as_ref().map(Vec::len)), (&lines, Some(2)));
+            assert!(o.note.starts_with("the file changed on disk"), "{}", o.note);
+            (o.rifts, o.clash) = (vec![], false);
+            o.ink(true);
+            assert_eq!((o.lines[1].as_str(), o.trace.is_none()), ("const shape = path([", true));
+        });
     }
 
     // a drawn shape is written into the script under its own name above the last line, and a second shape gets another

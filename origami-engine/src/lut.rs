@@ -3,23 +3,30 @@ use std::{
     array, fs,
     num::NonZeroUsize,
     os::unix::fs::MetadataExt,
-    sync::{Arc, LazyLock, Mutex},
+    sync::{Arc, LazyLock, Mutex, OnceLock},
     thread,
     time::SystemTime,
 };
 
-pub type Stamp = (u64, u64, Option<SystemTime>);
+pub type Stamp = (u64, u64, u64, Option<SystemTime>);
 type Files = LruCache<Stamp, Option<Arc<Lut>>>;
 
 static FILES: LazyLock<Mutex<Files>> = LazyLock::new(|| Mutex::new(LruCache::new(NonZeroUsize::new(32).unwrap())));
 
 pub type Rgb = [f64; 3];
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 pub struct Lut {
     pub n: usize,
     pub cube: bool,
     pub t: Vec<[f32; 3]>,
+    faces: OnceLock<Vec<[[f32; 4]; 4]>>,
+}
+
+impl PartialEq for Lut {
+    fn eq(&self, other: &Self) -> bool {
+        (self.n, self.cube, &self.t) == (other.n, other.cube, &other.t)
+    }
 }
 
 fn mix<const N: usize>(a: [f32; N], b: [f32; N], f: f32) -> [f32; N] {
@@ -47,7 +54,7 @@ pub fn bands<T: Send>(out: &mut [T], unit: usize, most: usize, f: impl Fn(usize,
 
 pub fn stamp(path: &str) -> Option<Stamp> {
     let m = fs::metadata(path).ok()?;
-    Some((m.dev(), m.ino(), m.modified().ok()))
+    Some((m.dev(), m.ino(), m.len(), m.modified().ok()))
 }
 
 impl Lut {
@@ -59,11 +66,21 @@ impl Lut {
                 *c = f([at(i), at(i / n), at(i / n / n)]).map(|v| v as f32);
             }
         });
-        Self { n, cube: true, t }
+        Self {
+            n,
+            cube: true,
+            t,
+            faces: OnceLock::new(),
+        }
     }
 
     pub fn parse(text: &str) -> Option<Self> {
-        origami_lang::table(text).map(|(n, cube, t)| Self { n, cube, t })
+        origami_lang::table(text).map(|(n, cube, t)| Self {
+            n,
+            cube,
+            t,
+            faces: OnceLock::new(),
+        })
     }
 
     pub fn read(path: &str) -> Option<Arc<Self>> {
@@ -103,17 +120,26 @@ impl Lut {
     }
 
     pub fn apply(&self, px: &[u8], mut out: Vec<u8>) -> Vec<u8> {
-        let (n, t) = (self.n, self.t.iter().map(|&[r, g, b]| [b, g, r, 1.]).collect::<Vec<_>>());
-        let [b, g, r] =
-            [n * n, n, 1].map(|step| -> [(usize, f32); 256] { array::from_fn(|v| self.cell(v as f64 / 255.)).map(|(i, f)| (i * step, f)) });
+        let n = self.n;
+        let faces = self.faces.get_or_init(|| {
+            let at = |i: usize| {
+                let [r, g, b] = self.t[i];
+                [b, g, r, 1.]
+            };
+            let corner = |c: usize| c % n * n * n + c / n % (n - 1) + c / n / (n - 1) * n;
+            (0..(n - 1) * (n - 1) * n)
+                .map(|c| [0, 1, n, n + 1].map(|d| at(corner(c) + d)))
+                .collect()
+        });
+        let [b, g, r] = [1, (n - 1) * n, n]
+            .map(|step| -> [(usize, f32); 256] { array::from_fn(|v| self.cell(v as f64 / 255.)).map(|(i, f)| (i * step, f)) });
         out.resize(px.len(), 0);
         spread(&mut out, 4, |from, part| {
             for (p, s) in part.chunks_exact_mut(4).zip(px[from..].chunks_exact(4)) {
                 let [(i, fb), (j, fg), (k, fr)] = [b[s[0] as usize], g[s[1] as usize], r[s[2] as usize]];
-                let c = &t[i + j + k..][..n * n + n + 2];
-                let row = |i: usize| mix(c[i], c[i + 1], fr);
-                let face = |i: usize| mix(row(i), row(i + n), fg);
-                let (c, scale) = (mix(face(0), face(n * n), fb), [255., 255., 255., s[3] as f32]);
+                let [near, far] = faces[i + j + k..][..2] else { unreachable!() };
+                let face = |q: [[f32; 4]; 4]| mix(mix(q[0], q[1], fr), mix(q[2], q[3], fr), fg);
+                let (c, scale) = (mix(face(near), face(far), fb), [255., 255., 255., s[3] as f32]);
                 p.copy_from_slice(&array::from_fn::<_, 4, _>(|k| (c[k] * scale[k]) as u8));
             }
         });

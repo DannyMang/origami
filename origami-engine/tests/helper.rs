@@ -125,6 +125,34 @@ fn frames_keep_sources_safe() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+// origami frame at a time between two frames draws the nearer one, as the app and the export
+// show it, so a child that starts between frames turns with its parent there, and a time in the
+// last half frame draws the last frame
+#[test]
+fn frames_between_frames_are_the_nearer_one() {
+    let dir = env::temp_dir().join(format!("origami-engine-between-{}", process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let still = |at: &str, t: &str| {
+        let src = format!(
+            "settings({{ size: [320, 180] }})\nconst e = empty().pos(0.5, 0.5).rotate(keys([2.06, 0], [2.51, 90]))\nstack(rect(150, 4).centered().pos(0.5, 0.5).parent(e){at}).for(4)"
+        );
+        fs::write(dir.join("edit.js"), src).unwrap();
+        let made = Command::new(env!("CARGO_BIN_EXE_origami"))
+            .arg("frame")
+            .arg(dir.join("edit.js"))
+            .arg(t)
+            .arg(dir.join("still.png"))
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+        fs::read(dir.join("still.png")).unwrap()
+    };
+    assert!(still("", "2.26") == still(".at(1.98).for(2)", "2.26"));
+    assert!(still("", "3.99") == still("", "3.96"));
+    let _ = fs::remove_dir_all(&dir);
+}
+
 // a script path that is not valid text gives a plain error instead of a crash
 #[test]
 fn odd_paths_are_errors() {

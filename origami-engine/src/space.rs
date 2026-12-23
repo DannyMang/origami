@@ -1,6 +1,6 @@
 use crate::{
     model::metre,
-    place::{grown, live, place, seat},
+    place::{grown, held, live, nth, place, seat},
 };
 use origami_lang::{Clip, Joint, Kind, Timeline, Val};
 
@@ -89,15 +89,15 @@ pub fn pose(c: &Clip, f: f64, (w, h): (f64, f64), (tw, th): (f64, f64), baked: b
             &shift(-tw / 2., -th / 2., 0.),
         ),
     };
-    let aimed = c.aim.as_ref().map_or(own, |a| {
-        let d = [at(&a[0]) * w - mid.0, at(&a[1]) * h - mid.1, at(&a[2]) * w - z];
-        let (yaw, pitch) = (d[0].atan2(d[2]), -d[1].atan2(d[0].hypot(d[2])));
-        let toward = mul(&turn(0., yaw.to_degrees(), 0., 1.), &turn(pitch.to_degrees(), 0., 0., 1.));
-        mul(&toward, &own)
-    });
-    c.rig
-        .iter()
-        .fold(mul(&shift(mid.0, mid.1, z), &aimed), |m, j| mul(&link(j, f, (w, h)), &m))
+    let rigged = |m: Mat| c.rig.iter().fold(m, |m, j| mul(&link(j, f, (w, h)), &m));
+    let Some(a) = &c.aim else {
+        return rigged(mul(&shift(mid.0, mid.1, z), &own));
+    };
+    let p = rigged(shift(mid.0, mid.1, z)).map(|r| r[3]);
+    let d = [at(&a[0]) * w - p[0], at(&a[1]) * h - p[1], at(&a[2]) * w - p[2]];
+    let (yaw, pitch) = (d[0].atan2(d[2]), -d[1].atan2(d[0].hypot(d[2])));
+    let toward = mul(&turn(0., yaw.to_degrees(), 0., 1.), &turn(pitch.to_degrees(), 0., 0., 1.));
+    mul(&shift(p[0], p[1], p[2]), &mul(&toward, &own))
 }
 
 fn fit(tl: &Timeline, (w, h): (f64, f64), spin: &Mat) -> ([f64; 3], f64, f64) {
@@ -133,7 +133,14 @@ fn fit(tl: &Timeline, (w, h): (f64, f64), spin: &Mat) -> ([f64; 3], f64, f64) {
         let (last, own) = (
             ((c.end - c.start) * tl.fps as f64).round().max(1.) - 1.,
             match c.kind {
-                Kind::Camera => shot(w * c.size / 36.).to_vec(),
+                Kind::Camera => {
+                    let zoom = w * c.size / 36.;
+                    let near = (1. - lens / zoom).max(0.);
+                    shot(zoom)[1..]
+                        .iter()
+                        .flat_map(|&(x, y, z)| [(x, y, z), (x * near, y * near, z * near)])
+                        .collect()
+                }
                 Kind::Model => {
                     let m = metre(c, w) / 2.;
                     vec![(-m, -m, 0.), (m, -m, 0.), (m, m, 0.), (-m, m, 0.)]
@@ -196,7 +203,7 @@ pub fn eye(tl: &Timeline, t: f64, ahead: f64, (w, h): (f64, f64), look: Option<L
             lens: 0.,
         };
     };
-    let f = ((t - c.start) * tl.fps as f64).round() + ahead;
+    let f = nth(c, t, tl.fps as f64) + ahead;
     Eye {
         view: inverse(&pose(c, f, (w, h), (0., 0.), false)),
         zoom,
@@ -218,7 +225,7 @@ pub fn corners(tl: &Timeline, c: &Clip, t: f64, size: (f64, f64), k: f64, look: 
 
 pub fn framed(e: &Eye, tl: &Timeline, c: &Clip, t: f64, size: (f64, f64), k: f64) -> Option<[(f64, f64); 4]> {
     let (tw, th, ..) = place(c, size, k);
-    let world = pose(c, ((t - c.start) * tl.fps as f64).round(), size, (tw, th), false);
+    let world = pose(c, nth(c, held(c, t), tl.fps as f64), size, (tw, th), false);
     let [a, b, d, f] = [(0., 0.), (tw, 0.), (tw, th), (0., th)].map(|p| spot(e, &world, p, size));
     Some([a?, b?, d?, f?])
 }
@@ -232,7 +239,7 @@ pub fn frustum(tl: &Timeline, t: f64, (w, h): (f64, f64), e: &Eye) -> Vec<[(f64,
     sides.filter_map(|(a, b)| Some([seen(a)?, seen(b)?])).collect()
 }
 
-pub fn sharp(seen: &[(Mat, &Eye)], (tw, th): (f64, f64), (up, down): (bool, bool)) -> f64 {
+pub fn sharp(seen: &[(Mat, &Eye)], (tw, th): (f64, f64), (up, down, cap): (bool, bool, bool)) -> f64 {
     let grow = |(world, e): &(Mat, &Eye), (u, v): (f64, f64)| {
         let at = |u: f64, v: f64| spot(e, world, (u, v), (0., 0.));
         let (o, a, b) = (at(u, v)?, at(u + 1., v)?, at(u, v + 1.)?);
@@ -252,25 +259,89 @@ pub fn sharp(seen: &[(Mat, &Eye)], (tw, th): (f64, f64), (up, down): (bool, bool
         Some(g) if down && g < 1. => step(g).max((64. / tw.min(th)).min(1.)),
         _ => near,
     };
-    match down && fine <= 1. {
+    match cap && fine <= 1. {
         true => fine.min(16384. / tw.max(th)).min((64e6 / (tw * th)).sqrt()),
         false => fine,
     }
 }
 
-pub fn drift(path: &[Flat], (w, h): (f64, f64)) -> f64 {
+pub fn window(seen: &[(Mat, &Eye)], (tw, th): (f64, f64), (pw, ph): (f64, f64)) -> Option<[f64; 4]> {
+    let mut most = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+    for (world, e) in seen {
+        let (m, (hx, hy)) = (mul(&e.view, world), (pw / 2. + 16., ph / 2. + 16.));
+        let mut ring = vec![(0., 0.), (tw, 0.), (tw, th), (0., th)];
+        for [a, b, c, d] in [
+            [0., 0., 1., -e.near()],
+            [1., 0., hx, 0.],
+            [-1., 0., hx, 0.],
+            [0., 1., hy, 0.],
+            [0., -1., hy, 0.],
+        ] {
+            let side = |(u, v): (f64, f64)| {
+                let q = [0, 1, 2].map(|r| m[r][0] * u + m[r][1] * v + m[r][3]);
+                e.zoom * (a * q[0] + b * q[1]) + c * q[2] + d
+            };
+            ring = (0..ring.len())
+                .flat_map(|j| {
+                    let (from, to) = (ring[j], ring[(j + 1) % ring.len()]);
+                    let (f, t) = (side(from), side(to));
+                    let cross = (f >= 0.) != (t >= 0.);
+                    let at = f / (f - t);
+                    [
+                        (f >= 0.).then_some(from),
+                        cross.then(|| (from.0 + (to.0 - from.0) * at, from.1 + (to.1 - from.1) * at)),
+                    ]
+                })
+                .flatten()
+                .collect();
+        }
+        for (u, v) in ring {
+            let q = [0, 1, 2].map(|r| m[r][0] * u + m[r][1] * v + m[r][3]);
+            let rate = |k: usize, r: usize| e.zoom * (m[r][k] * q[2] - q[r] * m[2][k]) / (q[2] * q[2]);
+            let ([a, b], [c, d]) = ([rate(0, 0), rate(1, 0)], [rate(0, 1), rate(1, 1)]);
+            let det = (a * d - b * c).abs();
+            let grow = 4. * (a.abs() + b.abs() + c.abs() + d.abs()) / det;
+            most = [
+                most[0].min(u - grow),
+                most[1].min(v - grow),
+                most[2].max(u + grow),
+                most[3].max(v + grow),
+            ];
+        }
+    }
+    (most[0] <= most[2]).then_some([most[0] / tw, most[1] / th, most[2] / tw, most[3] / th].map(|f| f.clamp(0., 1.)))
+}
+
+pub fn ahead(m: &Mat, e: &Eye, (pw, ph): (f64, f64), edge: f64) -> usize {
+    let col = |k: usize| [e.zoom * m[0][k] + pw / 2. * m[2][k], e.zoom * m[1][k] + ph / 2. * m[2][k], m[2][k]];
+    let (a, b, o) = (col(0), col(1), col(3));
+    flip(&[0, 1, 2].map(|r| [a[r], b[r], o[r]])).map_or(0, |back| {
+        [(-edge, -edge), (pw + edge, -edge), (-edge, ph + edge), (pw + edge, ph + edge)]
+            .iter()
+            .filter(|(x, y)| back[2][0] * x + back[2][1] * y + back[2][2] >= 0.)
+            .count()
+    })
+}
+
+pub fn drift(path: &[Flat], (w, h): (f64, f64), clip: Option<(f64, f64)>) -> (f64, Option<f64>) {
     let at = |m: &Flat, x: f64, y: f64| {
         let q = m.map(|r| r[0] * x + r[1] * y + r[2]);
         (q[2] > 0.).then(|| (q[0] / q[2], q[1] / q[2]))
     };
+    let run = |seen: &[(f64, f64)]| seen.windows(2).map(|s| (s[1].0 - s[0].0).hypot(s[1].1 - s[0].1)).sum::<f64>();
     let moved = |(x, y): (f64, f64)| {
         let (a, seen) = (&path[0], path.iter().map(|m| at(m, x, y)).collect::<Option<Vec<_>>>()?);
         let ((u, v), right, down) = (seen[0], at(a, x + 1., y)?, at(a, x, y + 1.)?);
         let grain = (right.0 - u).hypot(right.1 - v).max((down.0 - u).hypot(down.1 - v));
-        Some(seen.windows(2).map(|s| (s[1].0 - s[0].0).hypot(s[1].1 - s[0].1)).sum::<f64>() / grain.max(1e-9))
+        Some(run(&seen) / grain.max(1e-9))
     };
+    let fore: Option<Vec<Flat>> = path.iter().map(flip).collect();
+    let own = |(u, v): (f64, f64)| Some(run(&fore.as_ref()?.iter().map(|m| at(m, u, v)).collect::<Option<Vec<_>>>()?));
     let spots = [(0.5, 0.5), (0.1, 0.1), (0.9, 0.1), (0.1, 0.9), (0.9, 0.9)];
-    spots.iter().filter_map(|p| moved((p.0 * w, p.1 * h))).fold(0., f64::max)
+    let ends = [(0.5, 0.5), (0., 0.), (1., 0.), (0., 1.), (1., 1.)];
+    let across = spots.iter().filter_map(|p| moved((p.0 * w, p.1 * h))).fold(0., f64::max);
+    let within = clip.and_then(|(sw, sh)| ends.iter().map(|p| own((p.0 * sw, p.1 * sh))).collect::<Option<Vec<f64>>>());
+    (across, within.map(|all| all.into_iter().fold(0., f64::max)))
 }
 
 pub fn plane(world: &Mat, e: &Eye, (pw, ph): (usize, usize), (sw, sh): (f64, f64)) -> Option<(Flat, [usize; 4])> {
@@ -433,13 +504,15 @@ mod tests {
                 .0
         };
         let (ends, arc) = (
-            drift(&[turned(0.), turned(360.)], FRAME),
-            drift(&[0., 90., 180., 270., 360.].map(turned), FRAME),
+            drift(&[turned(0.), turned(360.)], FRAME, None).0,
+            [Some((400., 40.)), None].map(|clip| drift(&[0., 90., 180., 270., 360.].map(turned), FRAME, clip)),
         );
+        let wide = [768f64.hypot(432.), 200f64.hypot(20.)].map(|r| 4. * r * 2f64.sqrt());
         assert!(
-            ends < 1e-6 && (arc - 4. * 768f64.hypot(432.) * 2f64.sqrt()).abs() < 1e-3,
-            "{ends} {arc}"
+            ends < 1e-6 && (arc[0].0 - wide[0]).abs() < 1e-3 && arc[0].1.is_some_and(|own| (own - wide[1]).abs() < 1e-3),
+            "{ends} {arc:?}"
         );
+        assert_eq!(arc[1], (arc[0].0, None));
     }
 
     // a far layer scaled up to keep its framing is drawn at about the size it shows rather than its own size,
@@ -453,7 +526,11 @@ mod tests {
                 mid: true,
                 ..clip("rect", &format!(r#","depth":{z}"#))
             };
-            sharp(&[(pose(&c, 0., FRAME, (w * g, h * g), false), &e)], (w * g, h * g), (true, true))
+            sharp(
+                &[(pose(&c, 0., FRAME, (w * g, h * g), false), &e)],
+                (w * g, h * g),
+                (true, true, true),
+            )
         };
         let keep = |z: f64| (e.zoom / 1920. + z) / (e.zoom / 1920.);
         assert_eq!(fine((1600., 300.), 10., keep(10.)), 0.125);
@@ -483,8 +560,26 @@ mod tests {
         }
     }
 
+    // a long lens far back is fitted in the views like a 50 mm lens with the same frame: only the part of its
+    // cone near the frame counts, so the clips stay large
+    #[test]
+    fn long_lenses_keep_the_views_close() {
+        let top = |lens: f64| {
+            let cam = Clip {
+                size: lens,
+                ..clip("camera", &format!(r#","depth":{}"#, -lens / 36.))
+            };
+            let flat = Clip {
+                pos: fixed(0.5, 0.5),
+                ..clip("rect", r#","depth":0.5"#)
+            };
+            eye(&timeline(30, (1920, 1080), 1., vec![flat, cam]), 0., 0., FRAME, Some(Look::Top)).zoom
+        };
+        assert!((top(400.) / top(50.) - 1.).abs() < 1e-9, "{} {}", top(400.), top(50.));
+    }
+
     // a camera shows the scene from where it is placed: moving it right slides the picture left,
-    // a longer lens zooms in, and aiming it centres its target
+    // a longer lens zooms in, and aiming it centres its target and keeps it upright, with or without a parent
     #[test]
     fn cameras_look_from_where_they_are() {
         let flat = Clip {
@@ -516,6 +611,23 @@ mod tests {
         assert!(near(seen(&aimed, &spot(0.3), (0., 0.)), (960., 540., away)));
         let above = seen(&aimed, &spot(0.1), (0., 0.));
         assert!((above.0 - 960.).abs() < 1e-6 && above.1 < 540.);
+        let carried = shot(Clip {
+            aim: Some([0.8, 0.3, 0.5].map(Val::Fixed)),
+            rig: vec![Joint {
+                x: Val::Fixed(0.3),
+                y: Val::Fixed(0.6),
+                z: Val::Fixed(-0.2),
+                at: [0.5, 0.5, 0.],
+                scale: Val::Fixed(1.),
+                rotate: Val::Fixed(20.),
+                pitch: Val::Fixed(-70.),
+                yaw: Val::Fixed(35.),
+            }],
+            ..cam.clone()
+        });
+        let (target, high) = (seen(&carried, &spot(0.3), (0., 0.)), seen(&carried, &spot(0.1), (0., 0.)));
+        assert!((target.0 - 960.).abs() < 1e-6 && (target.1 - 540.).abs() < 1e-6);
+        assert!((high.0 - 960.).abs() < 1e-6 && high.1 < 540.);
         let open = shot(Clip {
             aperture: 100.,
             focus: Some(Val::Fixed(2.)),
@@ -523,6 +635,24 @@ mod tests {
         });
         assert!(open.iris == 100. && open.focus == 3840. && open.soft(3840.) == 0.);
         assert!((open.soft(7680.) - 3.832).abs() < 1e-2);
+    }
+
+    // a clip that starts half a frame off the grid shows each of its frames once, one per frame of the timeline
+    #[test]
+    fn clips_half_a_frame_in_show_each_frame_once() {
+        for start in [0.35, 1.45, 1.95, 2.05] {
+            let c = Clip {
+                start,
+                end: start + 2.,
+                ..clip("rect", "")
+            };
+            let shown: Vec<f64> = (0..200)
+                .map(|f| f as f64 / 30.)
+                .filter(|t| live(&c, *t))
+                .map(|t| nth(&c, t, 30.))
+                .collect();
+            assert_eq!(shown, (0..60).map(f64::from).collect::<Vec<_>>(), "{start}");
+        }
     }
 
     // depth of field blur is as strong as after effects makes it, and doubling the aperture doubles the blur

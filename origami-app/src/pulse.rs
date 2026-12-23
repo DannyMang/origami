@@ -16,7 +16,10 @@ use std::{
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::{LazyLock, Mutex, MutexGuard, PoisonError},
+    sync::{
+        LazyLock, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    },
     thread,
 };
 
@@ -30,6 +33,7 @@ const KEY: &str = match option_env!("ORIGAMI_POSTHOG_KEY") {
 
 type Said = (String, String, usize);
 
+static ON: AtomicBool = AtomicBool::new(false);
 static SAID: LazyLock<Mutex<Said>> = LazyLock::new(|| Mutex::new(read(&file())));
 
 pub static MAC: LazyLock<String> = LazyLock::new(|| crash::reply(Command::new("/usr/bin/sw_vers").arg("-productVersion")));
@@ -78,6 +82,14 @@ fn now() -> Option<Option<bool>> {
 
 pub fn shared() -> Option<bool> {
     now().map(|a| a == Some(true))
+}
+
+pub fn arm() {
+    ON.store(shared() == Some(true), Relaxed);
+}
+
+pub fn ending(at: &str, what: &str) -> String {
+    format!("{}\t{at}\t{what}", if ON.load(Relaxed) { "on" } else { "off" })
 }
 
 fn payload(key: &str, id: &str, event: &str, mut properties: Value) -> Value {
@@ -144,12 +156,14 @@ pub fn shape(what: &str) -> String {
     known.map_or("panic", |m| m.as_str()).to_string()
 }
 
-fn crash(log: &str) -> Option<(String, String)> {
-    let (at, what) = log.split_once(crash::MARK)?.1.lines().next()?.split_once('\t')?;
+fn crash(log: &str) -> Option<(String, String, bool)> {
+    let end = log.split_once(crash::MARK)?.1.lines().next()?;
+    let on = end.strip_prefix("on\t");
+    let (at, what) = on.or(end.strip_prefix("off\t")).unwrap_or(end).split_once('\t')?;
     let from = at.rfind("/src/").and_then(|i| at[..i].rfind('/'));
     let from = from.or(at.rfind('/').filter(|_| at.starts_with('/'))).map_or(0, |i| i + 1);
     let at = Regex::new(r"^[a-z0-9_./-]+\.rs:\d+:\d+$").ok()?.find(&at[from..]);
-    Some((shape(what), at.map_or("unknown", |m| m.as_str()).to_string()))
+    Some((shape(what), at.map_or("unknown", |m| m.as_str()).to_string(), on.is_some()))
 }
 
 fn tail(log: &Path, mark: u64) -> Option<(String, u64)> {
@@ -170,7 +184,7 @@ pub fn launch() -> bool {
         write(&file(), &said());
     }
     let crashed = crash(&log);
-    if let Some((message, at)) = &crashed {
+    if let Some((message, at, true)) = &crashed {
         post("crash", json!({ "message": message, "at": at }));
     }
     beat("app opened");
@@ -183,6 +197,7 @@ impl Origami {
         settle(&mut said, yes);
         write(&file(), &said);
         drop(said);
+        arm();
         cx.set_menus(menus(&self.recent));
         cx.notify();
     }
@@ -277,7 +292,7 @@ mod tests {
                 "Mon export failed\nTue thread 'main' panicked at {at}: {first}\n   0: frame\n\u{1e}{at}\t{first}\nTue thread 'main' panicked\n\u{1e}{cause}\n"
             )
         };
-        let report = |at: &str, what: &str| crash(&log(at, what)).unwrap();
+        let report = |at: &str, what: &str| crash(&log(at, what)).map(|c| (c.0, c.1)).unwrap();
         let app = "/Users/me/code/origami-app/src/view.rs:10:5";
         assert_eq!(
             report(app, "called `Result::unwrap()` on an `Err` value: missing /Users/me/trip/clip.mp4"),
@@ -342,8 +357,26 @@ mod tests {
         crash::record(&format!("panicked at origami-app/src/words.rs:9:9:\n{what}"), &at, &file);
         assert_eq!(
             tail(&file, 0).and_then(|(log, _)| crash(&log)),
-            Some(("byte index 1 is not a char boundary".into(), "origami-app/src/words.rs:9:9".into()))
+            Some((
+                "byte index 1 is not a char boundary".into(),
+                "origami-app/src/words.rs:9:9".into(),
+                false
+            ))
         );
+    }
+
+    // a crash is sent only when its log entry says reports were on as it happened; one that says off or says nothing is not
+    #[test]
+    fn sends_only_crashes_made_while_on() {
+        let log = crate::tests::scratch("crash-off").join("origami.log");
+        crash::record("panicked at a.rs:1:1: boom", &ending("a.rs:1:1", "capacity overflow"), &log);
+        let off = fs::read_to_string(&log).unwrap();
+        assert!(off.ends_with("\n\u{1e}off\ta.rs:1:1\tcapacity overflow\n"), "{off}");
+        let read = |log: &str| crash(log).unwrap();
+        let said = |on| ("capacity overflow".to_string(), "a.rs:1:1".to_string(), on);
+        assert_eq!(read(&off), said(false));
+        assert_eq!(read(&off.replace("\u{1e}off", "\u{1e}on")), said(true));
+        assert_eq!(read(&off.replace("\u{1e}off\t", "\u{1e}")), said(false));
     }
 
     // only crashes since the last launch are reported, the log is capped in size, and links or pipes are never read
@@ -360,7 +393,7 @@ mod tests {
         let (text, end) = tail(&log, 1 << 20).unwrap();
         assert_eq!(
             (crash(&text), end as usize),
-            (Some(("panic".into(), "a.rs:1:1".into())), text.len())
+            (Some(("panic".into(), "a.rs:1:1".into(), false)), text.len())
         );
         assert_eq!(fs::metadata(dir.join("origami.log.old")).unwrap().len(), 1 << 20);
         fs::remove_file(&log).unwrap();

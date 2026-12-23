@@ -6,7 +6,7 @@ use crate::{
     stage::{drag, rest},
 };
 use gpui::{Pixels, Point};
-use origami_engine::{place, tone};
+use origami_engine::{held, nth, place, tone};
 use origami_lang::{Clip, Kind, Val};
 use std::mem;
 
@@ -549,7 +549,7 @@ impl Origami {
     }
 
     pub fn frame(&self, c: &Clip) -> f64 {
-        ((self.t - c.start).clamp(0., c.end - c.start) * self.fps()).round()
+        nth(c, held(c, self.t), self.fps()).clamp(0., ((c.end - c.start) * self.fps()).round())
     }
 
     fn centre(&self, c: &Clip, name: &str) -> f64 {
@@ -837,6 +837,9 @@ impl Origami {
             self.zoom = (from.ln() + dx * s.gain[0]).exp();
             return self.magnify(1.);
         }
+        if self.locked() {
+            return;
+        }
         let Some(c) = self.opened().cloned() else { return };
         let (len, fps) = (c.end - c.start, self.fps());
         let old = mem::replace(&mut self.lines, self.base.clone());
@@ -926,6 +929,39 @@ stack(shot, title.shift(1), tag, note, text(\"inline\").for(2))";
 
     fn set(src: &str, row: usize, name: &str, new: &str) -> String {
         edit(src, row, Kind::Text, name, |_| new.into())
+    }
+
+    // dragging a clip on the timeline or in the preview changes nothing while a conflict is open, and works again once it is settled
+    #[gpui::test]
+    fn drags_wait_for_a_conflict(cx: &mut gpui::TestAppContext) {
+        use gpui::{point, px};
+        let (view, cx) = crate::tests::window(cx, "motion-rift", "stack(\n  text(\"a\")\n    .at(1)\n    .for(4),\n)");
+        cx.run_until_parked();
+        let mut drag = |rifts: Vec<crate::merge::Rift>| {
+            view.update_in(cx, |o, window, _| {
+                let (was, c) = (o.lines.clone(), o.tl.clips[0].clone());
+                (o.clash, o.rifts) = (!rifts.is_empty(), rifts);
+                let x = px(o.lead() + (3. / o.per_px(window)) as f32);
+                o.grab(&c, x, window);
+                o.drag_to(x + px(60.), window);
+                let timeline = o.lines != was;
+                o.release();
+                o.lines.clone_from(&was);
+                o.sel = Some(c.z);
+                o.seize(
+                    point(px(0.), px(0.)),
+                    [0.001, 0.001, 0.],
+                    Pull::Place([Some(0.5), Some(0.5)], [0.1, 0.1]),
+                );
+                o.slide(point(px(50.), px(20.)));
+                let preview = o.lines != was;
+                o.release();
+                o.lines = was;
+                (timeline, preview)
+            })
+        };
+        assert_eq!(drag(vec![(4, 1, 0)]), (false, false));
+        assert_eq!(drag(vec![]), (true, true));
     }
 
     // a list of keyframes in the script is read into separate keyframes and written back unchanged,
@@ -1304,5 +1340,30 @@ stack(shot, title.at(1), tag, twin, text(\"inline\"))";
             (28., Val::Fixed(1.), Val::Fixed(1.5))
         );
         assert_eq!((note.size, note.pos.1.clone(), note.home), (60., Some(Val::Fixed(0.7)), 10));
+    }
+
+    // a clip that starts half a frame in counts its frames from the whole frame it is first drawn on
+    #[gpui::test]
+    fn counts_frames_as_they_are_drawn(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = crate::tests::window(cx, "half-frame", "stack(rect(9, 9).at(1.45).for(1))");
+        view.update(cx, |o, _| {
+            let c = o.tl.clips[0].clone();
+            for (t, f) in [(1., 0.), (44. / 30., 0.), (45. / 30., 1.), (60. / 30., 16.), (3., 30.)] {
+                o.t = t;
+                assert_eq!(o.frame(&c), f, "at {t}");
+            }
+        });
+    }
+
+    // moving the playhead to a clip that starts half a frame in shows its first frame
+    #[gpui::test]
+    fn seeks_to_the_frame_a_clip_opens_on(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = crate::tests::window(cx, "half-seek", "stack(rect(9, 9).at(1.45).for(1))");
+        view.update(cx, |o, _| {
+            for (to, f) in [(1.45, 44.), (1.95, 59.), (2.05, 62.), (1.44, 43.), (-1., 0.), (9., 73.)] {
+                o.seek(to);
+                assert_eq!(o.t, f / 30., "to {to}");
+            }
+        });
     }
 }

@@ -6,7 +6,7 @@ src=$(text src "$2")
 out=$(text out "$2")
 size=$(sed -n 's/.*"size":\[\([0-9]*\),\([0-9]*\)\].*/\1x\2/p' "$2")
 fps=$(sed -n 's/.*"fps":\([0-9]*\).*/\1/p' "$2")
-n=$(sed -n 's/.*"times":\[\([^]]*\)\].*/\1/p' "$2" | tr ',' '\n' | wc -l | tr -d ' ')
+n=$(sed -n 's/.*"times":\[\([^]]*\)\].*/\1/p' "$2" | tr ',' '\n' | grep -c .)
 echo run >> "$src.runs"
 cp "$2" "$src.job"
 case "$src" in

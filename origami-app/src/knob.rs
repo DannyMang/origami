@@ -182,8 +182,9 @@ fn scan(line: &str, call: &str, from: usize, end: usize) -> Vec<Knob> {
             b',' if square == 0 && key.is_empty() => arg += 1,
             b'}' => key.clear(),
             b'"' | b'\'' => {
-                i = line[i + 1..end].find(c as char).map_or(end, |n| i + 1 + n);
-                let text = &line[from + 1..i.min(end)];
+                let Some(n) = line[i + 1..end].find(c as char) else { break };
+                i += 1 + n;
+                let text = &line[from + 1..i];
                 if let Some([r, g, b, a]) = tone(text).filter(|_| text.starts_with('#')) {
                     let rgb = u32::from_be_bytes([0, r, g, b]) as f64;
                     for (label, value, hi) in [("#", rgb, 16777215.), ("strength", a as f64 / 255., 1.)] {
@@ -261,7 +262,8 @@ pub fn calls(line: &str) -> impl Iterator<Item = (String, usize, usize, Vec<Knob
 pub fn knobs(line: &str, at: usize) -> Option<(String, usize, usize, Vec<Knob>)> {
     let on = calls(line).filter(|c| c.1 <= at && at <= c.2 && live(&c.0, &c.3));
     let from = line.len() - line.trim_start().len();
-    let loose = || (String::new(), from, line.len().saturating_sub(1), scan(line, "", from, line.len()));
+    let last = line.char_indices().last().map_or(0, |c| c.0);
+    let loose = || (String::new(), from, last, scan(line, "", from, line.len()));
     let (call, name, end, mut found) = on.max_by_key(|c| c.1).unwrap_or_else(loose);
     let dye = found.iter().find(|k| k.label == "#" && k.span.0 <= at && at < k.span.1);
     if let Some(span) = dye.map(|k| k.span) {
@@ -496,6 +498,9 @@ impl Origami {
 
     fn dab(&mut self, rgb: f64) {
         self.knobbed = self.kept;
+        if self.locked() {
+            return;
+        }
         let Some((_, _, _, found)) = self.panel() else { return };
         if let Some(i) = found.iter().position(|k| k.label == "#" && k.value != rgb) {
             self.past.push(self.lines.clone());
@@ -587,6 +592,9 @@ impl Origami {
 
     fn hold(&mut self, turn: Turn) {
         self.knobbed = self.kept;
+        if self.locked() {
+            return;
+        }
         self.past.push(self.lines.clone());
         self.future.clear();
         self.turning = Some(turn);
@@ -672,6 +680,7 @@ impl Origami {
                     let curve = CURVES.contains(&call.as_str());
                     this.hold(Turn::Wheel);
                     match (curve, hit) {
+                        _ if this.turning.is_none() => {}
                         (false, _) => {}
                         (_, Some(j)) if e.click_count == 2 => {
                             if found.len() > 4 {
@@ -902,6 +911,54 @@ mod tests {
         assert_eq!((part(&pushed[0]), print("displace", &pushed, 0, 80.)), (0.5, "80".into()));
     }
 
+    // resting the pointer on a line with a value to drag underlines it to its last letter, even an accented one or an emoji
+    #[gpui::test]
+    fn underlines_to_the_last_letter(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| crate::fresh(cx.focus_handle(), vec![]));
+        for (line, from) in [
+            ("const accent = \"#ff6b35\" // orange", 0),
+            ("const accent = \"#ff6b35\" // orang\u{e9}", 0),
+            ("  size: 90, // big \u{1f3ac}", 2),
+            ("  font: name(\"a\"), size: 90, // caf\u{e9}", 2),
+        ] {
+            let all = line.chars().count();
+            for col in 0..=all {
+                let seen = view.update(cx, |o, _| {
+                    (o.lines, o.hover) = (vec![line.into()], Some((0, col)));
+                    o.lined(0)
+                });
+                assert_eq!(seen, Some((from, all)), "{line} {col}");
+            }
+        }
+    }
+
+    // a colour whose closing quote is missing gets no controls, and the values before it keep theirs
+    #[test]
+    fn skips_unclosed_strings() {
+        assert!(labels("  color: \"#ff6b35", 3).is_empty());
+        assert_eq!(labels("  size: 28, color: '#ff6b35", 3), [("size".into(), 28.)]);
+    }
+
+    // the controls beside the code change nothing while a conflict is open, and work again once it is settled
+    #[gpui::test]
+    fn controls_wait_for_a_conflict(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = crate::tests::window(cx, "knob-rift", "color(\"#203040\").for(2)");
+        view.update(cx, |o, _| {
+            (o.rifts, o.clash, o.cursor) = (vec![(0, 1, 0)], true, Some((0, 8)));
+            o.grasp();
+            o.kept = o.knobbed;
+            assert!(o.kept.is_some());
+            o.dab(0.);
+            o.hold(Turn::Hue);
+            assert!(o.turning.is_none() && o.past.len() == 0);
+            assert_eq!(o.lines, ["color(\"#203040\").for(2)"]);
+            assert!(o.note.starts_with("the file changed on disk"), "{}", o.note);
+            (o.rifts, o.clash) = (vec![], false);
+            o.dab(0.);
+            assert_eq!(o.lines, ["color(\"#000000\").for(2)"]);
+        });
+    }
+
     // on the colour curve pad, dragging moves a point, clicking adds one and double-clicking removes one,
     // and a drag let go outside the window is one undo step
     #[gpui::test]
@@ -909,7 +966,7 @@ mod tests {
         use gpui::{Modifiers, MouseButton, point};
         let (view, cx) = cx.add_window_view(|_, cx| {
             let mut app = crate::fresh(cx.focus_handle(), vec![]);
-            app.script = "/tmp/origami-pad-test.js".into();
+            app.script = std::env::temp_dir().join("origami-pad-test.js");
             app.lines = vec![
                 "stack(".into(),
                 "  color(\"#203040\").for(2).curve(\"red\", [[0, 0], [0.45, 0.53], [1, 1]]),".into(),
@@ -964,7 +1021,7 @@ mod tests {
         use gpui::{Modifiers, MouseButton, point};
         let (view, cx) = cx.add_window_view(|_, cx| {
             let mut app = crate::fresh(cx.focus_handle(), vec![]);
-            app.script = "/tmp/origami-square-test.js".into();
+            app.script = std::env::temp_dir().join("origami-square-test.js");
             app.lines = vec!["stack(".into(), "  color(\"#203040\").for(2),".into(), ")".into()];
             app
         });
@@ -996,7 +1053,7 @@ mod tests {
         for q in ['\'', '"'] {
             let (view, cx) = cx.add_window_view(|_, cx| {
                 let mut app = crate::fresh(cx.focus_handle(), vec![]);
-                app.script = "/tmp/origami-quotes-test.js".into();
+                app.script = std::env::temp_dir().join("origami-quotes-test.js");
                 app.lines = vec!["stack(".into(), format!("  color({q}#203040{q}).for(2),"), ")".into()];
                 app
             });

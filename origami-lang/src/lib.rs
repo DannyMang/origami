@@ -1,5 +1,6 @@
 mod disk;
 mod error;
+mod fonts;
 mod grade;
 mod ir;
 mod kin;
@@ -16,15 +17,17 @@ use boa_engine::{
     script::Script,
     string::{CodePoint, JsStr},
 };
+use disk::slurp;
 pub use disk::{load, save};
 pub use error::Error;
+pub use fonts::fonts;
 pub use grade::{Curves, Grade, Secondary, Vignette, Wheels};
 pub use ir::{Clip, Fx, Joint, Kind, Part, Timeline, Val};
 pub use picture::picture;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet},
     env, fs,
     io::{self, Read, Seek, SeekFrom, Write},
@@ -35,7 +38,7 @@ use std::{
         process::{CommandExt, ExitStatusExt},
     },
     panic,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     pin::pin,
     process::{Child, ChildStdin, Command, Stdio},
     sync::{
@@ -111,36 +114,7 @@ fn cube(dir: &Path, name: &str) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-const FACES: [&str; 3] = ["ttf", "otf", "ttc"];
-
-fn bare(name: &str) -> bool {
-    !name.contains('/') && Path::new(name).extension().is_none()
-}
-
-fn installed() -> impl Iterator<Item = PathBuf> {
-    let home = PathBuf::from(std::env::var("HOME").unwrap_or_default()).join("Library/Fonts");
-    let system = ["/System/Library/Fonts", "/System/Library/Fonts/Supplemental", "/Library/Fonts"].map(PathBuf::from);
-    [home].into_iter().chain(system)
-}
-
-fn face(dir: &Path, name: &str) -> Option<PathBuf> {
-    if !bare(name) {
-        return find(dir, name);
-    }
-    let places = [dir.to_path_buf(), dir.join("fonts")].into_iter().chain(installed());
-    let files = places.flat_map(|p| FACES.map(|e| p.join(format!("{name}.{e}"))));
-    files.into_iter().find(|p| p.is_file())
-}
-
-pub fn fonts() -> Vec<String> {
-    let files = installed().flat_map(|p| inside(&p));
-    let typed = files.filter(|p| p.extension().is_some_and(|e| FACES.iter().any(|f| e == *f)));
-    let stems = typed.filter_map(|p| Some(p.file_stem()?.to_str()?.to_string()));
-    let mut out: Vec<String> = stems.filter(|n| bare(n) && !n.starts_with('.')).collect();
-    out.sort_by_key(|n| (n.to_lowercase(), n.clone()));
-    out.dedup();
-    out
-}
+pub const LIGHTS: usize = 8;
 
 fn stat(path: &Path) -> Result<(u64, u64)> {
     let meta = fs::metadata(path)?;
@@ -174,12 +148,16 @@ fn png(path: &Path) -> Option<(u32, u32)> {
     }
 }
 
-fn scan(path: &Path, prev: Option<&Media>, relock: bool, rel: &str) -> Result<Media> {
-    let ((size, mtime), mut hash, mut file) = (stat(path)?, Sha256::new(), fs::File::open(path)?);
+fn busy() {
     BUSY.store(true, Relaxed);
     if SERVING.load(Relaxed) {
         let _ = send(&mut io::stdout().lock(), &[]);
     }
+}
+
+fn scan(path: &Path, prev: Option<&Media>, relock: bool, rel: &str) -> Result<Media> {
+    let ((size, mtime), mut hash, mut file) = (stat(path)?, Sha256::new(), fs::File::open(path)?);
+    busy();
     hash.update(size.to_le_bytes());
     for at in [0, size.saturating_sub(1 << 20)] {
         file.seek(SeekFrom::Start(at))?;
@@ -209,7 +187,7 @@ fn scan(path: &Path, prev: Option<&Media>, relock: bool, rel: &str) -> Result<Me
             &output(
                 ffprobe()
                     .args(["-v", "error", "-of", "json", "-show_entries"])
-                    .arg("format=duration:stream=codec_type,codec_name,width,height:stream_side_data=rotation")
+                    .arg("format=duration:stream=codec_type,codec_name,width,height:stream_side_data=rotation:stream_disposition=default")
                     .args(named)
                     .arg(path),
             )?
@@ -218,13 +196,16 @@ fn scan(path: &Path, prev: Option<&Media>, relock: bool, rel: &str) -> Result<Me
     };
     let streams = v["streams"].as_array().cloned().unwrap_or_default();
     let has = |t| streams.iter().any(|s| s["codec_type"] == t);
-    let dim = |k| streams.iter().find_map(|s| s[k].as_u64()).unwrap_or(0) as u32;
-    let sides = streams.iter().flat_map(|s| s["side_data_list"].as_array().into_iter().flatten());
+    let films: Vec<_> = streams.iter().filter(|s| s["codec_type"] == "video").collect();
+    let track = films.iter().position(|s| s["disposition"]["default"] == 1).unwrap_or(0);
+    let film = films.get(track).copied();
+    let dim = |k| film.and_then(|s| s[k].as_u64()).unwrap_or(0) as u32;
+    let sides = film.iter().flat_map(|s| s["side_data_list"].as_array().into_iter().flatten());
     let turn = sides.filter_map(|d| d["rotation"].as_f64()).any(|r| r.abs() % 180. == 90.);
     let dur = v["format"]["duration"].as_str().and_then(|d| d.parse().ok()).unwrap_or(0.);
     let kind = if has("video") { "video" } else { "audio" };
-    if let Some(s) = streams.iter().find(|s| s["codec_type"] == kind) {
-        let (map, frames) = (format!("0:{}:0", &kind[..1]), format!("-frames:{}", &kind[..1]));
+    if let Some(s) = film.or(streams.iter().find(|s| s["codec_type"] == kind)) {
+        let (map, frames) = (format!("0:{}:{track}", &kind[..1]), format!("-frames:{}", &kind[..1]));
         let tail = ["-map", &map, &frames, "1", "-f", "null", "-"];
         let seen = output(ffmpeg().args(["-v", "error"]).args(named).arg("-i").arg(path).args(tail))?;
         if !seen.status.success() {
@@ -299,13 +280,17 @@ fn media(path: &Path, old: &Lock, new: &mut Lock, relock: bool, rel: &str) -> Re
     )
 }
 
-type Find = fn(&Path, &str) -> Option<PathBuf>;
-
 fn arg(args: &[JsValue], i: usize, cx: &mut Context) -> JsResult<String> {
     Ok(args.get_or_undefined(i).to_string(cx)?.to_std_string_escaped())
 }
 
-fn host(args: &[JsValue], cx: &mut Context, name: &str, find: Find, f: impl FnOnce(&str, &Path) -> Result<String>) -> JsResult<JsValue> {
+fn host(
+    args: &[JsValue],
+    cx: &mut Context,
+    name: &str,
+    find: impl Fn(&Path, &str) -> Option<PathBuf>,
+    f: impl FnOnce(&str, &Path) -> Result<String>,
+) -> JsResult<JsValue> {
     let path = arg(args, 0, cx)?;
     let call = args
         .get(1)
@@ -320,7 +305,12 @@ fn host(args: &[JsValue], cx: &mut Context, name: &str, find: Find, f: impl FnOn
             READ.with_borrow_mut(|r| r.push((line, file.clone())));
             reading(&file, || f(&path, &file)).map_err(|e| anyhow!("line {line}: {call}(\"{path}\"): {e}"))
         }
-        None => Err(Error::Missing { call, path, line }.into()),
+        None => {
+            let near = Some(&path)
+                .filter(|p| call == "font" && fonts::bare(p))
+                .and_then(|p| fonts::close(p));
+            Err(Error::Missing { call, path, line, near }.into())
+        }
     };
     let fail = |e: anyhow::Error| {
         let message = e.to_string();
@@ -339,17 +329,70 @@ fn probe(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
 
 fn read(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
     host(args, cx, "__read", find, |_, path| {
-        let text = Some(load(path)?)
-            .filter(|t| t.lines().count() <= 1 << 18)
-            .ok_or_else(|| anyhow!("the file has over {} lines", 1 << 18))?
-            .replace('\r', "");
-        let rows = text.split("\n\n").scan(1, |row, b| {
-            let at = *row;
-            *row += b.matches('\n').count() + 2;
-            Some((at, b))
-        });
-        Ok(serde_json::to_string(&rows.collect::<Vec<_>>())?)
+        let text = Some(
+            decoded(slurp(path)?)?
+                .replace("\r\r\n", "\n")
+                .replace("\r\n", "\n")
+                .replace('\r', "\n"),
+        )
+        .filter(|t| t.lines().count() <= 1 << 18)
+        .ok_or_else(|| anyhow!("the file has over {} lines", 1 << 18))?;
+        Ok(serde_json::to_string(&cues(&text))?)
     })
+}
+
+fn decoded(raw: Vec<u8>) -> Result<String> {
+    let wide = |two: fn([u8; 2]) -> u16| {
+        raw[2..]
+            .chunks(2)
+            .map(|c| two([c[0], c.get(1).copied().unwrap_or(0)]))
+            .collect::<Vec<_>>()
+    };
+    let text = match raw[..] {
+        [0xff, 0xfe, ..] => String::from_utf16(&wide(u16::from_le_bytes)).ok(),
+        [0xfe, 0xff, ..] => String::from_utf16(&wide(u16::from_be_bytes)).ok(),
+        _ => String::from_utf8(raw).ok(),
+    };
+    text.ok_or_else(|| anyhow!("the file is not saved as UTF-8 text: open it in a text editor and save it as UTF-8"))
+}
+
+fn cues(text: &str) -> Vec<(usize, &str, &str, String)> {
+    let text = text.trim_start_matches('\u{feff}');
+    let (lines, web) = (text.split('\n').collect::<Vec<_>>(), text.starts_with("WEBVTT"));
+    let blank = |i: usize| lines[i].trim().is_empty();
+    let clock = |t: &str| t.contains(':') && t.bytes().all(|b| b.is_ascii_digit() || b":.,".contains(&b));
+    let exact = |t: &str| clock(t) && t.contains(['.', ',']);
+    let mut found: Vec<(usize, usize, bool, &str, &str)> = vec![];
+    for (i, line) in lines.iter().enumerate() {
+        let bare = found.last().is_some_and(|c| c.1 + 2 == i && !c.2);
+        let above = i > 0 && !bare && !blank(i - 1) && found.last().is_none_or(|c| c.1 + 1 < i);
+        let titled = above && (i == 1 || blank(i - 2));
+        let counted = titled || above && lines[i - 1].trim().parse::<u64>().is_ok();
+        let head = i - usize::from(counted);
+        let fresh = head == 0 || blank(head - 1);
+        let followed = i + 1 < lines.len() && !blank(i + 1);
+        let numbered = counted && lines[i - 1].trim().parse::<u64>().is_ok();
+        let (a, z) = line.split_once("-->").unwrap_or_default();
+        let (a, z) = (a.trim(), z.split_whitespace().next().unwrap_or_default());
+        let named = followed && (found.is_empty() || fresh && (numbered || !titled && a.starts_with(|c: char| c.is_ascii_digit())));
+        let timed = clock(a) && clock(z) && (fresh || exact(a));
+        if !a.is_empty() && !z.is_empty() && !a.contains(char::is_whitespace) && (named || timed) {
+            found.push((head, i, counted, a, z));
+        } else if fresh {
+            let told: String = line.split_whitespace().collect();
+            let parts = told.split(['-', '\u{2013}', '\u{2014}', '>', '\u{2192}']).filter(|p| !p.is_empty());
+            let parts: Vec<&str> = parts.take(3).collect();
+            if parts.len() == 2 && parts.iter().all(|p| exact(p)) {
+                found.push((head, i, counted, line.trim(), ""));
+            }
+        }
+    }
+    let ends = found.iter().skip(1).map(|c| c.0).chain([lines.len()]);
+    let words = found.iter().zip(ends).map(|(&(_, i, _, a, z), end)| {
+        let end = (i + 1..end).find(|&j| web && blank(j)).unwrap_or(end);
+        (i + 1, a, z, lines[i + 1..end].join("\n").trim().to_string())
+    });
+    words.filter(|c| !c.3.is_empty()).collect()
 }
 
 fn model(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
@@ -366,9 +409,37 @@ fn file(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
 
 pub type Table = (usize, bool, Vec<[f32; 3]>);
 
+fn decimal(word: &[u8]) -> Option<f32> {
+    let (neg, digits) = word.strip_prefix(b"-").map_or((false, word), |d| (true, d));
+    let (mut m, mut tail, mut dot) = (0u32, 0, false);
+    for &b in digits {
+        match b {
+            b'0'..=b'9' if m < 1 << 20 && tail < 10 => (m, tail) = (m * 10 + u32::from(b - b'0'), tail + usize::from(dot)),
+            b'.' if !dot => dot = true,
+            _ => return None,
+        }
+    }
+    let v = m as f32 / [1., 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10][tail];
+    (digits.len() > usize::from(dot)).then_some(if neg { -v } else { v })
+}
+
+fn row(line: &str) -> Option<[f32; 3]> {
+    let mut words = line
+        .as_bytes()
+        .split(|b| *b == b' ' || *b == b'\t')
+        .filter(|w| !w.is_empty())
+        .map(decimal);
+    let row = [words.next()??, words.next()??, words.next()??];
+    words.next().is_none().then_some(row)
+}
+
 pub fn table(text: &str) -> Option<Table> {
     let (mut n, mut cube, mut t) = (0, true, vec![]);
     for line in text.lines().map(str::trim) {
+        if let Some(row) = row(line) {
+            t.push(row);
+            continue;
+        }
         let mut words = line.split_whitespace();
         let (Some(head), rest) = (words.next(), words.flat_map(str::parse::<f32>).collect::<Vec<_>>()) else {
             continue;
@@ -401,7 +472,19 @@ fn lut(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
 }
 
 fn font(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
-    host(args, cx, "__font", face, |_, path| Ok(path.to_string_lossy().into()))
+    let at = Cell::new(0);
+    let face = |dir: &Path, name: &str| {
+        let (path, face) = fonts::face(dir, name)?;
+        at.set(face);
+        Some(path)
+    };
+    host(args, cx, "__font", face, |_, path| {
+        let path = path.to_string_lossy();
+        Ok(match at.get() {
+            0 => path.into(),
+            n => format!("{path}\0{n}"),
+        })
+    })
 }
 
 fn extent(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
@@ -460,10 +543,48 @@ fn used(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
     Ok(sites::used(&arg(args, 0, cx)?, &arg(args, 1, cx)?, at).into())
 }
 
+fn word(c: char) -> bool {
+    c == '_' || c == '$' || c.is_alphanumeric()
+}
+
+fn declared(before: &str) -> bool {
+    let head = before.trim_end_matches([' ', '\t', '*']);
+    before.ends_with(word) || head.strip_suffix("function").is_some_and(|s| !s.ends_with(word))
+}
+
+fn bound(src: &str, name: &str) -> bool {
+    src.match_indices(name).any(|(i, _)| {
+        let (before, after) = (&src[..i], &src[i + name.len()..]);
+        let dot = before.trim_end().ends_with('.') && !before.trim_end().ends_with("...");
+        let next = after.trim_start();
+        !before.ends_with(word)
+            && !after.starts_with(word)
+            && !dot
+            && !next.starts_with(':')
+            && (!next.starts_with('(') || declared(before))
+    })
+}
+
+fn method(rest: &str) -> bool {
+    let (mut depth, mut quote) = (0, None);
+    for (j, c) in rest.match_indices(['(', ')', '\n', '"', '\'', '`']) {
+        match (quote, c) {
+            (_, "\n") => quote = quote.filter(|q| *q == "`"),
+            (Some(q), _) if q == c && !rest[..j].ends_with('\\') => quote = None,
+            (None, "\"" | "'" | "`") => quote = Some(c),
+            (None, "(") => depth += 1,
+            (None, ")") if depth == 1 => return rest[j + 1..].trim_start_matches([' ', '\t']).starts_with('{'),
+            (None, ")") => depth -= 1,
+            _ => {}
+        }
+    }
+    false
+}
+
 fn tag(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
     let mut text = |i| arg(args, i, cx);
     let (src, made, bare, called) = (text(0)?, text(1)?, text(2)?, text(3)?);
-    let (mut out, mut line, mut from, mut quote) = (String::new(), 1, 0, None);
+    let (mut out, mut line, mut from, mut quote, mut own) = (String::new(), 1, 0, None, BTreeMap::new());
     for (i, c) in src.match_indices(['(', '\n', '"', '\'', '`']) {
         match (quote, c) {
             (_, "\n") => (line, quote) = (line + 1, quote.filter(|q| *q == "`")),
@@ -478,13 +599,18 @@ fn tag(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
         let at = src[..end].trim_end_matches(|c: char| c.is_ascii_alphanumeric() || c == '_').len();
         let (name, on) = (&src[at..end], src[..at].ends_with('.') && !src[..at].ends_with("..."));
         let known = |l: &String| l.split(' ').any(|n| n == name);
-        if on && known(&called) {
+        if on && known(&called) && !src[..at].strip_suffix("super.").is_some_and(|s| !s.ends_with(word)) {
             out += &src[from..at];
-            out += &format!("__m({line},\"{name}\"){}", &src[end..i]);
-            from = i;
-        } else if !on && (known(&made) || known(&bare)) {
-            out += &src[from..i];
-            out += &format!("[{line}]");
+            out += &format!("__m({line},\"{name}\",{}", &src[end..i]);
+            from = i + 1;
+        } else if !on && (known(&made) || known(&bare)) && !declared(&src[..at]) && !method(&src[i..]) {
+            if *own.entry(name).or_insert_with(|| bound(&src, name)) {
+                out += &src[from..at];
+                out += &format!("__at({name}, {line}){}", &src[end..i]);
+            } else {
+                out += &src[from..i];
+                out += &format!("[{line}]");
+            }
             from = i;
         }
     }
@@ -966,13 +1092,16 @@ fn gone() -> ! {
     }
 }
 
-type Head = (Result<(usize, Vec<usize>, Vec<(u32, PathBuf)>), Vec<String>>, Option<Error>);
+type Head = (Result<(usize, Vec<usize>, Vec<(u32, PathBuf)>, String), Vec<String>>, Option<Error>);
 
 fn answer(cx: &mut Context, job: &[u8], measure: Measure) -> Vec<u8> {
     let (script, relock, src): (PathBuf, bool, Option<String>) = serde_json::from_slice(job).unwrap_or_default();
     BUSY.store(false, Relaxed);
     let (head, out, kept): (Head, _, _) = match half(cx, &script, relock, src.as_deref(), measure) {
-        Ok((out, kept, files)) => ((Ok((out.len(), kept.iter().map(Vec::len).collect(), files)), None), out, kept),
+        Ok((out, kept, files, note)) => {
+            let lens = kept.iter().map(Vec::len).collect();
+            ((Ok((out.len(), lens, files, note)), None), out, kept)
+        }
         Err(e) => {
             let chain = e.chain().map(|c| c.to_string()).collect();
             let fail = uncaught(&e, src.is_none()).or_else(|| e.downcast().ok());
@@ -1082,11 +1211,11 @@ fn open(f: &[u8], measure: Measure) -> Result<Timeline> {
             });
             Err(fall(e.unwrap_or_else(crashed)))
         }
-        Ok((n, lens, files)) => {
+        Ok((n, lens, files, note)) => {
             let (out, rest) = rest.split_at_checked(n).ok_or_else(crashed)?;
             let mut floats = rest.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]));
             let kept = lens.iter().map(|n| floats.by_ref().take(*n).collect()).collect();
-            finish(std::str::from_utf8(out)?, kept, files, measure).map_err(fall)
+            finish(std::str::from_utf8(out)?, kept, files, note, measure).map_err(fall)
         }
     }
 }
@@ -1167,7 +1296,8 @@ fn ask(script: &Path, relock: bool, src: Option<&str>, measure: Measure) -> Resu
     }
     let (script, src, (back, got)) = (script.to_path_buf(), src.map(String::from), mpsc::channel());
     let job = move |cx: &mut Context| {
-        let tl = half(cx, &script, relock, src.as_deref(), measure).and_then(|(out, kept, files)| finish(&out, kept, files, measure));
+        let tl = half(cx, &script, relock, src.as_deref(), measure)
+            .and_then(|(out, kept, files, note)| finish(&out, kept, files, note, measure));
         drop(back.send(tl.map_err(|e| uncaught(&e, src.is_none()).map_or(e, Into::into))));
     };
     let mut vm = VM.lock().unwrap();
@@ -1193,12 +1323,12 @@ pub fn eval(script: &Path, relock: bool, measure: Measure) -> Result<Timeline> {
 }
 
 pub fn peek(script: &Path, src: &str, measure: Measure) -> Result<Timeline> {
-    ask(script, false, Some(src), measure)
+    ask(script, true, Some(src), measure)
 }
 
 static SOLO: Mutex<Option<PathBuf>> = Mutex::new(None);
 
-type Half = (String, Vec<Vec<f32>>, Vec<(u32, PathBuf)>);
+type Half = (String, Vec<Vec<f32>>, Vec<(u32, PathBuf)>, String);
 
 const NOTHING: [&str; 2] = [
     "TypeError: cannot convert 'null' or 'undefined' to object",
@@ -1230,14 +1360,77 @@ fn half(cx: &mut Context, script: &Path, relock: bool, src: Option<&str>, measur
     }
 }
 
+fn locked(lock: &Path) -> Lock {
+    Some(lock)
+        .filter(|l| fs::symlink_metadata(l).is_ok_and(|m| m.is_file()))
+        .and_then(|l| load(l).ok())
+        .and_then(|b| serde_json::from_str(&b).ok())
+        .unwrap_or_default()
+}
+
+fn oversize(lock: &Path) -> bool {
+    fs::symlink_metadata(lock).is_ok_and(|m| m.is_file() && m.len() > 1 << 24)
+}
+
+fn remember(dir: &Path, lock: &Path, old: &Lock, new: &Lock, relock: bool) -> Result<()> {
+    let folder = fs::File::open(dir);
+    let held = || {
+        folder
+            .as_ref()
+            .is_ok_and(|f| matches!(f.try_lock(), Err(fs::TryLockError::WouldBlock)))
+    };
+    let from = Instant::now();
+    while held() {
+        if from.elapsed().as_secs() > 0 {
+            break;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    let (mut all, mut stems, mut left) = (locked(lock), BTreeMap::new(), 1 << 17);
+    all.retain(|rel, _| {
+        let within = |c| matches!(c, Component::Normal(_) | Component::CurDir);
+        if left == 0 || !Path::new(rel).components().all(within) {
+            return true;
+        }
+        left -= 1;
+        let path = dir.join(rel);
+        let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
+            return false;
+        };
+        if path.try_exists().unwrap_or(true) {
+            return true;
+        }
+        let listed = stems.entry(folder.to_path_buf()).or_insert_with(|| {
+            let names: Vec<_> = inside(folder).take(left).collect();
+            left -= names.len();
+            names
+                .iter()
+                .filter_map(|p| Some(p.file_stem()?.to_os_string()))
+                .collect::<BTreeSet<_>>()
+        });
+        left == 0 || listed.contains(name)
+    });
+    for (rel, m) in new {
+        let ours = |had: &Media| old.get(rel) != Some(m) && (relock || had.sha == m.sha);
+        if all.get(rel).is_none_or(ours) {
+            all.insert(rel.clone(), m.clone());
+        }
+    }
+    let whole = serde_json::to_string_pretty(&all)?;
+    let text = if whole.len() > 1 << 24 {
+        serde_json::to_string_pretty(new)?
+    } else {
+        whole
+    };
+    Ok(save(lock, text)?)
+}
+
 fn pass(cx: &mut Context, script: &Path, relock: bool, text: &str, keep: bool, measure: Measure) -> Result<Half> {
     let dir = script.parent().unwrap_or(script).to_path_buf();
     let lock = dir.join("origami.lock");
-    let old: Lock = Some(&lock)
-        .filter(|l| fs::symlink_metadata(l).is_ok_and(|m| m.is_file()))
-        .and_then(|l| reading(l, || load(l)).ok())
-        .and_then(|b| serde_json::from_str(&b).ok())
-        .unwrap_or_default();
+    let old = reading(&lock, || locked(&lock));
+    let over = oversize(&lock);
+    let unread = over && !relock;
     nested(text, false)?;
     let run = |cx: &mut Context, code: &str| cx.eval(Source::from_bytes(code)).map_err(js);
     let set = |cx: &mut Context, k: JsString, v: JsValue| cx.register_global_property(k, v, Attribute::all()).map_err(js);
@@ -1300,16 +1493,26 @@ fn pass(cx: &mut Context, script: &Path, relock: bool, text: &str, keep: bool, m
     };
     let out = say(cx, out)?;
     let new = ST.take().2;
-    if new != old && keep {
-        let _ = save(&lock, serde_json::to_string_pretty(&new)?);
+    let mut note = String::new();
+    if unread {
+        note =
+            "origami.lock is over 16 MB, so it was not read, and files that changed since are not noticed: add --relock to write a new one"
+                .into();
+    }
+    if keep
+        && !unread
+        && (over || new.iter().any(|(rel, m)| old.get(rel) != Some(m)))
+        && let Err(e) = reading(&lock, || remember(&dir, &lock, &old, &new, relock))
+    {
+        note = format!("origami.lock could not be saved, so a later change to this script's files will not be noticed: {e}");
     }
     if out.len() > 1 << 24 {
         bail!("the timeline is over 16 MB as text: use fewer clips or shorter texts");
     }
-    Ok((out, KEPT.take(), READ.take()))
+    Ok((out, KEPT.take(), READ.take(), note))
 }
 
-fn finish(out: &str, kept: Vec<Vec<f32>>, files: Vec<(u32, PathBuf)>, measure: Measure) -> Result<Timeline> {
+fn finish(out: &str, kept: Vec<Vec<f32>>, files: Vec<(u32, PathBuf)>, note: String, measure: Measure) -> Result<Timeline> {
     KEPT.set(kept);
     LINE.take();
     let tl = serde_json::from_str(out).map_err(|e| {
@@ -1368,44 +1571,127 @@ fn finish(out: &str, kept: Vec<Vec<f32>>, files: Vec<(u32, PathBuf)>, measure: M
         bail!("{e}");
     }
     let frame = (tl.size.0 as f64, tl.size.1 as f64);
+    let sizes = measure(&tl.clips, frame);
     if let Some((c, (w, h))) = tl
         .clips
         .iter()
-        .zip(measure(&tl.clips, frame))
+        .zip(sizes.iter().copied())
         .find(|(c, (w, h))| !c.projected() && (w.max(*h) > 16384. || w * h > 64e6_f64.max(frame.0 * frame.1)))
     {
+        let fix = if c.flat() {
+            ", and a clip that casts a shadow is drawn whole: lower its size or scale, or drop casts()"
+        } else {
+            ": lower its size or scale"
+        };
         bail!(
-            "line {}: {} would be drawn {w:.0}x{h:.0} pixels, over 16384 on a side or 64 million in all: lower its size or scale",
+            "line {}: {} would be drawn {w:.0}x{h:.0} pixels, over 16384 on a side or 64 million in all{fix}",
             c.line,
             c.name()
         );
     }
-    for f in tl.clips.iter_mut().flat_map(|c| &mut c.fx) {
-        let (v, lo, hi, said) = match f {
-            Fx::Lens(v) => (
+    for c in &mut tl.clips {
+        let near = ((c.size / 36. / 64. * 1e4).round() / 1e4) as f32;
+        let focus = c.focus.as_mut().map(|v| {
+            let said = format!("focus goes below {near} and is held at {near}, the least it takes");
+            (v, near, f32::MAX, said)
+        });
+        let fx = c.fx.iter_mut().filter_map(|f| match f {
+            Fx::Lens(v) => Some((
                 v,
                 -170.,
                 170.,
-                "lens goes past 170 either way and is held at 170, the most it takes",
-            ),
-            Fx::Blur(v) => (
+                "lens goes past 170 either way and is held at 170, the most it takes".into(),
+            )),
+            Fx::Blur(v) => Some((
                 v,
                 f32::MIN,
                 16384.,
-                "blur goes past 16384 and is held at 16384, the widest a picture can be",
-            ),
-            _ => continue,
-        };
-        if let Val::Frames(n, s, _) = v
-            && s.iter().any(|x| !(lo..=hi).contains(x))
-        {
-            s.iter_mut().for_each(|x| *x = x.clamp(lo, hi));
-            if tl.note.is_empty() {
-                tl.note = if *n > 0 { format!("line {n}: {said}") } else { said.into() };
+                "blur goes past 16384 and is held at 16384, the widest a picture can be".into(),
+            )),
+            _ => None,
+        });
+        for (v, lo, hi, said) in focus.into_iter().chain(fx) {
+            if let Val::Frames(n, s, _) = v
+                && s.iter().any(|x| !(lo..=hi).contains(x))
+            {
+                s.iter_mut().for_each(|x| *x = x.clamp(lo, hi));
+                if tl.note.is_empty() {
+                    tl.note = if *n > 0 { format!("line {n}: {said}") } else { said };
+                }
             }
         }
     }
+    let models = || tl.clips.iter().filter(|c| c.kind == Kind::Model);
+    let lit = |m: &Clip| {
+        tl.clips
+            .iter()
+            .filter(|l| l.kind == Kind::Light && l.start < m.end && m.start < l.end)
+            .nth(LIGHTS)
+    };
+    if tl.note.is_empty()
+        && let Some(said) = models().find_map(|m| Some((lit(m)?.line, m.name())))
+    {
+        tl.note = format!(
+            "line {}: this light does not reach {}: a model is lit by its first {LIGHTS} lights",
+            said.0, said.1
+        );
+    }
+    let frames = |v: &Val| if let Val::Frames(_, s, _) = v { s.len() } else { 1 };
+    let blind = |c: &&Clip| {
+        let (half, flat) = (Val::Fixed(0.5), Val::Fixed(0.));
+        let own = [
+            c.pos.0.as_ref().unwrap_or(&half),
+            c.pos.1.as_ref().unwrap_or(&half),
+            c.depth.as_ref().unwrap_or(&flat),
+        ];
+        c.aim.as_ref().is_some_and(|a| {
+            let n = own.into_iter().chain(a).map(frames).fold(1, usize::max);
+            (0..n).any(|i| own.iter().zip(a).all(|(o, a)| o.at(i) == a.at(i)))
+        })
+    };
+    if tl.note.is_empty()
+        && let Some(c) = tl.clips.iter().find(blind)
+    {
+        tl.note = format!(
+            "line {}: {} aims at the point where it stands, which gives no direction: it points as if it had no aim",
+            c.line,
+            c.name()
+        );
+    }
+    if tl.note.is_empty()
+        && let Some(m) = models().find(|m| (0..frames(&m.scale)).all(|i| m.scale.at(i) == 0.))
+    {
+        tl.note = format!("line {}: {} is at scale 0, so it is not seen", m.line, m.name());
+    }
+    let unseen = |(c, (w, h)): &(&Clip, (f64, f64))| {
+        let (fixed, reach) = (|v: &Val| matches!(v, Val::Fixed(_)), w.hypot(*h) / 2.);
+        let past = |p: &Option<Val>, size: f64, long: f64| {
+            let mid = p.as_ref().map_or(0.5, |p| p.at(0)) * size + if c.mid { 0. } else { long / 2. };
+            mid - reach > size || mid + reach < 0.
+        };
+        c.far > 0
+            && c.video
+            && c.depth.is_none()
+            && c.rig.is_empty()
+            && c.parts.is_empty()
+            && [&c.pos.0, &c.pos.1].into_iter().flatten().all(fixed)
+            && (past(&c.pos.0, frame.0, *w) || past(&c.pos.1, frame.1, *h))
+    };
+    if tl.note.is_empty()
+        && !tl.clips.iter().any(|c| c.kind == Kind::Camera)
+        && let Some((c, _)) = tl.clips.iter().zip(sizes).find(unseen)
+    {
+        tl.note = format!(
+            "line {}: {} is far outside the frame, so it is not seen: pos takes shares of the frame, and 0.5 is the middle",
+            c.far,
+            c.name()
+        );
+    }
     tl.note = tl.note.chars().take(1000).collect();
+    if !tl.note.is_empty() && !note.is_empty() {
+        tl.note += "; ";
+    }
+    tl.note += &note;
     tl.files = files;
     Ok(tl)
 }
@@ -1437,7 +1723,7 @@ mod tests {
     static PLUGIN: std::sync::LazyLock<()> = std::sync::LazyLock::new(|| {
         let plugins = std::env::temp_dir().join("origami-lang-home-test/Library/Application Support/Origami/plugins");
         fs::create_dir_all(&plugins).unwrap();
-        let told = r#"{"bounds":[[-1,-1,-1],[1,1,1]],"animations":[],"cameras":[{"name":"Cam","yfov":0.5,"poses":[[1,0,0,0,0,-1,0,0,0,0,-1,4]]}],"lights":[{"name":"Sun","kind":"spot","color":[1,0.5,0],"power":3,"cone":60,"inner":40,"poses":[[1,0,0,0,0,-1,0,2,0,0,-1,0],[0,0,1,1,0,-1,0,2,1,0,0,0]]}]}"#;
+        let told = r#"{"bounds":[[-1,-1,-1],[1,1,1]],"animations":[{"name":"Run","seconds":2}],"cameras":[{"name":"Cam","yfov":0.5,"poses":[[1,0,0,0,0,-1,0,0,0,0,-1,4]]}],"lights":[{"name":"Sun","kind":"spot","color":[1,0.5,0],"power":3,"cone":60,"inner":40,"poses":[[1,0,0,0,0,-1,0,2,0,0,-1,0],[0,0,1,1,0,-1,0,2,1,0,0,0]]}]}"#;
         let big = "case \"$2\" in *big*) exec perl -e 'vec($x, 320 << 20, 8) = 1; sleep 30';; esac";
         fs::write(plugins.join("new"), format!("#!/bin/sh\n{big}\necho '{told}'\n")).unwrap();
         fs::set_permissions(plugins.join("new"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
@@ -1499,6 +1785,27 @@ mod tests {
             let want = format!("line 2: {call}(\"a.cube\"): not a .cube file with a 0 to 1 domain");
             assert_eq!(look(text, call), Err(want));
         }
+    }
+
+    // a look file's rows read the same however their numbers are written: signs, missing or extra zeros,
+    // long fractions, exponents, tabs and Windows line ends
+    #[test]
+    fn table_rows_read_every_spelling() {
+        let rows = [
+            "0 0.5 -0",
+            ".5\t5. -.25",
+            "0.123456789012 1048576.5 3e-1",
+            "1 1 1  \r",
+            "\t0.0625000 0.99999994 1.0000001",
+            "-0.000 16777217 0.1",
+        ];
+        let text = format!("LUT_1D_SIZE 6\n{}\n", rows.join("\n"));
+        let bits = |v: Vec<[f32; 3]>| v.into_iter().flatten().map(f32::to_bits).collect::<Vec<_>>();
+        let want = rows.iter().map(|r| {
+            let v: Vec<f32> = r.split_whitespace().map(|w| w.parse().unwrap()).collect();
+            [v[0], v[1], v[2]]
+        });
+        assert_eq!(table(&text).map(|t| bits(t.2)), Some(bits(want.collect())));
     }
 
     // keys() gives the right value on every frame: between keys, before the first, after the last, and for
@@ -1869,6 +2176,8 @@ stack(a, b, text('c').for(1).at(1).scale(delay(b.scale, 0.5)))");
         ] {
             assert_eq!(says(read), format!("line 3: {want}"));
         }
+        let arm = "const dot = rect(10, 10).pos(0.2, 0.5)\nconst arm = path([[t => dot.pos.x * 1, 0.4], [0.8, 0.6]], { width: 4 })\nstack(dot, rect(20, 20).parent(arm)).for(2)";
+        assert!(fails(&dir, arm).starts_with("line 2: dot.pos.x cannot be read inside a function"));
     }
 
     // keys read from a script with the time alone give their value, and keys timed from the end or by a
@@ -2239,6 +2548,56 @@ text('a').for(2).pos(t => k(t), (t, d) => half(t, d)).opacity(k(0.5))");
                 "scale takes one number, a function of time or keys, which sizes the clip across and down alike",
             ),
             (
+                "rect(9, 9)\n  .rotatY(30)",
+                2,
+                "rotatY is not a clip method: did you mean rotate or rotateY?",
+            ),
+            (
+                "rect(9, 9).depht(1).parnet(empty())",
+                1,
+                "depht is not a clip method: did you mean depth?",
+            ),
+            ("rect(9, 9).parnet(empty())", 1, "parnet is not a clip method: did you mean parent?"),
+            ("rect(9, 9)\n  .rotateZ(30)", 2, "rotateZ is not a clip method: use rotate"),
+            (
+                "rect(9, 9).orientation(30)",
+                1,
+                "orientation is not a clip method: use rotateX and rotateY",
+            ),
+            ("camera()\n  .pointAt(0.5, 0.5, 0)", 2, "pointAt is not a clip method: use aim"),
+            (
+                "camera().orbit(30)",
+                1,
+                "orbit is not a clip method: use aim, with the camera parented to a turning empty()",
+            ),
+            ("rect(9, 9).depth(0.2).shadow(true)", 1, "shadow is not a clip method: use casts"),
+            ("rect(9, 9).mask(text('a'))", 1, "mask is not a clip method: use matte"),
+            (
+                "var card = rect(9, 9)\ncard.parnet(empty())",
+                2,
+                "parnet is not a clip method: did you mean parent?",
+            ),
+            (
+                "text('a').for(Math.flor(1.5))",
+                1,
+                "flor is not available on Math: did you mean floor?",
+            ),
+            (
+                "const c = '#ff8800'\ntext(c.substr(1, 2)).for(1)",
+                2,
+                "substr is not available on strings: use slice",
+            ),
+            (
+                "text('#ff8800'.substr(1, 2)).for(1)",
+                1,
+                "substr is not available on strings: use slice",
+            ),
+            (
+                "const a = [1, 2]\ntext('a').for(a.flatt().length)",
+                2,
+                "flatt is not available on arrays: did you mean flat?",
+            ),
+            (
                 "const a = rect(100, 100)\na.matte(rect(50, 50))\n  .matte(rect(20, 20))",
                 3,
                 "a already has a matte, and a clip takes one: stack two mattes to show through either, like .matte(stack(a, b)), or give the matte its own to show through both, like .matte(a.matte(b))",
@@ -2348,7 +2707,7 @@ text('a').for(2).pos(t => k(t), (t, d) => half(t, d)).opacity(k(0.5))");
         assert_eq!(tl(&fine).clips.len(), 1);
         let grow = "keys([0, 1], [1, 0, 'overshootOut'])";
         let edges = format!(
-            "const m = text('m').for(1)\nstack(rect(9, 9).scale(0), text('n').scale(-1).parent(empty().scale(-1)), ...[0.5, 1].map(m.scale), text('a').scale({grow}).opacity({grow}), text('b').opacity(0).opacity(1).speed(2000).speed(0.5)).for(1)"
+            "const m = text('m').for(1)\nstack(rect(9, 9).scale(0), text('n').scale(-1).parent(empty().scale(-1)), ...[0.5, 1].map(m.scale), ...[10, 20].map(m.rotateX), text('a').scale({grow}).opacity({grow}), text('b').opacity(0).opacity(1).speed(2000).speed(0.5)).for(1)"
         );
         assert!(run(&scratch("slip"), &edges).is_ok());
     }
@@ -2641,6 +3000,80 @@ stack(
         );
     }
 
+    // a script's own function named like one of origami's is called wherever it is declared, and origami's keep
+    // their lines where the name is also the script's own elsewhere
+    #[test]
+    fn own_functions_named_like_builtins_are_called() {
+        let dir = scratch("own-names");
+        for src in [
+            "const mul = (a, b) => a * b\nconst k = mul(2, 3)\ncolor('#000000').for(k)",
+            "function add(a, b) { return a + b }\ncolor('#000000').for(add(2, 4))",
+            "function* rect() { yield 6 }\ncolor('#000000').for(rect().next().value)",
+            "const f = text => text(6)\ncolor('#000000').for(f(x => x))",
+            "const g = () => {\n  const delay = n => n * 2\n  return delay(3)\n}\ncolor('#000000').for(g())",
+            "const $mul = () => 6\ncolor('#000000').for($mul())",
+        ] {
+            assert_eq!(run(&dir, src).map(|t| t.duration).ok(), Some(6.), "{src}");
+        }
+        for src in [
+            "// a title, made with the text function\ntext('Hello').for(2)",
+            "// a title, made with function*\ntext('Hello').for(2)",
+            "/* a title, made with the text function */\ntext('Hello').for(2)",
+        ] {
+            assert_eq!(run(&dir, src).map(|t| t.clips[0].line).ok(), Some(2), "{src}");
+        }
+        assert!(
+            fails(&dir, "const f = rect => rect\nstack(\n  rect(9, 9, { color: 'bleu' }))").starts_with("line 3: \"bleu\" is not a colour")
+        );
+    }
+
+    // methods named like origami's functions, in an object or a class, are left as they are written, and calls
+    // through a member, this or super reach them
+    #[test]
+    fn methods_named_like_builtins_are_kept() {
+        let dir = scratch("own-methods");
+        let object = "const v = {
+  add(x) { return x + 1 },
+  get rect() { return 3 },
+  set line(x) { this.n = x },
+  async delay() { return 0 },
+  *mul() { yield 1 },
+  scale(k) { return this.add(k) - 1 },
+}
+v.line = 2
+color('#000000').for(v.scale(v.n) + v.rect + v.mul().next().value)";
+        let class = "class V {
+  constructor(x) { this.x = x }
+  add(o) { return new V(this.x + o.x) }
+  mul(k) { return new V(this.x * k) }
+  get rect() { return this.x }
+  set line(x) { this.x = x }
+  static delay(x) { return new V(x) }
+  async stack() { return 0 }
+  *cat() { yield this.x }
+  scale(k) { return this.mul(k) }
+}
+class W extends V {
+  scale(k) { return super.scale(k).add(V.delay(1)) }
+}
+const w = new W(2).scale(2)
+w.line = w.rect + 1
+color('#000000').for([...w.cat()][0])";
+        for src in [
+            object,
+            class,
+            "const V = { add(a, b) { return a + b }, mul(a, k) { return a * k } }\ncolor('#000000').for(V.mul(V.add(1, 2), 2))",
+            "class P { static rect(w) { return w } }\ncolor('#000000').for(P.rect(6))",
+            "const v = { add(x = Math.max(1, 5)) { return x + 1 } }\ncolor('#000000').for(v.add())",
+        ] {
+            assert_eq!(run(&dir, src).map(|t| t.duration).ok(), Some(6.), "{src}");
+        }
+        assert!(
+            fails(&dir, "class V { rect() { return 1 } }\nstack(\n  rect(9, 9, { color: 'bleu' }))")
+                .starts_with("line 3: \"bleu\" is not a colour")
+        );
+    }
+
     // a script has no way out but the functions origami gives it: nothing that reaches the network, starts a
     // program or writes a file, and a new one fails here until it is listed
     #[test]
@@ -2650,7 +3083,7 @@ const out = ['fetch', 'XMLHttpRequest', 'WebSocket', 'require', 'process', 'Deno
 text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
         assert_eq!(
             tl(src).clips[0].label,
-            "__assigns __claim __d __dots __file __font __give __json __keep __late __lut __measure __model __n __out __plain __prep __probe __ramp __read __sampling __split __src __tag __take __used"
+            "__assigns __at __claim __d __dots __file __font __give __json __keep __late __lut __measure __model __n __out __plain __prep __probe __ramp __read __sampling __split __src __tag __take __used"
         );
     }
 
@@ -2711,8 +3144,8 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
         let dir = scratch("inherited");
         let unknown =
             |name: &str| format!("line 2: {name} is not a clip method: check the spelling, or the script may need a newer Origami");
-        assert_eq!(fails(&dir, "text('z')\ntext('a').for(2).nope(1)"), unknown("nope"));
-        assert_eq!(fails(&dir, "text('z')\ntext('a').nope().nada()"), unknown("nope"));
+        assert_eq!(fails(&dir, "text('z')\ntext('a').for(2).wiggle(1)"), unknown("wiggle"));
+        assert_eq!(fails(&dir, "text('z')\ntext('a').wiggle().nada()"), unknown("wiggle"));
         for name in [
             "valueOf",
             "toString",
@@ -2950,22 +3383,31 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
         assert_eq!(sizes, [Some((7, 5)), Some((7, 5)), Some((7, 5)), None, None, None, None]);
     }
 
-    // opening a project reads its media files once and remembers them, even in a read-only folder, and a
-    // file that changed since then is refused
+    // opening a project reads its media files once and remembers them, or says it cannot in a read-only folder,
+    // after the script's own note, and a file that changed since then is refused
     #[test]
     fn media_is_read_and_remembered() {
         use std::os::unix::fs::PermissionsExt;
         let (dir, at) = (media("probe"), |c: &Clip| (c.src_in, c.end, c.w, c.h));
         let (script, lock) = (dir.join("edit.js"), dir.join("origami.lock"));
-        let src = "const at = '.'\nconst v = video(at + '/v.mp4')\nstack(v.trim(1.5, 9), video('tall.mp4'), sound('a.wav').trim(-1, 1),\n  image('i.png').for(1))";
+        let src = "const at = '.'\nconst v = video(at + '/v.mp4')\nstack(v.trim(1.5), video('tall.mp4'), sound('a.wav').trim(0, 1),\n  image('i.png').for(1))";
         fs::write(&script, src).unwrap();
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
         let shut = eval(&script, false, size);
+        fs::write(&script, "video('v.mp4').trim(0, 9)").unwrap();
+        let both = eval(&script, false, size).unwrap().note;
+        fs::write(&script, src).unwrap();
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
         assert!(!lock.exists());
         let cold = eval(&script, false, size).unwrap();
         let seen = fs::read_to_string(&lock).unwrap();
-        assert_eq!((shut.unwrap(), eval(&script, false, size).unwrap()), (cold.clone(), cold.clone()));
+        assert!(
+            both.starts_with("line 1: trim ends 9 seconds in") && both.contains("; origami.lock could not be saved"),
+            "{both}"
+        );
+        let mut shut = shut.unwrap();
+        assert!(mem::take(&mut shut.note).starts_with("origami.lock could not be saved, so a later change"));
+        assert_eq!((shut, eval(&script, false, size).unwrap()), (cold.clone(), cold.clone()));
         assert_eq!(fs::read_to_string(&lock).unwrap(), seen);
         let c = &cold.clips;
         assert_eq!((cold.size, at(&c[0]), at(&c[1])), ((64, 36), (1.5, 0.5, 64, 36), (0., 2., 36, 64)));
@@ -2982,6 +3424,134 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
         );
     }
 
+    // scripts in one folder share its lock file: each keeps what the others recorded, so a file that changed is still
+    // refused after another script ran, a file that is gone is forgotten, and --relock accepts a change
+    #[test]
+    fn scripts_share_a_lock() {
+        let dir = media("share");
+        fs::copy(dir.join("i.png"), dir.join("j.png")).unwrap();
+        let run = |name: &str, src: &str, relock| {
+            fs::write(dir.join(name), src).unwrap();
+            eval(&dir.join(name), relock, size).map_err(|e| e.to_string())
+        };
+        let text = || fs::read_to_string(dir.join("origami.lock")).unwrap();
+        let keys = || serde_json::from_str::<Lock>(&text()).unwrap().into_keys().collect::<Vec<_>>();
+        let (one, two) = ("stack(image('i.png').for(1), image('j').for(1))", "sound('a.wav')");
+        run("one.js", one, false).unwrap();
+        run("two.js", two, false).unwrap();
+        assert_eq!(keys(), ["a.wav", "i.png", "j"]);
+        let seen = text();
+        run("one.js", one, false).unwrap();
+        run("three.js", "rect(9, 9).for(1)", false).unwrap();
+        assert_eq!(text(), seen);
+        fs::write(dir.join("i.png"), fs::read(dir.join("v.mp4")).unwrap()).unwrap();
+        run("two.js", two, true).unwrap();
+        run("four.js", "video('v.mp4')", true).unwrap();
+        assert_eq!(
+            run("one.js", one, false).unwrap_err(),
+            "line 1: image(\"i.png\"): i.png changed since origami.lock (use --relock)"
+        );
+        fs::copy(dir.join("j.png"), dir.join("i.png")).unwrap();
+        fs::remove_file(dir.join("j.png")).unwrap();
+        fs::remove_file(dir.join("a.wav")).unwrap();
+        run("five.js", "video('tall.mp4')", false).unwrap();
+        assert_eq!(keys(), ["i.png", "tall.mp4", "v.mp4"]);
+        fs::write(dir.join("i.png"), fs::read(dir.join("i.png")).unwrap().repeat(2)).unwrap();
+        assert!(run("six.js", "image('i.png').for(1)", false).is_err());
+        run("six.js", "image('i.png').for(1)", true).unwrap();
+        run("six.js", "image('i.png').for(1)", false).unwrap();
+    }
+
+    // a lock too large to read is left alone and said to be so, until --relock writes a new one, and a lock naming
+    // one crowded folder in thousands of ways takes no longer than another
+    #[test]
+    fn a_huge_lock_loads() {
+        let dir = media("huge-lock");
+        let (script, lock) = (dir.join("a.js"), dir.join("origami.lock"));
+        let bytes = || fs::metadata(&lock).unwrap().len();
+        fs::write(&script, "image('i.png').for(1)").unwrap();
+        fs::write(&lock, " ".repeat((1 << 24) + 1)).unwrap();
+        let note = eval(&script, false, size).unwrap().note;
+        assert!(
+            note.starts_with("origami.lock is over 16 MB, so it was not read") && note.contains("add --relock"),
+            "{note}"
+        );
+        assert_eq!(bytes(), (1 << 24) + 1);
+        assert_eq!(eval(&script, true, size).unwrap().note, "");
+        let own = locked(&lock);
+        assert_eq!((own.len(), eval(&script, false, size).unwrap().note), (1, String::new()));
+        let spelled = |i: usize| {
+            (
+                format!("/usr/bin/{}{}g", "../bin/".repeat(i % 60), "../../usr/bin/".repeat(i / 60)),
+                own["i.png"].clone(),
+            )
+        };
+        let many: Lock = (0..3000).map(spelled).collect();
+        fs::write(&lock, serde_json::to_string(&many).unwrap()).unwrap();
+        let from = Instant::now();
+        eval(&script, false, size).unwrap();
+        assert_eq!((locked(&lock).len(), from.elapsed().as_secs() < 5), (3001, true));
+    }
+
+    // while another program holds the folder, a script still loads and records its media, so a file that changes later
+    // is refused
+    #[test]
+    fn a_held_folder_is_not_waited_for() {
+        let dir = media("held");
+        let (script, lock) = (dir.join("a.js"), dir.join("origami.lock"));
+        fs::write(&script, "image('i.png').for(1)").unwrap();
+        let folder = fs::File::open(&dir).unwrap();
+        folder.lock().unwrap();
+        let from = Instant::now();
+        eval(&script, false, size).unwrap();
+        assert!(locked(&lock).contains_key("i.png") && from.elapsed().as_secs() < 20);
+        folder.unlock().unwrap();
+        fs::copy(dir.join("v.mp4"), dir.join("i.png")).unwrap();
+        let said = eval(&script, false, size).unwrap_err().to_string();
+        assert!(said.contains("changed since origami.lock"), "{said}");
+    }
+
+    // what another process recorded while a script was loading stays, and only --relock replaces a fingerprint
+    #[test]
+    fn a_lock_written_meanwhile_is_kept() {
+        let dir = scratch("meanwhile");
+        let lock = dir.join("origami.lock");
+        let media = |sha: &str, mtime| Media {
+            size: 1,
+            mtime,
+            sha: sha.into(),
+            dur: 0.,
+            w: 1,
+            h: 1,
+            video: true,
+            audio: false,
+            native: false,
+        };
+        let all = |list: &[(&str, &str, u64)]| list.iter().map(|(k, s, t)| (k.to_string(), media(s, *t))).collect::<Lock>();
+        ["a", "b", "c", "d"].iter().for_each(|f| fs::write(dir.join(f), "").unwrap());
+        let theirs = all(&[("a", "new", 2), ("b", "b", 1), ("d", "d", 1)]);
+        let (old, new) = (
+            all(&[("a", "a", 1), ("b", "b", 1)]),
+            all(&[("a", "a", 1), ("b", "b", 2), ("c", "c", 1), ("d", "e", 2)]),
+        );
+        for (relock, d) in [(false, ("d", "d", 1)), (true, ("d", "e", 2))] {
+            fs::write(&lock, serde_json::to_string(&theirs).unwrap()).unwrap();
+            remember(&dir, &lock, &old, &new, relock).unwrap();
+            assert!(locked(&lock) == all(&[("a", "new", 2), ("b", "b", 2), ("c", "c", 1), d]));
+        }
+        fs::write(&lock, "<<<<<<< {").unwrap();
+        remember(&dir, &lock, &old, &new, false).unwrap();
+        assert!(locked(&lock) == new);
+        thread::scope(|s| {
+            for n in 0..8 {
+                let (dir, lock, own) = (&dir, &lock, format!("own{n}"));
+                fs::write(dir.join(&own), "").unwrap();
+                s.spawn(move || remember(dir, lock, &Lock::new(), &Lock::from([(own, media("x", 1))]), false).unwrap());
+            }
+        });
+        assert_eq!(locked(&lock).len(), 12);
+    }
+
     // a delayed function of time holds its time-0 value until the delay is over
     #[test]
     fn delayed_functions_hold_their_start() {
@@ -2992,7 +3562,8 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
         assert_eq!(t.clips[1].opacity, Val::Frames(3, vec![0.25, 0.25, 0.5, 0.75], vec![]));
     }
 
-    // a trim that ends before it starts, or starts past the end of the file, is refused on its line
+    // a trim that ends before it starts, or starts past the end of the file, is refused on its line, and one that
+    // starts before 0 or ends past the file plays what the file has, with a note
     #[test]
     fn backward_and_late_trims_name_their_line() {
         let dir = media("late-trim");
@@ -3010,9 +3581,49 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
                 "video('v.mp4').trim(2)",
                 "line 1: trim starts 2 seconds in, but v is only 2 seconds long",
             ),
+            ("video('v.mp4').trim(-3, -1)", "line 1: trim(-3, -1) ends at or before its start"),
+            ("video('v.mp4').trim(-1e-7, 0)", "line 1: trim(0, 0) ends at or before its start"),
         ] {
             assert!(fails(&dir, src).starts_with(says), "{src}");
         }
+        let got = |src: &str| {
+            let t = run(&dir, src).unwrap();
+            (t.clips[0].src_in, t.clips[0].end, t.note)
+        };
+        assert_eq!(got("video('v.mp4').trim(1, 2.04)"), (1., 1., String::new()));
+        assert_eq!(got("video('v.mp4').trim(0.3 - 0.1 * 3, 1)"), (0., 1., String::new()));
+        for (src, end, says) in [
+            (
+                "video('v.mp4')\n  .trim(-0.5)",
+                2.,
+                "line 2: trim starts 0.5 seconds before v begins, so it plays from the start: for its last 0.5 seconds, write trim(1.5)",
+            ),
+            (
+                "video('v.mp4').trim(-1, 1)",
+                1.,
+                "line 1: trim starts 1 second before v begins, so it plays from the start: for its last 1 second, write trim(1)",
+            ),
+            (
+                "video('v.mp4').trim(-3)",
+                2.,
+                "line 1: trim starts 3 seconds before v begins, so it plays from the start: v is only 2 seconds long",
+            ),
+            (
+                "rect(10, 10).trim(-1, 3)",
+                3.,
+                "line 1: trim starts 1 second before rect begins, so it plays from the start: start it at 0 or later",
+            ),
+        ] {
+            assert_eq!(got(src), (0., end, says.into()), "{src}");
+        }
+        assert_eq!(
+            got("video('v.mp4')\n  .trim(1, 9)"),
+            (
+                1.,
+                1.,
+                "line 2: trim ends 9 seconds in, but v is only 2 seconds long: it plays to its end, so leave the end out".into()
+            )
+        );
     }
 
     // a .for() on a trimmed video or sound can shorten it but never plays past the end of the trim: a longer
@@ -3350,11 +3961,11 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
         fs::write(dir.join("edit.js"), src).unwrap();
         let work = move || {
             let mut cx = boot();
-            let (out, kept, files) = half(&mut cx, &dir.join("edit.js"), false, None, size).unwrap();
+            let (out, kept, files, note) = half(&mut cx, &dir.join("edit.js"), false, None, size).unwrap();
             (
                 cx.eval(Source::from_bytes("calls")).unwrap().as_number().unwrap(),
                 out.len(),
-                finish(&out, kept, files, size).unwrap(),
+                finish(&out, kept, files, note, size).unwrap(),
             )
         };
         thread::Builder::new().stack_size(256 << 20).spawn(work).unwrap().join().unwrap()
@@ -3499,14 +4110,109 @@ stack(trail, text('a').for(90).pos(trail.pos.x, trail.pos.y).parent(trail), text
         assert_eq!((t.clips.len(), last.rig[0].x.at(150), last.opacity.at(150)), (400, 0.5, 0.5));
     }
 
-    // a clip that follows another reads it where the timeline places it, even when the script looked at
-    // the value earlier
+    // dozens of clips riding one long curved path open in time
+    #[test]
+    fn riders_on_one_path_stay_fast() {
+        let t = tl(
+            "const road = path(Array.from({ length: 100 }, (_, i) => [i / 99, 0.5 + 0.2 * Math.sin(i / 5)]), { width: 4, curve: true })
+stack(road, ...Array.from({ length: 40 }, (_, i) => rect(20, 20).follow(road, i / 40))).for(6)",
+        );
+        let j = &t.clips[1].rig[0];
+        assert_eq!((t.clips.len(), &j.x, &j.y), (41, &Val::Fixed(0.), &Val::Fixed(0.5)));
+    }
+
+    // thousands of clips with a still empty of their own each open in time
+    #[test]
+    fn clips_with_their_own_empties_stay_fast() {
+        let t = tl("stack(...Array.from({ length: 2000 }, (_, i) => rect(20, 20).parent(empty().pos(0.5, 0.5).rotateY(i)))).for(8)");
+        let j = &t.clips[1999].rig[0];
+        assert_eq!((t.clips.len(), &j.x, &j.yaw), (2000, &Val::Fixed(0.5), &Val::Fixed(1999.)));
+    }
+
+    // thousands of clips on one turning empty open in time, each turning with it from its own start
+    #[test]
+    fn clips_on_one_turning_empty_stay_fast() {
+        let t = tl(
+            "const spin = empty().rotateY(t => t * 20)\nstack(...Array.from({ length: 2000 }, () => rect(20, 20).parent(spin)), rect(20, 20).at(1).parent(spin)).for(60)",
+        );
+        let yaw = |i: usize| &t.clips[i].rig[0].yaw;
+        assert_eq!((t.clips.len(), yaw(0), yaw(0).at(30), yaw(2000).at(0)), (2001, yaw(1999), 20., 20.));
+    }
+
+    // a child that starts between two frames, even half a frame in, turns with its parent on every frame
+    #[test]
+    fn children_between_frames_turn_with_their_parent() {
+        let t = tl(
+            "const e = empty().pos(0.5, 0.5).rotate(keys([2.06, 0], [2.51, 90]))\nconst bar = () => rect(300, 6).parent(e)\nstack(bar(), ...[1.45, 1.95, 1.98, 2.05].map(s => bar().at(s).for(2))).for(4)",
+        );
+        let turn = |c: &Clip, f: f64| c.rig[0].rotate.at((f - (c.start * 30. + 1e-6).round()) as usize);
+        assert!((62..=80).all(|f| t.clips[1..].iter().all(|c| turn(c, f as f64) == turn(&t.clips[0], f as f64))));
+        assert!((turn(&t.clips[0], 68.) - 41.33).abs() < 0.01);
+    }
+
+    // children that start before, during and after their parent, in any order, turn with it on every frame, and
+    // hold its first and last turn outside it
+    #[test]
+    fn children_starting_anywhere_turn_with_their_parent() {
+        let t = tl(
+            "const e = rect(9, 9).rotate(t => t * 30).at(1).for(1)\nstack(...[1.5, 0, 3, 0.95, 1.2].map(s => rect(9, 9).parent(e).at(s).for(2)), e)",
+        );
+        let first = |c: &Clip| (c.start * 30. + 1e-6).round() as i32;
+        let turn = |c: &Clip, i: i32| c.rig[0].rotate.at(i as usize);
+        let kids = &t.clips[..5];
+        assert!(
+            kids.iter()
+                .all(|c| (0..60).all(|i| turn(c, i) == (first(c) + i - 30).clamp(0, 29) as f64))
+        );
+    }
+
+    // thousands of clips that start one after another on one empty open in time, whether it is still or turning
+    #[test]
+    fn staggered_clips_on_one_empty_stay_fast() {
+        for turn in ["20", "t => t * 20"] {
+            let t = tl(&format!(
+                "const e = empty().rotateY({turn}), low = empty().parent(e)\nstack(...Array.from({{ length: 2000 }}, (_, i) => rect(20, 20).parent(low).at(i / 100).for(40)))"
+            ));
+            let yaw = t.clips[1000].rig[1].yaw.at(30);
+            assert_eq!((t.clips.len(), yaw), (2000, if turn == "20" { 20. } else { 220. }));
+        }
+    }
+
+    // a method gives a new clip and leaves the one it was called on as it was, whatever is called on either later
+    #[test]
+    fn methods_leave_their_clip_alone() {
+        let t = tl(
+            "const a = rect(9, 9), b = a.pos(0.1, 0.2).scale(2), c = b.scale(3).fade(1).pos(0.3, 0.4), d = stack(a, b).opacity(0.5)\nstack(a, b, c, d, a.speed(2).for(1)).for(4)",
+        );
+        let seen = |c: &Clip| (c.pos.0.clone(), c.scale.clone(), c.fade.0, c.opacity.clone(), c.speed);
+        let made = |x: Option<f64>, scale, fade, opacity, speed| (x.map(Val::Fixed), Val::Fixed(scale), fade, Val::Fixed(opacity), speed);
+        assert_eq!(
+            t.clips.iter().map(seen).collect::<Vec<_>>(),
+            [
+                made(None, 1., 0., 1., 1.),
+                made(Some(0.1), 2., 0., 1., 1.),
+                made(Some(0.3), 6., 1., 1., 1.),
+                made(None, 1., 0., 0.5, 1.),
+                made(Some(0.1), 2., 0., 0.5, 1.),
+                made(None, 1., 0., 1., 2.),
+            ]
+        );
+    }
+
+    // a clip that follows another reads it where the timeline places it, and a clip on a path rides it
+    // measured on the final frame, even when the script looked at the value earlier
     #[test]
     fn early_readings_do_not_stick() {
         let t = tl(
             "const lead = text('a').at(1).for(2).opacity(keys([0, 0], [2, 1]))\nconst peek = add(lead.opacity, 0)(0, 0, 0)\nstack(lead, text('b' + peek).for(3).opacity(lead.opacity))",
         );
         assert_eq!((t.clips[1].opacity.at(15), t.clips[1].opacity.at(60)), (0., 0.5));
+        let road = "const road = path([[0.1, 0.1], [0.9, 0.9], [0.1, 0.9]], { width: 4 })\n";
+        let ride = "stack(road, rect(20, 20).follow(road, 0.5)).for(2)";
+        let peek = "const peek = add(rect(20, 20).follow(road, 0.5).pos.x, 0)(0, 0, 0)\n";
+        let (late, once) = (tl(&format!("{road}{peek}{ride}")), tl(&format!("{road}{ride}")));
+        assert_eq!(late.clips[1].rig, once.clips[1].rig);
+        assert!(matches!(&once.clips[1].rig[0].x, Val::Fixed(x) if (x - 0.8486).abs() < 1e-4));
     }
 
     // captions() shows every subtitle at its times, even with windows line endings, extra blank lines or
@@ -3527,6 +4233,148 @@ stack(trail, text('a').for(90).pos(trail.pos.x, trail.pos.y).parent(trail), text
                 ("two\nlines", 3.5, 4.),
                 ("a < b red <3", 5., 6.)
             ]
+        );
+    }
+
+    // a caption starts at its time line, so blank lines, lines of spaces and numbers stay in its words, and
+    // only a whole number just above a time line is left out
+    #[test]
+    fn captions_start_at_their_time_line() {
+        let (a, b, c) = (
+            "00:00:01,000 --> 00:00:02,000",
+            "00:00:02,000 --> 00:00:03,000",
+            "00:00:03,000 --> 00:00:04,000",
+        );
+        for (srt, words) in [
+            (format!("1\n{a}\nhello\n \t\n2\n{b}\nworld"), vec!["hello", "world"]),
+            (format!("1\n{a}\nfirst\n\nsecond\n\n2\n{b}\nok"), vec!["first\n\nsecond", "ok"]),
+            (format!("1\n{a}\nhello\n2\n{b}\nworld"), vec!["hello", "world"]),
+            (format!("1\n{a}\n42\n\n2\n{b}\n7\n8\n\n3\n{c}\n9"), vec!["42", "7\n8", "9"]),
+            (format!("{a}\nhello\n\n{b}\n42\n{c}\nok"), vec!["hello", "42", "ok"]),
+            (format!("1\n{a}\n\n2\n{b}\nok"), vec!["ok"]),
+            (
+                format!("1\n{a}\ngo\n\nx --> y\nz\n1 --> 2\n\n2\n{b}\nok"),
+                vec!["go\n\nx --> y\nz\n1 --> 2", "ok"],
+            ),
+            (format!("1\n{a}\ngo\n\n7\nx --> y\n\n2\n{b}\nok"), vec!["go\n\n7\nx --> y", "ok"]),
+            (
+                format!("WEBVTT\n\nNOTE a\n\nintro\n{a}\nhello\n\nNOTE b\n\n{b}\nok"),
+                vec!["hello", "ok"],
+            ),
+        ] {
+            let found = cues(&srt);
+            assert_eq!(found.iter().map(|c| c.3.as_str()).collect::<Vec<_>>(), words, "{srt}");
+            assert!(
+                found
+                    .iter()
+                    .all(|c| srt.split('\n').nth(c.0 - 1) == Some(&format!("{} --> {}", c.1, c.2)))
+            );
+        }
+    }
+
+    // numbers written another way, names and hidden marks above a time line are left out, and a range of
+    // hours inside a caption stays in its words
+    #[test]
+    fn captions_leave_out_the_line_above() {
+        let (a, b) = ("00:00:01,000 --> 00:00:02,000", "00:00:02,000 --> 00:00:03,000");
+        for top in [
+            "2.",
+            "#2",
+            "2:",
+            "[2]",
+            "1.5",
+            "verse",
+            "2 verse",
+            "\u{200e}2",
+            "\u{662}",
+            "\u{ff12}",
+            "\u{feff}1",
+            "-1",
+        ] {
+            let srt = format!("1\n{a}\none\n\n{top}\n{b}\ntwo\n");
+            assert_eq!(cues(&srt).iter().map(|c| c.3.as_str()).collect::<Vec<_>>(), ["one", "two"], "{top}");
+        }
+        let srt = format!("1\n{a}\none\n10:00 --> 11:00\nopen\n\n2\n{b}\n9:00 --> 17:00\n");
+        let words: Vec<_> = cues(&srt).into_iter().map(|c| c.3).collect();
+        assert_eq!(words, ["one\n10:00 --> 11:00\nopen", "9:00 --> 17:00"]);
+        assert_eq!(cues(&format!("{a}\n{b}\ntwo")).len(), 1);
+    }
+
+    // a time line with a mistyped arrow or spaces in its times leaves out its caption, with a note
+    #[test]
+    fn mistyped_time_lines_are_noted() {
+        let dir = scratch("mistyped");
+        for odd in [
+            "00:00:02,000 -> 00:00:03,000",
+            "00:00:02,000 ---> 00:00:03,000",
+            "00:00:02,000 \u{2013}> 00:00:03,000",
+            "00: 00: 02, 000 --> 00: 00: 03, 000",
+        ] {
+            fs::write(
+                dir.join("a.srt"),
+                format!("1\n00:00:01,000 --> 00:00:02,000\none\n\n2\n{odd}\ntwo\n"),
+            )
+            .unwrap();
+            let t = run(&dir, "captions('a.srt')").unwrap();
+            let says = format!(
+                "line 1: captions(\"a.srt\") line 6: {odd} is not a time range like 00:00:01,000 --> 00:00:04,000, so this caption is left out"
+            );
+            assert_eq!((t.clips.len(), t.clips[0].src.as_str(), t.note), (1, "one", says));
+        }
+    }
+
+    // subtitle files saved as UTF-16 or with old line ends load, and any other encoding says what to do
+    #[test]
+    fn captions_read_other_encodings() {
+        let dir = scratch("encodings");
+        let srt = "1\n00:00:01,000 --> 00:00:02,000\nh\u{e9}llo \u{1f600}\n\n2\n00:00:02,000 --> 00:00:03,000\ntwo\nrows\n";
+        let wide = |two: fn(u16) -> [u8; 2]| format!("\u{feff}{srt}").encode_utf16().flat_map(two).collect::<Vec<_>>();
+        for raw in [
+            srt.into(),
+            srt.replace('\n', "\r").into(),
+            srt.replace('\n', "\r\n").into(),
+            srt.replace('\n', "\r\r\n").into(),
+            wide(u16::to_le_bytes),
+            wide(u16::to_be_bytes),
+        ] {
+            fs::write(dir.join("a.srt"), raw).unwrap();
+            let t = run(&dir, "captions('a.srt')").unwrap();
+            let words: Vec<_> = t.clips.iter().map(|c| c.src.as_str()).collect();
+            assert_eq!((words, t.note), (vec!["h\u{e9}llo \u{1f600}", "two\nrows"], String::new()));
+        }
+        let says = "line 1: captions(\"a.srt\"): the file is not saved as UTF-8 text: open it in a text editor and save it as UTF-8";
+        for raw in [&b"1\n00:00:01,000 --> 00:00:02,000\nh\xe9llo\n"[..], b"\xff\xfe\x00\xd8"] {
+            fs::write(dir.join("a.srt"), raw).unwrap();
+            assert_eq!(fails(&dir, "captions('a.srt')"), says);
+        }
+    }
+
+    // a caption that ends when it starts is left out with a note, one that ends earlier is refused, and a
+    // file without captions is noted
+    #[test]
+    fn captions_that_never_show_are_noted() {
+        let dir = scratch("unseen");
+        let two = "\n\n2\n00:00:02,000 --> 00:00:03,000\nok\n";
+        fs::write(dir.join("a.srt"), format!("1\n00:00:01,000 --> 00:00:01,000\nzero{two}")).unwrap();
+        let t = run(&dir, "text('a')\ncaptions('a.srt')").unwrap();
+        assert_eq!(
+            (t.clips.len(), t.clips[0].src.as_str(), t.note.as_str()),
+            (
+                1,
+                "ok",
+                "line 2: captions(\"a.srt\") line 2: 00:00:01,000 --> 00:00:01,000 ends when it starts, so this caption is left out"
+            )
+        );
+        fs::write(dir.join("a.srt"), format!("1\n00:00:01,000 --> 00:00:00,000\nback{two}")).unwrap();
+        assert!(fails(&dir, "captions('a.srt')").starts_with("line 1: captions(\"a.srt\") line 2: 00:00:01,000 --> 00:00:00,000 is not"));
+        fs::write(dir.join("a.srt"), "hello\n").unwrap();
+        let t = run(&dir, "stack(color('#fff').for(1), captions('a.srt'))").unwrap();
+        assert_eq!(
+            (t.clips.len(), t.note.as_str()),
+            (
+                1,
+                "line 1: captions(\"a.srt\") has no captions: each one needs a line with its times, like 00:00:01,000 --> 00:00:04,000"
+            )
         );
     }
 
@@ -3597,6 +4445,50 @@ stack(caption('a'), caption('b', { width: null }), text('c'), text('d', { width:
         assert_eq!(parts(", { width: 0.01 }").len(), 2);
     }
 
+    // keys that hold x and y together say to give each its own keys, written with the script's own values
+    #[test]
+    fn keys_of_two_values_are_split() {
+        let dir = scratch("keys-apart");
+        assert_eq!(
+            fails(&dir, "rect(10, 10).pos(keys([0, [0.1, 0.2]], [1, [0.5, 0.5], 'slowOut']))"),
+            "line 1: a key holds one number, so x and y take keys of their own: pos(keys([0, 0.1], [1, 0.5, \"slowOut\"]), keys([0, 0.2], [1, 0.5, \"slowOut\"]))"
+        );
+        assert!(fails(&dir, "camera().aim(keys([0, [0.5, 0.5, 0]], [1, [0.6, 0.4, 1]]))").ends_with(
+            "x, y and depth take keys of their own: aim(keys([0, 0.5], [1, 0.6]), keys([0, 0.5], [1, 0.4]), keys([0, 0], [1, 1]))"
+        ));
+        assert!(
+            fails(&dir, "camera()\n  .pos(keys([0, [0.5, 0.5, 0]], [1, [0.5, 0.5, 2]]))")
+                .ends_with("line 2: a key holds one number, so x, y and depth take keys of their own: pos(keys([0, 0.5], [1, 0.5]), keys([0, 0.5], [1, 0.5])).depth(keys([0, 0], [1, 2]))")
+        );
+        for s in [
+            "rect(10, 10).scale(keys([0, [1, 2]], [1, [2, 2]]))",
+            "rect(10, 10).pos(keys([0, [0.1]], [1, 0.5]))",
+            "const k = keys([0, [1, 2]])\nrect(10, 10).rotate(t => k(t))",
+        ] {
+            assert!(fails(&dir, s).contains(": a key holds one number: keys are written"), "{s}");
+        }
+    }
+
+    // a second each() keeps the parts of the first, so a letter can take both its word's and its own values
+    #[test]
+    fn each_calls_keep_every_part() {
+        let t = tl("text('ab cd').each('word', i => ({ y: i })).each('char', () => ({ opacity: 0.5 }))");
+        let parts: Vec<_> = t.clips[0]
+            .parts
+            .iter()
+            .map(|p| (p.from, p.to, p.y.at(0), p.opacity.at(0)))
+            .collect();
+        let want = [
+            (0, 2, 0., 1.),
+            (3, 5, 1., 1.),
+            (0, 1, 0., 0.5),
+            (1, 2, 0., 0.5),
+            (3, 4, 0., 0.5),
+            (4, 5, 0., 0.5),
+        ];
+        assert_eq!(parts, want);
+    }
+
     // a montage that cuts one new file 200 times opens about as fast as a single clip of it
     #[test]
     fn new_media_is_read_once() {
@@ -3654,7 +4546,7 @@ stack(caption('a'), caption('b', { width: null }), text('c'), text('d', { width:
             ),
             (
                 "text('a')\n\ncaptions('i.png')",
-                "line 3: captions(\"i.png\"): stream did not contain valid UTF-8",
+                "line 3: captions(\"i.png\"): the file is not saved as UTF-8 text: open it in a text editor and save it as UTF-8",
             ),
         ] {
             assert_eq!(fails(&dir, src), says);
@@ -3760,6 +4652,11 @@ stack(caption('a'), caption('b', { width: null }), text('c'), text('d', { width:
             let e = fails(&dir, src);
             assert!(e.starts_with(want), "{src}: {e}");
         }
+        assert_eq!(
+            fails(&dir, "text('a')\nline(0, 0, 1, 1, { width: 12000 }).depth(9).casts()"),
+            "line 2: line would be drawn 12000x6000 pixels, over 16384 on a side or 64 million in all, and a clip that casts a shadow is drawn whole: lower its size or scale, or drop casts()"
+        );
+        assert!(fails(&dir, "text('a')\ntext('b', { size: 12000 }).casts()").ends_with("in all: lower its size or scale"));
     }
 
     // a dash too short to see on a path() is raised to half a pixel, with a note
@@ -4006,12 +4903,37 @@ stack(caption('a'), caption('b', { width: null }), text('c'), text('d', { width:
         );
     }
 
-    // every font the app lists can be used in a script by that name, and each is listed once
+    // every font the app lists can be used in a script by that name, and each is listed once, by the name of the
+    // style it draws: the file Avenir Next draws Avenir Next Bold
     #[test]
     fn listed_fonts_resolve() {
         let all = fonts();
-        assert!(all.contains(&"Menlo".to_string()) && all.iter().all(|n| face(Path::new("/nowhere"), n).is_some()));
-        assert!(all.windows(2).all(|w| w[0] != w[1]));
+        let listed = |name: &str| all.iter().any(|f| f.0 == name);
+        assert!(listed("Menlo") && listed("Avenir Next Bold") && !listed("Avenir Next"));
+        assert!(all.windows(2).all(|w| w[0].0 != w[1].0));
+        for (name, path, at) in all {
+            assert_eq!(fonts::face(Path::new("/nowhere"), &name), Some((path, at)), "{name}");
+        }
+    }
+
+    // a camera focuses no nearer than 1/64 of its resting distance, the nearest place it draws, and an aperture
+    // wider than any picture is noted
+    #[test]
+    fn focus_and_aperture_are_noted() {
+        let cam = |o: &str| tl(&format!("stack(rect(9, 9).depth(0.5),\n  camera({{ {o} }})).for(1)"));
+        assert_eq!(cam("focus: -1").note, "line 2: focus -1 is raised to 0.0217, the least it takes");
+        assert_eq!(cam("focus: 0.0217").note, "");
+        assert_eq!(
+            cam("focus: () => 0").note,
+            "line 2: focus 0 is raised to 0.0217, the least it takes"
+        );
+        let t = cam("focus: keys([0, 1], [1, -1])");
+        assert!(matches!(&t.clips[1].focus, Some(Val::Frames(2, s, _)) if s[0] == 1. && s[29] == 0.0217));
+        assert_eq!(t.note, "line 2: focus goes below 0.0217 and is held at 0.0217, the least it takes");
+        assert_eq!(
+            cam("aperture: 1e6").note,
+            "line 2: aperture 1000000 is over 16384, wider than any picture: everything out of focus blurs away"
+        );
     }
 
     // .depth(), .rotateX(), .rotateY() and .parent() place clips in 3d, children move with their parent,
@@ -4146,6 +5068,109 @@ cat(a, model('room.gltf', { animation: 'Run' }).trim(1, 4).speed(2), model('case
         }
     }
 
+    // a model is lit by its first 8 lights at once, and a 9th is noted on its line
+    #[test]
+    fn a_ninth_light_is_noted() {
+        let dir = scratch("nine");
+        fs::write(dir.join("room.glb"), "x").unwrap();
+        let lit = |n: usize| {
+            run(
+                &dir,
+                &format!("stack(model('room.glb'),\n  {}).for(1)", vec!["light()"; n].join(", ")),
+            )
+            .unwrap()
+            .note
+        };
+        assert_eq!(lit(8), "");
+        assert_eq!(
+            lit(9),
+            "line 2: this light does not reach room: a model is lit by its first 8 lights"
+        );
+    }
+
+    // a spot's inner wider than its cone, shadows asked of a light or camera, an aim at the point where a light
+    // or camera stands and a model at scale 0 are each noted on their line
+    #[test]
+    fn idle_light_and_model_settings_are_noted() {
+        let dir = scratch("idle");
+        fs::write(dir.join("room.glb"), "x").unwrap();
+        let note = |s: &str| run(&dir, &format!("stack(rect(9, 9),\n  {s}).for(1)")).unwrap().note;
+        assert_eq!(
+            note("light({ kind: 'spot', cone: 30, inner: 60 })"),
+            "line 2: inner 60 is lowered to 30, the width of the cone"
+        );
+        assert_eq!(note("light({ kind: 'spot', cone: 30, inner: 20 })"), "");
+        assert_eq!(
+            note("light().casts()"),
+            "line 2: casts goes on a clip or a model and does nothing on a light: shadows come from light({ shadow: true })"
+        );
+        assert_eq!(
+            note("camera().accepts(false)"),
+            "line 2: accepts goes on a clip or a model and does nothing on a camera: shadows come from light({ shadow: true })"
+        );
+        assert_eq!(run(&dir, "stack(rect(9, 9), light(), camera()).casts().for(1)").unwrap().note, "");
+        let aimed = "line 2: camera aims at the point where it stands, which gives no direction: it points as if it had no aim";
+        assert_eq!(note("camera().pos(0.5, 0.5).depth(-1).aim(0.5, 0.5, -1)"), aimed);
+        assert_eq!(note("camera().depth(-1).aim(0.5, 0.5, -1)"), aimed);
+        assert_eq!(note("light().aim(0.2, 0.3, -1).pos(0.2, 0.3)"), aimed.replace("camera", "light"));
+        assert_eq!(note("camera().aim(0.5, 0.5, 0)"), "");
+        assert_eq!(note("model('room.glb').scale(0)"), "line 2: room is at scale 0, so it is not seen");
+        assert_eq!(
+            note("model('room.glb').scale(() => 0)"),
+            "line 2: room is at scale 0, so it is not seen"
+        );
+        assert_eq!(note("model('room.glb').scale(keys([0, 0], [1, 1]))"), "");
+        assert_eq!(
+            fails(&dir, "model('room')"),
+            "line 1: model is written model(\"case.glb\", { light: \"studio.exr\", unit: 1 }), the file named with its extension: .glb, .gltf, .fbx or .obj"
+        );
+    }
+
+    // a clip placed in pixels, where pos takes shares of the frame, is noted on the line of its pos, and one
+    // that could come into view or stands a little way out is not
+    #[test]
+    fn clips_far_outside_the_frame_are_noted() {
+        let said = |n: u32, who: &str| {
+            format!("line {n}: {who} is far outside the frame, so it is not seen: pos takes shares of the frame, and 0.5 is the middle")
+        };
+        for (src, n, who) in [
+            ("stack(color('#203040'), text('hi')\n  .pos(640, 360)\n  .for(3))", 2, "hi"),
+            ("text('hi').for(1).pos(null, 360)", 1, "hi"),
+            ("text('hi').for(1).pos(-640, 0.5).centered()", 1, "hi"),
+            ("stack(text('a'), rect(9, 9)).for(1)\n  .pos(300, 200)", 2, "a"),
+            ("stack(text('hi').pos(640, 360)).merge().for(1)", 1, "hi"),
+            ("text('hi').for(1).pos(() => 640, 0.5)", 1, "hi"),
+        ] {
+            assert_eq!(tl(src).note, said(n, who), "{src}");
+        }
+        for src in [
+            "text('hi').for(1).pos(1.2, 0.5)",
+            "text('hi').for(1).pos(-9, 9)",
+            "text('hi').for(1).pos(640, 360).pos(0.5, 0.5)",
+            "text('hi').for(1).pos(keys([0, 640], [1, 0.5]), 0.5)",
+            "text('hi').for(1).pos(640, t => t)",
+            "text('hi').for(1).pos(640, 360).depth(1)",
+            "settings({ size: [100, 100] })\ntext('hi').for(1).scale(30).pos(-10, 0.5)",
+            "const p = empty().pos(640, 360)\nstack(p, text('hi').parent(p)).for(1)",
+            "stack(camera(), text('hi').pos(640, 360)).for(1)",
+        ] {
+            assert_eq!(tl(src).note, "", "{src}");
+        }
+    }
+
+    // a trim that starts where a model's animation has already ended is noted on its line
+    #[test]
+    fn trims_past_an_animation_are_noted() {
+        let (_plugin, dir) = (*PLUGIN, scratch("late"));
+        fs::write(dir.join("room.glb"), "x").unwrap();
+        let trim = |s: f64| run(&dir, &format!("model('room.glb').trim({s}).for(1)")).unwrap().note;
+        assert_eq!(trim(1.5), "");
+        assert_eq!(
+            trim(2.),
+            "line 1: trim starts 2 seconds in, but the animation of room ends at 2 seconds: it holds its last pose"
+        );
+    }
+
     // a 3d model that makes the plugin use too much memory while it is read is stopped with a message on its line
     #[test]
     fn greedy_models_stop() {
@@ -4178,6 +5203,40 @@ cat(a, model('room.gltf', { animation: 'Run' }).trim(1, 4).speed(2), model('case
         let c = &t.clips;
         let near = |a: f64, b: f64| (a - b).abs() < 1e-5;
         assert_eq!((c[1].kind, c[1].label.as_str(), c[1].rig.len()), (Kind::Camera, "Cam", 1));
+        let road = "const road = path([[0, 0], [1, 1]], { width: 2 })\n";
+        let said = |src: &str| run(&dir, &format!("{road}const rig = empty().pos(0.5, 0.5)\n{src}")).unwrap();
+        let t = said("model('room.glb').light('Sun')\n  .follow(road, 1)");
+        assert_eq!(
+            t.note,
+            "line 4: Sun comes from the model room, and follow takes the model's place, so the model no longer places it: follow with a light of your own, like light().follow(road, 0.5), or make the model follow the path and take Sun from it, like room.follow(road, 0.5).light(\"Sun\")"
+        );
+        assert_eq!((t.clips[0].rig.len(), t.clips[0].rig[0].x.at(0)), (2, 1.));
+        let t = said("model('room.glb').camera()\n  .follow(road, 1)");
+        assert!(
+            t.note
+                .starts_with("line 4: Cam comes from the model room, and follow takes the model's place")
+        );
+        assert_eq!((&t.clips[0].pitch, t.clips[0].rig.len()), (&Val::Fixed(90.), 2));
+        let t = said("model('room.glb').pos(0.2, 0.2).camera()\n  .parent(rig)");
+        assert!(t.note.starts_with("line 4: Cam comes from the model room, and parent takes the model's place, so the model no longer places it: parent a camera of your own"));
+        assert!(
+            t.note
+                .ends_with("or parent the model and take Cam from it, like room.parent(rig).camera(\"Cam\")")
+        );
+        assert_eq!((t.clips[0].rig.len(), t.clips[0].rig[0].x.at(0)), (1, 0.5));
+        let t = said("camera().parent(model('room.glb'))\n  .follow(road, 0)");
+        assert!(
+            t.note
+                .starts_with("line 4: camera already has a parent, and follow takes its place"),
+            "{}",
+            t.note
+        );
+        let t = run(
+            &dir,
+            &format!("{road}const m = model('room.glb').follow(road, 0.5)\nstack(road, m, m.camera()).for(1)"),
+        )
+        .unwrap();
+        assert_eq!(t.clips[2].rig.len(), 3);
         assert!(near(c[1].size, 18. * 36. / 64. / 0.25f64.tan()) && c[1].depth == Some(Val::Fixed(-1.)));
         assert_eq!(
             (&c[1].pos, &c[1].yaw, &c[1].pitch),
@@ -4212,13 +5271,134 @@ cat(a, model('room.gltf', { animation: 'Run' }).trim(1, 4).speed(2), model('case
         }
     }
 
+    // a value more than a clip method takes is left out, with a note on its line
+    #[test]
+    fn extra_values_are_noted() {
+        let dir = scratch("extra");
+        for (src, plain, says) in [
+            (
+                "rect(100, 100)\n  .rotateX(30, 20)",
+                "rect(100, 100)\n  .rotateX(30)",
+                "rotateX takes one value, not 2",
+            ),
+            (
+                "rect(9, 9)\n  .casts(true, 'soft')",
+                "rect(9, 9)\n  .casts(true)",
+                "casts takes one value, not 2",
+            ),
+            (
+                "stack(rect(9, 9))\n  .pos(0.2, 0.5, 0.2)",
+                "stack(rect(9, 9))\n  .pos(0.2, 0.5)",
+                "pos takes two values, not 3",
+            ),
+            ("text('a')\n  .mute(1)", "text('a')\n  .mute()", "mute takes no value, not 1"),
+        ] {
+            let (got, want) = (run(&dir, src).unwrap(), run(&dir, plain).unwrap());
+            assert_eq!(
+                (got.note, want.note),
+                (format!("line 2: {says}: the rest does nothing"), String::new())
+            );
+            assert_eq!(
+                serde_json::to_string(&got.clips).unwrap(),
+                serde_json::to_string(&want.clips).unwrap()
+            );
+        }
+    }
+
+    // options given to a video, sound, image or colour, which take none, are noted with the method that does the
+    // same where there is one, and the clip is made as it would be without them
+    #[test]
+    fn options_of_makers_that_take_none_are_noted() {
+        let dir = media("spare");
+        let path = "it takes only the path of a file";
+        for (made, options, says) in [
+            ("image('i.png'", "{ radius: 30 }", format!("image has no option \"radius\": {path}")),
+            (
+                "image('i.png'",
+                "{ width: 400 }",
+                "image has no option \"width\": write .scale() after it".into(),
+            ),
+            ("image('i.png'", "{ volume: 1 }", format!("image has no option \"volume\": {path}")),
+            (
+                "sound('a.wav'",
+                "{ volume: 0.1 }",
+                "sound has no option \"volume\": write .volume() after it".into(),
+            ),
+            (
+                "sound('a.wav'",
+                "{ opacity: 0.1 }",
+                format!("sound has no option \"opacity\": {path}"),
+            ),
+            (
+                "video('v.mp4'",
+                "{ loop: true }",
+                "video has no option \"loop\": write .loop() after it".into(),
+            ),
+            (
+                "video('v.mp4'",
+                "{ constructor: 1 }",
+                format!("video has no option \"constructor\": {path}"),
+            ),
+            (
+                "color('#ffffff'",
+                "{ opacity: 0.5 }",
+                "color has no option \"opacity\": write .opacity() after it".into(),
+            ),
+            (
+                "color('#ffffff'",
+                "{ radius: 9 }",
+                "color has no option \"radius\": it takes only a hex colour".into(),
+            ),
+        ] {
+            let clip = |more: &str| run(&dir, &format!("stack(\n  {made}{more})).for(1)")).unwrap();
+            let (got, want) = (clip(&format!(", {options}")), clip(""));
+            assert_eq!((got.note, want.note), (format!("line 2: {says}"), String::new()));
+            assert_eq!(
+                serde_json::to_string(&got.clips).unwrap(),
+                serde_json::to_string(&want.clips).unwrap()
+            );
+        }
+        for src in [
+            "stack(...['i.png'].map(image)).for(1)",
+            "stack(image('i.png', {}), image('i.png', null), image('i.png', 3), image('i.png', [3])).for(1)",
+            "stack(color('#ffffff', color('#000000'))).for(1)",
+        ] {
+            assert_eq!(run(&dir, src).unwrap().note, "", "{src}");
+        }
+    }
+
+    // a clip copied with braces keeps its untouched settings, which can be called on the copy
+    #[test]
+    fn copied_clips_keep_their_settings() {
+        let t = tl("const a = rect(9, 9), b = { ...a }
+if (!(a instanceof Object) || !Object.keys(a).includes('scale')) throw new Error('not listed')
+b.scale(2).for(1)");
+        assert_eq!(t.clips[0].scale, Val::Fixed(2.));
+    }
+
     // .follow() puts a clip on a path() a share of the way along, and a camera on it turns to look where
-    // the path goes
+    // the path goes, standing up, and its own rotateX tilts it from there; an aimed one looks at its aim instead.
+    // Of a path to follow and a parent, the last one given holds the clip, with a note
     #[test]
     fn clips_follow_a_path() {
         let t = tl("settings({ size: [1000, 500] })
 const road = path([[0.2, 0.2], [0.8, 0.2], [0.8, 0.8]], { width: 4 }).depth(0.3).rotateX(-90)
-stack(road, rect(10, 10).follow(road, 0.75), camera().follow(road, keys([0, 0], [1, 1]))).for(1)");
+stack(road, rect(10, 10).follow(road, 0.75), camera().follow(road, keys([0, 0], [1, 1])),
+  camera().follow(road, 0.5).rotateX(-15), camera().rotateX(10).follow(road, 0.5), camera().follow(road, 0.5).rotateX(keys([0, 0], [1, -20])),
+  camera().aim(0.5, 0.5, 1).follow(road, 0.5).rotateX(-10)).for(1)");
+        let tilts = &t.clips[3..];
+        assert_eq!(
+            (&tilts[0].pitch, &tilts[1].pitch, &tilts[3].pitch),
+            (&Val::Fixed(75.), &Val::Fixed(100.), &Val::Fixed(-10.))
+        );
+        assert!((tilts[2].pitch.at(0) - 90.).abs() < 1e-9 && (tilts[2].pitch.at(29) - 70.67).abs() < 0.01);
+        let kids = tl("const road = path([[0.2, 0.2], [0.8, 0.2]], { width: 2 }).depth(0.3).rotateX(-90)
+const cam = camera().follow(road, 0.5), low = camera().follow(road, 0.5).rotateX(-15), aimed = camera().follow(road, 0.5).aim(0.5, 0.5, 2)
+stack(road, cam, low, aimed, light({ kind: 'spot' }).parent(cam), text('HUD').depth(0.1).parent(low), text('HUD').depth(0.1).parent(aimed)).for(1)");
+        assert_eq!(
+            [4, 5, 6].map(|i| kids.clips[i].rig[0].pitch.clone()),
+            [Val::Fixed(90.), Val::Fixed(75.), Val::Fixed(90.)]
+        );
         let (dot, cam) = (&t.clips[1], &t.clips[2]);
         let j = &dot.rig[0];
         assert_eq!(
@@ -4240,5 +5420,32 @@ stack(road, rect(10, 10).follow(road, 0.75), camera().follow(road, keys([0, 0], 
         let d = scratch("ride");
         assert!(fails(&d, "text('a').follow(text('b'), 0.5)").starts_with("line 1: follow takes a path"));
         assert!(fails(&d, "text('a').follow(path([[0, 0], [t => t, 1]], { width: 2 }), 0.5)").starts_with("line 1: follow takes a path"));
+        let both = "const road = path([[0, 0], [1, 1]], { width: 2 })\nconst rig = empty().pos(0.3, 0.3)\nrect(10, 10)";
+        let said = |src: &str| run(&d, &format!("{both}{src}")).unwrap();
+        let t = said(".follow(road, 0.5)\n  .parent(rig)");
+        assert_eq!(
+            t.note,
+            "line 4: rect already follows a path, and parent takes its place, so it stays where it first was on the path: parent the path instead, like road.parent(rig)"
+        );
+        assert_eq!(
+            (
+                t.clips[0].rig.len(),
+                t.clips[0].rig[0].x.at(0),
+                t.clips[0].pos.0.as_ref().unwrap().at(0)
+            ),
+            (1, 0.3, 0.5)
+        );
+        let t = said(".parent(rig)\n  .follow(road, 1)");
+        assert_eq!(
+            t.note,
+            "line 4: rect already has a parent, and follow takes its place, so the parent no longer moves it: parent the path instead, like road.parent(rig)"
+        );
+        assert_eq!((t.clips[0].rig.len(), t.clips[0].rig[0].x.at(0)), (2, 1.));
+        let t = tl("const road = path([[0, 0], [1, 1]], { width: 2 })\ncamera().follow(road, 1).parent(empty().rotate(5))");
+        assert_eq!((&t.clips[0].pitch, t.clips[0].rig.len()), (&Val::Fixed(90.), 1));
+        let t = tl(
+            "const rig = empty().rotate(30)\nconst road = path([[0, 0], [1, 1]], { width: 2 }).parent(rig)\nstack(road, rect(10, 10).follow(road, 0).follow(road, 1))",
+        );
+        assert_eq!(t.clips[1].rig.len(), 3);
     }
 }

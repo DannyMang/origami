@@ -1,9 +1,15 @@
 use crate::{
     Origami,
+    scene::stem,
     view::{BLUE, DIM, card},
 };
 use gpui::{Div, Styled, Window, div, prelude::*, px, rgb, rgba};
-use std::{collections::HashSet, fs, mem, path::Path, sync::LazyLock};
+use std::{
+    collections::HashSet,
+    fs, mem,
+    path::{Path, PathBuf},
+    sync::LazyLock,
+};
 
 pub struct Def {
     pub name: &'static str,
@@ -297,7 +303,7 @@ const LOOKS: &str = "Contents/Lumetri/LUTs/Creative";
 
 pub type Offer = (String, &'static str, &'static str);
 
-static INSTALLED: LazyLock<Vec<String>> = LazyLock::new(origami_lang::fonts);
+static INSTALLED: LazyLock<Vec<(String, PathBuf, u32)>> = LazyLock::new(origami_lang::fonts);
 
 fn ident(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '$'
@@ -336,9 +342,18 @@ pub fn faces(dir: &Path) -> Vec<String> {
     });
     let mut out: Vec<String> = found.collect();
     out.dedup();
-    let rest: Vec<String> = INSTALLED.iter().filter(|n| !out.contains(n)).cloned().collect();
+    let rest: Vec<String> = INSTALLED.iter().map(|f| f.0.clone()).filter(|n| !out.contains(n)).collect();
     out.extend(rest);
     out
+}
+
+pub fn warm() {
+    LazyLock::force(&INSTALLED);
+}
+
+pub fn called(path: &str, face: u32) -> String {
+    let named = INSTALLED.iter().filter(|f| f.1 == Path::new(path) && f.2 == face);
+    named.map(|f| &f.0).min_by_key(|n| n.len()).cloned().unwrap_or(stem(path))
 }
 
 fn premiere() -> Vec<String> {
@@ -694,7 +709,9 @@ mod tests {
         assert_eq!(at("x.look(\"../s"), ["src/"]);
         assert_eq!(at("x.look(\"../src/"), [] as [&str; 0]);
         assert!(at("sound('../").contains(&"Cargo.toml".to_string()));
-        assert_eq!(at("text(\"a\", { font: \"Menl"), ["Menlo"]);
+        assert_eq!(at("text(\"a\", { font: \"Menl")[..2], ["Menlo", "Menlo Bold"]);
+        let system = |file: &str| called(&format!("/System/Library/Fonts/{file}.ttc"), 0);
+        assert_eq!([system("Menlo"), system("Avenir Next")], ["Menlo", "Avenir Next Bold"]);
         assert!(at("text(\"a\", { font: \"").len() > 20 && at("text(\"a\", { font: \"../").contains(&"src/".to_string()));
     }
 

@@ -2,7 +2,7 @@
 
 ## trim
 
-Keeps the source between two times. With one time, it keeps from there to the end of the file. It works on one clip: on a `stack` or `cat` it is an error, so trim the clips inside. An end at or before the start, or a start past the end of the file, is an error too.
+Keeps the source between two times. With one time, it keeps from there to the end of the file. It works on one clip: on a `stack` or `cat` it is an error, so trim the clips inside. An end at or before the start, or a start past the end of the file, is an error too. A start before 0 plays from the start of the file, with a note: to keep the last 2 seconds of a 20-second file, write `trim(18)`. An end more than 0.05 s past the end of the file gets a note, and the clip plays to the file's end.
 
 ```origami
 video("clips/waterfall.mp4").trim("0:02", "0:05")
@@ -108,7 +108,7 @@ video("clips/surf.mp4").trim(0, 2).scale(0.5)
 
 ## pos
 
-Places the top-left corner, as fractions of the frame. null centers that axis.
+Places the top-left corner, as fractions of the frame. null centers that axis. Numbers in pixels, like `pos(640, 360)`, put a clip far outside the frame where it is not seen, and the status bar says so.
 
 `.centered()` makes `pos` place the clip's middle instead of its corner, which is how After Effects places a layer and the easier way to place clips in [3D](space.html): `text("hi").pos(0.25, 0.5).centered()`.
 

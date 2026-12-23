@@ -1,5 +1,5 @@
 use crate::{shape, text};
-use origami_lang::{Clip, Kind, Val};
+use origami_lang::{Clip, Fx, Kind, Val};
 
 fn spot(c: &Clip, (w, h): (f64, f64), (tw, th): (f64, f64)) -> (f64, f64, f64, f64) {
     let (at, m) = (
@@ -54,22 +54,45 @@ pub fn place(c: &Clip, (w, h): (f64, f64), k: f64) -> (f64, f64, f64, f64) {
 }
 
 pub fn part(c: &Clip, (tw, th, x, y): (f64, f64, f64, f64), (pw, ph): (usize, usize)) -> [usize; 4] {
-    let whole = !matches!(c.kind, Kind::Rect | Kind::Line | Kind::Path | Kind::Star)
-        || c.depth.is_some()
-        || !c.fx.is_empty()
-        || c.grade.as_ref().is_some_and(|g| g.vignette.is_some())
-        || c.rotate != Val::Fixed(0.)
-        || ![Some(&c.scale), c.pos.0.as_ref(), c.pos.1.as_ref()]
-            .iter()
-            .flatten()
-            .all(|v| matches!(v, Val::Fixed(_)));
-    let cut = |x: f64, tw: f64, pw: usize| {
-        let from = if whole { 0. } else { (-2. - x).max(0.).min(tw) };
-        let to = if whole { tw } else { (pw as f64 + 2. - x).max(from).min(tw) };
+    let (whole, (pad, step)) = (
+        !matches!(c.kind, Kind::Rect | Kind::Line | Kind::Path | Kind::Star | Kind::Video)
+            || c.depth.is_some()
+            || !c.fx.is_empty()
+            || c.grade.as_ref().is_some_and(|g| g.vignette.is_some())
+            || c.kind == Kind::Video && c.rotate != Val::Fixed(0.)
+            || ![Some(&c.scale), c.pos.0.as_ref(), c.pos.1.as_ref(), Some(&c.rotate)]
+                .iter()
+                .flatten()
+                .all(|v| matches!(v, Val::Fixed(_))),
+        if c.kind == Kind::Video { (16., 2) } else { (2., 1) },
+    );
+    let (sin, cos) = c.rotate.at(0).to_radians().sin_cos();
+    let ends = [-pad, pw as f64 + pad].map(|a| [-pad, ph as f64 + pad].map(|b| (a - x - tw / 2., b - y - th / 2.)));
+    let cut = |[p, q]: [f64; 2], tw: f64| {
+        let turned = ends.as_flattened().iter().map(|&(dx, dy)| dx * p + dy * q + tw / 2.);
+        let (lo, hi) = turned.fold((f64::MAX, f64::MIN), |r, u| (r.0.min(u), r.1.max(u)));
+        let from = if whole { 0 } else { lo.max(0.).min(tw) as usize / step * step } as f64;
+        let to = if whole { tw } else { hi.max(from).min(tw) };
         (from as usize, to as usize - from as usize)
     };
-    let ((left, wide), (top, high)) = (cut(x, tw, pw), cut(y, th, ph));
-    [left, top, wide, high]
+    let ((left, wide), (top, high)) = (cut([cos, sin], tw), cut([-sin, cos], th));
+    match c.kind == Kind::Video && (wide < 2 || high < 2) {
+        true => [0, 0, tw as usize, th as usize],
+        false => [left, top, wide, high],
+    }
+}
+
+pub fn within([x0, y0, x1, y1]: [f64; 4], (tw, th): (usize, usize)) -> [usize; 4] {
+    let span = |a: f64, b: f64, n: usize| {
+        let lo = ((a * n as f64).max(0.) as usize).saturating_sub(16) / 128 * 128;
+        let hi = (((b * n as f64).ceil().max(0.) as usize + 16).div_ceil(128) * 128).min(n);
+        (lo.min(hi), hi.saturating_sub(lo))
+    };
+    let ((left, wide), (top, high)) = (span(x0, x1, tw), span(y0, y1, th));
+    match wide * high * 2 > tw * th {
+        true => [0, 0, tw, th],
+        false => [left, top, wide, high],
+    }
 }
 
 pub fn footprint(all: &[Clip], size: (f64, f64)) -> Vec<(f64, f64)> {
@@ -97,22 +120,85 @@ pub fn steady(c: &Clip) -> bool {
         && c.vals().all(fixed)
 }
 
-pub fn frozen(c: &Clip) -> bool {
-    let fixed = |v: &Val| matches!(v, Val::Fixed(_));
-    matches!(c.kind, Kind::Text | Kind::Color | Kind::Rect | Kind::Line | Kind::Path | Kind::Star)
-        && c.parts.is_empty()
+pub fn stays(c: &Clip) -> bool {
+    matches!(
+        c.kind,
+        Kind::Text | Kind::Color | Kind::Rect | Kind::Line | Kind::Path | Kind::Star | Kind::Image
+    ) && c.parts.is_empty()
         && c.matte.is_none()
         && c.fx.is_empty()
-        && c.fade == (0., 0.)
         && c.depth.is_none()
         && c.grade.as_ref().is_none_or(|g| g.input_lut.is_none() && g.look.is_none())
+}
+
+pub fn frozen(c: &Clip) -> bool {
+    let fixed = |v: &Val| matches!(v, Val::Fixed(_));
+    stays(c)
+        && c.fade == (0., 0.)
         && c.points.iter().all(|p| fixed(&p.0) && fixed(&p.1))
         && c.dash.iter().all(fixed)
         && c.vals().all(|v| fixed(v.1))
 }
 
+pub fn values(c: &Clip, t: f64, fps: f64) -> Vec<u64> {
+    let t = held(c, t);
+    let (i, points) = (nth(c, t, fps) as usize, c.points.iter().flat_map(|p| [&p.0, &p.1]));
+    let all = points.chain(&c.dash).chain(c.vals().map(|v| v.1));
+    [alpha(c, t).to_bits()].into_iter().chain(all.map(|v| v.at(i).to_bits())).collect()
+}
+
+pub fn drifts(c: &Clip) -> bool {
+    let varies = |v: &Val| matches!(v, Val::Frames(_, s, _) if s.iter().any(|x| *x != s[0]));
+    c.kind == Kind::Text
+        && c.background.is_empty()
+        && c.fx.is_empty()
+        && c.grade.is_none()
+        && c.rotate == Val::Fixed(0.)
+        && matches!(c.scale, Val::Fixed(_))
+        && [&c.pos.0, &c.pos.1].into_iter().flatten().any(varies)
+}
+
+pub fn unmoved(c: &Clip, from: usize, to: usize) -> bool {
+    let parts = c.parts.iter().flat_map(|p| [&p.opacity, &p.x, &p.y, &p.scale, &p.rotate]);
+    let rig = c.rig.iter().flat_map(|j| [&j.x, &j.y, &j.z, &j.scale, &j.rotate, &j.pitch, &j.yaw]);
+    let fx = c.fx.iter().flat_map(|f| match f {
+        Fx::Lens(v) | Fx::Blur(v) | Fx::Noise(_, v) => [Some(v), None],
+        Fx::Fractal { seed, .. } | Fx::Roughen { seed, .. } => [Some(seed), None],
+        Fx::Displace { amount, seed, .. } => [Some(amount), Some(seed)],
+        Fx::Levels(..) => [None, None],
+    });
+    let all = c
+        .vals()
+        .map(|v| v.1)
+        .chain([&c.pitch, &c.yaw])
+        .chain(&c.focus)
+        .chain(c.aim.iter().flatten());
+    let all = all.chain(c.points.iter().flat_map(|p| [&p.0, &p.1])).chain(&c.dash);
+    let same = |v: &Val| matches!(v, Val::Fixed(_)) || (from..to).all(|i| v.at(i).to_bits() == v.at(i + 1).to_bits());
+    all.chain(parts).chain(rig).chain(fx.flatten()).all(same)
+}
+
 pub fn live(c: &Clip, t: f64) -> bool {
     c.start <= t + 1e-6 && t + 1e-6 < c.end
+}
+
+pub fn opens(c: &Clip, fps: f64) -> f64 {
+    (c.start * fps + 1e-6).round()
+}
+
+pub fn nth(c: &Clip, t: f64, fps: f64) -> f64 {
+    match c.step > 0. {
+        true => ((t - c.start) * fps).round(),
+        false => (t * fps + 1e-6).round() - opens(c, fps),
+    }
+}
+
+pub fn held(c: &Clip, t: f64) -> f64 {
+    if c.step > 0. {
+        c.start + ((t - c.start) * c.step + 1e-6).floor() / c.step
+    } else {
+        t
+    }
 }
 
 pub fn alpha(c: &Clip, t: f64) -> f64 {

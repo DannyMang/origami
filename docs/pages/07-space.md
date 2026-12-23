@@ -36,6 +36,8 @@ stack(
 
 Either one puts the clip at depth 0 when it has no depth. `rotate` is applied first, then `rotateY`, then `rotateX`.
 
+Positive `rotateY` brings the clip's right edge toward the camera and sends its left edge away. Positive `rotateX` brings its top edge toward the camera. `rotate` is clockwise, as on a flat clip.
+
 ## camera
 
 `camera()` in the stack looks at the clips that have a depth. It takes `pos`, `depth`, `rotate`, `rotateX`, `rotateY` and `parent` like a clip, so it can move.
@@ -63,12 +65,13 @@ stack(
 | `focus` | the distance from the camera that is sharp, in frame widths. Takes keys | `lens / 36` |
 
 - A camera starts at depth `-lens / 36`, in the middle of the frame, where depth 0 fills the frame exactly. Its `pos` is the point it looks from.
+- A camera turns the other way from what it sees. Positive `rotateY` turns it to look right, positive `rotateX` to look up, and positive `rotate` rolls it clockwise, which turns the picture counter-clockwise.
 - Without a camera, the picture is seen through a 50 mm lens from that same resting place.
 - With several cameras, the last one in the stack that is running at that moment is used. `at` and `for` cut between them.
 - The blur grows with distance from `focus`, so a floor is sharp where it crosses the focus distance and soft nearer and farther.
 - The blur is as strong as After Effects makes it for the same lens, aperture and distances on a 1920 wide composition, and keeps its share of the frame at other sizes. It is square, like After Effects' default Fast Rectangle iris.
 
-`aim(x, y, depth)` points the camera at a place, like the point of interest of a two-node camera in After Effects: x and y are shares of the frame, depth is in frame widths, and each takes a number, a function of time, keys or a [followed](motion.html#connections) value. The camera keeps that place in the middle of the frame wherever it moves, and its own rotations turn it from there.
+`aim(x, y, depth)` points the camera at a place, like the point of interest of a two-node camera in After Effects: x and y are shares of the frame, depth is in frame widths, and each takes a number, a function of time, keys or a [followed](motion.html#connections) value. The camera keeps that place in the middle of the frame wherever it moves, and its own rotations turn it from there. A [parent](#parent) or a followed path carries the camera but not the place it aims at, which stays put.
 
 ```origami
 settings({ size: [640, 360] })
@@ -106,10 +109,25 @@ stack(
 
 - A child keeps its own place while the parent stays where it starts. When the parent moves, the child moves by the same amount.
 - The parent's `scale`, `rotate`, `rotateX` and `rotateY` turn and scale the child about the point the parent is at. Its opacity is not passed on.
+- A camera or light with an [aim](#camera) is placed by its parent but not turned by it: it keeps looking at its aim.
 - A parent can have a parent. That is how to layer one move on top of another: animate each empty over its own stretch of time.
 - On a stack, `parent` is given to every clip inside.
 - An empty does not need to be in the stack. Left out, its keys run on the timeline's clock from 0.
 - A clip with a parent is in 3D, at depth 0 unless it has a depth.
+
+## Mattes in 3D
+
+A [matte](arranging.html#matte) is drawn where it is placed, in the frame, and cuts its clip there, inside the 3D sort and before a camera aperture's blur. It does not take the depth, parent or turns of the clip it cuts, so a flat matte on a turning clip cuts an upright shape that stays put in the frame. To cut a clip in 3D, place the matte the same way: the same parent, depth and turns.
+
+```origami
+settings({ size: [640, 360] })
+const hinge = empty().pos(0.5, 0.5).rotateY(keys([0, -40], [3, 40, "slowInSlowOut"]))
+stack(
+  color("#203040"),
+  rect(420, 260, { color: "#d8ccb4" }).parent(hinge)
+    .matte(rect(120, 160).pos(0.62, 0.5).centered().parent(hinge), "alphaInverted"),
+).for(3)
+```
 
 ## Motion blur
 
@@ -147,7 +165,7 @@ While it plays, is scrubbed or is stepped frame by frame, a scene with clips in 
 
 ## follow
 
-`clip.follow(path, share)` puts a clip on a [path](video.html#path), a share of the way along its length: `0` is the start, `1` the end, and keys move it. The clip goes wherever the path is put, so a path laid down as a floor carries it across the floor. A camera that follows a path also turns to look where the path goes, standing upright on the path's face.
+`clip.follow(path, share)` puts a clip on a [path](video.html#path), a share of the way along its length: `0` is the start, `1` the end, and keys move it. The clip goes wherever the path is put, so a path laid down as a floor carries it across the floor. A camera that follows a path also turns to look where the path goes, standing upright on the path's face. Its own `rotateX`, `rotateY` and `rotate` tilt, pan and roll it from there.
 
 ```origami
 settings({ size: [640, 360], shutter: 180 })
@@ -164,8 +182,9 @@ stack(
 
 - `depth` after `follow` lifts the clip off the path's face: it is the depth before the path is turned, so on a floor a lower depth is higher up.
 - The share is read on the timeline's clock. On a closed path it wraps, so `keys([0, 0], [4, 2])` goes round twice.
-- A clip other than a camera rides the path by its middle and does not turn.
+- A clip other than a camera rides the path by its middle on the path's face, so on a floor it lies flat like the path, and `.rotateX(90)` after `follow` stands it up. It does not turn to look where the path goes.
 - The path's points must stay still.
+- A clip has a path or a parent, not both: the last one written holds it, with a note. To move the path and its clip together, parent the path: `road.parent(rig)`.
 
 ## model
 
@@ -188,6 +207,7 @@ Whatever size the file was made at, a model starts out half the frame wide, in t
 | `animation` | the name of the animation in the file to play, as in `{ animation: "Run" }` | the first animation in the file |
 
 - Models are drawn by the 3D plugin, which is not part of Origami: get it in Settings, under Plugins. Without it the model does not show, and `origami render` and `origami frame` stop with `model() needs the 3D plugin: get it in Settings, under Plugins`. Origami needs no other app for it.
+- The file is named with its extension, `model("case.glb")`, since the files beside it often share its name.
 - A Blender scene is not read: `model("case.blend")` stops with `model() reads .glb, .gltf, .fbx and .obj files: export this one from Blender as glTF`. In Blender that is File, Export, glTF 2.0.
 - Without `unit`, the model's longest side is half the frame's width at depth 0 and `pos` puts its middle. With `unit`, the model keeps the size it was made at, `pos` puts the origin of the file, and it turns about that origin. Use `unit` when several models must keep their sizes next to each other.
 - `pos` is the middle of the frame when left out. `depth`, `scale`, `rotate`, `rotateX`, `rotateY` and `parent` move and turn the model like any clip, and the camera looks at it the same way. A model is at depth 0 unless it is given a depth.

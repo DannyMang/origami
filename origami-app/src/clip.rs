@@ -8,7 +8,7 @@ use crate::{
     voice::placed,
 };
 use gpui::{AnyElement, ClipboardItem, Context, Window, div, prelude::*, px, rgb};
-use origami_engine::Preview;
+use origami_engine::{Preview, opens};
 use origami_lang::{Clip, Kind};
 use std::ops::Range;
 
@@ -278,7 +278,7 @@ impl Origami {
             c.kind,
             Kind::Image | Kind::Text | Kind::Color | Kind::Rect | Kind::Line | Kind::Path | Kind::Star
         );
-        let by = ((self.t - c.start) * self.fps()).round() / self.fps();
+        let by = ((self.t * self.fps()).round() - opens(c, self.fps())) / self.fps();
         Some(by).filter(|by| still && *by >= 0.04 && c.end - c.start - by >= 0.04)
     }
 
@@ -362,6 +362,9 @@ impl Origami {
     }
 
     pub fn lay(&mut self) {
+        if self.locked() {
+            return;
+        }
         if self.copied.is_empty() {
             return self.note = "nothing copied yet: select a clip and press cmd+c".into();
         }
@@ -461,6 +464,22 @@ mod tests {
         }
     }
 
+    // pasting a clip or dropping a file while a conflict is open says it was refused, not that it worked
+    #[gpui::test]
+    fn conflicts_refuse_new_clips(cx: &mut TestAppContext) {
+        let (view, cx) = crate::tests::window(cx, "clip-rift", "color(\"#000\").for(1)");
+        view.update(cx, |o, _| {
+            (o.rifts, o.clash, o.copied) = (vec![(0, 1, 0)], true, "text(\"a\")".into());
+            let adds: [fn(&mut Origami); 2] = [Origami::lay, |o| o.land(&["a.srt"], 0.)];
+            for add in adds {
+                o.note.clear();
+                add(o);
+                assert_eq!((o.lines.len(), o.sel), (1, None));
+                assert!(o.note.starts_with("the file changed on disk"), "{}", o.note);
+            }
+        });
+    }
+
     // split, duplicate, copy, cut, paste and delete change the script the way you would by hand and keep clip times,
     // and a clip that cannot be changed safely is left alone with a reason
     #[gpui::test]
@@ -542,9 +561,9 @@ mod tests {
         );
         assert_eq!(got.1, [(0., 3.), (3., 10.), (11., 16.), (11.5, 17.5)]);
         let got = run(cx, NEST, &[("split", 1, 13.)]);
-        let want = "    v.speed(2).shift(1).trim(0.000, 3.967),\n    v.speed(2).shift(1).trim(3.966, 9.998).at(1.984),\n";
+        let want = "    v.speed(2).shift(1).trim(0.000, 4.000),\n    v.speed(2).shift(1).trim(4.000, 10.000).at(2),\n";
         assert!(got.0.contains(want), "{}", got.0);
-        assert_eq!(got.1, [(0., 10.), (11., 12.984), (12.984, 16.), (11.5, 17.5)]);
+        assert_eq!(got.1, [(0., 10.), (11., 13.), (13., 16.), (11.5, 17.5)]);
         let got = run(cx, NEST, &[("split", 2, 14.5)]);
         let want = "    a.trim(0.000, 3.000).at(\"0:01\").shift(0.5),\n    a.trim(3.000, 6.000).at(4).shift(0.5)\n  )";
         assert!(got.0.contains(want), "{}", got.0);
@@ -847,5 +866,22 @@ mod tests {
         assert_eq!(view.update(cx, |o, _| o.lines.clone()), lines);
         cx.simulate_keystrokes("s");
         assert_eq!(view.update(cx, |o, _| o.lines[4].clone()), "    v.trims(0, 4),");
+    }
+
+    // splitting a clip that starts half a frame in puts the cut on the frame under the playhead
+    #[gpui::test]
+    fn splits_half_frame_starts_at_the_playhead(cx: &mut TestAppContext) {
+        let (view, cx) = crate::tests::window(cx, "half-split", "stack(rect(9, 9).at(1.45).for(1))");
+        view.update(cx, |o, _| {
+            let c = o.tl.clips[0].clone();
+            for f in [46., 60., 72.] {
+                o.t = f / 30.;
+                let next = origami_lang::Clip {
+                    start: c.start + o.part(&c).unwrap(),
+                    ..c.clone()
+                };
+                assert_eq!(opens(&next, 30.), f);
+            }
+        });
     }
 }

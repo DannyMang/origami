@@ -114,16 +114,26 @@ impl Origami {
                 self.dirty = true;
                 crate::journal::log(&format!("save failed: {e}"));
                 self.note = format!("could not save {}: {e}", place(&self.script).0);
-            } else if self.note.starts_with("could not save") {
-                self.note.clear();
+            } else {
+                self.agreed.clone_from(&self.lines);
+                if self.note.starts_with("could not save") {
+                    self.note.clear();
+                }
             }
             self.shelve(text);
         }
     }
 
-    fn mutate(&mut self, f: impl FnOnce(&mut Self)) -> bool {
-        if !self.rifts.is_empty() {
+    pub fn locked(&mut self) -> bool {
+        let locked = !self.rifts.is_empty();
+        if locked {
             self.note = "the file changed on disk: accept one side of each conflict, above the code".into();
+        }
+        locked
+    }
+
+    fn mutate(&mut self, f: impl FnOnce(&mut Self)) -> bool {
+        if self.locked() {
             return false;
         }
         let old = self.lines.clone();

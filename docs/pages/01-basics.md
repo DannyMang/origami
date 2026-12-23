@@ -25,7 +25,7 @@ cat(
 
 ## Folders
 
-Paths are relative to the script. Build them with variables. The extension is optional.
+Paths are relative to the script. Build them with variables. The extension is optional, except in `model()`: a model's file often shares its name with others, like the `.bin` beside a `.gltf` or the `.mtl` beside an `.obj`.
 
 ```origami
 let folder = "clips"
@@ -65,7 +65,7 @@ Loops are counted as well: more than 100 million passes stop the script with "a 
 
 A script that makes more than 100,000 clips, a value animated over more than 10 million frames, a timeline over 16 MB as text, or more than 1,048,576 animated values is an error too. A function that calls itself without end is stopped with "a function called itself too many times, so the script was stopped: check that it can end". Brackets nested more than 100 deep are an error as well; brackets inside quoted text, backtick text and comments do not count.
 
-A clip that would be drawn over 16384 pixels on a side, or over 64 million pixels in all when that is more than the whole frame, such as `rect(16000, 16000)`, is an error on its line: lower its size or scale. So is a path with more than 10,000 points, a text over 10,000 characters or a clip name that long (split a long text into several clips), and cat and stack nested inside each other more than about 125 deep, as `reel = cat(reel, clip)` in a long loop makes them: the error names the line where the nesting passed 100 deep, and putting the clips in a list passed to one `cat` avoids it. A `rect`, `line`, `path`, `star`, `image` or `color` in 3D that casts no shadow is not refused for its size: it is drawn at the size it shows, softer where that is over the limit.
+A clip that would be drawn over 16384 pixels on a side, or over 64 million pixels in all when that is more than the whole frame, such as `rect(16000, 16000)`, is an error on its line: lower its size or scale. So is a path with more than 10,000 points, a text over 10,000 characters or a clip name that long (split a long text into several clips), and cat and stack nested inside each other more than about 125 deep, as `reel = cat(reel, clip)` in a long loop makes them: the error names the line where the nesting passed 100 deep, and putting the clips in a list passed to one `cat` avoids it. A `rect`, `line`, `path`, `star`, `image` or `color` in 3D that casts no shadow is not refused for its size: it is drawn at the size it shows, softer where that is over the limit. One that casts a shadow is drawn whole, so the limit holds for it, and the error says it can drop `casts()`.
 
 ## Command line
 
@@ -85,10 +85,10 @@ origami ir edit.js
 
 - `render` exports the video at the timeline's size, as H.264 with sound. A frame wider or taller than 4096 pixels is saved as HEVC. It writes over `out.mp4` if it is there.
 - `render --dry-run` exports nothing and prints the ffmpeg command instead.
-- `frame` saves one picture, at a time in seconds. `--view=top`, `front`, `side` or `free` saves one of the [3D views](space.html#views) instead of the camera's.
+- `frame` saves one picture, at a time in seconds. A time between two frames saves the nearer one, as the playhead shows it. `--view=top`, `front`, `side` or `free` saves one of the [3D views](space.html#views) instead of the camera's.
 - `ir` prints the timeline the script makes, as JSON: every clip with its start, end and values.
 - `render` and `frame` refuse to write over a file the script reads.
 
-The first run writes `origami.lock` beside the script. It lists each media file with its size, length and a fingerprint, so later runs do not read the files again. When a file has changed since, `render` and `frame` stop with `changed since origami.lock (use --relock)`. Add `--relock` to read it again and update the lock. The app and `ir` always do.
+The first run writes `origami.lock` beside the script. It lists each media file with its size, length and a fingerprint, so later runs do not read the files again. Scripts in the same folder share it: each adds its own files. A file deleted from the script's folder is taken off the list the next time something is added to it. When a file has changed since, `render` and `frame` stop with `changed since origami.lock (use --relock)`. Add `--relock` to read it again and update the lock. The app and `ir` always do.
 
 The preview also remembers what ffmpeg said about each file's frame rate and timings, in `~/Library/Caches/Origami/media.json` on your Mac, never in the project folder, so a project somebody sends you cannot bring its own answers. An answer is used again only while the file's size and dates and the installed ffmpeg are unchanged. The file is safe to delete; Origami asks ffmpeg again and writes a new one.

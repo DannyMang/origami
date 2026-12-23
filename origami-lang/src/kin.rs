@@ -23,6 +23,7 @@ const UNITS: usize = ROOM / 2;
 const ROOM: usize = 1 << 25;
 const LEN: usize = (1 + UNITS + ROOM) * 8;
 pub const SLIM: u64 = 256 << 20;
+const SPLIT: u64 = 220 << 20;
 const SOON: Duration = Duration::from_millis(if cfg!(test) { 0 } else { 5 });
 const ROLLED: u64 = 252;
 const OURS: u64 = 253;
@@ -50,7 +51,7 @@ fn cell(base: *mut u64, i: usize) -> &'static AtomicU64 {
 impl Kin {
     fn split(&mut self) {
         let n = thread::available_parallelism().map_or(1, |n| n.get()) - 1;
-        if n == 0 || heft(process::id()) > SLIM {
+        if n == 0 || heft(process::id()) > SPLIT {
             return;
         }
         let base = unsafe { mmap(ptr::null_mut(), LEN, 3, 0x1001, -1, 0) };

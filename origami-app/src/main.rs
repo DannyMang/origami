@@ -47,8 +47,8 @@ mod words;
 use gpui::{App, Application, Bounds, Context, FocusHandle, Keystroke, Pixels, Point, RenderImage, Window, point, px, size};
 use image::{Frame, RgbaImage};
 use mouse::Grab;
-use origami_engine::{Look, Player, Preview, fontless, footprint, halt, near, peaks, thumb, warm};
-use origami_lang::{Clip, Kind, Timeline};
+use origami_engine::{Film, Look, Player, Preview, film, fontless, footprint, halt, near, peaks, pressure, thumb, warm};
+use origami_lang::{Clip, Fx, Kind, Timeline};
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
@@ -74,6 +74,10 @@ enum Mode {
     Command(String),
     Search(String),
 }
+
+const SLOW: Duration = Duration::from_millis(100);
+
+type Shot = (i64, usize, (usize, usize));
 
 enum Asset {
     Thumb(Arc<RenderImage>),
@@ -168,11 +172,15 @@ struct Origami {
     help: bool,
     preview: Arc<Mutex<Preview>>,
     image: Option<Arc<RenderImage>>,
-    shown: Option<(i64, usize, (usize, usize))>,
+    shown: Option<Shot>,
+    ready: Vec<(Shot, Option<Look>, Arc<RenderImage>)>,
+    walls: Vec<(i64, (usize, usize), Option<Look>)>,
+    back: bool,
     rough: bool,
     rest: Option<Instant>,
-    sought: Option<Instant>,
-    fine: Option<(i64, usize, (usize, usize))>,
+    sought: Option<(Instant, bool)>,
+    fine: Option<(Shot, Instant)>,
+    toil: Duration,
     halt: Arc<AtomicBool>,
     busy: bool,
     pace: f64,
@@ -281,9 +289,11 @@ impl Origami {
     }
 
     fn seek(&mut self, t: f64) {
-        self.t = (t.max(0.).min(self.end()) * self.fps()).round() / self.fps();
+        let was = self.t;
+        self.t = (t.max(0.).min(self.end()) * self.fps() + 1e-6).round() / self.fps();
+        self.back = self.t < was;
         self.sel = self.sel.filter(|_| self.motion || self.web);
-        self.sought = (!self.scrubbing).then(Instant::now);
+        self.sought = (!self.scrubbing).then(|| (Instant::now(), self.t != was));
         match self.scrubbing {
             _ if self.player.is_none() => {}
             true => self.player = Some((Instant::now(), self.t, None)),
@@ -464,35 +474,155 @@ impl Origami {
         cx.notify();
     }
 
+    fn wide(&self) -> f32 {
+        f32::from(self.sheet().size.width) * self.dense
+    }
+
+    fn idle(&self) -> bool {
+        self.player.is_none() && !self.scrubbing
+    }
+
+    fn here(&self) -> Shot {
+        let whole = Preview::size(&self.tl, self.wide() as f64, true);
+        ((self.t * self.fps()).round() as i64, self.rev, whole)
+    }
+
+    fn sharp(&self) -> bool {
+        self.idle() && !self.rough && self.shown == Some(self.here())
+    }
+
+    fn nearby(&self) -> Vec<i64> {
+        let ((f, _, (w, h)), last) = (self.here(), (self.end() * self.fps()).round() as i64);
+        let most = ((60i64 << 20) >> (2 * (pressure() - 1))) / (w * h * 4) as i64;
+        let near = (0..most.min(12)).map(|i| if i % 3 == 1 { -i / 3 - 1 } else { (2 * i + 3) / 3 });
+        let way = if self.back { -1 } else { 1 };
+        [0].into_iter()
+            .chain(near)
+            .map(|i| f + i * way)
+            .filter(|i| (0..=last).contains(i))
+            .collect()
+    }
+
+    fn early(&mut self, cx: &mut Context<Self>) {
+        let wait = Duration::from_millis(300);
+        let stepped = self.ready.len() > 1 || self.sought.is_some_and(|(since, moved)| moved && since.elapsed() < wait);
+        let rested = stepped || self.rest.is_some_and(|r| r.elapsed() > wait);
+        if self.busy || !rested || self.toil >= SLOW || !self.sharp() {
+            return;
+        }
+        let (here, fps) = (self.here(), self.fps());
+        let filmed = |f: i64| {
+            let live = |c: &&Clip| c.kind == Kind::Model && c.start <= f as f64 / fps && (f as f64) / fps < c.end;
+            self.tl
+                .clips
+                .iter()
+                .filter(live)
+                .all(|c| matches!(film(&self.tl, c), Film::Ready(_)))
+        };
+        let missing = |f: &i64| self.ready.iter().all(|r| r.0.0 != *f);
+        let open = |f: &i64| {
+            let clear = |w: i64| w * (f - here.0) <= 0 || (f - here.0).abs() < w.abs();
+            self.walls.iter().filter(|w| missing(&w.0)).all(|w| clear(w.0 - here.0))
+        };
+        let Some(f) = self.nearby().into_iter().find(|f| missing(f) && open(f) && filmed(*f)) else {
+            return;
+        };
+        let want = (f, here.1, here.2);
+        (self.busy, self.fine) = (true, Some((want, Instant::now() - SLOW)));
+        let (preview, tl, look, halt) = (self.preview.clone(), self.tl.clone(), self.look, self.halt.clone());
+        let began = Instant::now();
+        let draw = cx.background_executor().spawn(async move {
+            let mut preview = preview.lock().unwrap();
+            (preview.look, preview.live, preview.halt, preview.fast) = (look, false, halt, false);
+            (preview.frame(&tl, f as f64 / fps, want.2), preview.rough)
+        });
+        cx.spawn(async move |this, cx| {
+            let (px, rough) = draw.await;
+            this.update(cx, |this, cx| {
+                let (took, halted) = (began.elapsed(), this.halt.swap(false, Ordering::Relaxed));
+                this.toil = if halted { took.max(this.toil) } else { took };
+                if took >= SLOW {
+                    this.walls.push((f, want.2, look));
+                }
+                (this.busy, this.fine) = (false, None);
+                if !halted && !rough {
+                    this.ready.push((want, look, bitmap(px, want.2.0, want.2.1)));
+                }
+                this.refresh(cx);
+            })
+        })
+        .detach();
+    }
+
+    fn swap(&mut self, image: Arc<RenderImage>, cx: &mut Context<Self>) {
+        if let Some(old) = self.image.replace(image) {
+            cx.drop_image(old, None);
+        }
+        self.rest = Some(Instant::now());
+        cx.notify();
+    }
+
+    fn gauge(&self, took: Duration, (want, whole): (Shot, (usize, usize)), still: bool, rough: bool, cut: bool) -> Duration {
+        let (t, (w, h)) = (want.0 as f64 / self.fps(), want.2);
+        let blurs = |c: &Clip| c.start <= t && t < c.end && c.fx.iter().any(|f| matches!(f, Fx::Blur(_)));
+        let more = match (rough, still) {
+            (true, _) => 3.,
+            (_, false) if self.tl.clips.iter().any(blurs) => 6.,
+            _ => 1.,
+        };
+        let took = took.mul_f64((whole.0 * whole.1) as f64 / (w * h) as f64 * more);
+        let full = still || want.2 == whole && !rough;
+        let cold = self.shown.is_none_or(|s| s.2 != want.2 || s.0.abs_diff(want.0) > 1);
+        match (cut, full, cold) {
+            (false, true, true) => took / 3,
+            (false, true, false) => took,
+            (false, ..) if took * 2 < SLOW => took,
+            _ => took.max(self.toil),
+        }
+    }
+
     fn refresh(&mut self, cx: &mut Context<Self>) -> bool {
-        let (wide, idle) = (
-            f32::from(self.sheet().size.width) * self.dense,
-            self.player.is_none() && !self.scrubbing,
-        );
-        let still = idle && self.sought.is_none_or(|m| m.elapsed() > Duration::from_millis(200));
+        let (wide, idle, here, near) = (self.wide(), self.idle(), self.here(), self.nearby());
+        self.ready
+            .retain(|r| idle && r.1 == self.look && (r.0.1, r.0.2) == (here.1, here.2) && near.contains(&r.0.0));
+        self.walls.retain(|w| (w.1, w.2) == (here.2, self.look) && near.contains(&w.0));
+        let walled = self.walls.iter().any(|w| w.0 == here.0);
+        let still = idle
+            && (self.shown == Some(here)
+                || self
+                    .sought
+                    .is_none_or(|(since, moved)| moved && self.toil < SLOW && !walled || since.elapsed() > Duration::from_millis(200)));
         let deep = !still && self.tl.clips.iter().any(|c| c.depth.is_some());
-        let lean = (wide as f64).min(1920.).min(self.tl.size.0 as f64) * self.pace;
+        let pace = if idle && self.sought.is_some_and(|s| s.1) {
+            self.pace.max(0.5)
+        } else {
+            self.pace
+        };
+        let lean = (wide as f64).min(1920.).min(self.tl.size.0 as f64) * pace;
         let (w, h) = Preview::size(&self.tl, if deep { lean } else { wide as f64 }, still);
-        let want = ((self.t * self.fps()).round() as i64, self.rev, (w, h));
+        let (whole, want) = (here.2, (here.0, here.1, (w, h)));
         if self.scrubbing && !self.busy && self.shown == Some(want) && self.rest.is_some_and(|r| r.elapsed() > Duration::from_millis(150)) {
             self.rest = None;
-            let (preview, tl, t, size) = (
-                self.preview.clone(),
-                self.tl.clone(),
-                want.0 as f64 / self.fps(),
-                Preview::size(&self.tl, wide as f64, true),
-            );
+            let (preview, tl, t, size) = (self.preview.clone(), self.tl.clone(), want.0 as f64 / self.fps(), whole);
             cx.background_executor()
                 .spawn(async move { preview.lock().unwrap().prime(&tl, t, size) })
                 .detach();
         }
-        if self.fine.is_some_and(|f| f != want) {
+        if self.sharp() {
+            return false;
+        }
+        if let Some(image) = self.ready.iter().find(|r| r.0 == here).map(|r| r.2.clone()) {
+            (self.shown, self.rough) = (Some(here), false);
+            self.swap(image, cx);
+            return true;
+        }
+        if self.fine.is_some_and(|(f, at)| f != want && at.elapsed() > SLOW) {
             self.halt.store(true, Ordering::Relaxed);
         }
         if self.busy || self.shown == Some(want) && !(self.rough && still) || self.tl.duration <= 0. || wide <= 0. {
             return false;
         }
-        (self.busy, self.fine) = (true, still.then_some(want));
+        (self.busy, self.fine) = (true, still.then(|| (want, Instant::now())));
         let (scrub, hop) = (self.tl.proxy && self.scrubbing, self.tl.proxy && idle && self.shown != Some(want));
         let (preview, tl, t, look) = (self.preview.clone(), self.tl.clone(), want.0 as f64 / self.fps(), self.look);
         let halt = self.halt.clone();
@@ -501,27 +631,41 @@ impl Origami {
             let mut preview = preview.lock().unwrap();
             (preview.look, preview.live, preview.halt) = (look, !still, halt);
             preview.fast = scrub || hop && !preview.ready(&tl, t, (w, h));
-            (preview.frame(&tl, t, (w, h)), preview.rough)
+            (preview.frame(&tl, t, (w, h)), preview.rough, preview.fast)
         });
         cx.spawn(async move |this, cx| {
-            let (px, rough) = draw.await;
+            let (px, rough, fast) = draw.await;
             this.update(cx, |this, cx| {
                 this.fine = None;
-                if this.halt.swap(false, Ordering::Relaxed) {
+                let halted = this.halt.swap(false, Ordering::Relaxed);
+                if !(rough && fast) {
+                    let took = began.elapsed();
+                    this.toil = this.gauge(took, (want, whole), still, rough, halted);
+                    if !halted && took.max(this.toil) < SLOW {
+                        this.walls.retain(|w| w.0 != want.0);
+                    }
+                }
+                if halted {
                     this.busy = false;
                     this.refresh(cx);
                     return;
                 }
-                if let Some(old) = this.image.replace(bitmap(px, w, h)) {
-                    cx.drop_image(old, None);
+                let image = bitmap(px, w, h);
+                if still && !rough && !fast {
+                    this.ready.push((want, look, image.clone()));
                 }
+                if this.sharp() {
+                    this.busy = false;
+                    return;
+                }
+                this.swap(image, cx);
                 this.boot = this.boot.filter(|_| want.1 != this.rev);
                 if this.shown.is_none_or(|s| s.1 != want.1) {
                     let tl = this.tl.clone();
                     cx.background_executor().spawn(async move { warm(&tl, 0.) }).detach();
                 }
                 let settled = deep && this.shown.is_some_and(|s| s.2 == want.2);
-                (this.busy, this.shown, this.rough, this.rest) = (false, Some(want), rough, Some(Instant::now()));
+                (this.busy, this.shown, this.rough) = (false, (this.look == look).then_some(want), rough);
                 let frames = began.elapsed().as_secs_f64() * this.fps();
                 this.lag = match (settled, frames > 1., frames < 0.4) {
                     (true, true, _) => this.lag.max(0) + 1,
@@ -533,7 +677,6 @@ impl Origami {
                     (this.pace, this.lag) = ((this.pace * step).clamp(0.125, 1.), 0);
                 }
                 this.refresh(cx);
-                cx.notify();
             })
         })
         .detach();
@@ -556,8 +699,8 @@ impl Origami {
         let media = tl
             .clips
             .iter()
-            .filter(|c| matches!(c.kind, Kind::Video | Kind::Sound | Kind::Image))
-            .map(|c| &c.src);
+            .filter(|c| matches!(c.kind, Kind::Video | Kind::Sound | Kind::Image | Kind::Model))
+            .flat_map(|c| [&c.src, &c.light]);
         let looks = tl
             .clips
             .iter()
@@ -675,6 +818,10 @@ impl Origami {
         }
         if !self.refresh(cx) && was != (self.t, self.player.is_some()) {
             cx.notify();
+        }
+        match window.is_window_active() {
+            true => self.early(cx),
+            false => self.ready.clear(),
         }
         self.fill(cx);
     }
@@ -797,9 +944,13 @@ fn fresh(focus: FocusHandle, recent: Vec<PathBuf>) -> Origami {
         preview: Arc::default(),
         image: None,
         shown: None,
+        ready: vec![],
+        walls: vec![],
+        back: false,
         rough: false,
         rest: None,
         sought: None,
+        toil: Duration::ZERO,
         fine: None,
         halt: Arc::default(),
         busy: false,
@@ -910,6 +1061,7 @@ fn main() {
         });
     }
     thread::spawn(Player::warm);
+    thread::spawn(complete::warm);
     agent::serve(prefs.port);
     let app = Application::new();
     app.on_open_urls(|urls| {
@@ -955,7 +1107,7 @@ pub mod tests {
         env, fs,
         path::{Path, PathBuf},
         process::Command,
-        sync::{Arc, Mutex},
+        sync::{Arc, RwLock},
         thread,
         time::Duration,
     };
@@ -966,7 +1118,7 @@ pub mod tests {
 
     thread_local!(pub static MUTE: Cell<bool> = const { Cell::new(false) });
 
-    pub static ALONE: Mutex<()> = Mutex::new(());
+    pub static ALONE: RwLock<()> = RwLock::new(());
 
     pub fn spent() -> f32 {
         let mut at = [0; 2];
