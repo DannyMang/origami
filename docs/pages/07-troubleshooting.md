@@ -25,7 +25,7 @@ The status bar shows the error with its line. The timeline and preview stay on t
 | `SyntaxError: abrupt end` | Close the bracket that is still open. The line named is the last one, not where the bracket is |
 | `SyntaxError: unterminated string literal` | Close the quote on that line |
 | `ReferenceError: txt is not defined` | Correct the name, or define it first |
-| `sclae is not a clip method: check the spelling, or the script may need a newer Origami` | Correct the name, or update Origami |
+| `sclae is not a clip method: did you mean scale?` | Correct the name. If nothing is suggested, the script may need a newer Origami |
 | `text has no option "colour": did you mean color?` | Use the name it suggests |
 | `script must end with a clip` | Make the last line the clip to show, such as `stack(title, tag)` |
 | `b is defined below, on line 2; a clip can only follow one defined above it` | Move that definition above the clip that follows it |
