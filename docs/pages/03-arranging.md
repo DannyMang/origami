@@ -28,6 +28,18 @@ stack(footage, text("title"), music)
 
 A clip with no length of its own, such as text, lasts until the longest clip in the stack ends. When no clip in the script has a length, the video is 5 seconds long.
 
+The same goes for a `stack` inside another: one in which no clip has a length has none itself, so its clips last until the longest clip around it ends, or 5 seconds in a `cat`. Here both squares stay to the end:
+
+```origami
+settings({ size: [640, 360] })
+stack(
+  color("#203040").for(4),
+  stack(rect(90, 90).pos(0.2, 0.4), rect(90, 90).pos(0.6, 0.4).at(1)),
+)
+```
+
+A clip with no length that starts when its stack has already ended is never seen, and the status bar says so. Give it one with [for](methods.html#for).
+
 ## merge
 
 Turns a `stack` or `cat` into a merged group: its clips are drawn together into one picture the size of the frame, and methods on the group change that picture as a whole.

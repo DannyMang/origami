@@ -190,6 +190,18 @@ stack(
 
 Where the outline of a filled path crosses itself, the overlap is left empty: five points drawn as a star leave a hole in the middle.
 
+To make a hole, go round the outline and back to its first point, then round the hole and back to its first point, all in one list:
+
+```origami
+settings({ size: [640, 360] })
+const outline = [[0.3, 0.2], [0.7, 0.2], [0.7, 0.8], [0.3, 0.8], [0.3, 0.2]]
+const hole = [[0.4, 0.35], [0.6, 0.35], [0.6, 0.65], [0.4, 0.65], [0.4, 0.35]]
+stack(
+  color("#203040").for(3),
+  path([...outline, ...hole], { color: "#ffcc00" }).for(3),
+)
+```
+
 Each number in a point also takes [keys](motion.html#keys) or a [function of time](motion.html#functions-of-time), so the shape can change. Here the top point slides right over two seconds:
 
 ```js

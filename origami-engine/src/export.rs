@@ -671,7 +671,7 @@ pub fn render(tl: &Timeline, out: &str, o: &Opts, mut progress: impl FnMut(f64))
         bail!(lost);
     }
     let (k, size) = sized(tl, o);
-    if let Some(c) = tl.clips.iter().filter(|c| !c.projected()).find(|c| {
+    if let Some(c) = tl.clips.iter().filter(|c| !c.projected() && c.kind != Kind::Group).find(|c| {
         let (w, h, ..) = place(c, (size.0 as f64, size.1 as f64), k);
         w.max(h) > 16384. || w * h > 64e6_f64.max((size.0 * size.1) as f64) || (w + 128.) * (h + 128.) >= (1 << 28) as f64
     }) {
@@ -1211,6 +1211,23 @@ stack(color('#000000'), video('w.mp4').scale(0.8).pos(-0.5, 0), video('w.mp4').s
                 format!("line 2: rect would be drawn over 16384 pixels on a side or 64 million in all at this export size{fix}")
             );
         }
+    }
+
+    // a merged group is drawn at the size of the frame however far it is scaled, so a large scale loads and
+    // exports, while a single clip that would be drawn too large is still refused
+    #[test]
+    fn merged_groups_scale_past_the_size_limit() {
+        let dir = scratch("zoomed");
+        let read = |src: &str| {
+            fs::write(dir.join("edit.js"), format!("settings({{ size: [64, 36] }})\n{src}.for(0.1)")).unwrap();
+            origami_lang::eval(&dir.join("edit.js"), false, footprint)
+        };
+        for more in ["", ".depth(0).rotateY(20)", ".depth(0).casts()"] {
+            let tl = read(&format!("stack(rect(9, 9)).merge(){more}.scale(1000)")).unwrap();
+            render(&tl, &dir.join("out.mp4").to_string_lossy(), &Opts::default(), |_| {}).unwrap();
+        }
+        let e = read("stack(rect(90, 90).scale(1000)).merge()").unwrap_err().to_string();
+        assert!(e.starts_with("line 2: rect would be drawn 90000x90000 pixels"), "{e}");
     }
 
     // a star() that does not move exports looking like it does in the preview

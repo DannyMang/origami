@@ -11,6 +11,7 @@ What changed in each version of Origami. The launch screen shows the version you
 - A project is shown by its folder's name when its script is called `edit.js`, in the title bar, the launch screen and Open Recent. Before, every such project showed as `edit.js`.
 - 3D plugin 0.1.1, which Origami offers in Settings, under Plugins: a model reads only the plain files it names, and films with motion blur render about 40% faster. It is signed by Origami's developer team, which 0.4.0 and later require.
 - Following a centred clip, as in `b.pos(a.pos)`, follows the point `a.pos` places: its middle. Before, it read the top-left corner, so a layout that follows a centred clip moves.
+- Scripts load faster where keys are multiplied, as in `.scale(keys(...)).scale(0.8)`, and where keys use a `bezier()` ease.
 - `delay(a.scale, 0.5)` holds back a followed value, like After Effects' `valueAtTime`, and a `keys` value can be read inside a function as `k(t)`.
 - Text sets up to 9% narrower: letter advances are no longer rounded up, so centred and width-dependent text in existing projects shifts slightly, and wrapped text can fit one more word on a row.
 - Letters scaled past about 3x, and groups zoomed 4x or more, no longer have hard, cut-off edges.
@@ -33,7 +34,9 @@ What changed in each version of Origami. The launch screen shows the version you
 - Help › Copy Agent Setup Command connects Claude Code in every folder, and agents can read the 3D page.
 - **Changes existing projects:** `fade` written after `loop` fades once over the whole clip, not on every repeat. For the old look, write `fade` before `loop`.
 - **Changes existing projects:** a caption without a `size` scales with the frame. It stays 44 pixels at 1080p, wide or tall, and is smaller in a smaller frame and larger in 4K. For the old size, write `{ size: 44 }`.
+- **Changes existing projects:** a `stack` in which no clip has a length has none itself: its clips last until the longest clip around it ends, or 5 seconds in a `cat` or on their own. Before, it ended where its last clip started, so that clip never showed. For the old length, write `for` on the stack. A clip that starts once its stack has ended is named in the status bar.
 - `fade` on a merged group fades its sound with its picture.
+- A merged group can be scaled up as far as you like. Before, one scaled past about 5.6 times at 1080p stopped the script with an error about its size.
 - Captions from a file whose times overlap are stacked instead of drawn over each other.
 - Closing a window while its export runs stops the export, also when another window stays open.
 - With "Reload when the script changes on disk" off, a change on disk asks which code to keep. Before, it was merged into unsaved code.

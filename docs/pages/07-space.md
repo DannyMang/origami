@@ -62,7 +62,7 @@ stack(
 |---|---|---|
 | `lens` | focal length in mm, on 36 mm film. Lower is wider, with stronger perspective | `50` |
 | `aperture` | how far the lens is open, in After Effects' pixels for a 1920 wide composition. Higher blurs more of what is out of focus: 200 to 600 is a visible blur. `0` keeps everything sharp | `0` |
-| `focus` | the distance from the camera that is sharp, in frame widths. Takes keys | `lens / 36` |
+| `focus` | the distance from the camera that is sharp, in frame widths. Takes [keys](motion.html#keys), or a value of another clip | `lens / 36` |
 
 - A camera starts at depth `-lens / 36`, in the middle of the frame, where depth 0 fills the frame exactly. Its `pos` is the point it looks from.
 - A camera turns the other way from what it sees. Positive `rotateY` turns it to look right, positive `rotateX` to look up, and positive `rotate` rolls it clockwise, which turns the picture counter-clockwise.
