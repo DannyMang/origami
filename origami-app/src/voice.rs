@@ -40,6 +40,10 @@ pub fn top(l: &String) -> bool {
     !l.starts_with([' ', '\t', ')', ']', '}', '.'])
 }
 
+pub fn defined(l: &str) -> Option<&str> {
+    ["const ", "let ", "var "].iter().find_map(|k| l.strip_prefix(k))
+}
+
 pub fn bare(l: &str) -> usize {
     let (mut quote, mut skip) = (None, false);
     for (i, c) in l.char_indices() {
@@ -105,9 +109,7 @@ pub fn placed(lines: &mut Vec<String>, from: usize, item: &str, groups: &[&str])
 }
 
 pub fn added(lines: &mut Vec<String>, name: &str, call: &str, at: f64) -> usize {
-    let media = |l: &String| {
-        ["const ", "let ", "var "].iter().any(|k| l.starts_with(k)) && ["video(", "sound(", "image("].iter().any(|k| l.contains(k))
-    };
+    let media = |l: &String| defined(l).is_some() && ["video(", "sound(", "image("].iter().any(|k| l.contains(k));
     let rows: Vec<i32> = blank(&lines.join("\n")).split('\n').map(depth).collect();
     let after = |i: usize| {
         let mut open = 0;
@@ -402,11 +404,7 @@ mod tests {
         fs::write(dir.join("voice/take-1.wav"), "old").unwrap();
         let script = "const a = sound(\"a.mp3\")\n  .volume(0.5)\n\nstack(\n  color(\"#203040\").for(4),\n  a\n)";
         let lines: Vec<String> = script.lines().map(String::from).collect();
-        let (view, cx) = cx.add_window_view(|_, cx| {
-            let mut app = crate::fresh(cx.focus_handle(), vec![]);
-            (app.script, app.lines) = (dir.join("edit.js"), lines.clone());
-            app
-        });
+        let (view, cx) = crate::tests::shown(cx, false, |app, _| (app.script, app.lines) = (dir.join("edit.js"), lines.clone()));
         let start = |cx: &mut gpui::VisualTestContext| {
             view.update_in(cx, |o, window, cx| {
                 let n = slot(&dir.join("voice"), &o.lines);
@@ -506,8 +504,7 @@ mod tests {
     #[gpui::test]
     fn recording_blocks_a_new_project(cx: &mut gpui::TestAppContext) {
         let dir = crate::tests::scratch("voice-new");
-        let (view, cx) = cx.add_window_view(|window, cx| {
-            let mut app = crate::fresh(cx.focus_handle(), vec![]);
+        let (view, cx) = crate::tests::shown(cx, true, |app, _| {
             app.script = dir.join("edit.js");
             app.prefs.folder = dir.to_string_lossy().into();
             app.take = Some(Take {
@@ -517,8 +514,6 @@ mod tests {
                 mic: None,
             });
             app.create();
-            window.focus(&app.focus);
-            app
         });
         cx.simulate_input("next");
         cx.simulate_keystrokes("enter");

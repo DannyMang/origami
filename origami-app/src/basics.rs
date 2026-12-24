@@ -40,7 +40,7 @@ fn loaded(view: &Entity<Origami>, cx: &mut VisualTestContext) {
     assert!(ready, "the project never showed: {}", view.update(cx, |o, _| o.err.clone()));
 }
 
-fn launch(cx: &mut TestAppContext) -> (Entity<Origami>, &mut VisualTestContext) {
+pub fn launch(cx: &mut TestAppContext) -> (Entity<Origami>, &mut VisualTestContext) {
     cx.update(crate::menu::install);
     cx.add_window_view(|window, cx| {
         let app = crate::fresh(cx.focus_handle(), vec![]);

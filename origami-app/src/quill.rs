@@ -2,7 +2,7 @@ use crate::{
     Origami,
     stage::{rest, share},
     view::{BLUE, INK, TEXT},
-    voice::top,
+    voice::{defined, top},
 };
 use gpui::{Bounds, Context, Div, PathBuilder, Pixels, Point, Window, point, prelude::*, px, quad, rgb, rgba, size};
 
@@ -31,8 +31,8 @@ fn drawn(lines: &mut Vec<String>, points: &[(f64, f64)], open: bool) -> usize {
 
 fn named(lines: &[String], name: &str) -> Option<usize> {
     let made = |l: &String| {
-        let rest = ["const ", "let ", "var "].iter().find_map(|k| l.strip_prefix(k));
-        rest.and_then(|r| r.strip_prefix(name))
+        defined(l)
+            .and_then(|r| r.strip_prefix(name))
             .is_some_and(|r| r.trim_start().starts_with('='))
     };
     lines.iter().position(|l| !name.is_empty() && made(l))
@@ -40,7 +40,7 @@ fn named(lines: &[String], name: &str) -> Option<usize> {
 
 fn owner(lines: &[String], row: usize) -> Option<String> {
     let head = lines.get(..=row)?.iter().rev().find(|l| top(l) && !l.trim().is_empty())?;
-    let rest = ["const ", "let ", "var "].iter().find_map(|k| head.strip_prefix(k))?;
+    let rest = defined(head)?;
     Some(rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect())
 }
 
@@ -172,11 +172,8 @@ mod tests {
         fs::write(&path, src).unwrap();
         let tl = origami_lang::eval(&path, false, origami_engine::footprint).unwrap();
         let lines: Vec<String> = src.lines().map(String::from).collect();
-        let (view, cx) = cx.add_window_view(|window, cx| {
-            let mut app = crate::fresh(cx.focus_handle(), vec![]);
-            (app.script, app.lines, app.tl) = (path.clone(), lines.clone(), Arc::new(tl));
-            window.focus(&app.focus);
-            app
+        let (view, cx) = crate::tests::shown(cx, true, |app, _| {
+            (app.script, app.lines, app.tl) = (path.clone(), lines.clone(), Arc::new(tl))
         });
         cx.run_until_parked();
         let click = |cx: &mut VisualTestContext, x: f32, y: f32| cx.simulate_click(point(px(x), px(y)), Modifiers::default());

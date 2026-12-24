@@ -197,6 +197,18 @@ fn depths(view: &TextureView, fresh: bool) -> Option<RenderPassDepthStencilAttac
     })
 }
 
+fn begin<'a>(
+    encoder: &'a mut CommandEncoder,
+    onto: &[Option<RenderPassColorAttachment>],
+    depth: Option<RenderPassDepthStencilAttachment>,
+) -> RenderPass<'a> {
+    encoder.begin_render_pass(&RenderPassDescriptor {
+        color_attachments: onto,
+        depth_stencil_attachment: depth,
+        ..Default::default()
+    })
+}
+
 fn order(item: &Item) -> usize {
     [0, 2, 1][item.0.kind >> 2]
 }
@@ -676,11 +688,11 @@ impl Draw {
 
     fn paint(&self, encoder: &mut CommandEncoder, list: &[Item], range: Range<usize>, onto: &TextureView) {
         let last = range.end == list.len();
-        let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
-            color_attachments: &[target(&self.many, Some(onto), range.start == 0, !last)],
-            depth_stencil_attachment: depths(&self.depth, range.start == 0),
-            ..Default::default()
-        });
+        let mut pass = begin(
+            encoder,
+            &[target(&self.many, Some(onto), range.start == 0, !last)],
+            depths(&self.depth, range.start == 0),
+        );
         if let Some(window) = self.window.as_ref().filter(|_| last) {
             pass.set_bind_group(3, window, &[]);
         }
@@ -688,10 +700,7 @@ impl Draw {
     }
 
     fn fill(&self, encoder: &mut CommandEncoder, onto: &TextureView, pipe: &RenderPipeline, from: &BindGroup) {
-        let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
-            color_attachments: &[target(onto, None, true, true)],
-            ..Default::default()
-        });
+        let mut pass = begin(encoder, &[target(onto, None, true, true)], None);
         pass.set_pipeline(pipe);
         pass.set_bind_group(0, from, &[]);
         pass.draw(0..3, 0..1);
@@ -762,19 +771,13 @@ impl Draw {
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let mut base = list.len();
         for (cast, items) in self.casts.iter().zip(&thrown) {
-            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
-                depth_stencil_attachment: depths(&cast.depth, true),
-                ..Default::default()
-            });
+            let mut pass = begin(&mut encoder, &[], depths(&cast.depth, true));
             pass.set_viewport(0., 0., cast.shade.wide as f32, cast.shade.wide as f32, 0., 1.);
             self.each(&mut pass, items, 0..items.len(), &self.cores, 2, &cast.sky, base);
             base += items.len();
         }
         if self.window.is_some() {
-            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
-                depth_stencil_attachment: depths(&self.behind, true),
-                ..Default::default()
-            });
+            let mut pass = begin(&mut encoder, &[], depths(&self.behind, true));
             self.each(&mut pass, &list, solid..clear, &self.hollow, 0, &self.sky, 0);
             drop(pass);
             self.paint(&mut encoder, &list, 0..solid, &self.back[0].0);
@@ -786,32 +789,20 @@ impl Draw {
             self.paint(&mut encoder, &list, 0..list.len(), &self.flat);
         }
         if self.gauged {
-            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
-                depth_stencil_attachment: depths(&self.depth, false),
-                ..Default::default()
-            });
+            let mut pass = begin(&mut encoder, &[], depths(&self.depth, false));
             self.each(&mut pass, &list, clear..list.len(), &self.veils, 2, &self.sky, 0);
             drop(pass);
             if last {
-                let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
-                    depth_stencil_attachment: depths(&self.middle, true),
-                    ..Default::default()
-                });
+                let mut pass = begin(&mut encoder, &[], depths(&self.middle, true));
                 self.each(&mut pass, &list, 0..list.len(), &self.cores, 2, &self.sky, 0);
             }
-            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
-                depth_stencil_attachment: depths(&self.nearest, first),
-                ..Default::default()
-            });
+            let mut pass = begin(&mut encoder, &[], depths(&self.nearest, first));
             pass.set_pipeline(&self.near);
             pass.set_bind_group(1, &self.depths, &[]);
             pass.draw(0..3, 0..1);
         }
         if self.blurred {
-            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
-                color_attachments: &[target(&self.sum, None, first, true)],
-                ..Default::default()
-            });
+            let mut pass = begin(&mut encoder, &[target(&self.sum, None, first, true)], None);
             pass.set_blend_constant(Color {
                 r: share,
                 g: share,
@@ -841,10 +832,7 @@ impl Draw {
         let from = if self.blurred { &self.summed } else { &self.drawn };
         self.fill(&mut encoder, &shown[0], &self.last, from);
         if self.gauged {
-            let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
-                color_attachments: &[target(&shown[1], None, true, true)],
-                ..Default::default()
-            });
+            let mut pass = begin(&mut encoder, &[target(&shown[1], None, true, true)], None);
             pass.set_pipeline(&self.gauge);
             pass.set_bind_group(1, &self.depths, &[]);
             pass.set_bind_group(2, &self.closest, &[]);

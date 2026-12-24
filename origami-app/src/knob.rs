@@ -1,6 +1,7 @@
 use crate::{
     Origami, bitmap, feel,
     keys::secs,
+    ship::hint,
     view::{BLUE, BORDER, DIM, GREEN, INK, RED, TEXT, card},
 };
 use gpui::{
@@ -733,13 +734,10 @@ impl Origami {
         });
         let rows: Vec<Div> = match curve {
             true => vec![
-                div()
+                hint("drag a point \u{b7} click to add \u{b7} double-click to remove")
                     .h(px(24.))
                     .flex()
-                    .items_center()
-                    .text_size(px(11.))
-                    .text_color(rgb(DIM))
-                    .child("drag a point \u{b7} click to add \u{b7} double-click to remove"),
+                    .items_center(),
             ],
             false => rows.collect(),
         };
@@ -914,7 +912,7 @@ mod tests {
     // resting the pointer on a line with a value to drag underlines it to its last letter, even an accented one or an emoji
     #[gpui::test]
     fn underlines_to_the_last_letter(cx: &mut gpui::TestAppContext) {
-        let (view, cx) = cx.add_window_view(|_, cx| crate::fresh(cx.focus_handle(), vec![]));
+        let (view, cx) = crate::tests::shown(cx, false, |_, _| {});
         for (line, from) in [
             ("const accent = \"#ff6b35\" // orange", 0),
             ("const accent = \"#ff6b35\" // orang\u{e9}", 0),
@@ -964,15 +962,13 @@ mod tests {
     #[gpui::test]
     fn pad(cx: &mut gpui::TestAppContext) {
         use gpui::{Modifiers, MouseButton, point};
-        let (view, cx) = cx.add_window_view(|_, cx| {
-            let mut app = crate::fresh(cx.focus_handle(), vec![]);
+        let (view, cx) = crate::tests::shown(cx, false, |app, _| {
             app.script = std::env::temp_dir().join("origami-pad-test.js");
             app.lines = vec![
                 "stack(".into(),
                 "  color(\"#203040\").for(2).curve(\"red\", [[0, 0], [0.45, 0.53], [1, 1]]),".into(),
                 ")".into(),
             ];
-            app
         });
         let base = view.update_in(cx, |o, window, cx| {
             o.cursor = Some((1, 30));
@@ -1019,11 +1015,9 @@ mod tests {
     #[gpui::test]
     fn square(cx: &mut gpui::TestAppContext) {
         use gpui::{Modifiers, MouseButton, point};
-        let (view, cx) = cx.add_window_view(|_, cx| {
-            let mut app = crate::fresh(cx.focus_handle(), vec![]);
+        let (view, cx) = crate::tests::shown(cx, false, |app, _| {
             app.script = std::env::temp_dir().join("origami-square-test.js");
             app.lines = vec!["stack(".into(), "  color(\"#203040\").for(2),".into(), ")".into()];
-            app
         });
         let base = view.update_in(cx, |o, window, cx| {
             o.cursor = Some((1, 10));
@@ -1051,11 +1045,9 @@ mod tests {
     fn quotes(cx: &mut gpui::TestAppContext) {
         use gpui::{Modifiers, MouseButton, point};
         for q in ['\'', '"'] {
-            let (view, cx) = cx.add_window_view(|_, cx| {
-                let mut app = crate::fresh(cx.focus_handle(), vec![]);
+            let (view, cx) = crate::tests::shown(cx, false, |app, _| {
                 app.script = std::env::temp_dir().join("origami-quotes-test.js");
                 app.lines = vec!["stack(".into(), format!("  color({q}#203040{q}).for(2),"), ")".into()];
-                app
             });
             let base = view.update_in(cx, |o, window, cx| {
                 o.cursor = Some((1, 10));

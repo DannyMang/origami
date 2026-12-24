@@ -1,5 +1,6 @@
 use crate::{
     Origami, crash,
+    edit::pasted,
     feel::{ENTER, enter},
     keys::stamp,
     stage::share,
@@ -158,7 +159,7 @@ impl Origami {
             "escape" => return (self.writing, self.note) = (None, String::new()),
             "enter" => return self.file(),
             "space" => " ".into(),
-            "v" if cmd => cx.read_from_clipboard().and_then(|i| i.text()).unwrap_or_default(),
+            "v" if cmd => pasted(cx),
             _ if cmd || typed.chars().count() > 1 => String::new(),
             _ => typed,
         };
@@ -318,11 +319,8 @@ mod tests {
         let _ = fs::remove_file(crate::crash::kept(&path, "comments"));
         fs::write(&path, "color(\"#203040\").for(4)").unwrap();
         let tl = origami_lang::eval(&path, false, origami_engine::footprint).unwrap();
-        let (view, cx) = cx.add_window_view(|window, cx| {
-            let mut app = crate::fresh(cx.focus_handle(), vec![]);
-            (app.script, app.lines, app.tl, app.t) = (path.clone(), vec!["color(\"#203040\").for(4)".into()], Arc::new(tl), 1.5);
-            window.focus(&app.focus);
-            app
+        let (view, cx) = crate::tests::shown(cx, true, |app, _| {
+            (app.script, app.lines, app.tl, app.t) = (path.clone(), vec!["color(\"#203040\").for(4)".into()], Arc::new(tl), 1.5)
         });
         cx.run_until_parked();
         let press = |cx: &mut VisualTestContext, name: &'static str| {

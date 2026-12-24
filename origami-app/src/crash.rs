@@ -144,11 +144,7 @@ mod tests {
         let logged = fs::read_to_string(&log).unwrap();
         assert!(logged.contains(" thread '") && logged.contains("' panicked at here: boom\n"));
         assert!(logged.ends_with("\n\u{1e}here\tboom\n"));
-        let (view, cx) = cx.add_window_view(|_, cx| {
-            let mut app = crate::fresh(cx.focus_handle(), vec![]);
-            app.open(script.clone(), cx);
-            app
-        });
+        let (view, cx) = crate::tests::shown(cx, false, |app, cx| app.open(script.clone(), cx));
         cx.run_until_parked();
         view.update(cx, |o, cx| o.watch(cx));
         cx.run_until_parked();
@@ -175,11 +171,7 @@ mod tests {
         stash(&script, "text(\"mine\")\n");
         let kept = fs::File::options().write(true).open(spare(&script)).unwrap();
         kept.set_modified(SystemTime::now() - Duration::from_secs(60)).unwrap();
-        let (view, cx) = cx.add_window_view(|_, cx| {
-            let mut app = crate::fresh(cx.focus_handle(), vec![]);
-            app.open(script.clone(), cx);
-            app
-        });
+        let (view, cx) = crate::tests::shown(cx, false, |app, cx| app.open(script.clone(), cx));
         cx.run_until_parked();
         view.update(cx, |o, _| {
             assert_eq!((o.lines.join("\n").as_str(), o.clash, o.dirty), ("text(\"mine\")", true, true));
@@ -219,11 +211,7 @@ mod tests {
         fs::create_dir_all(&history).unwrap();
         let held = fs::File::create(history.join("lock")).unwrap();
         held.lock().unwrap();
-        let (view, cx) = cx.add_window_view(|_, cx| {
-            let mut app = crate::fresh(cx.focus_handle(), vec![]);
-            app.open(script.clone(), cx);
-            app
-        });
+        let (view, cx) = crate::tests::shown(cx, false, |app, cx| app.open(script.clone(), cx));
         let start = Instant::now();
         let shelf = view.update(cx, |o, cx| {
             o.shelve("b\n".into());

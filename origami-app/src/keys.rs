@@ -484,11 +484,7 @@ mod tests {
         let dir = crate::tests::scratch("twice");
         fs::write(dir.join("edit.js"), "color('#203040').for(1)").unwrap();
         let tl = origami_lang::eval(&dir.join("edit.js"), false, origami_engine::footprint).unwrap();
-        let (view, cx) = cx.add_window_view(|_, cx| {
-            let mut app = crate::fresh(cx.focus_handle(), vec![]);
-            (app.script, app.tl) = (dir.join("edit.js"), Arc::new(tl));
-            app
-        });
+        let (view, cx) = crate::tests::shown(cx, false, |app, _| (app.script, app.tl) = (dir.join("edit.js"), Arc::new(tl)));
         let job = Arc::new(Mutex::new(("exporting 40%".to_string(), false)));
         view.update_in(cx, |o, window, cx| {
             o.export = Some(job.clone());
@@ -522,11 +518,7 @@ mod tests {
         fs::write(dir.join("take.mp4"), "footage").unwrap();
         fs::write(dir.join("export.sh"), "mine").unwrap();
         let tl = origami_lang::eval(&dir.join("edit.js"), false, origami_engine::footprint).unwrap();
-        let (view, cx) = cx.add_window_view(|_, cx| {
-            let mut app = crate::fresh(cx.focus_handle(), vec![]);
-            (app.script, app.tl) = (dir.join("edit.js"), Arc::new(tl));
-            app
-        });
+        let (view, cx) = crate::tests::shown(cx, false, |app, _| (app.script, app.tl) = (dir.join("edit.js"), Arc::new(tl)));
         let run = |cx: &mut gpui::VisualTestContext, cmd: &str, answer: &str| {
             view.update_in(cx, |o, window, cx| {
                 o.export = None;
@@ -568,11 +560,7 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("edit.js"), "settings({ size: [64, 36] })\ncolor('#203040').for(1)").unwrap();
         let tl = origami_lang::eval(&dir.join("edit.js"), false, origami_engine::footprint).unwrap();
-        let (view, cx) = cx.add_window_view(|_, cx| {
-            let mut app = crate::fresh(cx.focus_handle(), vec![]);
-            (app.script, app.tl) = (dir.join("edit.js"), Arc::new(tl));
-            app
-        });
+        let (view, cx) = crate::tests::shown(cx, false, |app, _| (app.script, app.tl) = (dir.join("edit.js"), Arc::new(tl)));
         lock(0o555).unwrap();
         view.update_in(cx, |o, window, cx| o.run("export --dry-run", window, cx));
         cx.run_until_parked();
