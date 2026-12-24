@@ -31,11 +31,17 @@ pub use text::{fontless, glyphs, tone};
 
 #[cfg(test)]
 mod tests {
-    use origami_lang::{Clip, Timeline, ffmpeg, status};
+    use crate::{
+        cast::{Mips, Sheet},
+        space::{Eye, Flat},
+    };
+    use origami_lang::{Clip, Timeline, ffmpeg, output, status};
     use std::{
         fs,
         path::{Path, PathBuf},
         sync::{LazyLock, RwLock},
+        thread,
+        time::{Duration, Instant},
     };
 
     pub static TIDY: RwLock<()> = RwLock::new(());
@@ -81,6 +87,43 @@ mod tests {
     pub fn script(dir: &Path, src: &str) -> Timeline {
         fs::write(dir.join("edit.js"), src).unwrap();
         origami_lang::eval(&dir.join("edit.js"), false, crate::footprint).unwrap()
+    }
+
+    pub fn until(mut done: impl FnMut() -> bool) {
+        let from = Instant::now();
+        while !done() && from.elapsed() < Duration::from_secs(30) {
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    pub fn grays(file: &str) -> Vec<u8> {
+        let args = ["-v", "error", "-i", file, "-f", "rawvideo", "-pix_fmt", "gray", "-"];
+        output(ffmpeg().args(args)).unwrap().stdout
+    }
+
+    pub fn eye(iris: f64) -> Eye {
+        Eye {
+            view: [[1., 0., 0., -160.], [0., 1., 0., -90.], [0., 0., 1., 400.]],
+            zoom: 400.,
+            focus: 400.,
+            iris,
+            lens: 50.,
+        }
+    }
+
+    pub fn sheet(mips: &Mips, back: Flat, span: [usize; 4]) -> Sheet<'_> {
+        Sheet {
+            mips,
+            depth: None,
+            casts: false,
+            takes: 0,
+            back,
+            span,
+            alpha: 1.,
+            mul: false,
+            cut: None,
+            nth: 0,
+        }
     }
 
     pub fn film(out: &Path, src: &str, more: &[&str]) {
