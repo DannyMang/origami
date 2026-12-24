@@ -521,6 +521,41 @@ mod tests {
                 format!("{film}.trim(0, 4).speed(2).at(2)"),
             ),
             (
+                "const v = video(\"clips/v\")\n\n  // graded\n  .trim(0, 4)\nstack(\n  v.speed(2),\n  color(\"#000\").for(9),\n)",
+                0,
+                format!("{film}.trim(0, 4).speed(2).at(2)"),
+            ),
+            (
+                "const w = 2 +\n  1\nstack(\n  text(\"a\").for(w),\n  color(\"#000\").for(9),\n)",
+                0,
+                "text(\"a\").for((2 +1)).at(2)".into(),
+            ),
+            (
+                "const files = { a: \"clips/v.mp4\" }\nstack(\n  video(files.a).trim(0, 4),\n  color(\"#000\").for(9),\n)",
+                0,
+                "this clip's file or font name is put together from other values in its script, nothing pasted".into(),
+            ),
+            (
+                "const files = [\"clips/v.mp4\"]\nstack(\n  video(files[0]).trim(0, 4),\n  color(\"#000\").for(9),\n)",
+                0,
+                "this clip's file or font name is put together from other values in its script, nothing pasted".into(),
+            ),
+            (
+                "const dir = \"clips\"\nstack(\n  video(dir + \"/v.mp4\").trim(0, 4),\n  color(\"#000\").for(9),\n)",
+                0,
+                "this clip's file or font name is put together from other values in its script, nothing pasted".into(),
+            ),
+            (
+                "const t = 3\nstack(\n  text(\"a\").pos(t => t * 0.1, 0).for(t),\n  color(\"#000\").for(9),\n)",
+                0,
+                "t is a value in that script and also a name inside this clip, nothing pasted".into(),
+            ),
+            (
+                "const t = 3\nconst k = t * 0.1\nstack(\n  text(\"a\").pos(t => t * k, 0).for(3),\n  color(\"#000\").for(9),\n)",
+                0,
+                "t is a value in that script and also a name inside this clip, nothing pasted".into(),
+            ),
+            (
                 "const { w } = { w: 3 }\nstack(\n  text(\"a\").for(w),\n  color(\"#000\").for(9),\n)",
                 0,
                 "w is only in the script you copied from, nothing pasted: copy its code over first".into(),
