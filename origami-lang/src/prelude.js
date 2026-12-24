@@ -115,9 +115,13 @@
     return typeof a === 'number' && typeof b === 'number' ? anim(k, a * b) : product(k, a, b)
   }
   const product = (k, a, b) => {
-    const all = typeof a === 'number' && b[run] && ((n, d, from) => remap(b[run](n, d, from), x => a * x))
+    const moves = [a, b].filter(v => typeof v === 'function'), calms = moves.map(v => v[calm])
+    const all = moves.every(v => v[run]) && ((n, d, from) => {
+      const [p, q] = moves.map(v => v[run](n, d, from)), still = typeof a === 'number' ? a : b
+      return q ? Object.assign(p.map((x, i) => x * q[i]), { [jump]: [...p[jump] ?? [], ...q[jump] ?? []].sort((x, y) => x - y) }) : remap(p, x => x * still)
+    })
     const one = a === 1 ? ones.get(b[same]) ?? ones.set(b[same], {}).get(b[same]) : undefined
-    return anim(k, Object.assign((t, d, T) => num(a, t, d, T) * num(b, t, d, T), { [run]: all, [calm]: all && b[calm], [same]: one }))
+    return anim(k, Object.assign((t, d, T) => num(a, t, d, T) * num(b, t, d, T), { [run]: all, [calm]: all && calms.every(Boolean) && (calms.includes('drawn') ? 'drawn' : true), [same]: one }))
   }
   const split = { __proto__: null, char: /\S/gu, word: /\S+/gu, line: /.+/gu }
   const fx = (d, f) => ({ ...d, fx: [...d.fx ?? [], f] })
@@ -519,7 +523,7 @@
       at = n
       if (k.some(p => Array.isArray(p?.[1]))) return Object.assign(() => { throw new Error(lined(apiece('', k), n)) }, { apiece: k, line: n })
       const e = []
-      let odd, D, T
+      let odd, D, T, up
       for (let i = __plain(k) ? k.length : 0; i < k.length; i++) {
         const p = k[i]
         if (!Array.isArray(p) || !Number.isFinite(p[0]) && !share.test(p[0]) || !Number.isFinite(p[1])) throw new Error(lined(`${written}`))
@@ -532,9 +536,19 @@
       const calmed = e.every(f => f[calm])
       const lay = d => {
         if (d === D && T) return
-        const laid = k.map(([s]) => typeof s === 'string' ? parseFloat(s) / 100 * d : s < 0 ? d + s : s)
+        const laid = k.map(p => typeof p[0] === 'string' ? parseFloat(p[0]) / 100 * d : p[0] < 0 ? d + p[0] : p[0])
         if (d == null && laid.some(Number.isNaN)) throw new Error(`keys with a time like -0.5 or "30%" need the clip's length to be read: give it, like (t, d) => k(t, d)`)
-        ;[D, T] = [d, laid]
+        ;[D, T, up] = [d, laid, laid.every((t, i) => !i || laid[i - 1] <= t)]
+      }
+      const next = t => {
+        if (!up) return T.findIndex(s => t < s)
+        let i = 0, j = T.length
+        while (i < j) {
+          const m = (i + j) >> 1
+          if (t < T[m]) j = m
+          else i = m + 1
+        }
+        return i < T.length ? i : -1
       }
       const lean = i => i > 0 && e[i] === eases.smooth && e[i + 1] === eases.smooth ? (k[i + 1][1] - k[i - 1][1]) / (T[i + 1] - T[i - 1]) : 0
       const mix = (t, i) => {
@@ -545,7 +559,7 @@
       }
       const one = (t, d) => {
         lay(d)
-        return mix(t, T.findIndex(s => t < s))
+        return mix(t, next(t))
       }
       const slow = (n, d, lag) => {
         lay(d)
@@ -569,7 +583,7 @@
           while (when(f) < t) f++
           return Math.min(f, Math.max((t + by) * S.fps, f - 1 + 1e-6))
         }
-        s[jump] = T.every((t, i) => !i || T[i - 1] <= t) ? T.flatMap((t, i) => sudden(t, i) ? [mark(t)] : []) : []
+        s[jump] = up ? T.flatMap((t, i) => sudden(t, i) ? [mark(t)] : []) : []
         return s
       }
       return Object.assign(one, { [run]: all, [calm]: calmed, [late]: true })
@@ -834,14 +848,17 @@
     const d = c.end - c.start, n = frames(d)
     if (n > 1e7) throw new Error(lined('a value that moves for over 10 million frames is too long: shorten the clip or lower the fps', v.line))
     if (kid && !within && v[run]) return 0
-    const own = !within && !v[run] && __split() && (v[same] ?? v), had = own && seen.get(own)
+    const own = !within && (v[run] ? v[calm] : __split()) && (v[same] ?? v), had = own && seen.get(own)
     const was = had && (had.get ? had.get(`${c.start} ${c.end}`) : had[4] === c.start && had[5] === c.end && had)
+    const told = (kept, first, jumps) => kept === false ? v.held?.(first) ?? first : jumps?.length ? [v.line, kept, jumps] : [v.line, kept]
     if (was) {
-      units += Math.ceil(n / 128)
-      if (kid) return 0
-      far.push([c, v, d, 0, was[1]], [c, v, d, n >> 1, was[2]], [c, v, d, n - 1, was[3]])
-      took = true
-      return was[0] === false ? v.held?.(was[1]) ?? was[1] : [v.line, __keep(was[0])]
+      if (!v[run]) {
+        units += Math.ceil(n / 128)
+        if (kid) return 0
+        far.push([c, v, d, 0, was[1]], [c, v, d, n >> 1, was[2]], [c, v, d, n - 1, was[3]])
+        took = true
+      }
+      return told(was[0] === false ? false : __keep(was[0]), was[1], was[6])
     }
     let s
     if (!within) __sampling(v.line)
@@ -855,13 +872,13 @@
     }
     const kept = s && __keep(s)
     if (own && !rolled) {
-      const e = [kept, s?.[0], s?.[n >> 1], s?.[n - 1], c.start, c.end]
+      const e = [kept, s?.[0], s?.[n >> 1], s?.[n - 1], c.start, c.end, s?.[jump]]
       if (!had) seen.set(own, e)
       else (had.get ? had : seen.set(own, new Map([[`${had[4]} ${had[5]}`, had]])).get(own)).set(`${c.start} ${c.end}`, e)
     }
     if (!s) return 0
     if (kept === undefined) throw new Error(lined('a function of time must return a number', v.line))
-    return kept === false ? v.held?.(s[0]) ?? s[0] : s[jump]?.length ? [v.line, kept, s[jump]] : [v.line, kept]
+    return told(kept, s[0], s[jump])
   }
   const drawn = (c, v) => typeof v === 'function' ? sample(c, v) : Array.isArray(v) ? v.map(x => drawn(c, x)) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, drawn(c, x)])) : v
   const unless = (v, d) => v === d ? undefined : v, zeros = a => a.every(v => v === 0) ? undefined : a

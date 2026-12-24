@@ -1907,6 +1907,52 @@ stack(all.flatMap(k => [k, slow(k)].map(v => text('a').for(1.3).opacity(0.5).opa
         assert!(matches!(&t.clips[6].rotate, Val::Frames(_, s, _) if s[0] == 3. && s[31] < 0.1));
     }
 
+    // keys times a number, or times other keys, give the very same numbers in either order as when asked
+    // frame by frame, and keep the marks where they jump
+    #[test]
+    fn multiplied_keys_match_frame_by_frame() {
+        let t = tl("settings({ fps: 24 })
+const a = keys([0, 0.3], [0.4, 0.9, 'slowOut'], [0.8, 0.1, 'step']), b = keys([0.1, 1], ['50%', 0.4, 'smooth'], [-0.1, 0.7, 'smooth'])
+const lead = text('l').for(1.3).opacity(b), read = (v, t, d) => typeof v === 'number' ? v : v(t, d)
+stack(lead, [[a, 0.82, 0.82], [0.82, a, a], [a, b, b], [a, lead.opacity, b]].map(([x, y, z]) =>
+  text('a').for(1.3).scale(x).scale(y).opacity((t, d) => read(x, t, d) * read(z, t, d))))");
+        for c in &t.clips[1..] {
+            let (Val::Frames(_, fast, jumps), Val::Frames(_, slow, _)) = (&c.scale, &c.opacity) else {
+                panic!("{c:?}")
+            };
+            assert_eq!((fast, &jumps[..]), (slow, &[0.8 * 24.][..]));
+        }
+    }
+
+    // copies of a clip with keys move alike, jumps included, and one that starts later or lasts longer
+    // still goes by its own time
+    #[test]
+    fn copies_of_a_keyed_clip_move_alike() {
+        let t = tl("const lead = text('l').for(3).rotate(keys([0, 0], [3, 90]))
+const c = text('a').for(1).opacity(keys([0, 0.2], [0.5, 0.8, 'step'])).rotate(lead.rotate).scale(keys(['50%', 1], ['100%', 2])).scale(0.5)
+stack(lead, c, c, c.at(1), c.for(2))");
+        let [_, a, b, late, long] = &t.clips[..] else { panic!() };
+        let own = |c: &Clip| (c.opacity.clone(), c.scale.clone());
+        assert!(matches!(&a.opacity, Val::Frames(_, s, j) if s.len() == 30 && j[..] == [15.]));
+        assert_eq!((own(a), &a.rotate), (own(b), &b.rotate));
+        assert_eq!((own(a), late.rotate.at(0)), (own(late), 30.));
+        assert_eq!((long.scale.at(15), long.scale.at(45), a.scale.at(15)), (0.5, 0.75, 0.5));
+        assert!(matches!(&long.opacity, Val::Frames(_, s, _) if s.len() == 60));
+    }
+
+    // keys read inside a function find their place without walking the whole list, and give the same
+    // numbers as when given straight, also before the first key, after the last and at two keys in one place
+    #[test]
+    fn keys_read_in_a_function_are_looked_up() {
+        let t = tl("Array.prototype.findIndex = () => { throw new Error('walked') }
+const k = keys([0.2, 1], [0.5, 2], [0.5, 3], [0.7, 5, 'slowIn'], [0.9, 4])
+stack(text('a').for(2).rotate(k), text('a').for(2).rotate(t => k(t)))");
+        let (Val::Frames(_, a, _), Val::Frames(_, b, _)) = (&t.clips[0].rotate, &t.clips[1].rotate) else {
+            panic!()
+        };
+        assert_eq!((a, a[0], a[59]), (b, 1., 4.));
+    }
+
     // a step key or two keys at one time make the value jump: the timeline marks where, delay moves the
     // mark and scale and add keep it, and between two frames the value holds until the jump
     #[test]
