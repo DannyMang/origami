@@ -29,6 +29,7 @@ What changed in each version of Origami. The launch screen shows the version you
 - While a conflict is open, dragging clips, points and controls, pasting, starting a voiceover, dropping files and finishing a shape are refused with a message. Before, some of them changed the script and accepting a side could remove the wrong lines. A voiceover finished then is kept in `voice`, and the message says how to add it.
 - A new project cannot be created while a voiceover is recording. Before, the take was added to the new project.
 - Pressing Quit again while Origami asks about unsaved changes no longer asks a second time after Cancel.
+- Saving no longer replaces a change another program made while the script was still running. The two are merged, or shown as a conflict.
 - An export name keeps everything after a dot: `cut v1.2` is saved as `cut v1.2.mp4`.
 - A crash in a session started with `ORIGAMI_NO_TELEMETRY` is no longer reported the next time Origami opens.
 - Help › Copy Agent Setup Command connects Claude Code in every folder, and agents can read the 3D page.

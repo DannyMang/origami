@@ -73,8 +73,16 @@ impl Origami {
         self.lines.iter().enumerate().filter(move |l| !theirs(l.0)).map(|l| l.1)
     }
 
+    fn disk(&self) -> Vec<String> {
+        let text = origami_lang::load(&self.script).unwrap_or_default();
+        text.lines().map(String::from).collect()
+    }
+
     pub fn stay(&mut self) {
         self.lines = self.mine().cloned().collect();
+        if !self.rifts.is_empty() {
+            self.agreed = self.disk();
+        }
         self.rifts.clear();
         self.clash = false;
     }
@@ -96,8 +104,7 @@ impl Origami {
         match self.rifts.first() {
             Some(next) => self.reveal(next.0),
             None => {
-                let disk = origami_lang::load(&self.script).unwrap_or_default();
-                self.agreed = disk.lines().map(String::from).collect();
+                self.agreed = self.disk();
                 (self.clash, self.dirty) = (false, self.lines != self.agreed);
             }
         }
@@ -188,6 +195,42 @@ mod tests {
         cx.run_until_parked();
         let shown = view.update(cx, |o, _| (o.lines[1..].join(" "), o.rifts.clone(), o.clash, o.dirty));
         assert_eq!(shown, ("// bcde".into(), vec![], false, true));
+    }
+
+    // a save never overwrites a change another program made while the script was still running:
+    // it waits, and the two are merged once the run ends, or shown as a conflict
+    #[gpui::test]
+    fn saves_wait_for_unseen_changes(cx: &mut TestAppContext) {
+        for (mine, theirs, want) in [
+            ("// B", "// b\n// c\n// D", ("// B // c // D", 0, true)),
+            ("// B", "// X\n// c\n// d", ("// B // X // c // d", 1, true)),
+        ] {
+            let (view, cx) = window(cx, "merge-unseen", "color(\"#000\").for(1)\n// b\n// c\n// d\n");
+            let path = view.update(cx, |o, _| o.script.clone());
+            view.update(cx, |o, cx| o.watch(cx));
+            cx.run_until_parked();
+            let disk = format!("color(\"#000\").for(1)\n{theirs}\n");
+            view.update(cx, |o, cx| {
+                o.reading = true;
+                fs::write(&path, &disk).unwrap();
+                o.watch(cx);
+                for _ in 0..2 {
+                    o.change(|o| o.lines[1] = mine.into());
+                    o.store();
+                    assert_eq!((fs::read_to_string(&path).unwrap(), o.dirty), (disk.clone(), true));
+                }
+                o.reading = false;
+                o.watch(cx);
+            });
+            cx.run_until_parked();
+            view.update(cx, |o, _| {
+                assert_eq!((o.lines[1..].join(" ").as_str(), o.rifts.len(), o.dirty), want);
+                o.stay();
+                o.store();
+                assert!(!o.dirty);
+                assert_eq!(fs::read_to_string(&path).unwrap(), o.text());
+            });
+        }
     }
 
     // with reloading turned off, a change on disk while you have unsaved code asks which to keep and changes nothing,
