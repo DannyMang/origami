@@ -1745,6 +1745,49 @@ mod tests {
         assert_eq!((t.duration, t.clips[0].label.as_str(), t.clips[3].line), (10., "a", 2));
     }
 
+    // clips without a length in a stack inside another last until the longest clip around it ends, or 5
+    // seconds in a cat() or on their own, also when some start late; a loop still repeats up to the latest start
+    #[test]
+    fn stacks_without_a_length_fill_theirs() {
+        let late = "stack(text('a'), text('b').at(1))";
+        let spans = |src: &str| {
+            let t = tl(src);
+            assert_eq!(t.note, "", "{src}");
+            t.clips.iter().map(|c| (c.start, c.end)).collect::<Vec<_>>()
+        };
+        let all = [(0., 10.), (0., 10.), (1., 10.)];
+        assert_eq!(spans(&format!("stack(color('#000').for(10), {late})")), all);
+        assert_eq!(spans(&format!("stack(color('#000'), {late}).for(10)")), all);
+        assert_eq!(
+            spans(&format!("stack(color('#000').for(10), stack({late}.merge()))"))[2..],
+            all[1..]
+        );
+        assert_eq!(spans(&format!("cat({late}, text('c'))")), [(0., 5.), (1., 5.), (5., 10.)]);
+        assert_eq!(spans(late), [(0., 5.), (1., 5.)]);
+        let t = tl(&format!("{late}.loop(2)"));
+        assert_eq!((t.duration, t.clips[2].start), (2., 1.));
+    }
+
+    // a clip without a length that starts once its stack has ended keeps its place, and a note names its line
+    #[test]
+    fn clips_past_their_stack_are_noted() {
+        for (src, end) in [
+            ("stack(text('a').for(2),\n  text('b').at(2))", 2.),
+            ("stack(color('#000').for(2),\n  stack(text('a'), text('b').at(3)))", 3.),
+            ("cat(stack(text('a'),\n  text('b').at(7)), text('c'))", 12.),
+        ] {
+            let t = tl(src);
+            assert_eq!(
+                (t.duration, t.note.as_str()),
+                (
+                    end,
+                    "line 2: b starts at or after the end of its stack, so it is never seen: give it a length, like .for(2)"
+                ),
+                "{src}"
+            );
+        }
+    }
+
     // a colour setting on a group reaches every clip inside it, the last value wins, and a missing look
     // file names its line
     #[test]

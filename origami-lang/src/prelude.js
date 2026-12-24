@@ -676,17 +676,17 @@
     note ??= lined(`for(${d.dur}) is longer than the trim, which lasts ${secs(all)}`, d.held)
     return all
   }
-  const once = d => {
-    if (d.dur != null) return d.dur
+  const spans = d => {
     if (U.has(d)) return U.get(d)
-    const k = d.kids.map(c => c.$), end = c => (c.at ?? 0) + c.shift + (len(c) ?? 0)
+    const k = d.kids.map(c => c.$), end = c => (c.at ?? 0) + c.shift + (len(c) ?? latest(c))
     const m = d.cat
-      ? Math.max(k.filter(vid).reduce((a, c) => a + (len(c) ?? 5), 0), ...k.filter(c => !vid(c)).map(end))
+      ? Math.max(k.filter(vid).reduce((a, c) => a + (len(c) ?? Math.max(latest(c), 5)), 0), ...k.filter(c => !vid(c)).map(end))
       : Math.max(0, ...k.map(end))
-    return U.set(d, m > 0 ? m : null).get(d)
+    return U.set(d, [m, m > 0 && (d.cat || d.loop > 1 || k.some(c => len(c) != null)) ? m : null]).get(d)
   }
+  const latest = d => d.kids ? spans(d)[0] : 0
   const len = d => {
-    const one = d.kids ? once(d) : own(d), all = one * d.loop
+    const one = d.kids ? d.dur ?? spans(d)[1] : own(d), all = one * d.loop
     if (!d.cap) return one && all
     if (one && d.cap[0] > all + 1e-9) note ??= lined(`for(${d.cap[0]}) is longer than the ${d.loop} repeats, which last ${secs(all)}`, d.cap[1])
     return one ? Math.min(d.cap[0], all) : d.cap[0]
@@ -715,7 +715,7 @@
       }
       return
     }
-    const D = each(d, once(d), fill)
+    const D = d.dur ?? spans(d)[1] ?? each(d, null, Math.max(latest(d), fill))
     stop = ends(d, t, stop)
     veils = veil(veils, d.whole, t, upto(t + d.loop * D, stop), true)
     for (let i = 0; i < d.loop && t + i * D < stop - 1e-9; i++) {
@@ -724,7 +724,8 @@
       const inner = d.kind ? N : into, under = d.kind ? veil(veils.map(v => [...v.slice(0, 4), false]), d.fade, s, upto(s + D, stop), false) : veils
       let p = 0
       for (const c of d.kids.map(c => c.$)) {
-        const seq = d.cat && vid(c), o = (c.at ?? (seq ? p : 0)) + c.shift, n = len(c) ?? (d.cat ? 5 : D - o)
+        const seq = d.cat && vid(c), o = (c.at ?? (seq ? p : 0)) + c.shift, n = len(c) ?? Math.max(latest(c), d.cat ? 5 : D - o)
+        if (n <= 1e-9 && vid(c)) hint(`${c.label ?? 'a group'} starts at or after the end of its stack, so it is never seen: give it a length, like .for(2)`, c.line)
         place(c, s + o, n, out, inner, end, under)
         if (seq) p += n
       }
