@@ -101,6 +101,10 @@ pub fn footprint(all: &[Clip], size: (f64, f64)) -> Vec<(f64, f64)> {
     placed.map(|(w, h, ..)| (w, h)).collect()
 }
 
+pub fn inky(c: &Clip) -> bool {
+    matches!(c.kind, Kind::Text | Kind::Rect | Kind::Line | Kind::Path | Kind::Star)
+}
+
 pub fn unseen(c: &Clip, frame: (f64, f64), (tw, th): (f64, f64), f: f64) -> bool {
     let (at, whole) = (seat(c, frame, (tw, th), f), [0, 0, tw as usize, th as usize]);
     let size = (frame.0 as usize, frame.1 as usize);
