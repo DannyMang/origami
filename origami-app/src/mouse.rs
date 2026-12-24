@@ -1634,10 +1634,20 @@ mod tests {
         assert_eq!(kept, (true, 0));
     }
 
-    // frames kept ready stay within 60 MB however large the picture is, and a step onto one starts the next at once
+    // frames kept ready stay within 60 MB however large the picture is, and within less when the mac is short of memory,
+    // and a step onto one starts the next at once
     #[gpui::test]
     fn ready_frames_have_a_limit(cx: &mut gpui::TestAppContext) {
-        for (w, h, most) in [(3840, 2160, 1), (1920, 1080, 7), (64, 36, 12)] {
+        let sizes = [
+            (4, 1920, 1080, 0),
+            (4, 64, 36, 12),
+            (2, 1920, 1080, 1),
+            (1, 3840, 2160, 1),
+            (1, 1920, 1080, 7),
+            (1, 64, 36, 12),
+        ];
+        for (level, w, h, most) in sizes {
+            crate::tests::LEVEL.set(level);
             let src = format!("settings({{ size: [{w}, {h}], preview: \"full\" }})\nstack(color(\"#f00\")).for(4)");
             let (view, cx) = window(cx, "most-frames", &src);
             view.update_in(cx, |o, window, _| {
@@ -1648,11 +1658,11 @@ mod tests {
             assert_eq!(rested(&view, cx).len(), 1 + most, "{w}");
             let held = |r: &(_, _, std::sync::Arc<gpui::RenderImage>)| r.2.as_bytes(0).unwrap().len();
             let held = view.update(cx, |o, _| o.ready.iter().filter(|r| Some(r.0) != o.shown).map(held).sum::<usize>());
-            assert!(held <= 60 << 20, "{held}");
+            assert!(held <= (60 << 20) >> (2 * (level - 1)), "{held}");
             view.update_in(cx, |o, window, cx| {
                 o.seek(o.t + 1. / o.fps());
                 o.tick(window, cx);
-                assert!(o.sharp() && o.busy, "{w}");
+                assert!(most == 0 || o.sharp() && o.busy, "{w}");
             });
         }
     }
