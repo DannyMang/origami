@@ -1601,7 +1601,7 @@ fn finish(out: &str, kept: Vec<Vec<f32>>, files: Vec<(u32, PathBuf)>, note: Stri
         .clips
         .iter()
         .zip(sizes.iter().copied())
-        .find(|(c, (w, h))| !c.projected() && (w.max(*h) > 16384. || w * h > 64e6_f64.max(frame.0 * frame.1)))
+        .find(|(c, (w, h))| !c.projected() && c.kind != Kind::Group && (w.max(*h) > 16384. || w * h > 64e6_f64.max(frame.0 * frame.1)))
     {
         let fix = if c.flat() {
             ", and a clip that casts a shadow is drawn whole: lower its size or scale, or drop casts()"

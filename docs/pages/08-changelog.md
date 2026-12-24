@@ -36,6 +36,7 @@ What changed in each version of Origami. The launch screen shows the version you
 - **Changes existing projects:** a caption without a `size` scales with the frame. It stays 44 pixels at 1080p, wide or tall, and is smaller in a smaller frame and larger in 4K. For the old size, write `{ size: 44 }`.
 - **Changes existing projects:** a `stack` in which no clip has a length has none itself: its clips last until the longest clip around it ends, or 5 seconds in a `cat` or on their own. Before, it ended where its last clip started, so that clip never showed. For the old length, write `for` on the stack. A clip that starts once its stack has ended is named in the status bar.
 - `fade` on a merged group fades its sound with its picture.
+- A merged group can be scaled up as far as you like. Before, one scaled past about 5.6 times at 1080p stopped the script with an error about its size.
 - Captions from a file whose times overlap are stacked instead of drawn over each other.
 - Closing a window while its export runs stops the export, also when another window stays open.
 - With "Reload when the script changes on disk" off, a change on disk asks which code to keep. Before, it was merged into unsaved code.
