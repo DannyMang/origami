@@ -35,6 +35,9 @@ What changed in each version of Origami. The launch screen shows the version you
 - Help › Copy Agent Setup Command connects Claude Code in every folder, and agents can read the 3D page.
 - **Changes existing projects:** `fade` written after `loop` fades once over the whole clip, not on every repeat. For the old look, write `fade` before `loop`.
 - **Changes existing projects:** a caption without a `size` scales with the frame. It stays 44 pixels at 1080p, wide or tall, and is smaller in a smaller frame and larger in 4K. For the old size, write `{ size: 44 }`.
+- **Changes existing projects:** `rotateX` after a camera's `follow` tilts the camera from looking along the path. Before, it replaced that pose, so `rotateX(65)` is now written `rotateX(-25)`: subtract 90.
+- **Changes existing projects:** sound that starts partway into its file plays at its own time. Before, it was moved to the start of the clip.
+- A clip with a matte sorts by distance with the other 3D clips and is blurred by the camera's `aperture`, so what is in front can change.
 - `fade` on a merged group fades its sound with its picture.
 - Captions from a file whose times overlap are stacked instead of drawn over each other.
 - Closing a window while its export runs stops the export, also when another window stays open.
