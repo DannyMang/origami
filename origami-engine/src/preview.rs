@@ -132,6 +132,29 @@ fn turn(key: String) -> Arc<Mutex<()>> {
     TURNS.lock().unwrap().entry(key).or_default().clone()
 }
 
+fn once<K: Clone + Hash + Eq, V: Clone>(
+    all: &Mutex<HashMap<K, (V, u32)>>,
+    key: K,
+    gate: impl Fn() -> String,
+    make: impl Fn() -> (V, u32),
+) -> V {
+    let known = || {
+        all.lock().unwrap().get_mut(&key).and_then(|(found, left)| {
+            *left = left.checked_sub(1)?;
+            Some(found.clone())
+        })
+    };
+    known().unwrap_or_else(|| {
+        let turn = turn(gate());
+        let _held = turn.lock();
+        known().unwrap_or_else(|| {
+            let made = make();
+            all.lock().unwrap().insert(key.clone(), made.clone());
+            made.0
+        })
+    })
+}
+
 fn asking(path: &str, stream: &str, show: &str) -> Command {
     let args = ["-v", "error", "-select_streams", stream, "-show_entries", show, "-of", "csv=p=0"];
     let mut cmd = ffprobe();
@@ -220,6 +243,11 @@ fn scan(path: &str, stream: &str, span: &str) -> Vec<(f64, bool)> {
         .collect()
 }
 
+fn packet(line: &str) -> Option<(f64, bool)> {
+    let (pts, flags) = line.split_once(',')?;
+    Some((pts.parse().ok().filter(|p: &f64| p.is_finite())?, flags.starts_with('K')))
+}
+
 fn open(packets: &[(f64, bool)]) -> bool {
     let mut top = f64::MIN;
     packets.iter().any(|&(pts, key)| {
@@ -256,11 +284,7 @@ pub fn probe(path: &str) -> Info {
         let packets: Vec<Option<(f64, bool)>> = match ts || vfr || flv {
             true => ask(path, &stream, "packet=pts,flags")
                 .lines()
-                .map(|l| {
-                    let (pts, flags) = l.split_once(',')?;
-                    let pts = pts.parse::<f64>().ok().filter(|p| p.is_finite())?;
-                    Some((pts - (zero * tb).round(), flags.starts_with('K')))
-                })
+                .map(|l| packet(l).map(|(pts, key)| (pts - (zero * tb).round(), key)))
                 .collect(),
             false => vec![],
         };
@@ -287,21 +311,7 @@ pub fn probe(path: &str) -> Info {
         let info = (lead, down, n, d, dur, tb, late, start, stamps.into(), early, track);
         (info, if text.is_empty() { AGAIN } else { u32::MAX })
     };
-    let known = || {
-        KNOWN.lock().unwrap().get_mut(path).and_then(|(info, left)| {
-            *left = left.checked_sub(1)?;
-            Some(info.clone())
-        })
-    };
-    known().unwrap_or_else(|| {
-        let turn = turn(path.into());
-        let _held = turn.lock();
-        known().unwrap_or_else(|| {
-            let made = make();
-            KNOWN.lock().unwrap().insert(path.into(), made.clone());
-            made.0
-        })
-    })
+    once(&KNOWN, path.into(), || path.into(), make)
 }
 
 fn lands(src: &str, at: f64, start: f64) -> f64 {
@@ -321,22 +331,7 @@ fn lands(src: &str, at: f64, start: f64) -> f64 {
         let pts = finite(&pts);
         (pts.map_or(at.max(start), |p| at + p), if pts.is_none() { AGAIN } else { u32::MAX })
     };
-    let key = (src.to_string(), at.to_bits());
-    let known = || {
-        LANDS.lock().unwrap().get_mut(&key).and_then(|(found, left)| {
-            *left = left.checked_sub(1)?;
-            Some(*found)
-        })
-    };
-    known().unwrap_or_else(|| {
-        let turn = turn(format!("{src}|{at}"));
-        let _held = turn.lock();
-        known().unwrap_or_else(|| {
-            let made = make();
-            LANDS.lock().unwrap().insert(key.clone(), made);
-            made.0
-        })
-    })
+    once(&LANDS, (src.into(), at.to_bits()), || format!("{src}|{at}"), make)
 }
 
 pub fn recheck(tl: &Timeline) {
@@ -604,13 +599,7 @@ fn keys(src: &str) -> Option<(Arc<[i64]>, i64)> {
         let told = memo(asked.clone(), || {
             let (told, whole) = output(&mut asking(&src, &track, "packet=pts,flags"))
                 .map_or_else(|_| (vec![], false), |o| (o.stdout, o.status.success() && o.stderr.is_empty()));
-            let packets: Vec<(f64, bool)> = String::from_utf8_lossy(&told)
-                .lines()
-                .filter_map(|l| {
-                    let (pts, flags) = l.split_once(',')?;
-                    Some((pts.parse::<f64>().ok().filter(|p| p.is_finite())?, flags.starts_with('K')))
-                })
-                .collect();
+            let packets: Vec<(f64, bool)> = String::from_utf8_lossy(&told).lines().filter_map(packet).collect();
             let first = packets.iter().map(|p| p.0).reduce(f64::min).unwrap_or(0.);
             let keys: Vec<i64> = packets
                 .iter()
