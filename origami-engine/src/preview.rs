@@ -2242,9 +2242,15 @@ impl Preview {
         };
         let lean = self.live && shots > 1;
         self.rough |= self.live && (shots > 1 || front.iris > 0.);
-        let calm = all.iter().all(|(_, e, lamps)| e.iris == 0. && lamps.is_empty());
+        let fixed = |j: usize| all.iter().all(|s| s.0[j] == all[0].0[j]);
+        let dark = all.iter().all(|s| s.2.is_empty());
+        let lone = |(_, e, lamps): &(_, Eye, Vec<Lamp>)| {
+            *e == all[0].1 && lamps.iter().zip(&all[0].2).all(|(a, b)| (a.at, a.way) == (b.at, b.way))
+        };
+        let lit = shots > 1 && all.iter().all(lone) && (0..flats.len()).all(|j| flats[j].0.casts.is_empty() || fixed(j));
+        let calm = all.iter().all(|s| s.1.iris == 0.) && (dark || lit);
         let still: Vec<bool> = (0..flats.len())
-            .map(|j| calm && all.iter().all(|s| s.0[j] == all[0].0[j]))
+            .map(|j| calm && fixed(j) && (dark || flats[j].7.is_none()))
             .collect();
         let area = |keep: bool| {
             let held = all[0].0.iter().zip(&still).filter(|f| *f.1 == keep);
@@ -2286,13 +2292,19 @@ impl Preview {
         let (all, mid, halt): (Vec<_>, _, _) = (
             all.iter()
                 .map(|(found, e, lamps)| {
-                    let loose = found.iter().enumerate().filter(|f| !still[f.0]).filter_map(laid);
+                    let loose = found.iter().enumerate().filter_map(|(j, s)| match still[j] {
+                        true if dark || flats[j].0.casts.is_empty() => None,
+                        true => laid((j, &s.map(|s| (s.0, [0; 4], s.2, s.3)))),
+                        false => laid((j, s)),
+                    });
                     (loose.collect::<Vec<_>>(), e, lamps)
                 })
                 .collect(),
             (size.0 / 2., size.1 / 2.),
             self.halt.clone(),
         );
+        let hush: Vec<Sheds> = all[0].2.iter().map(|l| l.sheds(&quiet, all[0].1, mid)).collect();
+        let calm: Shot = (&quiet, all[0].2, &hush, all[0].1);
         let pairs: Vec<_> = all
             .iter()
             .flat_map(|(sheets, e, lamps)| lamps.iter().map(move |l| (sheets, e, l)))
@@ -2311,7 +2323,7 @@ impl Preview {
             .map(|((sheets, e, lamps), sheds)| (&sheets[..], &lamps[..], &sheds[..], *e))
             .collect();
         spread(&mut out[used[1] * pw * 4..used[3] * pw * 4], pw * 4, |from, rows| {
-            cast(rows, (used[1] + from / (pw * 4), pw), &quiet, &shots, mid, (taps, lean), &halt);
+            cast(rows, (used[1] + from / (pw * 4), pw), &calm, &shots, mid, (taps, lean), &halt);
         });
         for (c, i, a) in ghosts {
             let (m, zoom) = view(tl, c, (i, 0.), size, seen);
@@ -4316,6 +4328,34 @@ stack(stack(rect(60, 40, { color: '#ff8800' })).merge().depth(1).opacity(t => Ma
             clear == none && held == bare && lit != none && seen > bare,
             "{} {held} {seen}",
             clear == none
+        );
+    }
+
+    // under a light that stands still, clips that stand still are shaded once while a small clip flies past:
+    // the ground and the shadow on it come out the same however fast the small clip is
+    #[test]
+    fn still_clips_under_a_still_light_are_shaded_once() {
+        let dir = scratch("shaded-once");
+        let shot = |to: f64| {
+            let src = format!(
+                "settings({{ fps: 30, size: [160, 90], shutter: 180 }})
+stack(color('#04050a'), rect(150, 80, {{ color: '#d0d0d0' }}).centered().pos(0.5, 0.5).depth(1),
+  rect(30, 30, {{ color: '#ff8800' }}).centered().pos(0.3, 0.6).depth(0.5).casts(),
+  rect(4, 4, {{ color: '#2ad8ff' }}).centered().pos(keys([0, 0.2], [1, {to}]), 0.2).depth(0.5),
+  light({{ shadow: true }}).rotateY(30), camera({{ lens: 24 }})).for(1)"
+            );
+            Preview::default().frame(&crate::tests::script(&dir, &src), 0.5, (160, 90))
+        };
+        let (slow, fast, below) = (shot(0.4), shot(0.9), 160 * 4 * 40);
+        let greys = |px: &[u8]| {
+            let grey = px.chunks(4).filter(|p| p[0] == p[1] && p[1] == p[2] && p[0] > 0x20);
+            grey.fold((255, 0), |(lo, hi), p| (lo.min(p[0]), hi.max(p[0])))
+        };
+        assert!(slow[..below] != fast[..below] && slow[below..] == fast[below..]);
+        assert!(
+            greys(&slow[below..]).0 + 0x20 < greys(&slow[below..]).1,
+            "{:?}",
+            greys(&slow[below..])
         );
     }
 
