@@ -36,8 +36,13 @@ impl Eye {
 }
 
 pub fn mul(a: &Mat, b: &Mat) -> Mat {
-    let cell = |r: usize, c: usize| (0..3).map(|k| a[r][k] * b[k][c]).sum::<f64>() + if c == 3 { a[r][3] } else { 0. };
-    [0, 1, 2].map(|r| [0, 1, 2, 3].map(|c| cell(r, c)))
+    let mut m = [[0.; 4]; 3];
+    for (to, from) in m.iter_mut().zip(a) {
+        for (c, v) in to.iter_mut().enumerate() {
+            *v = from[0] * b[0][c] + from[1] * b[1][c] + from[2] * b[2][c] + if c == 3 { from[3] } else { 0. };
+        }
+    }
+    m
 }
 
 fn shift(x: f64, y: f64, z: f64) -> Mat {
