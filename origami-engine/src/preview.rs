@@ -2386,7 +2386,40 @@ impl Preview {
         let plain = !self.live && poses.iter().all(|(_, e, lamps)| e.iris == 0. && lamps.is_empty());
         let cam = tl.clips.iter().rev().find(|c| c.kind == Kind::Camera && live(c, t));
         let roam = cam.filter(|_| seen.is_none()).map_or(vec![], |c| leaps(c, nth(c, t, fps), open));
-        let moved = (0..flats.len()).filter_map(|j| {
+        let laid = |(j, s): (usize, &Option<(Flat, [usize; 4], f64, bool)>)| {
+            let ((back, span, alpha, mul), f) = ((*s)?, &flats[j]);
+            Some(Sheet {
+                mips: &f.4,
+                depth: f.7.as_deref(),
+                casts: !f.0.casts.is_empty() && f.0.matte.is_none(),
+                takes: match f.0.accepts.as_str() {
+                    "off" => 0,
+                    "only" => 2,
+                    _ => 1,
+                },
+                back,
+                span,
+                alpha,
+                mul,
+                cut: cuts[j].as_ref().map(|(px, b, how, _)| (&px[..], *b, *how)),
+                nth: j,
+            })
+        };
+        let dim = |j: usize| poses.iter().all(|s| s.0[j].is_none_or(|f| f.1 == [0; 4]));
+        let lurks = (0..flats.len()).any(|j| dim(j) && poses.iter().any(|s| s.0[j].is_some()));
+        let mut reach = vec![false; flats.len()];
+        for (found, e, lamps) in poses.iter().filter(|_| lurks) {
+            let sheets: Vec<Sheet> = found.iter().enumerate().filter_map(laid).collect();
+            for (_, _, falls, _) in lamps.iter().map(|l| l.sheds(&sheets, e, (size.0 / 2., size.1 / 2.))) {
+                for (_, kept) in falls.iter().enumerate().filter(|f| sheets[f.0].span != [0; 4]) {
+                    match kept {
+                        Some(kept) => kept.iter().for_each(|k| reach[sheets[k.0].nth] = true),
+                        None => reach.fill(true),
+                    }
+                }
+            }
+        }
+        let moved = (0..flats.len()).filter(|j| reach[*j] || !dim(*j)).filter_map(|j| {
             let hops = [leaps(flats[j].0, flats[j].1, open), roam.clone()].concat();
             let at = |a: f64| (a, sheet(a, &see(a), (&flats[j], &cuts[j])).map(|f| f.0));
             let mut path: Vec<_> = ahead.iter().zip(&poses).map(|(a, s)| (*a, s.0[j].map(|f| f.0))).collect();
@@ -2443,25 +2476,6 @@ impl Preview {
             vec![false; flats.len()]
         } else {
             still
-        };
-        let laid = |(j, s): (usize, &Option<(Flat, [usize; 4], f64, bool)>)| {
-            let ((back, span, alpha, mul), f) = ((*s)?, &flats[j]);
-            Some(Sheet {
-                mips: &f.4,
-                depth: f.7.as_deref(),
-                casts: !f.0.casts.is_empty() && f.0.matte.is_none(),
-                takes: match f.0.accepts.as_str() {
-                    "off" => 0,
-                    "only" => 2,
-                    _ => 1,
-                },
-                back,
-                span,
-                alpha,
-                mul,
-                cut: cuts[j].as_ref().map(|(px, b, how, _)| (&px[..], *b, *how)),
-                nth: j,
-            })
         };
         let quiet: Vec<Sheet> = (all[0].0.iter().enumerate()).filter(|f| still[f.0]).filter_map(laid).collect();
         let spans = all
@@ -4515,6 +4529,24 @@ stack(color('#04050a'), rect(150, 80, {{ color: '#d0d0d0' }}).centered().pos(0.5
         let reds = |px: &[u8]| px.chunks(4).filter(|p| p[2] > 0x80 && p[1] < 0x40).count();
         assert!(slow[..below] != fast[..below] && slow[below..] == fast[below..]);
         assert!(reds(&slow) == 0 && reds(&bare) > 0, "{} {}", reds(&slow), reds(&bare));
+    }
+
+    // a caster that is never seen and whose shadow reaches nothing seen does not set how often the
+    // frame is drawn for motion blur: the picture is the one drawn without it
+    #[test]
+    fn unseen_casters_that_shade_nothing_cost_no_samples() {
+        let dir = scratch("far");
+        let shot = |casts: &str| {
+            let src = format!(
+                "settings({{ fps: 30, size: [480, 270], shutter: 180 }})
+stack(color('#f7b79a'), rect(175, 175, {{ color: '#ffd9b8' }}).depth(0),
+  ...Array.from({{ length: 400 }}, (_, i) => rect(65, 155).centered().pos(0.5 + i * 0.1354, 3 + i * 0.1389).depth(0).rotateX(-90){casts}),
+  ...Array.from({{ length: 400 }}, (_, i) => rect(155, 38).centered().pos(0.5677 + i * 0.1354, 3.0694 + i * 0.1389).depth(0).rotateY(90){casts}),
+  camera().pos(t => 0.5 + t, 0.5), light({{ shadow: true }}).pos(0, -0.6).depth(-0.35).aim(0.5, 0.5, 0)).for(1)"
+            );
+            Preview::default().frame(&crate::tests::script(&dir, &src), 0.5, (480, 270))
+        };
+        assert!(shot(".casts()") == shot(""));
     }
 
     // a big 3d shape is drawn only where it can reach the frame, with or without a vignette, and not at all when it is

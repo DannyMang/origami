@@ -329,7 +329,7 @@ impl Lamp {
         };
         let mut room = 32 * sheets.len();
         let onto = |(o, r): (usize, &Sheet)| {
-            let kept: Vec<_> = match r.takes > 0 {
+            let kept: Vec<_> = match r.takes > 0 && r.span != [0; 4] {
                 true => sheets
                     .iter()
                     .enumerate()
