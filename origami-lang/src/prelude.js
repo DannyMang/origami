@@ -125,7 +125,7 @@
   }
   const split = { __proto__: null, char: /\S/gu, word: /\S+/gu, line: /.+/gu }
   const fx = (d, f) => ({ ...d, fx: [...d.fx ?? [], f] })
-  const bend = ([a, b, c, e], t) => 0.5 * (2 * b + (c - a) * t + (2 * a - 5 * b + 4 * c - e) * t * t + (3 * b - a - 3 * c + e) * t * t * t)
+  const bend = (s, t) => 0.5 * (2 * s[1] + (s[2] - s[0]) * t + (2 * s[0] - 5 * s[1] + 4 * s[2] - s[3]) * t * t + (3 * s[1] - s[0] - 3 * s[2] + s[3]) * t * t * t)
   const turns = ([a, b, c, e]) => {
     const x = 3 * (3 * b - a - 3 * c + e), y = 2 * (2 * a - 5 * b + 4 * c - e), z = c - a
     const q = -0.5 * (y + (y < 0 ? -1 : 1) * Math.sqrt(Math.max(y * y - 4 * x * z, 0)))
@@ -146,9 +146,10 @@
   const trace = (d, steps) => {
     const { p, n, open, pick } = picker(d), out = []
     if (!d.curve) return open ? p : [...p, p[0]]
+    let near
     for (let i = 0; i <= (open ? n - 1 : n) * steps; i++) {
-      const k = Math.floor(i / steps), t = i % steps / steps, [a, b, c, e] = [-1, 0, 1, 2].map(o => pick(k + o))
-      out.push([0, 1].map(x => bend([a[x], b[x], c[x], e[x]], t)))
+      if (i % steps === 0) near = [0, 1].map(x => [-1, 0, 1, 2].map(o => pick(i / steps + o)[x]))
+      out.push(near.map(s => bend(s, i % steps / steps)))
     }
     return out
   }
@@ -438,7 +439,7 @@
     return this[k](...a)
   } })
   const base = { __proto__: null, in: 0, out: null, speed: 1, gain: 1, fade: [0, 0], scale: 1, opacity: 1, rotate: 0, shown: 1, shift: 0, loop: 1 }
-  const leaf = f => line(n => (...a) => { at = n; const d = f(...a); return clip({ ...d, line: n, home: n, label: L[n] ?? d.label, id: ++N }) })
+  const leaf = f => line(n => (...a) => { at = n; const d = f.apply(null, a); return clip({ ...d, line: n, home: n, label: L[n] ?? d.label, id: ++N }) })
   const stem = p => p.split('/').pop().replace(/\.\w+$/, '')
   const swaps = { __proto__: null, position: 'pos', rotation: 'rotate', duration: 'for', muted: 'mute', width: 'scale', height: 'scale' }
   const none = (k, o, only) => {
@@ -883,7 +884,7 @@
   }
   const ir = (c, z) => {
     const scale = sample(c, c.scale), pos = c.pos?.map(v => v == null ? null : sample(c, v)), opacity = sample(c, c.opacity), rotate = sample(c, c.rotate), shown = sample(c, c.shown)
-    const parts = c.parts?.map(p => Object.fromEntries(Object.entries(p).map(([k, v]) => [k, sample(c, v)]))), points = c.points?.map(q => q.map(v => sample(c, v))), fx = c.fx?.map(f => drawn(c, f))
+    const parts = c.parts?.map(p => ({ from: p.from, to: p.to, opacity: sample(c, p.opacity), x: sample(c, p.x), y: sample(c, p.y), scale: sample(c, p.scale), rotate: sample(c, p.rotate) })), points = c.points?.map(q => q.map(v => sample(c, v))), fx = c.fx?.map(f => drawn(c, f))
     const depth = c.depth == null ? undefined : sample(c, c.depth), pitch = sample(c, (c.aim ? c.rotateX : tilt(c)) ?? 0), yaw = sample(c, c.rotateY ?? 0), bones = kid ? undefined : rig(c)
     const dash = c.dash?.map(v => sample(c, v)), focus = c.focus == null ? undefined : sample(c, c.focus), aim = c.aim?.map(v => sample(c, v))
     if (kid && !within) return
@@ -963,8 +964,8 @@
         const top = Math.max(...Array.from({ length: frames(n) }, (_, j) => get(d.scale, j)))
         M.set(d, [top, [0, 1].map(a => extent(d, n, top, a))])
       }
-      const [top, box] = M.get(d)
-      return box[i] * get(d.scale, j) / top / 2 / W[i]
+      const m = M.get(d)
+      return m[1][i] * get(d.scale, j) / m[0] / 2 / W[i]
     }
     const look = j => {
       const own = eager ? (all ??= v[run](frames(n), n, s.start))[j] : v != null ? get(v, j) : null

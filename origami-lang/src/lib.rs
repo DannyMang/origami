@@ -4131,6 +4131,23 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
         assert_eq!(t.clips[999].opacity.at(1799), (1799f64 / 30. / 100.) as f32 as f64);
     }
 
+    // a curved path that a clip rides and a text split into letters are worked out without taking an array
+    // apart at every step, which costs the script engine eight times as much as reading it by index
+    #[test]
+    fn paths_and_letters_skip_the_iterator() {
+        let src = "var calls = 0
+const own = Array.prototype[Symbol.iterator]
+Array.prototype[Symbol.iterator] = function () {
+  calls++
+  return own.call(this)
+}
+const road = path(Array.from({ length: 20 }, (_, i) => [i / 20, i % 3 / 3]), { width: 4, curve: true })
+stack(road, rect(9, 9).follow(road, 0.5), text('a'.repeat(200)).each('char', i => ({ x: i }))).for(1)";
+        let (calls, _, t) = counted("iterator", src);
+        assert!(calls < 1000., "{calls}");
+        assert_eq!((t.clips.len(), &t.clips[2].parts[199].x), (3, &Val::Fixed(199.)));
+    }
+
     // a plain clip is written without the values it leaves as they are, so the 100,000 clips a script may make fit
     // in the timeline text, and a timeline written out in full reads back the same
     #[test]
