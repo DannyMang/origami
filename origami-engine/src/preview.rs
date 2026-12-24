@@ -4331,32 +4331,32 @@ stack(stack(rect(60, 40, { color: '#ff8800' })).merge().depth(1).opacity(t => Ma
         );
     }
 
-    // under a light that stands still, clips that stand still are shaded once while a small clip flies past:
-    // the ground and the shadow on it come out the same however fast the small clip is
+    // under a light that stands still, clips that stand still are shaded once while small clips move:
+    // the ground and the shadow on it come out the same however fast a small clip flies past,
+    // and a small clip moving inside the shadow of a still clip is still darkened by it
     #[test]
     fn still_clips_under_a_still_light_are_shaded_once() {
         let dir = scratch("shaded-once");
-        let shot = |to: f64| {
+        let shot = |to: f64, casts: &str| {
             let src = format!(
                 "settings({{ fps: 30, size: [160, 90], shutter: 180 }})
 stack(color('#04050a'), rect(150, 80, {{ color: '#d0d0d0' }}).centered().pos(0.5, 0.5).depth(1),
-  rect(30, 30, {{ color: '#ff8800' }}).centered().pos(0.3, 0.6).depth(0.5).casts(),
+  rect(30, 30).centered().pos(0.3, 0.6).depth(0.5){casts},
+  rect(6, 6, {{ color: '#ff2020' }}).centered().pos(keys([0, 0.29], [1, 0.31]), 0.6).depth(0.55),
   rect(4, 4, {{ color: '#2ad8ff' }}).centered().pos(keys([0, 0.2], [1, {to}]), 0.2).depth(0.5),
   light({{ shadow: true }}).rotateY(30), camera({{ lens: 24 }})).for(1)"
             );
             Preview::default().frame(&crate::tests::script(&dir, &src), 0.5, (160, 90))
         };
-        let (slow, fast, below) = (shot(0.4), shot(0.9), 160 * 4 * 40);
-        let greys = |px: &[u8]| {
-            let grey = px.chunks(4).filter(|p| p[0] == p[1] && p[1] == p[2] && p[0] > 0x20);
-            grey.fold((255, 0), |(lo, hi), p| (lo.min(p[0]), hi.max(p[0])))
-        };
-        assert!(slow[..below] != fast[..below] && slow[below..] == fast[below..]);
-        assert!(
-            greys(&slow[below..]).0 + 0x20 < greys(&slow[below..]).1,
-            "{:?}",
-            greys(&slow[below..])
+        let (slow, fast, bare, below) = (
+            shot(0.4, ".casts('only')"),
+            shot(0.9, ".casts('only')"),
+            shot(0.4, ".opacity(0)"),
+            160 * 4 * 40,
         );
+        let reds = |px: &[u8]| px.chunks(4).filter(|p| p[2] > 0x80 && p[1] < 0x40).count();
+        assert!(slow[..below] != fast[..below] && slow[below..] == fast[below..]);
+        assert!(reds(&slow) == 0 && reds(&bare) > 0, "{} {}", reds(&slow), reds(&bare));
     }
 
     // a big 3d shape is drawn only where it can reach the frame, with or without a vignette, and not at all when it is

@@ -862,16 +862,14 @@ fn glow(p: [f64; 3], (own, x, y): (usize, usize, usize), (sheets, lamps, sheds, 
 #[inline(always)]
 fn lit((z, ink): (f64, [f64; 4]), s: &Sheet, (x, y): (usize, usize), shot: &Shot, near: &mut [Near], mid: (f64, f64)) -> [f64; 4] {
     let (sheets, lamps, _, e) = shot;
-    match sheets.element_offset(s).filter(|_| !lamps.is_empty() && s.takes > 0) {
-        None => ink,
-        Some(own) => {
-            let p = [(x as f64 + 0.5 - mid.0) * z / e.zoom, (y as f64 + 0.5 - mid.1) * z / e.zoom, z];
-            let lit = glow(p, (own, x, y), shot, near, mid);
-            match s.takes {
-                2 => [0., 0., 0., ink[3] * (1. - lit[1])],
-                _ => [ink[0] * lit[0], ink[1] * lit[1], ink[2] * lit[2], ink[3]],
-            }
-        }
+    let Some(own) = (!lamps.is_empty() && s.takes > 0).then(|| sheets.element_offset(s)).flatten() else {
+        return ink;
+    };
+    let p = [(x as f64 + 0.5 - mid.0) * z / e.zoom, (y as f64 + 0.5 - mid.1) * z / e.zoom, z];
+    let lit = glow(p, (own, x, y), shot, near, mid);
+    match s.takes {
+        2 => [0., 0., 0., ink[3] * (1. - lit[1])],
+        _ => [ink[0] * lit[0], ink[1] * lit[1], ink[2] * lit[2], ink[3]],
     }
 }
 
