@@ -1478,6 +1478,11 @@ impl Preview {
                 Some(_) => [0; 4],
                 None => whole,
             };
+            let step = match c.depth.is_some() || matches!(c.scale, Val::Fixed(_)) {
+                true => 1,
+                false => 1 << (KEPT + 1),
+            };
+            let area = [area[0] / step * step, area[1] / step * step, area[2], area[3]];
             let (w, h) = (area[2] - area[0], area[3] - area[1]);
             let px = if area == raw.1 {
                 raw.0.clone()
@@ -1493,7 +1498,7 @@ impl Preview {
             if !still {
                 return window;
             }
-            let (px, [x, y, w, h]) = match (now == c.fx || c.depth.is_some()).then(|| crop(px.clone(), (w, h))) {
+            let (px, [x, y, w, h]) = match (now == c.fx || c.depth.is_some()).then(|| crop(px.clone(), (w, h), step)) {
                 Some(part) if !most(part.1[2], part.1[3]) => part,
                 _ => (px, [0, 0, w, h]),
             };
@@ -4654,6 +4659,21 @@ stack(stack(rect(60, 40, { color: '#ff8800' })).merge().depth(1).opacity(t => Ma
             let read = READ.get();
             assert!((w * h..w * h * 7 / 2).contains(&read), "{read} pixels read");
         }
+    }
+
+    // what stays still in a merged group shown small does not shimmer when another member moves the group's edge
+    #[test]
+    fn small_groups_hold_still() {
+        let dir = scratch("holdstill");
+        let tl = script(
+            &dir,
+            "settings({ size: [320, 180] })\nstack(stack(text('small words\\nthat stay', { size: 30 }).pos(0.6, 0.4), rect(30, 20).pos(t => 0.5 - Math.floor(t * 30 + 0.01) / 320, t => 0.3 - Math.floor(t * 30 + 0.01) / 180)).merge().scale(t => t < 0.01 ? 1 : 0.3)).for(0.7)",
+        );
+        let (mut pv, words) = (Preview::default(), [172, 84, 210, 108]);
+        let shown: Vec<_> = (1..20)
+            .map(|i| lift(&pv.frame(&tl, i as f64 / 30., (320, 180)), [0, 0, 320, 180], words))
+            .collect();
+        assert!(shown[0].iter().any(|v| *v > 90) && shown.iter().all(|px| *px == shown[0]));
     }
 
     // while playing, a blurred clip shown small is blurred at that small size, close to the exact still picture

@@ -2,7 +2,7 @@ use crate::{
     fx,
     lut::{bands, spread},
 };
-use std::{iter::once, sync::Arc, thread};
+use std::{array, iter::once, sync::Arc, thread};
 
 pub fn spin((x, y): (f64, f64), k: f64, deg: f64) -> (f64, f64) {
     let (s, c) = deg.to_radians().sin_cos();
@@ -188,10 +188,11 @@ fn halve(px: &[u8], (w, h): (usize, usize), times: usize, straight: bool) -> Lev
     let (nw, nh) = (w.div_ceil(1 << times), h.div_ceil(1 << times));
     let mut out = vec![0; nw * nh * 4];
     let fill = |from: usize, rows: &mut [u8]| {
-        let pair = |n: usize| [(); 2].map(|_| vec![0; w.div_ceil(1 << n) * 8]);
-        let mut pairs: Vec<_> = (1..=times).map(pair).collect();
+        let pair = |n: usize| [(); 2].map(|_| vec![0; (w.div_ceil(1 << n) * 8).next_multiple_of(64)]);
+        let (mut pairs, mut line): (Vec<_>, _) = ((1..=times).map(pair).collect(), pair(times)[0].clone());
         for (y, row) in (from / (nw * 4)..).zip(rows.chunks_exact_mut(nw * 4)) {
-            halved(px, w, straight, y, &mut pairs, row);
+            halved(px, w, straight, y, &mut pairs, &mut line);
+            row.copy_from_slice(&line[..nw * 4]);
         }
     };
     match w * h < 1 << 19 {
@@ -210,23 +211,20 @@ fn halved(px: &[u8], w: usize, straight: bool, y: usize, pairs: &mut [[Vec<u8>; 
         READ.set(READ.get() + w);
         let row = &mut row[..w * 4];
         row.copy_from_slice(&px[y * w * 4..][..w * 4]);
-        let row = row.as_chunks_mut().0;
-        if straight && row.iter().fold(!0, |a, p| a & pixel(p)) >> 24 < 255 {
-            row.iter_mut().for_each(|p| *p = soak(pixel(p)).to_le_bytes());
+        for part in row.as_chunks_mut().0.chunks_mut(16).filter(|_| straight) {
+            if part.iter().fold(!0, |a, p| a & pixel(p)) >> 24 < 255 {
+                part.iter_mut().for_each(|p| *p = soak(pixel(p)).to_le_bytes());
+            }
         }
         return;
     };
     for (y, row) in (y * 2..).zip(&mut *pair) {
         halved(px, w, straight, y, pairs, row);
     }
-    let [a, b] = pair.each_ref().map(|line| line.as_chunks::<8>().0);
-    for ((d, a), b) in row.as_chunks_mut().0.iter_mut().zip(a).zip(b) {
-        let [a, b] = [a, b].map(|v| wide(v));
-        let part = |by: u32| {
-            let v = (a >> by & WIDE) + (b >> by & WIDE);
-            (v as u32 + (v >> 32) as u32 + 0x00020002) >> 2 & ODD
-        };
-        *d = (part(0) | part(8) << 8).to_le_bytes();
+    let [a, b] = pair.each_ref().map(|line| line.as_chunks::<64>().0);
+    for ((d, a), b) in row.as_chunks_mut::<32>().0.iter_mut().zip(a).zip(b) {
+        let sum: [u16; 64] = array::from_fn(|i| a[i] as u16 + b[i] as u16);
+        *d = array::from_fn(|i| ((sum[i / 4 * 4 + i] + sum[i / 4 * 4 + i + 4] + 2) >> 2) as u8);
     }
 }
 
@@ -501,7 +499,7 @@ pub fn lift(px: &[u8], from: [usize; 4], to: [usize; 4]) -> Vec<u8> {
     out
 }
 
-pub fn crop(px: Arc<Vec<u8>>, (w, h): (usize, usize)) -> (Arc<Vec<u8>>, [usize; 4]) {
+pub fn crop(px: Arc<Vec<u8>>, (w, h): (usize, usize), step: usize) -> (Arc<Vec<u8>>, [usize; 4]) {
     let (rows, whole) = (px.chunks_exact(w.max(1) * 4), |r: Option<&[u8]>| {
         r.and_then(lit) == Some((0, w.saturating_sub(1)))
     });
@@ -514,6 +512,7 @@ pub fn crop(px: Arc<Vec<u8>>, (w, h): (usize, usize)) -> (Arc<Vec<u8>>, [usize; 
         _ => return (Arc::new(vec![]), [0; 4]),
     };
     let (left, right) = rows.iter().flatten().fold((w, 0), |b, e| (b.0.min(e.0), b.1.max(e.1 + 1)));
+    let [left, top] = [left, top].map(|v| v / step * step);
     if [left, top, right, low] == [0, 0, w, h] {
         return (px, [0, 0, w, h]);
     }
