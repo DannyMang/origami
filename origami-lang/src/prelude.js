@@ -102,7 +102,7 @@
       const led = () => f ??= read(of, p, of.mid)
       v = Object.assign((t, d, T) => led()(T), { [run]: (n, d, from, lag) => led().all(n, from, lag), [calm]: 'drawn', [late]: true })
     }
-    if (typeof v !== 'function') throw new Error(lined(`${k} takes a number or a function of time`))
+    if (typeof v !== 'function') throw new Error(lined(`${k} takes a number, keys${k.startsWith('each') ? ' or a function of time' : `, a function of time or another clip's value${v?.$ ? ', like title.depth' : ''}`}`))
     return Object.assign((t, d, T) => v(t, d, T), { line: at || here(), [run]: v[run], [calm]: v[calm], [late]: v[late], [same]: v[same] ?? v })
   }
   const num = (v, t, d, T) => typeof v === 'number' ? v : v(t, d, T)
@@ -644,6 +644,7 @@
     line: shape('line', 4, 'line(0.1, 0.5, 0.9, 0.5, { color: "#ffffff", width: 4 })', ['color', 'width'], (a, o) => ({ ends: a.slice(0, 4), size: fin('width', o.width ?? 4) })),
     path: leaf((p, o = {}) => {
       picks('path', o, ['color', 'curve', 'width', 'closed', 'dash', 'dashOffset'])
+      must(typeof p !== 'function', 'path takes a list of points, and each number in a point takes keys or a function of time, like path([[keys([0, 0.2], [1, 0.4]), 0.2], [0.8, 0.3], [0.5, 0.8]])')
       must(Array.isArray(p) && typeof o === 'object' && p.length > (o.width ? 1 : 2) && p.every(q => Array.isArray(q) && q.length === 2), 'path is written path([[0.2, 0.2], [0.8, 0.3], [0.5, 0.8]], { color: "#ffffff", curve: true }), or with a width to draw the line through its points')
       must(p.length <= 1e4, `path has ${p.length} points, over 10000: use fewer points`)
       must(o.dash == null || o.width, 'dash needs a width: a path without one is filled, with no line to break into dashes, so write { width: 4, dash: [12, 8] }')
@@ -784,7 +785,7 @@
     const near = odd ? (kind ? methods(v ?? '') : Object.keys(ops)).map(m => [gap(odd.toLowerCase(), m.toLowerCase()), m]).filter(([g, m]) => g <= Math.min(2, m.length / 2)) : []
     const like = near.filter(([g]) => g === Math.min(...near.map(([g]) => g))).map(([, m]) => m).join(' or ')
     const swap = kind ? kind === 'strings' && gone[odd] : moved[odd]
-    const why = swap ? `use ${swap}` : like ? `did you mean ${like}?` : kind ? 'check the spelling' : 'check the spelling, or the script may need a newer Origami'
+    const why = swap ? `use ${swap}` : like ? `did you mean ${like}?` : 'check the spelling'
     const what = odd ? `${odd} ${kind ? `is not available on ${kind}` : 'is not a clip method'}: ${why}` : slip ?? head
     return row ? `line ${row}: ${what}` : what
   }

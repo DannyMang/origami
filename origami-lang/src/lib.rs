@@ -2640,7 +2640,7 @@ text('a').for(2).pos(t => k(t), (t, d) => half(t, d)).opacity(k(0.5))");
         );
         assert_eq!(
             fails(&dir, "rect(9, 9)\n  .lens(Infinity)"),
-            "line 2: lens takes a number or a function of time"
+            "line 2: lens takes a number, keys, a function of time or another clip's value"
         );
     }
 
@@ -2686,6 +2686,22 @@ text('a').for(2).pos(t => k(t), (t, d) => half(t, d)).opacity(k(0.5))");
                 "rect(9, 9)\n  .rotatY(30)",
                 2,
                 "rotatY is not a clip method: did you mean rotate or rotateY?",
+            ),
+            ("rect(9, 9).morph(rect(5, 5))", 1, "morph is not a clip method: check the spelling"),
+            (
+                "const a = [[0, 0], [1, 0], [1, 1]]\npath(keys([0, a], [1, a]))",
+                2,
+                "path takes a list of points, and each number in a point takes keys or a function of time",
+            ),
+            (
+                "path(t => [[0, t], [1, 0], [1, 1]])",
+                1,
+                "path takes a list of points, and each number in a point takes keys or a function of time",
+            ),
+            (
+                "const a = rect(9, 9).depth(0.5)\nstack(a, camera({ focus: a }))",
+                2,
+                "focus takes a number, keys, a function of time or another clip's value, like title.depth",
             ),
             (
                 "rect(9, 9).depht(1).parnet(empty())",
@@ -3277,8 +3293,7 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
     #[test]
     fn inherited_names_are_not_clip_methods() {
         let dir = scratch("inherited");
-        let unknown =
-            |name: &str| format!("line 2: {name} is not a clip method: check the spelling, or the script may need a newer Origami");
+        let unknown = |name: &str| format!("line 2: {name} is not a clip method: check the spelling");
         assert_eq!(fails(&dir, "text('z')\ntext('a').for(2).wiggle(1)"), unknown("wiggle"));
         assert_eq!(fails(&dir, "text('z')\ntext('a').wiggle().nada()"), unknown("wiggle"));
         for name in [
