@@ -2,7 +2,7 @@ use crate::{
     fx,
     lut::{bands, spread},
 };
-use std::{array, iter::once, sync::Arc, thread};
+use std::{array, iter::once, sync::Arc};
 
 pub fn spin((x, y): (f64, f64), k: f64, deg: f64) -> (f64, f64) {
     let (s, c) = deg.to_radians().sin_cos();
@@ -557,25 +557,20 @@ pub fn nudge(px: &[u8], w: usize, (fx, fy): (f64, f64)) -> Vec<u8> {
         let (top, low) = (t as u32 * (256 - a) + u as u32 * a, l as u32 * (256 - a) + v as u32 * a);
         ((top * (256 - b) + low * b) >> 16) as u8
     };
-    let band = h.div_ceil(thread::available_parallelism().map_or(1, usize::from)).max(1) * n;
-    thread::scope(|s| {
-        for (j, rows) in out.chunks_mut(band).enumerate() {
-            s.spawn(move || {
-                for (y, row) in rows.chunks_exact_mut(n).enumerate() {
-                    let [top, low] = [0, 1].map(|d| &px[(j * band / n + y + ky + d).min(h - 1) * n..][..n]);
-                    let m = (w - 1).saturating_sub(kx) * 4;
-                    let ((head, tail), (i, k)) = (row.split_at_mut(m), (n - 4 - m, n - m));
-                    for ((((p, t), u), l), v) in head.iter_mut().zip(&top[i..]).zip(&top[k..]).zip(&low[i..]).zip(&low[k..]) {
-                        *p = mix(*t, *u, *l, *v);
-                    }
-                    for (x, p) in (m / 4..).zip(tail.chunks_exact_mut(4)) {
-                        let (i, k) = ((x + kx).min(w - 1) * 4, (x + kx + 1).min(w - 1) * 4);
-                        for c in 0..4 {
-                            p[c] = mix(top[i + c], top[k + c], low[i + c], low[k + c]);
-                        }
-                    }
+    spread(&mut out, n, |from, rows| {
+        for (y, row) in (from / n..).zip(rows.chunks_exact_mut(n)) {
+            let [top, low] = [0, 1].map(|d| &px[(y + ky + d).min(h - 1) * n..][..n]);
+            let m = (w - 1).saturating_sub(kx) * 4;
+            let ((head, tail), (i, k)) = (row.split_at_mut(m), (n - 4 - m, n - m));
+            for ((((p, t), u), l), v) in head.iter_mut().zip(&top[i..]).zip(&top[k..]).zip(&low[i..]).zip(&low[k..]) {
+                *p = mix(*t, *u, *l, *v);
+            }
+            for (x, p) in (m / 4..).zip(tail.chunks_exact_mut(4)) {
+                let (i, k) = ((x + kx).min(w - 1) * 4, (x + kx + 1).min(w - 1) * 4);
+                for c in 0..4 {
+                    p[c] = mix(top[i + c], top[k + c], low[i + c], low[k + c]);
                 }
-            });
+            }
         }
     });
     out
