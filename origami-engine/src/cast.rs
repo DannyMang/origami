@@ -860,22 +860,24 @@ fn glow(p: [f64; 3], (own, x, y): (usize, usize, usize), (sheets, lamps, sheds, 
 }
 
 #[inline(always)]
-fn lay(d: &mut [u8], hits: &[Hit], (x, y): (usize, usize), shot: &Shot, near: &mut [Near], mid: (f64, f64)) {
+fn lit((z, ink): (f64, [f64; 4]), s: &Sheet, (x, y): (usize, usize), shot: &Shot, near: &mut [Near], mid: (f64, f64)) -> [f64; 4] {
     let (sheets, lamps, _, e) = shot;
+    let Some(own) = (!lamps.is_empty() && s.takes > 0).then(|| sheets.element_offset(s)).flatten() else {
+        return ink;
+    };
+    let p = [(x as f64 + 0.5 - mid.0) * z / e.zoom, (y as f64 + 0.5 - mid.1) * z / e.zoom, z];
+    let lit = glow(p, (own, x, y), shot, near, mid);
+    match s.takes {
+        2 => [0., 0., 0., ink[3] * (1. - lit[1])],
+        _ => [ink[0] * lit[0], ink[1] * lit[1], ink[2] * lit[2], ink[3]],
+    }
+}
+
+#[inline(always)]
+fn lay(d: &mut [u8], hits: &[Hit], (x, y): (usize, usize), shot: &Shot, near: &mut [Near], mid: (f64, f64)) {
     let under = hits.iter().rposition(|(_, ink, s)| covers(ink, s)).unwrap_or(0);
     for (z, ink, s) in &hits[under..] {
-        let ink = match lamps.is_empty() || s.takes == 0 {
-            true => *ink,
-            false => {
-                let p = [(x as f64 + 0.5 - mid.0) * z / e.zoom, (y as f64 + 0.5 - mid.1) * z / e.zoom, *z];
-                let own = sheets.element_offset(s).unwrap_or(0);
-                let lit = glow(p, (own, x, y), shot, near, mid);
-                match s.takes {
-                    2 => [0., 0., 0., ink[3] * (1. - lit[1])],
-                    _ => [ink[0] * lit[0], ink[1] * lit[1], ink[2] * lit[2], ink[3]],
-                }
-            }
-        };
+        let ink = lit((*z, *ink), s, (x, y), shot, near, mid);
         for i in 0..3 {
             let tone = if s.mul {
                 ink[i] * (d[i] as f64 + 255. - d[3] as f64) / 255.
@@ -929,7 +931,7 @@ fn sweep<'a>(
     row: &mut [u8],
     (y, pw, across): (usize, usize, std::ops::Range<usize>),
     (orders, turns): (&[Vec<Rank<'a>>], &[(usize, u32)]),
-    (shots, irises): (&[Shot<'a>], &[Vec<(f64, f64)>]),
+    (still, shots, irises): (&Shot<'a>, &[Shot<'a>], &[Vec<(f64, f64)>]),
     (memo, hits): (&mut [Memo], &mut Vec<Hit<'a>>),
     near: &mut [Vec<Near>],
     fine: (f64, bool),
@@ -944,16 +946,17 @@ fn sweep<'a>(
             d.copy_from_slice(&base);
             hits.clear();
             for &(_, (i, s, top), fixed) in &orders[k] {
-                let got = match fixed && memo[i].0 == y * pw + x {
-                    true => Ok(memo[i].1),
-                    false => {
-                        let e = if fixed { shots[0].3 } else { shot.3 };
-                        let got = ink(s, e, (x, y), top, iris, fine, hid);
-                        if let (true, Ok(got)) = (fixed, got) {
+                let got = match fixed {
+                    true if memo[i].0 == y * pw + x => Ok(memo[i].1),
+                    true => {
+                        let got = ink(s, still.3, (x, y), top, iris, fine, hid)
+                            .map(|got| got.map(|got| (got.0, lit(got, s, (x, y), still, &mut near[n], mid))));
+                        if let Ok(got) = got {
                             memo[i] = (y * pw + x, got);
                         }
                         got
                     }
+                    false => ink(s, shot.3, (x, y), top, iris, fine, hid),
                 };
                 if let Ok(Some(got)) = got {
                     hit(hits, &mut hid, got, s);
@@ -972,7 +975,7 @@ fn sweep<'a>(
 pub fn cast(
     rows: &mut [u8],
     (top, pw): (usize, usize),
-    still: &[Sheet],
+    still: &Shot,
     shots: &[Shot],
     mid: (f64, f64),
     (taps, lean): (usize, bool),
@@ -994,12 +997,12 @@ pub fn cast(
         1. / (all as f64).sqrt(),
     );
     let cap = |d: &Depth, e: &Eye| ((d.blur(e) * (0.5 + grain) + d.spread + 2.).log2().ceil() as usize + 1).min(d.up.len());
-    let lists: Vec<(&[Sheet], &Eye)> = [(still, shots[0].3)].into_iter().chain(shots.iter().map(|s| (s.0, s.3))).collect();
+    let lists: Vec<(&[Sheet], &Eye)> = [(still.0, still.3)].into_iter().chain(shots.iter().map(|s| (s.0, s.3))).collect();
     let tops: Vec<Vec<usize>> = lists
         .iter()
         .map(|(sheets, e)| sheets.iter().map(|s| s.depth.map_or(0, |d| cap(d, e))).collect())
         .collect();
-    let (mut memo, mut live): (Vec<Memo>, _) = (vec![(usize::MAX, None); still.len()], vec![vec![]; n + 1]);
+    let (mut memo, mut live): (Vec<Memo>, _) = (vec![(usize::MAX, None); still.0.len()], vec![vec![]; n + 1]);
     let (mut once, mut sums) = (vec![0u8; pw * 4], vec![0u16; pw * 4]);
     let (mut marks, mut orders): (Vec<usize>, Vec<Vec<Rank>>) = (vec![], vec![vec![]; n]);
     let (mut hits, mut edges, mut turns): (Vec<Hit>, Vec<(usize, usize, usize, bool)>, Vec<(usize, u32)>) = (vec![], vec![], vec![]);
@@ -1009,6 +1012,7 @@ pub fn cast(
     {
         let mut near: Vec<Vec<Near>> = shots
             .iter()
+            .chain([still])
             .map(|(sheets, _, sheds, _)| sheds.iter().map(|s| (near(&s.1, y), vec![None; sheets.len()])).collect())
             .collect();
         edges.clear();
@@ -1045,15 +1049,15 @@ pub fn cast(
             false => (0..=n).for_each(|l| edges[own(l)].sort_unstable_by_key(|e| e.0)),
         }
         if !mixed && (marks[0] > 0 || n == 1) {
-            let (l, calm) = ((marks[0] == 0) as usize, (still, shots[0].1, shots[0].2, shots[0].3));
+            let l = (marks[0] == 0) as usize;
             pass(
                 row,
                 y,
                 &edges,
                 (&mut live[l], &mut orders[0], &mut hits),
-                if l == 0 { &calm } else { &shots[0] },
+                if l == 0 { still } else { &shots[0] },
                 (&tops[l], &irises[0]),
-                &mut near[0],
+                &mut near[n * (1 - l)],
                 fine,
                 mid,
             );
@@ -1112,7 +1116,7 @@ pub fn cast(
                 row,
                 (y, pw, run[0].0..ends),
                 (&orders, &turns),
-                (shots, &irises),
+                (still, shots, &irises),
                 (&mut memo, &mut hits),
                 &mut near,
                 fine,
@@ -1257,7 +1261,7 @@ mod tests {
                 cast(
                     &mut rows,
                     (0, 320),
-                    &[],
+                    &(&[], &[], &[], &e),
                     &[(&[sheet(&full)], &[], &[], &e)],
                     (160., 90.),
                     (12, false),
@@ -1365,7 +1369,7 @@ mod tests {
                     cast(
                         &mut rows,
                         (0, 320),
-                        &[],
+                        &(&[], &[], &[], &e),
                         &[(&[sheet], &[], &[], &e)],
                         (160., 90.),
                         (12, false),
@@ -1442,7 +1446,7 @@ mod tests {
             cast(
                 &mut px,
                 (0, 64),
-                &[],
+                &(&[], &[], &[], &e),
                 &[(&[sheet], &[], &[], &e)],
                 (32., 32.),
                 (12, false),
@@ -1494,7 +1498,7 @@ mod tests {
         let draw = |still: &[Sheet], lists: &[Vec<Sheet>]| {
             let (mut px, halt) = ([7, 9, 11, 255].repeat(320 * 180), AtomicBool::new(false));
             let shots: Vec<Shot> = lists.iter().map(|l| (&l[..], &[][..], &[][..], &e)).collect();
-            cast(&mut px, (0, 320), still, &shots, (160., 90.), (4, false), &halt);
+            cast(&mut px, (0, 320), &(still, &[], &[], &e), &shots, (160., 90.), (4, false), &halt);
             px
         };
         for a in [0.8, 1.] {
@@ -1554,7 +1558,7 @@ mod tests {
         cast(
             &mut rows,
             (0, 64),
-            &[],
+            &(&[], &[], &[], &e),
             &[(&sheets, &[], &[], &e)],
             (32., 18.),
             (12, false),

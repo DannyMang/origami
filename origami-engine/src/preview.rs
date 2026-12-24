@@ -2275,9 +2275,15 @@ impl Preview {
         };
         let lean = self.live && shots > 1;
         self.rough |= self.live && (shots > 1 || front.iris > 0.);
-        let calm = all.iter().all(|(_, e, lamps)| e.iris == 0. && lamps.is_empty());
+        let fixed = |j: usize| all.iter().all(|s| s.0[j] == all[0].0[j]);
+        let dark = all.iter().all(|s| s.2.is_empty());
+        let lone = |(_, e, lamps): &(_, Eye, Vec<Lamp>)| {
+            *e == all[0].1 && lamps.iter().zip(&all[0].2).all(|(a, b)| (a.at, a.way) == (b.at, b.way))
+        };
+        let lit = shots > 1 && all.iter().all(lone) && (0..flats.len()).all(|j| flats[j].0.casts.is_empty() || fixed(j));
+        let calm = all.iter().all(|s| s.1.iris == 0.) && (dark || lit);
         let still: Vec<bool> = (0..flats.len())
-            .map(|j| calm && all.iter().all(|s| s.0[j] == all[0].0[j]))
+            .map(|j| calm && fixed(j) && (dark || flats[j].7.is_none()))
             .collect();
         let area = |keep: bool| {
             let held = all[0].0.iter().zip(&still).filter(|f| *f.1 == keep);
@@ -2319,13 +2325,19 @@ impl Preview {
         let (all, mid, halt): (Vec<_>, _, _) = (
             all.iter()
                 .map(|(found, e, lamps)| {
-                    let loose = found.iter().enumerate().filter(|f| !still[f.0]).filter_map(laid);
+                    let loose = found.iter().enumerate().filter_map(|(j, s)| match still[j] {
+                        true if dark || flats[j].0.casts.is_empty() => None,
+                        true => laid((j, &s.map(|s| (s.0, [0; 4], s.2, s.3)))),
+                        false => laid((j, s)),
+                    });
                     (loose.collect::<Vec<_>>(), e, lamps)
                 })
                 .collect(),
             (size.0 / 2., size.1 / 2.),
             self.halt.clone(),
         );
+        let hush: Vec<Sheds> = all[0].2.iter().map(|l| l.sheds(&quiet, all[0].1, mid)).collect();
+        let calm: Shot = (&quiet, all[0].2, &hush, all[0].1);
         let pairs: Vec<_> = all
             .iter()
             .flat_map(|(sheets, e, lamps)| lamps.iter().map(move |l| (sheets, e, l)))
@@ -2344,7 +2356,7 @@ impl Preview {
             .map(|((sheets, e, lamps), sheds)| (&sheets[..], &lamps[..], &sheds[..], *e))
             .collect();
         spread(&mut out[used[1] * pw * 4..used[3] * pw * 4], pw * 4, |from, rows| {
-            cast(rows, (used[1] + from / (pw * 4), pw), &quiet, &shots, mid, (taps, lean), &halt);
+            cast(rows, (used[1] + from / (pw * 4), pw), &calm, &shots, mid, (taps, lean), &halt);
         });
         for (c, i, a) in ghosts {
             let (m, zoom) = view(tl, c, (i, 0.), size, seen);
@@ -4352,6 +4364,34 @@ stack(stack(rect(60, 40, { color: '#ff8800' })).merge().depth(1).opacity(t => Ma
             "{} {held} {seen}",
             clear == none
         );
+    }
+
+    // under a light that stands still, clips that stand still are shaded once while small clips move:
+    // the ground and the shadow on it come out the same however fast a small clip flies past,
+    // and a small clip moving inside the shadow of a still clip is still darkened by it
+    #[test]
+    fn still_clips_under_a_still_light_are_shaded_once() {
+        let dir = scratch("shaded-once");
+        let shot = |to: f64, casts: &str| {
+            let src = format!(
+                "settings({{ fps: 30, size: [160, 90], shutter: 180 }})
+stack(color('#04050a'), rect(150, 80, {{ color: '#d0d0d0' }}).centered().pos(0.5, 0.5).depth(1),
+  rect(30, 30).centered().pos(0.3, 0.6).depth(0.5){casts},
+  rect(6, 6, {{ color: '#ff2020' }}).centered().pos(keys([0, 0.29], [1, 0.31]), 0.6).depth(0.55),
+  rect(4, 4, {{ color: '#2ad8ff' }}).centered().pos(keys([0, 0.2], [1, {to}]), 0.2).depth(0.5),
+  light({{ shadow: true }}).rotateY(30), camera({{ lens: 24 }})).for(1)"
+            );
+            Preview::default().frame(&crate::tests::script(&dir, &src), 0.5, (160, 90))
+        };
+        let (slow, fast, bare, below) = (
+            shot(0.4, ".casts('only')"),
+            shot(0.9, ".casts('only')"),
+            shot(0.4, ".opacity(0)"),
+            160 * 4 * 40,
+        );
+        let reds = |px: &[u8]| px.chunks(4).filter(|p| p[2] > 0x80 && p[1] < 0x40).count();
+        assert!(slow[..below] != fast[..below] && slow[below..] == fast[below..]);
+        assert!(reds(&slow) == 0 && reds(&bare) > 0, "{} {}", reds(&slow), reds(&bare));
     }
 
     // a big 3d shape is drawn only where it can reach the frame, with or without a vignette, and not at all when it is
