@@ -2386,8 +2386,8 @@ impl Preview {
         let plain = !self.live && poses.iter().all(|(_, e, lamps)| e.iris == 0. && lamps.is_empty());
         let cam = tl.clips.iter().rev().find(|c| c.kind == Kind::Camera && live(c, t));
         let roam = cam.filter(|_| seen.is_none()).map_or(vec![], |c| leaps(c, nth(c, t, fps), open));
-        let laid = |(j, s): (usize, &Option<(Flat, [usize; 4], f64, bool)>)| {
-            let ((back, span, alpha, mul), f) = ((*s)?, &flats[j]);
+        let laid = |(j, s, part): (usize, Option<(Flat, [usize; 4], f64, bool)>, Option<(usize, usize, [f64; 3])>)| {
+            let ((back, span, alpha, mul), f) = (s?, &flats[j]);
             Some(Sheet {
                 mips: &f.4,
                 depth: f.7.as_deref(),
@@ -2403,13 +2403,14 @@ impl Preview {
                 mul,
                 cut: cuts[j].as_ref().map(|(px, b, how, _)| (&px[..], *b, *how)),
                 nth: j,
+                part,
             })
         };
         let dim = |j: usize| poses.iter().all(|s| s.0[j].is_none_or(|f| f.1 == [0; 4]));
         let lurks = (0..flats.len()).any(|j| dim(j) && poses.iter().any(|s| s.0[j].is_some()));
         let mut reach = vec![false; flats.len()];
         for (found, e, lamps) in poses.iter().filter(|_| lurks) {
-            let sheets: Vec<Sheet> = found.iter().enumerate().filter_map(laid).collect();
+            let sheets: Vec<Sheet> = found.iter().enumerate().filter_map(|(j, s)| laid((j, *s, None))).collect();
             for (_, _, falls, _) in lamps.iter().map(|l| l.sheds(&sheets, e, (size.0 / 2., size.1 / 2.))) {
                 for (_, kept) in falls.iter().enumerate().filter(|f| sheets[f.0].span != [0; 4]) {
                     match kept {
@@ -2419,22 +2420,49 @@ impl Preview {
                 }
             }
         }
-        let moved = (0..flats.len()).filter(|j| reach[*j] || !dim(*j)).filter_map(|j| {
-            let hops = [leaps(flats[j].0, flats[j].1, open), roam.clone()].concat();
-            let at = |a: f64| (a, sheet(a, &see(a), (&flats[j], &cuts[j])).map(|f| f.0));
-            let mut path: Vec<_> = ahead.iter().zip(&poses).map(|(a, s)| (*a, s.0[j].map(|f| f.0))).collect();
-            path.extend(hops.iter().flat_map(|h| [h - 1e-6, h + 1e-6]).map(at));
-            travel(&mut path, &hops, size, plain.then(|| flats[j].4.size()))
-        });
-        let shots = match !stirred && poses.iter().all(|s| s.0 == poses[0].0) {
-            true => 1,
-            false => moved
-                .map(|(across, own)| {
-                    let asked = (across / gap).ceil().clamp(least, most);
-                    own.map_or(asked, |own| asked.min((own * 2.).ceil().max(8.)))
-                })
-                .fold(least, f64::max) as usize,
+        let asks: Vec<(f64, bool, usize)> = (0..flats.len())
+            .map(|j| {
+                let hops = [leaps(flats[j].0, flats[j].1, open), roam.clone()].concat();
+                let at = |a: f64| (a, sheet(a, &see(a), (&flats[j], &cuts[j])).map(|f| f.0));
+                let mut path: Vec<_> = ahead.iter().zip(&poses).map(|(a, s)| (*a, s.0[j].map(|f| f.0))).collect();
+                path.extend(hops.iter().flat_map(|h| [h - 1e-6, h + 1e-6]).map(at));
+                let near = (reach[j] || !dim(j)).then(|| travel(&mut path, &hops, size, plain.then(|| flats[j].4.size())));
+                let (across, own) = near.flatten().unwrap_or((0., None));
+                let (asked, spans) = (
+                    (across / gap).ceil().clamp(least, most),
+                    poses.iter().filter_map(|s| Some(s.0[j]?.1)),
+                );
+                let big = spans.map(|s| (s[1] - s[0]) * (s[3] - s[2])).max().unwrap_or(0);
+                (
+                    own.map_or(asked, |own| asked.min((own * 2.).ceil().max(8.))),
+                    big * 64 < pw * ph && flats[j].0.casts.is_empty() && flats[j].7.is_none() && cuts[j].is_none(),
+                    big,
+                )
+            })
+            .collect();
+        let rests = |c: &Clip, i: f64, tile: (f64, f64), baked: bool| {
+            pose(c, i - open / 2., size, tile, baked) == pose(c, i + open / 2., size, tile, baked)
         };
+        let cover = |small: bool| asks.iter().filter(|a| a.1 == small).map(|a| a.2).sum::<usize>();
+        let apart = poses.iter().all(|s| s.1.iris == 0.)
+            && cover(false) > cover(true)
+            && (0..flats.len()).any(|j| !asks[j].1 && poses.iter().any(|s| s.0[j] != poses[0].0[j]))
+            && flats.iter().all(|f| f.0.casts.is_empty() || rests(f.0, f.1, f.5, f.3))
+            && tl.clips.iter().filter(shining).all(|l| rests(l, nth(l, t, fps), (0., 0.), false));
+        let needs = asks.iter().fold(least, |n, a| n.max(a.0));
+        let shots = match (!stirred && poses.iter().all(|s| s.0 == poses[0].0), apart) {
+            (true, _) => 1,
+            (false, true) => asks.iter().filter(|a| !a.1).fold(least, |n, a| n.max(a.0)) as usize,
+            (false, false) => needs as usize,
+        };
+        let finer = match shots {
+            1 => 1,
+            _ => ((needs / shots as f64).ceil() as usize)
+                .next_power_of_two()
+                .min(1 << (most as usize / shots).max(1).ilog2()),
+        };
+        let between = |g: usize| ((g as f64 + 0.5) / (shots * finer) as f64 - 0.5) * open;
+        let eyes: Vec<Eye> = (0..if finer > 1 { shots * finer } else { 0 }).map(|g| see(between(g))).collect();
         let all: Vec<_> = (0..shots).map(|n| shot(((n as f64 + 0.5) / shots as f64 - 0.5) * open)).collect();
         for (j, at, fit, k, left) in late {
             let (c, size) = (flats[j].0, flats[j].4.size());
@@ -2477,20 +2505,33 @@ impl Preview {
         } else {
             still
         };
-        let quiet: Vec<Sheet> = (all[0].0.iter().enumerate()).filter(|f| still[f.0]).filter_map(laid).collect();
+        let quiet: Vec<Sheet> = (all[0].0.iter().enumerate())
+            .filter(|f| still[f.0])
+            .filter_map(|(j, s)| laid((j, *s, None)))
+            .collect();
         let spans = all
             .iter()
             .flat_map(|s| &s.0)
             .filter_map(|f| Some(f.as_ref()?.1))
             .map(|s| [s[0], s[2], s[1], s[3]]);
-        let mut used = spans.fold([0; 4], join);
+        let used = spans.fold([0; 4], join);
         let (all, mid, halt): (Vec<_>, _, _) = (
             all.iter()
-                .map(|(found, e, lamps)| {
-                    let loose = found.iter().enumerate().filter_map(|(j, s)| match still[j] {
-                        true if dark || flats[j].0.casts.is_empty() => None,
-                        true => laid((j, &s.map(|s| (s.0, [0; 4], s.2, s.3)))),
-                        false => laid((j, s)),
+                .enumerate()
+                .map(|(k, (found, e, lamps))| {
+                    let loose = found.iter().enumerate().flat_map(|(j, s)| {
+                        let (n, whole) = match still[j] {
+                            true => ((!dark && !flats[j].0.casts.is_empty()) as usize, s.map(|s| (s.0, [0; 4], s.2, s.3))),
+                            false => (if asks[j].1 { finer } else { 1 }, *s),
+                        };
+                        let (f, eyes, laid, sheet, between) = ((&flats[j], &cuts[j]), &eyes, &laid, &sheet, &between);
+                        (0..n).filter_map(move |i| match n {
+                            1 => laid((j, whole, None)),
+                            _ => {
+                                let sub = sheet(between(k * n + i), &eyes[k * n + i], f)?;
+                                laid((j, Some(sub), Some((i, n, whole.map_or(sub.0, |w| w.0)[2]))))
+                            }
+                        })
                     });
                     (loose.collect::<Vec<_>>(), e, lamps)
                 })
@@ -2498,6 +2539,9 @@ impl Preview {
             (size.0 / 2., size.1 / 2.),
             self.halt.clone(),
         );
+        let own = all.iter().flat_map(|s| &s.0).filter(|s| s.part.is_some());
+        let whole = finer == 1;
+        let mut used = own.map(|s| [s.span[0], s.span[2], s.span[1], s.span[3]]).fold(used, join);
         let hush: Vec<Sheds> = all[0].2.iter().map(|l| l.sheds(&quiet, all[0].1, mid)).collect();
         let calm: Shot = (&quiet, all[0].2, &hush, all[0].1);
         let pairs: Vec<_> = all
@@ -2518,7 +2562,11 @@ impl Preview {
             .map(|((sheets, e, lamps), sheds)| (&sheets[..], &lamps[..], &sheds[..], *e))
             .collect();
         spread(&mut out[used[1] * pw * 4..used[3] * pw * 4], pw * 4, |from, rows| {
-            cast(rows, (used[1] + from / (pw * 4), pw), &calm, &shots, mid, (taps, lean), &halt);
+            let at = (used[1] + from / (pw * 4), pw);
+            match whole {
+                true => cast::<false>(rows, at, &calm, &shots, mid, (taps, lean), &halt),
+                false => cast::<true>(rows, at, &calm, &shots, mid, (taps, lean), &halt),
+            }
         });
         for (c, i, a) in ghosts {
             let (m, zoom) = view(tl, c, (i, 0.), size, seen);
@@ -4529,6 +4577,28 @@ stack(color('#04050a'), rect(150, 80, {{ color: '#d0d0d0' }}).centered().pos(0.5
         let reds = |px: &[u8]| px.chunks(4).filter(|p| p[2] > 0x80 && p[1] < 0x40).count();
         assert!(slow[..below] != fast[..below] && slow[below..] == fast[below..]);
         assert!(reds(&slow) == 0 && reds(&bare) > 0, "{} {}", reds(&slow), reds(&bare));
+    }
+
+    // a small fast clip does not set how often the whole frame is drawn for motion blur: a larger clip
+    // comes out as it does beside a small clip that stands still, and the small one still blurs
+    // into an unbroken streak; a fast clip that is not small does change the larger one
+    #[test]
+    fn small_fast_clips_blur_between_the_frame_samples() {
+        let dir = scratch("specks");
+        let shot = |side: usize, x: &str| {
+            let src = format!(
+                "settings({{ fps: 30, size: [160, 90], shutter: 180 }})
+stack(color('#000000'), rect(100, 40, {{ color: '#808080' }}).centered().pos(t => 0.3 + 0.75 * t, 0.5).depth(0.1),
+  rect({side}, {side}, {{ color: '#ffffff' }}).centered().pos(t => {x}, 0.1).depth(0)).for(1)"
+            );
+            Preview::default().frame(&crate::tests::script(&dir, &src), 0.5, (160, 90))
+        };
+        let (still, small, big, below) = (shot(4, "0.5"), shot(4, "-4 + 9 * t"), shot(16, "-4 + 9 * t"), 160 * 4 * 20);
+        assert!(small[below..] == still[below..] && big[below..] != still[below..]);
+        let row: Vec<u8> = small[160 * 4 * 9..][..160 * 4].chunks(4).map(|p| p[0]).collect();
+        let lit = |p: &u8| *p > 0;
+        let (from, to) = (row.iter().position(lit).unwrap(), row.iter().rposition(lit).unwrap());
+        assert!(to - from > 20 && row[from..to].iter().all(lit), "{:?}", &row[from..=to]);
     }
 
     // a caster that is never seen and whose shadow reaches nothing seen does not set how often the

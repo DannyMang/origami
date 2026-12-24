@@ -123,6 +123,7 @@ mod tests {
             mul: false,
             cut: None,
             nth: 0,
+            part: None,
         }
     }
 

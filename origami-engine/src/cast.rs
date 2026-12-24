@@ -521,6 +521,7 @@ pub struct Sheet<'a> {
     pub mul: bool,
     pub cut: Option<(&'a [u8], [usize; 4], (bool, bool))>,
     pub nth: usize,
+    pub part: Option<(usize, usize, [f64; 3])>,
 }
 
 impl Sheet<'_> {
@@ -829,7 +830,7 @@ fn flick<'a>(live: &mut Vec<Live<'a>>, (sheets, tops): (&'a [Sheet<'a>], &[usize
     }
 }
 
-fn rank<'a>(order: &mut Vec<Rank<'a>>, fixed: &[Live<'a>], moved: &[Live<'a>], (x, y): (usize, usize)) {
+fn rank<'a, const S: bool>(order: &mut Vec<Rank<'a>>, fixed: &[Live<'a>], moved: &[Live<'a>], (x, y): (usize, usize)) {
     let q = |s: &Sheet| match s.depth {
         Some(_) => f64::INFINITY,
         None => s.back[2][0] * (x as f64 + 0.5) + s.back[2][1] * (y as f64 + 0.5) + s.back[2][2],
@@ -840,11 +841,14 @@ fn rank<'a>(order: &mut Vec<Rank<'a>>, fixed: &[Live<'a>], moved: &[Live<'a>], (
     if order.iter().any(|o| covers(&[1.; 4], o.1.1)) {
         order.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
     }
+    if S {
+        order.sort_by_key(|o| o.1.1.part.is_none());
+    }
 }
 
 #[inline(always)]
-fn hit<'a>(hits: &mut Vec<Hit<'a>>, hid: &mut f64, (z, ink): (f64, [f64; 4]), s: &'a Sheet<'a>) {
-    if covers(&ink, s) {
+fn hit<'a, const S: bool>(hits: &mut Vec<Hit<'a>>, hid: &mut f64, (z, ink): (f64, [f64; 4]), s: &'a Sheet<'a>) {
+    if (!S || s.part.is_none()) && covers(&ink, s) {
         *hid = hid.max(1. / (z * (1. + 1e-3)));
     }
     hits.push((z, ink, s));
@@ -907,24 +911,54 @@ fn lit((z, ink): (f64, [f64; 4]), s: &Sheet, (x, y): (usize, usize), shot: &Shot
 }
 
 #[inline(always)]
+fn paint(d: &mut [u8], ink: [f64; 4], s: &Sheet) {
+    for i in 0..3 {
+        let tone = if s.mul {
+            ink[i] * (d[i] as f64 + 255. - d[3] as f64) / 255.
+        } else {
+            ink[i]
+        };
+        d[i] = (tone * s.alpha + d[i] as f64 * (1. - ink[3] * s.alpha)).round() as u8;
+    }
+    d[3] = (d[3] as f64 + (255. - d[3] as f64) * ink[3] * s.alpha).round() as u8;
+}
+
+#[inline(always)]
 fn lay(d: &mut [u8], hits: &[Hit], (x, y): (usize, usize), shot: &Shot, near: &mut [Near], mid: (f64, f64)) {
     let under = hits.iter().rposition(|(_, ink, s)| covers(ink, s)).unwrap_or(0);
     for (z, ink, s) in &hits[under..] {
-        let ink = lit((*z, *ink), s, (x, y), shot, near, mid);
-        for i in 0..3 {
-            let tone = if s.mul {
-                ink[i] * (d[i] as f64 + 255. - d[3] as f64) / 255.
-            } else {
-                ink[i]
-            };
-            d[i] = (tone * s.alpha + d[i] as f64 * (1. - ink[3] * s.alpha)).round() as u8;
-        }
-        d[3] = (d[3] as f64 + (255. - d[3] as f64) * ink[3] * s.alpha).round() as u8;
+        paint(d, lit((*z, *ink), s, (x, y), shot, near, mid), s);
     }
 }
 
 #[inline(never)]
-fn pass<'a>(
+fn each(d: &mut [u8], hits: &mut [Hit], (x, y): (usize, usize), shot: &Shot, near: &mut [Near], mid: (f64, f64)) {
+    let Some(n) = hits.iter().find_map(|h| Some(h.2.part?.1)) else {
+        stack(hits);
+        return lay(d, hits, (x, y), shot, near, mid);
+    };
+    for h in hits.iter_mut() {
+        if let Some((_, _, level)) = h.2.part {
+            h.0 = 1. / (level[0] * (x as f64 + 0.5) + level[1] * (y as f64 + 0.5) + level[2]);
+        }
+    }
+    stack(hits);
+    for h in hits.iter_mut() {
+        h.1 = lit((h.0, h.1), h.2, (x, y), shot, near, mid);
+    }
+    let (base, mut sum) = ([d[0], d[1], d[2], d[3]], [0; 4]);
+    for i in 0..n {
+        d.copy_from_slice(&base);
+        let now = || hits.iter().filter(|h| h.2.part.is_none_or(|p| p.0 == i));
+        let under = now().enumerate().filter(|(_, h)| covers(&h.1, h.2)).last().map_or(0, |h| h.0);
+        now().skip(under).for_each(|h| paint(d, h.1, h.2));
+        (0..4).for_each(|c| sum[c] += d[c] as usize);
+    }
+    (0..4).for_each(|c| d[c] = ((sum[c] + n / 2) / n) as u8);
+}
+
+#[inline(never)]
+fn pass<'a, const S: bool>(
     out: &mut [u8],
     y: usize,
     edges: &[(usize, usize, usize, bool)],
@@ -942,17 +976,21 @@ fn pass<'a>(
         if across.is_empty() {
             continue;
         }
-        rank(order, &[], live, (from, y));
+        rank::<S>(order, &[], live, (from, y));
         for x in across {
             hits.clear();
             let mut hid = 0.;
             for &(_, (_, s, top), _) in order.iter() {
                 if let Ok(Some(got)) = ink(s, shot.3, (x, y), top, iris, fine, hid) {
-                    hit(hits, &mut hid, got, s);
+                    hit::<S>(hits, &mut hid, got, s);
                 }
             }
-            stack(hits);
-            lay(&mut out[x * 4..][..4], hits, (x, y), shot, near, mid);
+            if S {
+                each(&mut out[x * 4..][..4], hits, (x, y), shot, near, mid);
+            } else {
+                stack(hits);
+                lay(&mut out[x * 4..][..4], hits, (x, y), shot, near, mid);
+            }
         }
     }
 }
@@ -960,7 +998,7 @@ fn pass<'a>(
 type Memo = (usize, Option<(f64, [f64; 4])>);
 
 #[inline(never)]
-fn sweep<'a>(
+fn sweep<'a, const S: bool>(
     row: &mut [u8],
     (y, pw, across): (usize, usize, std::ops::Range<usize>),
     (orders, turns): (&[Vec<Rank<'a>>], &[(usize, u32)]),
@@ -992,11 +1030,15 @@ fn sweep<'a>(
                     false => ink(s, shot.3, (x, y), top, iris, fine, hid),
                 };
                 if let Ok(Some(got)) = got {
-                    hit(hits, &mut hid, got, s);
+                    hit::<S>(hits, &mut hid, got, s);
                 }
             }
-            stack(hits);
-            lay(d, hits, (x, y), shot, &mut near[k], mid);
+            if S {
+                each(d, hits, (x, y), shot, &mut near[k], mid);
+            } else {
+                stack(hits);
+                lay(d, hits, (x, y), shot, &mut near[k], mid);
+            }
             let v = u32::from_le_bytes([d[0], d[1], d[2], d[3]]);
             sum = [sum[0] + (v & 0xff00ff) * times, sum[1] + (v >> 8 & 0xff00ff) * times];
         }
@@ -1005,7 +1047,7 @@ fn sweep<'a>(
     }
 }
 
-pub fn cast(
+pub fn cast<const S: bool>(
     rows: &mut [u8],
     (top, pw): (usize, usize),
     still: &Shot,
@@ -1083,7 +1125,7 @@ pub fn cast(
         }
         if !mixed && (marks[0] > 0 || n == 1) {
             let l = (marks[0] == 0) as usize;
-            pass(
+            pass::<S>(
                 row,
                 y,
                 &edges,
@@ -1102,7 +1144,7 @@ pub fn cast(
             sums[lo..hi].fill(0);
             for (k, (shot, iris)) in shots.iter().zip(&irises).enumerate() {
                 once[lo..hi].copy_from_slice(&row[lo..hi]);
-                pass(
+                pass::<S>(
                     &mut once,
                     y,
                     &edges[own(k + 1)],
@@ -1133,7 +1175,7 @@ pub fn cast(
                 .enumerate()
                 .filter(|(k, _)| run.iter().any(|r| r.1 == 0 || r.1 == k + 1))
             {
-                rank(order, &live[0], &live[k + 1], (run[0].0, y));
+                rank::<S>(order, &live[0], &live[k + 1], (run[0].0, y));
             }
             let ends = runs.peek().map_or(run[0].0, |next| next[0].0);
             if loose == 0 && live[0].is_empty() {
@@ -1145,7 +1187,7 @@ pub fn cast(
                 let rest = (0..n).find(|k| live[k + 1].is_empty()).unwrap_or(0);
                 turns.push((rest, (n - turns.len()) as u32));
             }
-            sweep(
+            sweep::<S>(
                 row,
                 (y, pw, run[0].0..ends),
                 (&orders, &turns),
@@ -1275,7 +1317,7 @@ mod tests {
                 let sheet = |mips| sheet(mips, back, span);
                 let ground: Vec<u8> = (0..320 * 180 * 4).map(|i| (i % 251) as u8).collect();
                 let mut rows = ground.clone();
-                cast(
+                cast::<false>(
                     &mut rows,
                     (0, 320),
                     &(&[], &[], &[], &e),
@@ -1409,7 +1451,7 @@ mod tests {
                 let draw = |mips: &Mips| {
                     let mut rows: Vec<u8> = (0..320 * 180 * 4).map(|i| (i % 251) as u8).collect();
                     let sheet = sheet(mips, back, span);
-                    cast(
+                    cast::<false>(
                         &mut rows,
                         (0, 320),
                         &(&[], &[], &[], &e),
@@ -1478,7 +1520,7 @@ mod tests {
                 depth: Some(&d),
                 ..sheet(&mips, [[0.; 3]; 3], d.span(&e).unwrap())
             };
-            cast(
+            cast::<false>(
                 &mut px,
                 (0, 64),
                 &(&[], &[], &[], &e),
@@ -1507,6 +1549,7 @@ mod tests {
             Sheet {
                 alpha,
                 nth,
+                part: None,
                 ..sheet(&inks[nth], back, span)
             }
         };
@@ -1520,7 +1563,7 @@ mod tests {
         let draw = |still: &[Sheet], lists: &[Vec<Sheet>]| {
             let (mut px, halt) = ([7, 9, 11, 255].repeat(320 * 180), AtomicBool::new(false));
             let shots: Vec<Shot> = lists.iter().map(|l| (&l[..], &[][..], &[][..], &e)).collect();
-            cast(&mut px, (0, 320), &(still, &[], &[], &e), &shots, (160., 90.), (4, false), &halt);
+            cast::<false>(&mut px, (0, 320), &(still, &[], &[], &e), &shots, (160., 90.), (4, false), &halt);
             px
         };
         for a in [0.8, 1.] {
@@ -1565,11 +1608,12 @@ mod tests {
             .enumerate()
             .map(|(nth, (mips, a))| Sheet {
                 nth,
+                part: None,
                 ..sheet(mips, [[s, 0., 0.], [0., s, 0.], [s * a, 0., s * (1. - a * 40.499)]], [0, 64, 0, 36])
             })
             .collect();
         let mut rows = vec![0; 64 * 36 * 4];
-        cast(
+        cast::<false>(
             &mut rows,
             (0, 64),
             &(&[], &[], &[], &e),
