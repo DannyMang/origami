@@ -679,6 +679,21 @@ fn pow(x: f64, n: f64) -> f64 {
     x.powf(std::hint::black_box(n))
 }
 
+fn curve([x1, y1, x2, y2]: [f64; 4], x: f64) -> f64 {
+    let at = |p: f64, q: f64, s: f64| 3. * p * s * pow(1. - s, 2.) + 3. * q * s * s * (1. - s) + pow(s, 3.);
+    let (mut lo, mut hi) = (0., 1.);
+    for _ in 0..24 {
+        let mid = (lo + hi) / 2.;
+        if at(x1, x2, mid) < x { lo = mid } else { hi = mid }
+    }
+    at(y1, y2, (lo + hi) / 2.)
+}
+
+fn bezier(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
+    let mut num = |i: usize| args.get_or_undefined(i).to_number(cx);
+    Ok(curve([num(0)?, num(1)?, num(2)?, num(3)?], num(4)?).into())
+}
+
 fn ease(e: usize, x: f64) -> f64 {
     let out = |x: f64| 1. - pow(1. - x, 3.);
     match e {
@@ -710,10 +725,19 @@ fn ramp(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
         return Ok(JsValue::undefined());
     };
     let (t, v): (Vec<f64>, Vec<f64>) = keys.iter().map(|k| (k.0, k.1)).unzip();
+    let mut bends = vec![None; keys.len()];
+    if let Some(all) = list(args.get_or_undefined(5)) {
+        for (j, bend) in bends.iter_mut().enumerate().skip(1) {
+            if let Some(p) = list(&all.get(j, cx)?) {
+                let mut num = |i: usize| p.get(i, cx)?.to_number(cx);
+                *bend = Some([num(0)?, num(1)?, num(2)?, num(3)?]);
+            }
+        }
+    }
     let named = |(j, k): (usize, &(f64, f64, JsValue))| match k.2.as_string() {
         _ if j == 0 || k.2.is_undefined() => Some(0),
         Some(s) => EASES.iter().position(|n| s == *n),
-        None => None,
+        None => bends[j].map(|_| EASES.len()),
     };
     let Some(e) = keys.iter().enumerate().map(named).collect::<Option<Vec<usize>>>() else {
         return Ok(JsValue::undefined());
@@ -747,7 +771,7 @@ fn ramp(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
                     5 => h * (lean(i - 1) * (pow(s, 3.) - 2. * s * s + s) + lean(i) * (pow(s, 3.) - s * s)),
                     _ => 0.,
                 };
-                v[i - 1] + (v[i] - v[i - 1]) * ease(e[i], s) + glide
+                v[i - 1] + (v[i] - v[i - 1]) * bends[i].map_or_else(|| ease(e[i], s), |b| curve(b, s)) + glide
             }
         })
     };
@@ -979,6 +1003,7 @@ fn boot() -> Context {
         (js_string!("__plain"), plain),
         (js_string!("__dots"), dots),
         (js_string!("__ramp"), ramp),
+        (js_string!("__bezier"), bezier),
         (js_string!("__keep"), keep),
         (js_string!("__json"), json),
         (js_string!("__sampling"), sampled),
@@ -2013,6 +2038,27 @@ const k = [[0.1, 123456789.123, 'overshootOut'], [0.6, 0, 'overshootOut'], [0.9,
   [1.5, 7, 'smooth'], [1.8, -0, 'smooth'], [2.1, 2, 'slowInSlowOut'], [2.5, 0.25, 'slowIn'], [3, 1, 'step']]
 const f = keys(...k), all = __ramp(k, 4, 240, 60, [1 / 3])
 if (!all.every((v, i) => Object.is(v, f(i / 60 - 1 / 3, 4)))) throw new Error('eased keys differ')
+text('a')");
+    }
+
+    // a bezier() ease worked out natively, alone or for all keys at once, gives the very same numbers as the
+    // curve solved in the script
+    #[test]
+    fn bezier_eases_are_exact() {
+        tl("settings({ fps: 60 })
+const solved = (x1, y1, x2, y2) => x => {
+  const B = (p, q, s) => 3 * p * s * (1 - s) ** 2 + 3 * q * s * s * (1 - s) + s ** 3
+  let lo = 0, hi = 1
+  for (let i = 0; i < 24; i++) B(x1, x2, (lo + hi) / 2) < x ? lo = (lo + hi) / 2 : hi = (lo + hi) / 2
+  return B(y1, y2, (lo + hi) / 2)
+}
+for (const c of [[0.3, 0, 0.6, 1], [0.65, 0, 0.15, 1], [0, 0, 1, 1], [0.2, -1.7, 0.4, 2.3], [2, 0.1, -1, 0.9]]) {
+  const ease = bezier(...c), own = solved(...c)
+  for (const x of [0, 1e-9, 0.1, 1 / 3, 0.5, 0.75, 0.999, 1, -1, 2, NaN]) if (!Object.is(ease(x), own(x))) throw new Error('ease differs at ' + x)
+  const k = e => [[0.1, 5, e], [0.6, 0.25, e], [1.1, -3.5, 'smooth'], [1.4, 7, 'smooth'], [1.7, 1e-9, e]]
+  const f = keys(...k(own)), all = __ramp(k(ease), 2, 120, 60, [1 / 3], [0, 1, 4].reduce((a, j) => (a[j] = c, a), Array(5).fill()))
+  if (!all.every((v, i) => Object.is(v, f(i / 60 - 1 / 3, 2)))) throw new Error('keys differ')
+}
 text('a')");
     }
 
@@ -3172,7 +3218,7 @@ const out = ['fetch', 'XMLHttpRequest', 'WebSocket', 'require', 'process', 'Deno
 text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
         assert_eq!(
             tl(src).clips[0].label,
-            "__assigns __at __claim __d __dots __file __font __give __json __keep __late __lut __measure __model __n __out __plain __prep __probe __ramp __read __sampling __split __src __tag __take __used"
+            "__assigns __at __bezier __claim __d __dots __file __font __give __json __keep __late __lut __measure __model __n __out __plain __prep __probe __ramp __read __sampling __split __src __tag __take __used"
         );
     }
 
