@@ -5,8 +5,10 @@ use crate::{
     lut::{self, Stamp, bands, spread},
     memo::{films, key, memo},
     model::{Film, SIDE, deep, lights, lit, look, shade, view},
-    pixels::{blit, crop, join, lift, meet, nudge, shows, solid, spin, straight, under, wider, wipe},
-    place::{alpha, drifts, frozen, grown, held, live, nth, part, place, plain, seat, stays, steady, unmoved, values, within},
+    pixels::{KEPT, Level, Small, blit, crop, halvings, join, lift, meet, nudge, shows, solid, spin, straight, under, wider, wipe},
+    place::{
+        alpha, drifts, frozen, grown, held, inky, live, nth, part, place, plain, seat, stays, steady, unmoved, unseen, values, within,
+    },
     shade::{Lamp, Lens, Map, Sheds, Up, inked, up},
     shape,
     space::{Eye, Flat, Look, ahead, drift, eye, flip, framed, frustum, inverse, mul, plane, pose, sharp, window},
@@ -31,7 +33,7 @@ use std::{
     process::{Child, Command, Output, Stdio},
     ptr,
     sync::{
-        Arc, LazyLock, Mutex,
+        Arc, LazyLock, Mutex, Weak,
         atomic::AtomicBool,
         mpsc::{self, Receiver, Sender, TryRecvError},
     },
@@ -41,6 +43,7 @@ use std::{
 
 type Key = (String, usize, usize, [usize; 4]);
 type Px = Arc<Vec<u8>>;
+type Shrunk = HashMap<usize, (Weak<Vec<u8>>, Vec<Level>, [f64; 2])>;
 type Copied = ((u64, (usize, usize), u64, bool), Vec<(usize, u32)>, (Px, [usize; 4]), Trail);
 type Layer = (Px, (usize, usize), (i64, i64), [usize; 4]);
 type Laid = Arc<(Vec<Glyph>, usize, usize)>;
@@ -648,6 +651,22 @@ fn kept<K: Hash + Eq, V: Clone>(now: &mut HashMap<K, V>, was: &mut HashMap<K, V>
     now.entry(key).or_insert_with_key(|k| was.remove(k).unwrap_or_else(make)).clone()
 }
 
+fn shrunk<'a>([now, was]: &'a mut [Shrunk; 2], px: &'a Px, size: (usize, usize), k: f64) -> Option<Small<'a>> {
+    if !(k > 0. && k < 0.6) {
+        return None;
+    }
+    let (_, levels, [most, _]) = now.entry(Arc::as_ptr(px) as usize).or_insert_with_key(|at| {
+        let Some((px, mut levels, [most, before])) = was.remove(at) else {
+            return (Arc::downgrade(px), vec![], [0.; 2]);
+        };
+        let larger = halvings(most).0.saturating_sub(1 + (most != before) as usize).min(KEPT - 1);
+        levels.iter_mut().take(larger).for_each(|l| *l = Level::default());
+        (px, levels, [0., most])
+    });
+    *most = most.max(k);
+    Small::new(px, size, levels, k)
+}
+
 fn inside(tl: &Timeline, id: u32, t: f64) -> Vec<&Clip> {
     let mut ids = vec![id];
     loop {
@@ -848,6 +867,7 @@ pub struct Preview {
     most_held: usize,
     was: (HashMap<String, Option<Px>>, HashMap<String, Laid>),
     mips: [HashMap<usize, Arc<Mips>>; 2],
+    small: [Shrunk; 2],
     groups: [HashMap<Spot, Held>; 2],
     lately: [HashMap<u32, (u8, bool)>; 2],
     twins: Vec<(Clip, String, Px)>,
@@ -893,6 +913,7 @@ impl Default for Preview {
             most_held: 0,
             was: Default::default(),
             mips: Default::default(),
+            small: Default::default(),
             groups: Default::default(),
             lately: Default::default(),
             twins: vec![],
@@ -1383,6 +1404,9 @@ impl Preview {
         let (tw, th, fps) = (tw as usize, th as usize, tl.fps);
         let len = cut[2] * cut[3] * 4;
         let i = nth(c, t, fps as f64) as usize;
+        if c.depth.is_none() && inky(c) && unseen(c, frame, (tw as f64, th as f64), i as f64) {
+            return None;
+        }
         if c.kind == Kind::Group {
             let cast = || tl.clips.iter().filter(|m| m.into == c.id && m.video && live(m, t));
             let flat = cast().all(frozen);
@@ -1459,6 +1483,11 @@ impl Preview {
                 Some(_) => [0; 4],
                 None => whole,
             };
+            let step = match c.depth.is_some() || matches!(c.scale, Val::Fixed(_)) {
+                true => 1,
+                false => 1 << (KEPT + 1),
+            };
+            let area = [area[0] / step * step, area[1] / step * step, area[2], area[3]];
             let (w, h) = (area[2] - area[0], area[3] - area[1]);
             let px = if area == raw.1 {
                 raw.0.clone()
@@ -1474,7 +1503,7 @@ impl Preview {
             if !still {
                 return window;
             }
-            let (px, [x, y, w, h]) = match (now == c.fx || c.depth.is_some()).then(|| crop(px.clone(), (w, h))) {
+            let (px, [x, y, w, h]) = match (now == c.fx || c.depth.is_some()).then(|| crop(px.clone(), (w, h), step)) {
                 Some(part) if !most(part.1[2], part.1[3]) => part,
                 _ => (px, [0, 0, w, h]),
             };
@@ -1716,7 +1745,7 @@ impl Preview {
         snap: bool,
     ) -> [usize; 4] {
         let ((w, h), q, turn) = ((pw as f64, ph as f64), grown(c, i as f64), c.rotate.at(i));
-        let mul = c.blend == "multiply";
+        let (mul, sized) = (c.blend == "multiply", !matches!(c.scale, Val::Fixed(_)));
         let skip = std::mem::take(&mut self.skip);
         let mid = |tw, th| match snap {
             true => {
@@ -1787,19 +1816,9 @@ impl Preview {
                     }
                 }
             }
-            return under(
-                out,
-                (pw, ph),
-                &px,
-                (sw, sh),
-                q * tw as f64 / sw as f64,
-                turn,
-                at,
-                a,
-                mul,
-                cut,
-                &skip,
-            );
+            let q = q * tw as f64 / sw as f64;
+            let small = shrunk(&mut self.small, &px, (cut[2], cut[3]), if sized { q } else { 1. });
+            return under(out, (pw, ph), &px, (sw, sh), q, turn, at, a, mul, cut, &skip, small);
         }
         if !c.fx.is_empty() {
             let mut own = vec![0; out.len()];
@@ -1848,16 +1867,23 @@ impl Preview {
         }
         let mut used = [0; 4];
         if !c.background.is_empty() {
-            let plate = Arc::new(text::flat(&c.background, tw * th));
-            let plate = c
-                .grade
-                .as_ref()
-                .map_or(plate.clone(), |g| grade::paint(g, plate, (*tw, *th), [0, 0, *tw, *th], vec![]));
-            used = blit(out, (pw, ph), &plate, (*tw, *th), q, turn, mid, a, mul, [0, 0, *tw, *th]);
+            let flat = || {
+                let plate = Arc::new(text::flat(&c.background, tw * th));
+                Some(match &c.grade {
+                    Some(g) => grade::paint(g, plate, (*tw, *th), [0, 0, *tw, *th], vec![]),
+                    None => plate,
+                })
+            };
+            let plate = kept(&mut self.stills, &mut self.was.0, format!("{}|plate", key()), flat).unwrap_or_default();
+            let (cut, small) = (
+                [0, 0, *tw, *th],
+                shrunk(&mut self.small, &plate, (*tw, *th), if sized { q } else { 1. }),
+            );
+            used = under(out, (pw, ph), &plate, (*tw, *th), q, turn, mid, a, mul, cut, &[], small);
         }
         for g in glyphs.iter().filter(|g| g.i < n && g.w > 0) {
             let mut at = (g.x as f64 + g.w as f64 / 2., g.y as f64 + g.h as f64 / 2.);
-            let (mut ps, mut pr, mut pa, mut dx, mut dy) = (1., 0., 1., 0., 0.);
+            let (mut ps, mut pr, mut pa, mut dx, mut dy, mut grows) = (1., 0., 1., 0., 0., sized);
             for j in of(g.i) {
                 let (p, b) = (&c.parts[j], boxes[j]);
                 let pc = ((b.0 + b.2) as f64 / 2., (b.1 + b.3) as f64 / 2.);
@@ -1865,9 +1891,11 @@ impl Preview {
                 at = (pc.0 + v.0, pc.1 + v.1);
                 (ps, pr, pa) = (ps * p.scale.at(i), pr + p.rotate.at(i), pa * p.opacity.at(i));
                 (dx, dy) = (dx + p.x.at(i) * w, dy + p.y.at(i) * h);
+                grows |= !matches!(p.scale, Val::Fixed(_));
             }
             let u = spin((at.0 - *tw as f64 / 2., at.1 - *th as f64 / 2.), q, turn);
-            let drawn = blit(
+            let small = shrunk(&mut self.small, &g.px, (g.w, g.h), if grows { q * ps } else { 1. });
+            let drawn = under(
                 out,
                 (pw, ph),
                 &g.px,
@@ -1878,6 +1906,8 @@ impl Preview {
                 (a * pa).min(1.),
                 mul,
                 [0, 0, g.w, g.h],
+                &[],
+                small,
             );
             used = join(used, drawn);
         }
@@ -1987,9 +2017,13 @@ impl Preview {
             }
             let hidden = !warm
                 && (a <= 0.
-                    || c.casts.is_empty() && ahead(&mul(&front.view, &turn(0.)), &front, size, 4.) == 0 && {
-                        let eyes = eyes.get_or_insert_with(&times);
-                        eyes.iter().all(|(s, e)| ahead(&mul(&e.view, &turn(*s)), e, size, 4.) == 0)
+                    || c.casts.is_empty() && {
+                        let mut all = |f: &dyn Fn(&(f64, Eye)) -> bool| f(&(0., front)) && eyes.get_or_insert_with(&times).iter().all(f);
+                        let span = if baked { size } else { (tw, th) };
+                        let off = || plane(&turn(0.), &front, (pw + 32, ph + 32), span).is_none_or(|(_, p)| p[0] == p[1] || p[2] == p[3]);
+                        let still = open == 0. || unmoved(c, i.saturating_sub(1), i + 1);
+                        inky(c) && still && off() && all(&|(_, e)| *e == front)
+                            || all(&|(s, e)| ahead(&mul(&e.view, &turn(*s)), e, size, 4.) == 0)
                     });
             let (left, whole) = self.lately[1].get(&c.id).copied().unwrap_or_default();
             if hidden && left == 0 {
@@ -2015,7 +2049,6 @@ impl Preview {
                 self.moved(&mut own, &bare, at, tl, (pw, ph), k, i, 1., false);
                 Some((Arc::new(straight(own)), (pw, ph), [0, 0, pw, ph], (tw, th), (1., 1.), [0; 4]))
             } else {
-                let up = matches!(c.kind, Kind::Text | Kind::Rect | Kind::Line | Kind::Path | Kind::Star);
                 let seen = [(0., &front), (-open / 2., &ends[0]), (open / 2., &ends[1])]
                     .map(|(a, e)| (pose(c, i as f64 + a, size, (tw, th), false), e));
                 let grain = |m: &Clip| m.fx.iter().any(|f| matches!(f, Fx::Noise(..) | Fx::Fractal { .. }));
@@ -2027,7 +2060,7 @@ impl Preview {
                     true => ((c.w as f64).max(size.0) / tw).min((c.h as f64).max(size.1) / th),
                     false => f64::INFINITY,
                 };
-                let fine = sharp(&seen, (tw, th), (up, c.projected() || small, c.projected())).min(most);
+                let fine = sharp(&seen, (tw, th), (inky(c), c.projected() || small, c.projected())).min(most);
                 let fill = fine < 1. && matches!(c.kind, Kind::Rect | Kind::Line | Kind::Image | Kind::Color);
                 let (fit, near) = ((size.0 * fine, size.1 * fine), tw * th * fine * fine / (size.0 * size.1));
                 let full = || {
@@ -2610,6 +2643,7 @@ impl Preview {
         self.at = t;
         let was = std::mem::replace(&mut self.was, (std::mem::take(&mut self.stills), std::mem::take(&mut self.texts)));
         self.mips[1] = std::mem::take(&mut self.mips[0]);
+        self.small[1] = std::mem::take(&mut self.small[0]);
         self.groups[1] = std::mem::take(&mut self.groups[0]);
         self.lately[1] = std::mem::take(&mut self.lately[0]);
         self.depths[1] = std::mem::take(&mut self.depths[0]);
@@ -2673,6 +2707,7 @@ mod tests {
     use super::*;
     use crate::{
         export::hold,
+        pixels::READ,
         tests::{TIDY, clip, film, scratch, script, timeline},
     };
     use std::process::Command;
@@ -4591,6 +4626,96 @@ stack(stack(rect(60, 40, { color: '#ff8800' })).merge().depth(1).opacity(t => Ma
             [vec![9], vec![9, 5], vec![5, 7], vec![5, 7]]
         );
         assert!(left(1, 9).is_empty());
+    }
+
+    // a layer held small keeps only the copies it is drawn from, and one whose size sways makes none of them again
+    #[test]
+    fn small_layers_keep_the_copies_they_draw() {
+        let (px, mut small): (Px, [Shrunk; 2]) = (Arc::new(vec![255; 64 * 64 * 4]), Default::default());
+        let mut held = |ks: &[f64]| {
+            small[1] = std::mem::take(&mut small[0]);
+            for &k in ks {
+                assert!(shrunk(&mut small, &px, (64, 64), k).is_some());
+            }
+            let levels = &small[0].values().next().unwrap().1;
+            levels.iter().map(|l| (l.0.len(), l.0.as_ptr() as usize)).collect::<Vec<_>>()
+        };
+        let sizes = |levels: Vec<(usize, usize)>| levels.iter().map(|l| l.0).collect::<Vec<_>>();
+        assert_eq!(sizes(held(&[0.1 + 1e-9])), [0, 0, 256]);
+        assert_eq!(sizes(held(&[0.1, 0.4])), [4096, 0, 256]);
+        assert_eq!(held(&[0.1, 0.4]), held(&[0.1, 0.4]));
+        let swayed = [0.21, 0.19, 0.21, 0.19].map(|k| held(&[k])[..2].to_vec());
+        assert!(swayed.iter().all(|l| *l == swayed[0]));
+        held(&[0.1]);
+        held(&[0.1]);
+        assert_eq!(sizes(held(&[0.1])), [0, 0, 256]);
+    }
+
+    // a layer growing from nothing or shrinking to nothing reads its picture three times or so for all its copies
+    #[test]
+    fn growing_layers_read_their_picture_a_few_times() {
+        let (w, h) = (70, 90);
+        let px: Px = Arc::new(vec![255; w * h * 4]);
+        let grown: Vec<f64> = (0..=60).map(|i| (i as f64 / 60.).powi(4)).collect();
+        for ks in [grown.clone(), grown.into_iter().rev().collect()] {
+            let mut small: [Shrunk; 2] = Default::default();
+            READ.set(0);
+            for k in ks {
+                small[1] = std::mem::take(&mut small[0]);
+                shrunk(&mut small, &px, (w, h), k);
+            }
+            let read = READ.get();
+            assert!((w * h..w * h * 7 / 2).contains(&read), "{read} pixels read");
+        }
+    }
+
+    // clips outside the frame are not drawn, flat or in 3D, until they come in; one that casts a shadow still is
+    #[test]
+    fn clips_outside_the_frame_are_not_drawn() {
+        let dir = scratch("outside");
+        let made = |shutter: u32, more: &str| {
+            let around = ["-1, 0.5", "2, 0.5", "0.5, -1", "0.5, 2"].map(|at| {
+                let kinds = ["text('out', { size: 12 })", "rect(20, 9, { radius: 3 })", "star(5, 9, 4)"];
+                kinds.map(|c| format!("{c}.centered().pos({at}).rotate(20){more}")).join(", ")
+            });
+            let tl = script(
+                &dir,
+                &format!(
+                    "settings({{ size: [160, 90], shutter: {shutter} }})\nstack(color('#203040'), {}).for(1)",
+                    around.join(", ")
+                ),
+            );
+            let mut pv = Preview::default();
+            pv.frame(&tl, 0.5, (160, 90));
+            pv.stills.keys().filter(|k| !k.starts_with("#203040")).count()
+        };
+        assert_eq!(
+            [made(0, ""), made(0, ".depth(0.1)"), made(180, ".depth(0.1)"), made(0, ".blur(2)")],
+            [0; 4]
+        );
+        assert_eq!(made(0, ".depth(0.1).casts()"), 3);
+        let tl = script(
+            &dir,
+            "settings({ size: [160, 90] })\nstack(text('in', { size: 30 }).pos(t => 1.5 - t, 0.4), text('in', { size: 31 }).pos(t => t * 2 - 1, 0.1).depth(0)).for(1)",
+        );
+        let mut pv = Preview::default();
+        let lit = [0., 0.9].map(|t| pv.frame(&tl, t, (160, 90)).chunks_exact(4).any(|p| p[0] > 200));
+        assert_eq!(lit, [false, true]);
+    }
+
+    // what stays still in a merged group shown small does not shimmer when another member moves the group's edge
+    #[test]
+    fn small_groups_hold_still() {
+        let dir = scratch("holdstill");
+        let tl = script(
+            &dir,
+            "settings({ size: [320, 180] })\nstack(stack(text('small words\\nthat stay', { size: 30 }).pos(0.6, 0.4), rect(30, 20).pos(t => 0.5 - Math.floor(t * 30 + 0.01) / 320, t => 0.3 - Math.floor(t * 30 + 0.01) / 180)).merge().scale(t => t < 0.01 ? 1 : 0.3)).for(0.7)",
+        );
+        let (mut pv, words) = (Preview::default(), [172, 84, 210, 108]);
+        let shown: Vec<_> = (1..20)
+            .map(|i| lift(&pv.frame(&tl, i as f64 / 30., (320, 180)), [0, 0, 320, 180], words))
+            .collect();
+        assert!(shown[0].iter().any(|v| *v > 90) && shown.iter().all(|px| *px == shown[0]));
     }
 
     // while playing, a blurred clip shown small is blurred at that small size, close to the exact still picture
