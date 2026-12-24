@@ -416,6 +416,10 @@ impl Origami {
         if !self.dirty {
             return then(self, window, cx);
         }
+        if self.parting {
+            return;
+        }
+        self.parting = true;
         let answer = window.prompt(
             PromptLevel::Warning,
             "You have unsaved changes",
@@ -426,6 +430,7 @@ impl Origami {
         cx.spawn_in(window, async move |this, cx| {
             let pick = answer.await.unwrap_or(2);
             this.update_in(cx, |this, window, cx| {
+                this.parting = false;
                 if pick == 0 {
                     this.stay();
                     this.store();
@@ -715,7 +720,7 @@ mod tests {
         assert!(view.update(cx, |o, _| o.export.is_some() && !o.dirty));
     }
 
-    // pressing cmd+q again while the quit question is open does not ask twice
+    // pressing cmd+q again while the quit question or the question about unsaved changes is open does not ask twice
     #[gpui::test]
     fn quit_asks_once(cx: &mut TestAppContext) {
         let (view, cx, _) = project(cx, "quit-once");
@@ -730,6 +735,16 @@ mod tests {
         cx.simulate_keystrokes("cmd-q");
         assert!(cx.has_pending_prompt());
         cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        view.update(cx, |o, _| (o.export, o.dirty) = (None, true));
+        for _ in 0..2 {
+            cx.simulate_keystrokes("cmd-q cmd-w");
+            assert_eq!(cx.pending_prompt().map(|p| p.0), Some("You have unsaved changes".into()));
+            cx.simulate_prompt_answer("Cancel");
+            cx.run_until_parked();
+            assert!(!cx.has_pending_prompt());
+        }
+        assert!(view.update(cx, |o, _| o.dirty));
     }
 
     // a forced quit keeps unsaved code for the next launch,
