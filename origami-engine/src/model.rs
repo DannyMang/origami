@@ -588,7 +588,7 @@ mod tests {
     use crate::{
         export::{Opts, render},
         preview::{Preview, thumb},
-        tests::{TIDY, clip, scratch, script, timeline},
+        tests::{TIDY, clip, scratch, script, timeline, until},
     };
     use std::{os::unix::fs::PermissionsExt, time::Instant};
 
@@ -634,10 +634,8 @@ mod tests {
     }
 
     fn begun(dir: &Path, n: usize) -> bool {
-        let (from, pids) = (Instant::now(), || lines(&dir.join("slow.glb.pids")).len());
-        while pids() < n && from.elapsed() < Duration::from_secs(10) {
-            thread::sleep(Duration::from_millis(20));
-        }
+        let pids = || lines(&dir.join("slow.glb.pids")).len();
+        until(|| pids() >= n);
         pids() == n
     }
 
@@ -752,12 +750,10 @@ mod tests {
         small.wait = true;
         let row = small.frame(&tl, 0., (32, 18))[9 * 32 * 4..][..32 * 4].to_vec();
         assert!(row.chunks(4).all(|p| p[0] as u32 + p[2] as u32 > 235), "{row:?}");
-        let (mut pv, from) = (Preview::default(), Instant::now());
+        let mut pv = Preview::default();
         let mut red = || pv.frame(&tl, 0., (64, 36))[(18 * 64 + 8) * 4 + 2] > 200;
         assert!(!red());
-        while !red() && from.elapsed() < Duration::from_secs(10) {
-            thread::sleep(Duration::from_millis(10));
-        }
+        until(&mut red);
         assert!(red());
         let faint = model(".opacity(0.5)");
         assert_eq!((settled(&faint), px(&faint, 8), runs()), (Film::Ready(file.clone()), (8, 8), 1));

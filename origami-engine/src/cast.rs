@@ -1125,6 +1125,7 @@ pub fn cast(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::{eye, sheet};
 
     // in 3d, areas of a picture that are one flat colour or fully see-through are recognised so they draw quickly
     #[test]
@@ -1152,13 +1153,7 @@ mod tests {
             0,
         );
         for (iris, grain) in [(0., 1.), (60., 0.5), (300., 0.25)] {
-            let e = Eye {
-                view: [[1., 0., 0., -160.], [0., 1., 0., -90.], [0., 0., 1., 400.]],
-                zoom: 400.,
-                focus: 400.,
-                iris,
-                lens: 50.,
-            };
+            let e = eye(iris);
             for (deg, at) in [
                 (0., [60., 40., 0.]),
                 (50., [200., 90., -60.]),
@@ -1169,21 +1164,7 @@ mod tests {
                 let (s, c) = f64::to_radians(deg).sin_cos();
                 let world = [[c * 8., 0., s, at[0]], [0., 8., 0., at[1]], [-s * 8., 0., c, at[2]]];
                 let (back, span) = crate::space::plane(&world, &e, (320, 180), (40., 30.)).unwrap();
-                let (sheet, b) = (
-                    Sheet {
-                        mips: &mips,
-                        depth: None,
-                        casts: false,
-                        takes: 0,
-                        back,
-                        span,
-                        alpha: 1.,
-                        mul: false,
-                        cut: None,
-                        nth: 0,
-                    },
-                    &back,
-                );
+                let (sheet, b) = (sheet(&mips, back, span), &back);
                 for y in 0..180 {
                     let pass = |x: &usize| {
                         let q = [0, 1, 2].map(|r| b[r][0] * (*x as f64 + 0.5) + b[r][1] * (y as f64 + 0.5) + b[r][2]);
@@ -1224,13 +1205,7 @@ mod tests {
         );
         let (mut seen, mut skipped) = (0, 0);
         for (iris, grain) in [(0., 1.), (60., 0.5), (300., 0.25)] {
-            let e = Eye {
-                view: [[1., 0., 0., -160.], [0., 1., 0., -90.], [0., 0., 1., 400.]],
-                zoom: 400.,
-                focus: 400.,
-                iris,
-                lens: 50.,
-            };
+            let e = eye(iris);
             for (deg, at) in [
                 (0., [30., -6., 0.]),
                 (50., [200., 90., -60.]),
@@ -1240,18 +1215,7 @@ mod tests {
                 let (s, c) = f64::to_radians(deg).sin_cos();
                 let world = [[c, 0., s, at[0]], [0., 1., 0., at[1]], [-s, 0., c, at[2]]];
                 let (back, span) = crate::space::plane(&world, &e, (320, 180), (256., 192.)).unwrap();
-                let sheet = |mips| Sheet {
-                    mips,
-                    depth: None,
-                    casts: false,
-                    takes: 0,
-                    back,
-                    span,
-                    alpha: 1.,
-                    mul: false,
-                    cut: None,
-                    nth: 0,
-                };
+                let sheet = |mips| sheet(mips, back, span);
                 let ground: Vec<u8> = (0..320 * 180 * 4).map(|i| (i % 251) as u8).collect();
                 let mut rows = ground.clone();
                 cast(
@@ -1330,13 +1294,7 @@ mod tests {
             }
         }
         for (iris, (whole, kept)) in [0., 60., 300.].into_iter().flat_map(|iris| pairs.iter().map(move |p| (iris, p))) {
-            let e = Eye {
-                view: [[1., 0., 0., -160.], [0., 1., 0., -90.], [0., 0., 1., 400.]],
-                zoom: 400.,
-                focus: 400.,
-                iris,
-                lens: 50.,
-            };
+            let e = eye(iris);
             for (deg, at, size) in [
                 (0., [60., 40., 0.], 4.),
                 (50., [200., 90., -60.], 4.),
@@ -1350,18 +1308,7 @@ mod tests {
                 let (back, span) = crate::space::plane(&world, &e, (320, 180), (w, h)).unwrap();
                 let draw = |mips: &Mips| {
                     let mut rows: Vec<u8> = (0..320 * 180 * 4).map(|i| (i % 251) as u8).collect();
-                    let sheet = Sheet {
-                        mips,
-                        depth: None,
-                        casts: false,
-                        takes: 0,
-                        back,
-                        span,
-                        alpha: 1.,
-                        mul: false,
-                        cut: None,
-                        nth: 0,
-                    };
+                    let sheet = sheet(mips, back, span);
                     cast(
                         &mut rows,
                         (0, 320),
@@ -1428,16 +1375,8 @@ mod tests {
         let rim = |spread: f64| {
             let (d, mut px) = (Depth::new(Arc::new(far.clone()), (64, 64), 400., spread), vec![0; 64 * 64 * 4]);
             let sheet = Sheet {
-                mips: &mips,
                 depth: Some(&d),
-                casts: false,
-                takes: 0,
-                back: [[0.; 3]; 3],
-                span: d.span(&e).unwrap(),
-                alpha: 1.,
-                mul: false,
-                cut: None,
-                nth: 0,
+                ..sheet(&mips, [[0.; 3]; 3], d.span(&e).unwrap())
             };
             cast(
                 &mut px,
@@ -1458,13 +1397,7 @@ mod tests {
     // moment, whether the front ones hide what is behind them or not
     #[test]
     fn still_clips_blur_like_moving_ones() {
-        let e = Eye {
-            view: [[1., 0., 0., -160.], [0., 1., 0., -90.], [0., 0., 1., 400.]],
-            zoom: 400.,
-            focus: 400.,
-            iris: 0.,
-            lens: 50.,
-        };
+        let e = eye(0.);
         let inks = [[250, 40, 30, 255], [20, 200, 90, 255], [30, 60, 240, 255]]
             .map(|c| Mips::new(Arc::new(c.repeat(40 * 30)), (40, 30), [0, 0, 40, 30], [0; 4], true));
         let sheet = |nth: usize, deg: f64, at: [f64; 3], alpha: f64| {
@@ -1472,16 +1405,9 @@ mod tests {
             let world = [[c * 4., 0., s, at[0]], [0., 4., 0., at[1]], [-s * 4., 0., c, at[2]]];
             let (back, span) = crate::space::plane(&world, &e, (320, 180), (40., 30.)).unwrap();
             Sheet {
-                mips: &inks[nth],
-                depth: None,
-                casts: false,
-                takes: 0,
-                back,
-                span,
                 alpha,
-                mul: false,
-                cut: None,
                 nth,
+                ..sheet(&inks[nth], back, span)
             }
         };
         let pose = |k: f64, a: f64| {
@@ -1538,16 +1464,8 @@ mod tests {
         let sheets: Vec<_> = (pages.iter().zip([1.6e-4, 0.8e-4, 0.]))
             .enumerate()
             .map(|(nth, (mips, a))| Sheet {
-                mips,
-                depth: None,
-                casts: false,
-                takes: 0,
-                back: [[s, 0., 0.], [0., s, 0.], [s * a, 0., s * (1. - a * 40.499)]],
-                span: [0, 64, 0, 36],
-                alpha: 1.,
-                mul: false,
-                cut: None,
                 nth,
+                ..sheet(mips, [[s, 0., 0.], [0., s, 0.], [s * a, 0., s * (1. - a * 40.499)]], [0, 64, 0, 36])
             })
             .collect();
         let mut rows = vec![0; 64 * 36 * 4];
