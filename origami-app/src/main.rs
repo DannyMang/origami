@@ -48,7 +48,7 @@ mod words;
 use gpui::{App, Application, Bounds, Context, FocusHandle, Keystroke, Pixels, Point, RenderImage, Window, point, px, size};
 use image::{Frame, RgbaImage};
 use mouse::Grab;
-use origami_engine::{Film, Look, Player, Preview, film, fontless, footprint, halt, near, peaks, pressure, thumb, warm};
+use origami_engine::{Film, Look, Player, Preview, film, fontless, footprint, halt, near, peaks, thumb, warm};
 use origami_lang::{Clip, Fx, Kind, Timeline};
 use std::{
     cell::RefCell,
@@ -64,6 +64,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
+    task::Waker,
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -230,6 +231,9 @@ struct Origami {
     words: Option<words::Words>,
     mics: Vec<String>,
     stir: Instant,
+    stirs: usize,
+    lively: Instant,
+    waker: Option<Waker>,
     latest: Option<release::Update>,
     plug: plug::Plug,
     prefs: prefs::Prefs,
@@ -494,7 +498,11 @@ impl Origami {
 
     fn nearby(&self) -> Vec<i64> {
         let ((f, _, (w, h)), last) = (self.here(), (self.end() * self.fps()).round() as i64);
-        let most = ((60i64 << 20) >> (2 * (pressure() - 1))) / (w * h * 4) as i64;
+        #[cfg(test)]
+        let level = tests::LEVEL.get();
+        #[cfg(not(test))]
+        let level = origami_engine::pressure();
+        let most = ((60i64 << 20) >> (2 * (level - 1))) / (w * h * 4) as i64;
         let near = (0..most.min(12)).map(|i| if i % 3 == 1 { -i / 3 - 1 } else { (2 * i + 3) / 3 });
         let way = if self.back { -1 } else { 1 };
         [0].into_iter()
@@ -1001,6 +1009,9 @@ fn fresh(focus: FocusHandle, recent: Vec<PathBuf>) -> Origami {
         words: None,
         mics: vec![],
         stir: Instant::now(),
+        stirs: 0,
+        lively: Instant::now(),
+        waker: None,
         latest: None,
         plug: plug::Plug::default(),
         prefs: Default::default(),
@@ -1118,6 +1129,7 @@ pub mod tests {
     }
 
     thread_local!(pub static MUTE: Cell<bool> = const { Cell::new(false) });
+    thread_local!(pub static LEVEL: Cell<u32> = const { Cell::new(1) });
 
     pub static ALONE: RwLock<()> = RwLock::new(());
 

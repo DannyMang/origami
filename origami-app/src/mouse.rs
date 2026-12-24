@@ -95,6 +95,11 @@ impl Origami {
 
     pub fn open(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.desk = None;
+        if path != self.script {
+            let old = mem::take(&mut self.preview);
+            self.room(cx);
+            cx.background_executor().spawn(async move { drop(old) }).detach();
+        }
         self.recent = opened();
         self.recent.retain(|p| *p != path);
         self.recent.insert(0, path.clone());
@@ -507,6 +512,30 @@ mod tests {
             o.tl = Arc::new(origami_lang::eval(&o.script, false, origami_engine::footprint).unwrap());
             assert_eq!(o.ahead().clips, o.tl.clips);
         });
+    }
+
+    // opening another project lets go of the pictures kept from the last one, and opening the same one again keeps them
+    #[gpui::test]
+    fn another_project_frees_the_last_ones_pictures(cx: &mut TestAppContext) {
+        let dir = crate::tests::scratch("let-go");
+        let (a, b) = (dir.join("a.js"), dir.join("b.js"));
+        for p in [&a, &b] {
+            fs::write(p, "text(\"a\").for(1)\n").unwrap();
+        }
+        let (view, cx) = cx.add_window_view(|_, cx| crate::fresh(cx.focus_handle(), vec![]));
+        view.update(cx, |o, _| o.prefs.cache = 64);
+        let mut open = |p: &PathBuf| {
+            view.update(cx, |o, cx| o.open(p.clone(), cx));
+            cx.run_until_parked();
+            view.update(cx, |o, _| (Arc::downgrade(&o.preview), o.preview.lock().unwrap().room))
+        };
+        let first = open(&a);
+        assert!(open(&a).0.ptr_eq(&first.0));
+        let next = open(&b);
+        assert_eq!(
+            (first.0.upgrade().is_none(), next.0.upgrade().is_some(), next.1),
+            (true, true, 64 << 20)
+        );
     }
 
     // thumbnails and waveforms wait until the project's first picture is on screen
@@ -1607,10 +1636,20 @@ mod tests {
         assert_eq!(kept, (true, 0));
     }
 
-    // frames kept ready stay within 60 MB however large the picture is, and a step onto one starts the next at once
+    // frames kept ready stay within 60 MB however large the picture is, and within less when the mac is short of memory,
+    // and a step onto one starts the next at once
     #[gpui::test]
     fn ready_frames_have_a_limit(cx: &mut gpui::TestAppContext) {
-        for (w, h, most) in [(3840, 2160, 1), (1920, 1080, 7), (64, 36, 12)] {
+        let sizes = [
+            (4, 1920, 1080, 0),
+            (4, 64, 36, 12),
+            (2, 1920, 1080, 1),
+            (1, 3840, 2160, 1),
+            (1, 1920, 1080, 7),
+            (1, 64, 36, 12),
+        ];
+        for (level, w, h, most) in sizes {
+            crate::tests::LEVEL.set(level);
             let src = format!("settings({{ size: [{w}, {h}], preview: \"full\" }})\nstack(color(\"#f00\")).for(4)");
             let (view, cx) = window(cx, "most-frames", &src);
             view.update_in(cx, |o, window, _| {
@@ -1621,11 +1660,11 @@ mod tests {
             assert_eq!(rested(&view, cx).len(), 1 + most, "{w}");
             let held = |r: &(_, _, std::sync::Arc<gpui::RenderImage>)| r.2.as_bytes(0).unwrap().len();
             let held = view.update(cx, |o, _| o.ready.iter().filter(|r| Some(r.0) != o.shown).map(held).sum::<usize>());
-            assert!(held <= 60 << 20, "{held}");
+            assert!(held <= (60 << 20) >> (2 * (level - 1)), "{held}");
             view.update_in(cx, |o, window, cx| {
                 o.seek(o.t + 1. / o.fps());
                 o.tick(window, cx);
-                assert!(o.sharp() && o.busy, "{w}");
+                assert!(most == 0 || o.sharp() && o.busy, "{w}");
             });
         }
     }

@@ -167,6 +167,10 @@ impl Origami {
         }
     }
 
+    pub fn filming(&self) -> bool {
+        self.plug.shots.iter().any(|s| matches!(s.2, Film::Rendering(..)))
+    }
+
     pub fn filmed(&self) -> Option<(u32, String)> {
         told(&self.plug.shots)
     }
