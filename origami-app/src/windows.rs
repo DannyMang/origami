@@ -162,13 +162,21 @@ impl Origami {
         };
         let line = |p: &Path| {
             let (name, held) = label(p);
-            let held = div().text_size(px(11.)).text_color(rgb(DIM)).child(held);
+            let held = div()
+                .flex_none()
+                .max_w(px(120.))
+                .truncate()
+                .text_size(px(11.))
+                .text_color(rgb(DIM))
+                .debug_selector(|| "held".into())
+                .child(held);
             div()
                 .flex_1()
+                .min_w_0()
                 .flex()
                 .justify_between()
                 .gap_4()
-                .child(div().text_color(rgb(TEXT)).child(name))
+                .child(div().min_w_0().truncate().text_color(rgb(TEXT)).child(name))
                 .child(held)
         };
         let here = div().h(px(26.)).px(px(8.)).flex().items_center().child(line(&self.script));
@@ -191,6 +199,7 @@ impl Origami {
             .flex_col()
             .text_size(px(13.))
             .occlude()
+            .debug_selector(|| "project list".into())
             .child(heading("This Window"))
             .child(here)
             .children((!others.is_empty()).then(|| heading("Recent Projects")))
@@ -233,6 +242,20 @@ mod tests {
         let named = |p: &str| label(Path::new(p));
         assert_eq!(named("/m/Origami/agi/edit.js"), ("agi".into(), "Origami".into()));
         assert_eq!(named("/m/Desktop/test.js"), ("test".into(), "Desktop".into()));
+    }
+
+    // a long project name is cut short so it and the folder beside it stay inside the project list
+    #[gpui::test]
+    fn long_names_stay_in_the_list(cx: &mut TestAppContext) {
+        let (view, cx) = crate::tests::window(cx, "windows-long", "color(\"#000\").for(1)");
+        view.update(cx, |o, cx| {
+            o.script = Path::new("/m").join("folder".repeat(20)).join("n".repeat(80)).join("edit.js");
+            o.menu = "projects";
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let (list, held) = (cx.debug_bounds("project list").unwrap(), cx.debug_bounds("held").unwrap());
+        assert!(held.right() <= list.right() && held.left() > list.left(), "{held:?} {list:?}");
     }
 
     // a project opens in its own window, an open one comes to the front instead, windows share the frame memory, closing one keeps the other
