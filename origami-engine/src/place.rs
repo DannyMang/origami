@@ -1,4 +1,4 @@
-use crate::{shape, text};
+use crate::{pixels::reach, shape, text};
 use origami_lang::{Clip, Fx, Kind, Val};
 
 fn spot(c: &Clip, (w, h): (f64, f64), (tw, th): (f64, f64)) -> (f64, f64, f64, f64) {
@@ -99,6 +99,13 @@ pub fn footprint(all: &[Clip], size: (f64, f64)) -> Vec<(f64, f64)> {
     text::learn(all);
     let placed = all.iter().map(|c| place(c, size, 1.));
     placed.map(|(w, h, ..)| (w, h)).collect()
+}
+
+pub fn unseen(c: &Clip, frame: (f64, f64), (tw, th): (f64, f64), f: f64) -> bool {
+    let (at, whole) = (seat(c, frame, (tw, th), f), [0, 0, tw as usize, th as usize]);
+    let size = (frame.0 as usize, frame.1 as usize);
+    let [x0, y0, x1, y1] = reach(size, (tw, th), grown(c, f), c.rotate.mid(f), at, whole);
+    x0 == x1 || y0 == y1
 }
 
 pub fn plain(c: &Clip) -> bool {

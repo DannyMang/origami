@@ -6,7 +6,7 @@ use crate::{
     memo::{films, key, memo},
     model::{Film, SIDE, deep, lights, lit, look, shade, view},
     pixels::{KEPT, Level, Small, blit, crop, halvings, join, lift, meet, nudge, shows, solid, spin, straight, under, wider, wipe},
-    place::{alpha, drifts, frozen, grown, held, live, nth, part, place, plain, seat, stays, steady, unmoved, values, within},
+    place::{alpha, drifts, frozen, grown, held, live, nth, part, place, plain, seat, stays, steady, unmoved, unseen, values, within},
     shade::{Lamp, Lens, Map, Sheds, Up, inked, up},
     shape,
     space::{Eye, Flat, Look, ahead, drift, eye, flip, framed, frustum, inverse, mul, plane, pose, sharp, window},
@@ -1718,6 +1718,10 @@ impl Preview {
         let flat = matches!(c.kind, Kind::Rect | Kind::Star | Kind::Path) && bare && rgba(&c.color)[3] == 255;
         let still = || c.rotate.at(i) == 0. && grown(c, i as f64) == 1. && !drifts(c) && !plain(c);
         if !(*room > 0 && flat && alpha(c, t) * c.opacity.at(i) >= 1. && still() && large(place(c, (w, h), k))) {
+            return vec![];
+        }
+        let (tw, th, ..) = place(c, (w, h), k);
+        if unseen(c, (w, h), (tw, th), i as f64) {
             return vec![];
         }
         let Some((px, (sw, sh), _, cut)) = self.layer(c, t, tl, (w, h), k, 1., None) else {

@@ -253,6 +253,18 @@ pub fn wider(top: &mut Vec<(usize, usize)>, more: Vec<(usize, usize)>) {
     }
 }
 
+pub fn reach((pw, ph): (usize, usize), (sw, sh): (f64, f64), k: f64, deg: f64, (cx, cy): (f64, f64), part: [usize; 4]) -> [usize; 4] {
+    let ((sin, cos), [left, top, w, h]) = (deg.to_radians().sin_cos(), part.map(|v| v as f64));
+    let (rx, ry) = (
+        k * ((w / 2. + 0.5) * cos.abs() + (h / 2. + 0.5) * sin.abs()) + 1.,
+        k * ((w / 2. + 0.5) * sin.abs() + (h / 2. + 0.5) * cos.abs()) + 1.,
+    );
+    let (mx, my) = spin((left + w / 2. - sw / 2., top + h / 2. - sh / 2.), k, deg);
+    let span = |c: f64, r: f64, n: usize| ((c - r).clamp(0., n as f64) as usize, (c + r).ceil().clamp(0., n as f64) as usize);
+    let ((x0, x1), (y0, y1)) = (span(cx + mx, rx, pw), span(cy + my, ry, ph));
+    [x0, y0, x1, y1]
+}
+
 pub fn solid(
     src: &[u8],
     (sw, sh): (usize, usize),
@@ -260,20 +272,29 @@ pub fn solid(
     part: [usize; 4],
     (pw, ph): (usize, usize),
 ) -> Vec<(usize, usize)> {
-    let Some(ink) = src.chunks_exact(4).find(|p| p[3] == 255) else {
+    let (hw, hh) = (sw as f64 / 2., sh as f64 / 2.);
+    let [x0, y0, x1, y1] = reach((pw, ph), (sw as f64, sh as f64), 1., 0., (cx, cy), part);
+    if x0 == x1 || y0 == y1 {
+        return vec![];
+    }
+    let cols: Vec<f64> = (x0..x1).map(|x| x as f64 + 0.5 - cx + hw - 0.5).collect();
+    let row = |y: usize| y as f64 + 0.5 - cy + hh - 0.5;
+    let seen = |from: f64, to: f64, at: usize, n: usize| {
+        let cell = |v: f64| (v.floor() as i64 - at as i64).clamp(0, n as i64) as usize;
+        (cell(from), cell(to + 2.))
+    };
+    let (left, right) = seen(cols[0], cols[cols.len() - 1], part[0], part[2]);
+    let (top, low) = seen(row(y0), row(y1 - 1), part[1], part[3]);
+    let shown = &src[top * part[2] * 4..low * part[2] * 4];
+    let Some(ink) = shown.chunks_exact(4).find(|p| p[3] == 255) else {
         return vec![];
     };
-    let ((hw, hh), (mw, mh)) = ((sw as f64 / 2., sh as f64 / 2.), (part[2] as f64 / 2., part[3] as f64 / 2.));
-    let (mx, my) = spin((part[0] as f64 + mw - hw, part[1] as f64 + mh - hh), 1., 0.);
-    let span = |c: f64, r: f64, n: usize| ((c - r).clamp(0., n as f64) as usize, (c + r).ceil().clamp(0., n as f64) as usize);
-    let ((x0, x1), (y0, y1)) = (span(cx + mx, mw + 1.5, pw), span(cy + my, mh + 1.5, ph));
-    let cols: Vec<f64> = (x0..x1).map(|x| x as f64 + 0.5 - cx + hw - 0.5).collect();
     let mut parts: Vec<f64> = cols.iter().map(|u| u - u.floor()).collect();
     parts.sort_by(f64::total_cmp);
     parts.dedup();
     let run = |row: &[u8]| {
-        let (mut best, mut from) = ((0, 0), 0);
-        for (i, p) in row.chunks_exact(4).enumerate() {
+        let (mut best, mut from) = ((left, left), left);
+        for (i, p) in (left..).zip(row[left * 4..right * 4].chunks_exact(4)) {
             if p != ink {
                 from = i + 1;
             } else if i + 1 - from > best.1 - best.0 {
@@ -282,10 +303,10 @@ pub fn solid(
         }
         best
     };
-    let mut runs = vec![(0, 0); part[3]];
+    let mut runs = vec![(0, 0); low - top];
     spread(&mut runs, 1, |from, rows| {
         for (r, to) in (from..).zip(rows) {
-            *to = run(&src[r * part[2] * 4..][..part[2] * 4]);
+            *to = run(&shown[r * part[2] * 4..][..part[2] * 4]);
         }
     });
     let safe = |fx: f64, fy: f64| {
@@ -295,8 +316,8 @@ pub fn solid(
     };
     let mut rows = vec![(0, 0); ph];
     for (y, to) in rows.iter_mut().enumerate().take(y1).skip(y0) {
-        let v = y as f64 + 0.5 - cy + hh - 0.5;
-        let r = v.floor() as i64 - part[1] as i64;
+        let v = row(y);
+        let r = v.floor() as i64 - (part[1] + top) as i64;
         if parts.len() > 8 || r < 0 || r + 1 >= runs.len() as i64 || !parts.iter().all(|u| safe(*u, v - v.floor())) {
             continue;
         }
@@ -343,14 +364,7 @@ pub fn under(
         return [0; 4];
     }
     let ((sin, cos), (hw, hh)) = (deg.to_radians().sin_cos(), (sw as f64 / 2., sh as f64 / 2.));
-    let (mw, mh) = (part[2] as f64 / 2., part[3] as f64 / 2.);
-    let (rx, ry) = (
-        k * ((mw + 0.5) * cos.abs() + (mh + 0.5) * sin.abs()) + 1.,
-        k * ((mw + 0.5) * sin.abs() + (mh + 0.5) * cos.abs()) + 1.,
-    );
-    let (mx, my) = spin((part[0] as f64 + mw - hw, part[1] as f64 + mh - hh), k, deg);
-    let span = |c: f64, r: f64, n: usize| ((c - r).clamp(0., n as f64) as usize, (c + r).ceil().clamp(0., n as f64) as usize);
-    let ((x0, x1), (y0, y1)) = (span(cx + mx, rx, pw), span(cy + my, ry, ph));
+    let [x0, y0, x1, y1] = reach((pw, ph), (sw as f64, sh as f64), k, deg, (cx, cy), part);
     let uv = |dx: f64, dy: f64| ((dx * cos + dy * sin) / k + hw - 0.5, (dy * cos - dx * sin) / k + hh - 0.5);
     let cols: Vec<f64> = match sin == 0. && cos > 0. {
         true => (x0..x1).map(|x| uv(x as f64 + 0.5 - cx, 0.).0).collect(),
@@ -623,6 +637,19 @@ mod tests {
             left += cover.iter().map(|s| s.1 - s.0).sum::<usize>();
         }
         assert!(left > 300 * 800, "{left}");
+    }
+
+    // a cover reaching past the frame is judged by the part the frame shows, and one outside it covers nothing
+    #[test]
+    fn covers_count_only_what_shows() {
+        let bar: Vec<u8> = (0..200 * 8).flat_map(|i| [9, 9, 9, if i % 200 == 120 { 0 } else { 255 }]).collect();
+        let cover = |at: (f64, f64)| solid(&bar, (200, 8), at, [0, 0, 200, 8], (64, 16));
+        assert_eq!(cover((0., 8.))[8], (21, 64));
+        assert!(
+            [(-110., 8.), (180., 8.), (0., -10.), (0., 30.)]
+                .iter()
+                .all(|at| cover(*at).is_empty())
+        );
     }
 
     // a picture shifted by a fraction of a pixel is blended smoothly, and one shifted by nothing is unchanged
