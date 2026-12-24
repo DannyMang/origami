@@ -15,7 +15,7 @@ pub enum Look {
     Side,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Eye {
     pub view: Mat,
     pub zoom: f64,

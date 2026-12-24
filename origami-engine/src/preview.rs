@@ -2018,13 +2018,12 @@ impl Preview {
             let hidden = !warm
                 && (a <= 0.
                     || c.casts.is_empty() && {
+                        let mut all = |f: &dyn Fn(&(f64, Eye)) -> bool| f(&(0., front)) && eyes.get_or_insert_with(&times).iter().all(f);
                         let span = if baked { size } else { (tw, th) };
-                        let off = |(s, e): &(f64, Eye)| {
-                            let (world, wide) = (turn(*s), (pw + 32, ph + 32));
-                            ahead(&mul(&e.view, &world), e, size, 4.) == 0
-                                || inky(c) && plane(&world, e, wide, span).is_none_or(|(_, p)| p[0] == p[1] || p[2] == p[3])
-                        };
-                        off(&(0., front)) && eyes.get_or_insert_with(&times).iter().all(off)
+                        let off = || plane(&turn(0.), &front, (pw + 32, ph + 32), span).is_none_or(|(_, p)| p[0] == p[1] || p[2] == p[3]);
+                        let still = open == 0. || unmoved(c, i.saturating_sub(1), i + 1);
+                        inky(c) && still && off() && all(&|(_, e)| *e == front)
+                            || all(&|(s, e)| ahead(&mul(&e.view, &turn(*s)), e, size, 4.) == 0)
                     });
             let (left, whole) = self.lately[1].get(&c.id).copied().unwrap_or_default();
             if hidden && left == 0 {
@@ -4674,7 +4673,7 @@ stack(stack(rect(60, 40, { color: '#ff8800' })).merge().depth(1).opacity(t => Ma
     #[test]
     fn clips_outside_the_frame_are_not_drawn() {
         let dir = scratch("outside");
-        let made = |more: &str| {
+        let made = |shutter: u32, more: &str| {
             let around = ["-1, 0.5", "2, 0.5", "0.5, -1", "0.5, 2"].map(|at| {
                 let kinds = ["text('out', { size: 12 })", "rect(20, 9, { radius: 3 })", "star(5, 9, 4)"];
                 kinds.map(|c| format!("{c}.centered().pos({at}).rotate(20){more}")).join(", ")
@@ -4682,7 +4681,7 @@ stack(stack(rect(60, 40, { color: '#ff8800' })).merge().depth(1).opacity(t => Ma
             let tl = script(
                 &dir,
                 &format!(
-                    "settings({{ size: [160, 90] }})\nstack(color('#203040'), {}).for(1)",
+                    "settings({{ size: [160, 90], shutter: {shutter} }})\nstack(color('#203040'), {}).for(1)",
                     around.join(", ")
                 ),
             );
@@ -4690,8 +4689,11 @@ stack(stack(rect(60, 40, { color: '#ff8800' })).merge().depth(1).opacity(t => Ma
             pv.frame(&tl, 0.5, (160, 90));
             pv.stills.keys().filter(|k| !k.starts_with("#203040")).count()
         };
-        assert_eq!([made(""), made(".depth(0.1)"), made(".blur(2)")], [0; 3]);
-        assert_eq!(made(".depth(0.1).casts()"), 3);
+        assert_eq!(
+            [made(0, ""), made(0, ".depth(0.1)"), made(180, ".depth(0.1)"), made(0, ".blur(2)")],
+            [0; 4]
+        );
+        assert_eq!(made(0, ".depth(0.1).casts()"), 3);
         let tl = script(
             &dir,
             "settings({ size: [160, 90] })\nstack(text('in', { size: 30 }).pos(t => 1.5 - t, 0.4), text('in', { size: 31 }).pos(t => t * 2 - 1, 0.1).depth(0)).for(1)",
