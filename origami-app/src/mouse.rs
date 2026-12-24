@@ -95,6 +95,11 @@ impl Origami {
 
     pub fn open(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.desk = None;
+        if path != self.script {
+            let old = mem::take(&mut self.preview);
+            self.room(cx);
+            cx.background_executor().spawn(async move { drop(old) }).detach();
+        }
         self.recent = opened();
         self.recent.retain(|p| *p != path);
         self.recent.insert(0, path.clone());
@@ -511,6 +516,30 @@ mod tests {
             o.tl = Arc::new(origami_lang::eval(&o.script, false, origami_engine::footprint).unwrap());
             assert_eq!(o.ahead().clips, o.tl.clips);
         });
+    }
+
+    // opening another project lets go of the pictures kept from the last one, and opening the same one again keeps them
+    #[gpui::test]
+    fn another_project_frees_the_last_ones_pictures(cx: &mut TestAppContext) {
+        let dir = crate::tests::scratch("let-go");
+        let (a, b) = (dir.join("a.js"), dir.join("b.js"));
+        for p in [&a, &b] {
+            fs::write(p, "text(\"a\").for(1)\n").unwrap();
+        }
+        let (view, cx) = cx.add_window_view(|_, cx| crate::fresh(cx.focus_handle(), vec![]));
+        view.update(cx, |o, _| o.prefs.cache = 64);
+        let mut open = |p: &PathBuf| {
+            view.update(cx, |o, cx| o.open(p.clone(), cx));
+            cx.run_until_parked();
+            view.update(cx, |o, _| (Arc::downgrade(&o.preview), o.preview.lock().unwrap().room))
+        };
+        let first = open(&a);
+        assert!(open(&a).0.ptr_eq(&first.0));
+        let next = open(&b);
+        assert_eq!(
+            (first.0.upgrade().is_none(), next.0.upgrade().is_some(), next.1),
+            (true, true, 64 << 20)
+        );
     }
 
     // thumbnails and waveforms wait until the project's first picture is on screen
