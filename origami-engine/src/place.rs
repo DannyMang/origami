@@ -25,7 +25,7 @@ fn mid(c: &Clip) -> (f64, f64) {
 }
 
 pub fn grown(c: &Clip, f: f64) -> f64 {
-    c.scale.mid(f) / if c.kind == Kind::Group { 1. } else { c.scale.max() }
+    c.scale.kept(f) / if c.kind == Kind::Group { 1. } else { c.scale.max() }
 }
 
 pub fn seat(c: &Clip, (w, h): (f64, f64), (tw, th): (f64, f64), f: f64) -> (f64, f64) {

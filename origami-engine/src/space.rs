@@ -79,7 +79,7 @@ fn link(j: &Joint, f: f64, (w, h): (f64, f64)) -> Mat {
     let at = |v: &Val| v.mid(f);
     let held = mul(
         &shift(at(&j.x) * w, at(&j.y) * h, at(&j.z) * w),
-        &turn(at(&j.pitch), at(&j.yaw), at(&j.rotate), at(&j.scale)),
+        &turn(at(&j.pitch), at(&j.yaw), at(&j.rotate), j.scale.kept(f)),
     );
     mul(&held, &shift(-j.at[0] * w, -j.at[1] * h, -j.at[2] * w))
 }
@@ -212,7 +212,7 @@ pub fn eye(tl: &Timeline, t: f64, ahead: f64, (w, h): (f64, f64), look: Option<L
     Eye {
         view: inverse(&pose(c, f, (w, h), (0., 0.), false)),
         zoom,
-        focus: c.focus.as_ref().map_or(zoom, |v| v.mid(f) * w),
+        focus: c.focus.as_ref().map_or(zoom, |v| v.kept(f) * w),
         iris: c.aperture * to,
         lens: lens / 25.4 * 72. * to,
     }
