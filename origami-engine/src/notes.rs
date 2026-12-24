@@ -94,8 +94,8 @@ pub fn kept(script: &Path, what: &str) -> PathBuf {
         .as_bytes()
         .iter()
         .fold(0xcbf29ce484222325, |h: u64, b| (h ^ *b as u64).wrapping_mul(0x100000001b3));
-    let home = env::home_dir().filter(|h| h.is_absolute()).unwrap_or_else(|| "/var/empty".into());
-    let all = env::var_os("ORIGAMI_HOME").map_or_else(|| home.join("Library/Application Support/Origami"), PathBuf::from);
+    let usual = || crate::memo::home().join("Library/Application Support/Origami");
+    let all = env::var_os("ORIGAMI_HOME").map_or_else(usual, PathBuf::from);
     all.join(what).join(format!("{key:016x}"))
 }
 

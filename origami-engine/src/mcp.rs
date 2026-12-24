@@ -273,6 +273,7 @@ mod tests {
         let script = dir.join("edit.js");
         fs::write(&script, "settings({ fps: 10, size: [64, 36] })\ncolor('#204060').for(2)").unwrap();
         let notes = kept(&script, "comments");
+        assert!(std::env::var_os("ORIGAMI_HOME").is_some() || notes.starts_with(&*crate::tests::MINE));
         fs::create_dir_all(notes.parent().unwrap()).unwrap();
         let note = |id: u32, done: bool| json!({ "id": id, "t": 1, "x": 0.5, "y": 0.5, "text": "bluer", "done": done });
         fs::write(&notes, json!([note(1, false), note(2, true)]).to_string()).unwrap();
