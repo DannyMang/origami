@@ -845,17 +845,14 @@
     const d = c.end - c.start, n = frames(d)
     if (n > 1e7) throw new Error(lined('a value that moves for over 10 million frames is too long: shorten the clip or lower the fps', v.line))
     if (kid && !within && v[run]) return 0
-    const own = !within && (v[run] ? v[calm] : __split()) && (v[same] ?? v), had = own && seen.get(own)
+    const own = !within && !v[run] && __split() && (v[same] ?? v), had = own && seen.get(own)
     const was = had && (had.get ? had.get(`${c.start} ${c.end}`) : had[4] === c.start && had[5] === c.end && had)
-    const told = (kept, first, jumps) => kept === false ? v.held?.(first) ?? first : jumps?.length ? [v.line, kept, jumps] : [v.line, kept]
     if (was) {
-      if (!v[run]) {
-        units += Math.ceil(n / 128)
-        if (kid) return 0
-        far.push([c, v, d, 0, was[1]], [c, v, d, n >> 1, was[2]], [c, v, d, n - 1, was[3]])
-        took = true
-      }
-      return told(was[0] === false ? false : __keep(was[0]), was[1], was[6])
+      units += Math.ceil(n / 128)
+      if (kid) return 0
+      far.push([c, v, d, 0, was[1]], [c, v, d, n >> 1, was[2]], [c, v, d, n - 1, was[3]])
+      took = true
+      return was[0] === false ? v.held?.(was[1]) ?? was[1] : [v.line, __keep(was[0])]
     }
     let s
     if (!within) __sampling(v.line)
@@ -869,13 +866,13 @@
     }
     const kept = s && __keep(s)
     if (own && !rolled) {
-      const e = [kept, s?.[0], s?.[n >> 1], s?.[n - 1], c.start, c.end, s?.[jump]]
+      const e = [kept, s?.[0], s?.[n >> 1], s?.[n - 1], c.start, c.end]
       if (!had) seen.set(own, e)
       else (had.get ? had : seen.set(own, new Map([[`${had[4]} ${had[5]}`, had]])).get(own)).set(`${c.start} ${c.end}`, e)
     }
     if (!s) return 0
     if (kept === undefined) throw new Error(lined('a function of time must return a number', v.line))
-    return told(kept, s[0], s[jump])
+    return kept === false ? v.held?.(s[0]) ?? s[0] : s[jump]?.length ? [v.line, kept, s[jump]] : [v.line, kept]
   }
   const drawn = (c, v) => typeof v === 'function' ? sample(c, v) : Array.isArray(v) ? v.map(x => drawn(c, x)) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, drawn(c, x)])) : v
   const unless = (v, d) => v === d ? undefined : v, zeros = a => a.every(v => v === 0) ? undefined : a

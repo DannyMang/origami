@@ -1949,22 +1949,6 @@ stack(lead, [[a, 0.82, 0.82], [0.82, a, a], [a, b, b], [a, lead.opacity, b]].map
         }
     }
 
-    // copies of a clip with keys move alike, jumps included, and one that starts later or lasts longer
-    // still goes by its own time
-    #[test]
-    fn copies_of_a_keyed_clip_move_alike() {
-        let t = tl("const lead = text('l').for(3).rotate(keys([0, 0], [3, 90]))
-const c = text('a').for(1).opacity(keys([0, 0.2], [0.5, 0.8, 'step'])).rotate(lead.rotate).scale(keys(['50%', 1], ['100%', 2])).scale(0.5)
-stack(lead, c, c, c.at(1), c.for(2))");
-        let [_, a, b, late, long] = &t.clips[..] else { panic!() };
-        let own = |c: &Clip| (c.opacity.clone(), c.scale.clone());
-        assert!(matches!(&a.opacity, Val::Frames(_, s, j) if s.len() == 30 && j[..] == [15.]));
-        assert_eq!((own(a), &a.rotate), (own(b), &b.rotate));
-        assert_eq!((own(a), late.rotate.at(0)), (own(late), 30.));
-        assert_eq!((long.scale.at(15), long.scale.at(45), a.scale.at(15)), (0.5, 0.75, 0.5));
-        assert!(matches!(&long.opacity, Val::Frames(_, s, _) if s.len() == 60));
-    }
-
     // keys read inside a function find their place without walking the whole list, and give the same
     // numbers as when given straight, also before the first key, after the last and at two keys in one place
     #[test]

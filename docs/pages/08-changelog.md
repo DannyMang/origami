@@ -11,7 +11,7 @@ What changed in each version of Origami. The launch screen shows the version you
 - A project is shown by its folder's name when its script is called `edit.js`, in the title bar, the launch screen and Open Recent. Before, every such project showed as `edit.js`.
 - 3D plugin 0.1.1, which Origami offers in Settings, under Plugins: a model reads only the plain files it names, and films with motion blur render about 40% faster. It is signed by Origami's developer team, which 0.4.0 and later require.
 - Following a centred clip, as in `b.pos(a.pos)`, follows the point `a.pos` places: its middle. Before, it read the top-left corner, so a layout that follows a centred clip moves.
-- Scripts load faster where keys are multiplied, as in `.scale(keys(...)).scale(0.8)`, where one clip with keys is copied many times, and where keys use a `bezier()` ease.
+- Scripts load faster where keys are multiplied, as in `.scale(keys(...)).scale(0.8)`, and where keys use a `bezier()` ease.
 - `delay(a.scale, 0.5)` holds back a followed value, like After Effects' `valueAtTime`, and a `keys` value can be read inside a function as `k(t)`.
 - Text sets up to 9% narrower: letter advances are no longer rounded up, so centred and width-dependent text in existing projects shifts slightly, and wrapped text can fit one more word on a row.
 - Letters scaled past about 3x, and groups zoomed 4x or more, no longer have hard, cut-off edges.
