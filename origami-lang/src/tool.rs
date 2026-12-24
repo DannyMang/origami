@@ -1,4 +1,7 @@
-use crate::trust::{UNTRUSTED, trusted};
+use crate::{
+    kill,
+    trust::{UNTRUSTED, trusted},
+};
 use anyhow::{Result, anyhow, bail};
 use std::{
     collections::HashMap,
@@ -28,7 +31,6 @@ static LOST: AtomicUsize = AtomicUsize::new(0);
 const STILL: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 20 });
 
 unsafe extern "C" {
-    fn kill(pid: i32, sig: i32) -> i32;
     fn getrlimit(what: i32, limit: *mut [u64; 2]) -> i32;
     fn setrlimit(what: i32, limit: *const [u64; 2]) -> i32;
 }

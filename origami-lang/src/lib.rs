@@ -53,7 +53,7 @@ use std::{
 pub use tool::{NEEDS, ffmpeg, ffprobe, heavy, info, literal, lost, missing, output, plugin, prefer, start, status, stop, watch};
 pub use trust::{UNTRUSTED, trusted};
 
-#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Default, Clone, PartialEq, Serialize, Deserialize)]
 struct Media {
     size: u64,
     mtime: u64,
@@ -172,12 +172,11 @@ fn scan(path: &Path, prev: Option<&Media>, relock: bool, rel: &str) -> Result<Me
             size,
             mtime,
             sha,
-            dur: 0.,
             w,
             h,
             video: true,
-            audio: false,
             native: true,
+            ..Media::default()
         });
     }
     let named = literal(&path.to_string_lossy());
@@ -259,13 +258,9 @@ fn media(path: &Path, old: &Lock, new: &mut Lock, relock: bool, rel: &str) -> Re
                     Some(Media {
                         size,
                         mtime,
-                        sha: String::new(),
-                        dur: 0.,
-                        w: 0,
-                        h: 0,
                         video: true,
                         audio: true,
-                        native: false,
+                        ..Media::default()
                     })
                 }
                 false => probed.get(rel).filter(|m| same(m)).cloned(),

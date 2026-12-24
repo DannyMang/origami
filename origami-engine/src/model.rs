@@ -8,7 +8,7 @@ use crate::{
 };
 use anyhow::{Result, bail};
 use lru::LruCache;
-use origami_lang::{Clip, Kind, NEEDS, Timeline, UNTRUSTED, Val, ffmpeg, heavy, info, start, trusted};
+use origami_lang::{Clip, Joint, Kind, NEEDS, Timeline, UNTRUSTED, Val, ffmpeg, heavy, info, start, trusted};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -60,13 +60,12 @@ static RUNS: AtomicU64 = AtomicU64::new(0);
 static HALTS: AtomicU64 = AtomicU64::new(0);
 
 unsafe extern "C" {
-    fn killpg(group: i32, sig: i32) -> i32;
     fn kill(pid: i32, sig: i32) -> i32;
 }
 
 fn end(pid: u32) {
     if pid > 0 {
-        unsafe { killpg(pid as i32, 9) };
+        unsafe { kill(-(pid as i32), 9) };
     }
 }
 
@@ -283,7 +282,7 @@ fn only(mut job: Value, k: usize) -> Value {
 }
 
 fn mark(h: &mut DefaultHasher, c: &Clip) {
-    let joints = c.rig.iter().flat_map(|j| [&j.x, &j.y, &j.z, &j.scale, &j.rotate, &j.pitch, &j.yaw]);
+    let joints = c.rig.iter().flat_map(Joint::vals);
     let named = c.vals().inspect(|v| v.0.hash(h)).map(|v| v.1).collect::<Vec<_>>();
     for v in named.into_iter().chain(joints).chain(c.aim.iter().flatten()) {
         match v {

@@ -1,5 +1,5 @@
 use crate::{pixels::reach, shape, text};
-use origami_lang::{Clip, Fx, Kind, Val};
+use origami_lang::{Clip, Fx, Joint, Kind, Val};
 
 fn spot(c: &Clip, (w, h): (f64, f64), (tw, th): (f64, f64)) -> (f64, f64, f64, f64) {
     let (at, m) = (
@@ -63,7 +63,7 @@ pub fn part(c: &Clip, (tw, th, x, y): (f64, f64, f64, f64), (pw, ph): (usize, us
             || ![Some(&c.scale), c.pos.0.as_ref(), c.pos.1.as_ref(), Some(&c.rotate)]
                 .iter()
                 .flatten()
-                .all(|v| matches!(v, Val::Fixed(_))),
+                .all(|v| v.fixed()),
         if c.kind == Kind::Video { (16., 2) } else { (2., 1) },
     );
     let (sin, cos) = c.rotate.at(0).to_radians().sin_cos();
@@ -116,20 +116,23 @@ pub fn plain(c: &Clip) -> bool {
     c.parts.is_empty() && c.shown == Val::Fixed(1.) && steady(c)
 }
 
+fn still(c: &Clip, free: &[&str]) -> bool {
+    c.veils.iter().all(|v| !v.4)
+        && c.points.iter().all(|(x, y)| x.fixed() && y.fixed())
+        && c.dash.iter().all(Val::fixed)
+        && c.vals().all(|(n, v)| free.contains(&n) || v.fixed())
+}
+
 pub fn steady(c: &Clip) -> bool {
-    let fixed = |(n, v): (&str, &Val)| n == "opacity" || n == "shown" || matches!(v, Val::Fixed(_));
-    c.blend.is_empty()
-        && c.veils.iter().all(|v| !v.4)
+    still(c, &["opacity", "shown"])
+        && c.blend.is_empty()
         && c.step == 0.
         && c.into == 0
         && c.kind != Kind::Group
         && c.matte.is_none()
         && c.fx.is_empty()
-        && c.points.iter().all(|p| matches!(p, (Val::Fixed(_), Val::Fixed(_))))
         && c.rotate == Val::Fixed(0.)
         && c.depth.is_none()
-        && c.dash.iter().all(|v| matches!(v, Val::Fixed(_)))
-        && c.vals().all(fixed)
 }
 
 pub fn stays(c: &Clip) -> bool {
@@ -144,13 +147,7 @@ pub fn stays(c: &Clip) -> bool {
 }
 
 pub fn frozen(c: &Clip) -> bool {
-    let fixed = |v: &Val| matches!(v, Val::Fixed(_));
-    stays(c)
-        && c.fade == (0., 0.)
-        && c.veils.iter().all(|v| !v.4)
-        && c.points.iter().all(|p| fixed(&p.0) && fixed(&p.1))
-        && c.dash.iter().all(fixed)
-        && c.vals().all(|v| fixed(v.1))
+    stays(c) && c.fade == (0., 0.) && still(c, &[])
 }
 
 pub fn values(c: &Clip, t: f64, fps: f64) -> Vec<u64> {
@@ -167,13 +164,13 @@ pub fn drifts(c: &Clip) -> bool {
         && c.fx.is_empty()
         && c.grade.is_none()
         && c.rotate == Val::Fixed(0.)
-        && matches!(c.scale, Val::Fixed(_))
+        && c.scale.fixed()
         && [&c.pos.0, &c.pos.1].into_iter().flatten().any(varies)
 }
 
 pub fn unmoved(c: &Clip, from: usize, to: usize) -> bool {
     let parts = c.parts.iter().flat_map(|p| [&p.opacity, &p.x, &p.y, &p.scale, &p.rotate]);
-    let rig = c.rig.iter().flat_map(|j| [&j.x, &j.y, &j.z, &j.scale, &j.rotate, &j.pitch, &j.yaw]);
+    let rig = c.rig.iter().flat_map(Joint::vals);
     let fx = c.fx.iter().flat_map(|f| match f {
         Fx::Lens(v) | Fx::Blur(v) | Fx::Noise(_, v) => [Some(v), None],
         Fx::Fractal { seed, .. } | Fx::Roughen { seed, .. } => [Some(seed), None],
@@ -187,7 +184,7 @@ pub fn unmoved(c: &Clip, from: usize, to: usize) -> bool {
         .chain(&c.focus)
         .chain(c.aim.iter().flatten());
     let all = all.chain(c.points.iter().flat_map(|p| [&p.0, &p.1])).chain(&c.dash);
-    let same = |v: &Val| matches!(v, Val::Fixed(_)) || (from..to).all(|i| v.at(i).to_bits() == v.at(i + 1).to_bits());
+    let same = |v: &Val| v.fixed() || (from..to).all(|i| v.at(i).to_bits() == v.at(i + 1).to_bits());
     all.chain(parts).chain(rig).chain(fx.flatten()).all(same)
 }
 
