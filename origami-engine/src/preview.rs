@@ -10,7 +10,7 @@ use crate::{
         unrolled, wider, wipe,
     },
     place::{
-        alpha, drifts, frozen, grown, held, inky, live, nth, part, place, plain, seat, stays, steady, unmoved, unseen, values, within,
+        alpha, drifts, frozen, grown, held, inky, live, nth, part, place, plain, seat, stays, steady, tame, unmoved, unseen, values, within,
     },
     shade::{Lamp, Lens, Map, Sheds, Up, inked, up},
     shape,
@@ -50,7 +50,13 @@ type Shrunk = HashMap<usize, (Weak<Vec<u8>>, Vec<Level>, [f64; 2])>;
 type Copied = ((u64, (usize, usize), u64, bool), Vec<(usize, u32)>, (Px, [usize; 4]), Trail);
 type Layer = (Px, (usize, usize), (i64, i64), [usize; 4]);
 type Laid = Arc<(Vec<Glyph>, usize, usize)>;
-type Held = (Vec<Clip>, Option<(Px, [usize; 4])>, (String, Px, [usize; 4]), Trail);
+type Held = (
+    Vec<Clip>,
+    Option<(Px, [usize; 4])>,
+    (String, Px, [usize; 4]),
+    Trail,
+    (bool, Vec<Pose>),
+);
 type Backdrop = (Vec<Clip>, (usize, usize, u64), Vec<u8>, Trail, Vec<Pose>);
 type Pose = (Vec<u64>, Vec<Fx>);
 type Spot = (u32, (usize, usize), u64, Option<(u64, bool, bool, u32)>);
@@ -758,15 +764,18 @@ fn rests(tl: &Timeline, c: &Clip, t: f64) -> Option<Pose> {
     if frozen(c) {
         return Some(Pose::default());
     }
-    let group = c.kind == Kind::Group
-        && c.step == 0.
-        && c.depth.is_none()
-        && c.matte.is_none()
-        && c.parts.is_empty()
-        && c.grade.as_ref().is_none_or(|g| g.input_lut.is_none() && g.look.is_none())
-        && cast().all(frozen);
-    let pose = |t: f64| (values(c, t, fps), fx::now(&c.fx, nth(c, held(c, t), fps) as usize));
-    ((group || stays(c)) && pose(t) == pose(t + 1. / fps)).then(|| pose(t))
+    let group = c.kind == Kind::Group && tame(c) && c.matte.is_none() && cast().all(frozen);
+    ((group || stays(c)) && stance(c, t, fps) == stance(c, t + 1. / fps, fps)).then(|| stance(c, t, fps))
+}
+
+fn stance(c: &Clip, t: f64, fps: f64) -> Pose {
+    (values(c, t, fps), fx::now(&c.fx, nth(c, held(c, t), fps) as usize))
+}
+
+fn settled(tl: &Timeline, id: u32, t: f64) -> Option<Vec<Pose>> {
+    let (fps, all) = (tl.fps as f64, inside(tl, id, t));
+    let holds = |m: &&Clip| tame(m) && stance(m, t, fps) == stance(m, t + 1. / fps, fps);
+    all.iter().all(holds).then(|| all.iter().map(|m| stance(m, t, fps)).collect())
 }
 
 fn dated(c: &Clip) -> [Option<Stamp>; 4] {
@@ -1434,7 +1443,8 @@ impl Preview {
         if c.kind == Kind::Group {
             let cast = || tl.clips.iter().filter(|m| m.into == c.id && m.video && live(m, t));
             let flat = cast().all(frozen);
-            let cast = match (flat, c.step > 0.) {
+            let rest = (!flat && c.step == 0.).then(|| settled(tl, c.id, t)).flatten();
+            let cast = match (flat, c.step > 0. || rest.is_some()) {
                 (true, _) => cast().collect(),
                 (false, true) => inside(tl, c.id, t),
                 (false, false) => vec![],
@@ -1444,12 +1454,16 @@ impl Preview {
             let (key, now, at) = ((c.id, size, k.to_bits(), step), fx::now(&c.fx, i), (x as i64, y as i64));
             let mark = format!("{:?}{:?}{now:?}", c.grade, c.grade.as_ref().map(grade::files));
             let [held, was] = &mut self.groups;
-            let (still, whole) = (self.look.is_none() && (flat || step.is_some()), [0, 0, size.0, size.1]);
+            let (still, whole) = (
+                self.look.is_none() && (flat || rest.is_some() || step.is_some()),
+                [0, 0, size.0, size.1],
+            );
+            let rest = (rest.is_some() && self.live, rest.unwrap_or_default());
             let files: Vec<_> = cast.iter().filter(|_| still).map(|m| dated(m)).collect();
             let old = held
                 .remove(&key)
                 .or_else(|| was.remove(&key))
-                .filter(|o| still && o.0.iter().eq(cast.iter().copied()) && o.3.0 == files);
+                .filter(|o| still && o.0.iter().eq(cast.iter().copied()) && o.3.0 == files && o.4 == rest);
             if let Some(o) = old.as_ref().filter(|_| step.is_some()) {
                 self.carry(&o.3);
             }
@@ -1537,7 +1551,10 @@ impl Preview {
             if self.groups[0].values().map(room).sum::<usize>() + px.len() + raw.as_ref().map_or(0, |r| r.0.len()) > 1 << 27 {
                 return window;
             }
-            self.groups[0].insert(key, (cast.into_iter().cloned().collect(), raw, (mark, px.clone(), cut), trail));
+            self.groups[0].insert(
+                key,
+                (cast.into_iter().cloned().collect(), raw, (mark, px.clone(), cut), trail, rest),
+            );
             return Some((px, size, at, cut));
         }
         let now = fx::now(&c.fx, i);
@@ -4035,7 +4052,7 @@ mod tests {
             ..clip("rect", more)
         };
         let moving = Clip {
-            pos: (Some(Val::Frames(1, vec![0.1, 0.2, 0.3, 0.4], vec![])), None),
+            pos: (Some(Val::Frames(1, vec![0.1, 0.2, 0.3, 0.4, 0.5], vec![])), None),
             ..dot("")
         };
         for (last, kept) in [(dot(r#","radius":4"#), true), (moving, false)] {
@@ -4094,6 +4111,34 @@ mod tests {
             kept[5] == (1, false) && kept[16] == (4, false) && kept[29].0 == 5 && (whole(true), whole(false)) == (6, 11),
             "{kept:?}"
         );
+    }
+
+    // a merged group is kept as one picture while everything in it holds still: a blurred group whose member stops and
+    // starts again is drawn once for each stop, a moving group holding a matted clip, a blurred clip and a group only
+    // once, and every frame looks the same as one drawn fresh, in any order, played or stepped
+    #[test]
+    fn groups_at_rest_are_kept() {
+        let dir = scratch("grouprest");
+        let tl = script(
+            &dir,
+            "settings({ size: [64, 36] })\nstack(color('#203040'), rect(9, 9).pos(t => t, 0.9), stack(rect(30, 20, { color: '#ff0000' }).centered().pos(keys([0, 0.3], [0.3, 0.5], [0.6, 0.5], [0.8, 0.7]), 0.5)).merge().blur(2), stack(text('hi', { size: 20 }).matte(rect(20, 10)), stack(rect(8, 8)).merge().blur(1), rect(12, 12).blur(4)).merge().pos(keys([0, 0], [1, 0.3]), 0)).for(1)",
+        );
+        let (mut pv, mut kept) = (Preview::default(), vec![]);
+        for (n, i) in (0..30).chain([20, 5, 14, 28, 13, 12, 19, 4, 9]).enumerate() {
+            let (t, live) = (i as f64 / 30., n > 30 && n % 2 == 0);
+            let mut fresh = Preview {
+                live,
+                ..Preview::default()
+            };
+            pv.live = live;
+            assert!(pv.frame(&tl, t, (64, 36)) == fresh.frame(&tl, t, (64, 36)), "{t}");
+            let held = pv.groups[0].values_mut().filter(|g| !g.4.1.is_empty());
+            kept.extend(held.map(|g| (n < 30, g.0.len(), g.3.2.insert("seen".into()))));
+        }
+        let count = |played: bool, cast: usize, new: bool| kept.iter().filter(|k| **k == (played, cast, new)).count();
+        assert_eq!([count(true, 1, true), count(true, 1, false)], [2, 13], "{kept:?}");
+        assert_eq!([count(true, 5, true), count(true, 5, false)], [1, 29], "{kept:?}");
+        assert_eq!([count(false, 1, true), count(false, 5, true)], [5, 7], "{kept:?}");
     }
 
     // a still picture under a moving clip and a merged group holding one are drawn once, are drawn again when the file
@@ -4159,7 +4204,8 @@ mod tests {
         };
         let ghost = Clip {
             into: 7,
-            opacity: Val::Frames(1, vec![0.; 3], vec![]),
+            opacity: Val::Fixed(0.),
+            pos: (Some(Val::Frames(1, vec![0.1, 0.2, 0.3, 0.4], vec![])), None),
             ..clip("rect", "")
         };
         for fx in ["", r#","fx":[{"blur":3}]"#] {
