@@ -331,7 +331,7 @@ impl Origami {
                 true => format!("exported {out}"),
                 false => format!("exported {name} \u{b7} {}", notes.join(" \u{b7} ")),
             };
-            *job.lock().unwrap() = (done.map_or_else(|e| e.to_string(), told), true);
+            *job.lock().unwrap() = (done.map_or_else(|e| e.to_string().replace(&out, &name), told), true);
         };
         cx.background_executor().spawn(work).detach();
     }
