@@ -2207,7 +2207,9 @@ impl Preview {
                 };
                 let waits = some.is_none() && view.is_none() && a > 0. && inky(c) && c.casts.is_empty() && c.matte.is_none();
                 let got = match waits || view == Some(None) {
-                    true => (full().0 * full().1 > 0).then(|| (Arc::new(vec![]), full(), (0, 0), [0; 4])),
+                    true => Some(full())
+                        .filter(|s| s.0 * s.1 > 0)
+                        .map(|s| (Arc::new(vec![]), s, (0, 0), [0; 4])),
                     false => self.layer(c, at, tl, fit, k * fine, 1., some),
                 };
                 if waits && got.is_some() {
@@ -2224,7 +2226,7 @@ impl Preview {
             {
                 let [now, was] = &mut self.mips;
                 let mips = match px.is_empty() {
-                    true => Arc::new(Mips::new(px, s, cut, hole, true)),
+                    true => Arc::new(Mips::new(px, s, cut, hole, false)),
                     false => kept(now, was, Arc::as_ptr(&px) as usize, || Arc::new(Mips::new(px, s, cut, hole, true))),
                 };
                 flats.push((*c, i as f64, a, baked, mips, tile, fine, None));
