@@ -228,6 +228,7 @@ fn halved(px: &[u8], w: usize, straight: bool, y: usize, pairs: &mut [[Vec<u8>; 
     }
 }
 
+#[inline(always)]
 fn lay(d: &mut [u8], sum: [f64; 4], a: f64, mul: bool) {
     let (under, back) = (1. - sum[3] * a, 255. - d[3] as f64);
     for i in 0..3 {
