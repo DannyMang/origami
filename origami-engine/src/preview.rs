@@ -4205,6 +4205,51 @@ stack(color('#04050a'), rect(60, 40, {{ color: '#ff8800' }}).centered().pos(0.5,
         }
     }
 
+    // through an open aperture a shape standing outside the frame, too far for a sharp picture to show, still blurs
+    // into it, so it is drawn
+    #[test]
+    fn shapes_outside_an_open_aperture_still_blur_in() {
+        let dir = scratch("blur-in");
+        let shot = |aperture: u32, shape: &str| {
+            let src = format!(
+                "settings({{ fps: 30, size: [160, 90] }})
+stack(color('#04050a'), {shape} camera({{ lens: 30, aperture: {aperture}, focus: 0.1 }})).for(1)"
+            );
+            let mut pv = Preview::default();
+            let px = pv.frame(&crate::tests::script(&dir, &src), 0.5, (160, 90));
+            let kept = pv.stills.values().chain(pv.was.0.values()).flatten().map(|p| p.len());
+            (px, kept.sum::<usize>())
+        };
+        let ((none, bare), (hazy, _)) = (shot(0, ""), shot(600, ""));
+        let seen: Vec<_> = [1.2, 1.225]
+            .iter()
+            .map(|x| {
+                let shape = format!("rect(16, 16, {{ color: '#ff8800' }}).centered().pos({x}, 0.5).depth(0),");
+                let ((sharp, kept), (soft, _)) = (shot(0, &shape), shot(600, &shape));
+                (sharp == none && kept == bare, soft != hazy)
+            })
+            .collect();
+        assert!(seen == [(true, true); 2], "{seen:?}");
+    }
+
+    // a shape that showed a moment ago is still drawn when it has left the view, ready for the way back
+    #[test]
+    fn shapes_that_just_left_the_view_stay_drawn() {
+        let dir = scratch("just-left");
+        let src = "settings({ fps: 30, size: [160, 90] })
+stack(color('#04050a'), rect(60, 60, { color: '#ff8800' }).centered().pos(t => t < 0.1 ? 0.5 : 3, 0.5).depth(0),
+  camera({ lens: 30 })).for(1)";
+        let tl = crate::tests::script(&dir, src);
+        let kept = |times: &[f64]| {
+            let mut pv = Preview::default();
+            times.iter().for_each(|t| drop(pv.frame(&tl, *t, (160, 90))));
+            let kept = pv.stills.values().chain(pv.was.0.values()).flatten().map(|p| p.len());
+            kept.sum::<usize>()
+        };
+        let (warm, cold) = (kept(&[0., 0.5, 0.6]), kept(&[0.5, 0.6]));
+        assert!(warm > cold, "{warm} {cold}");
+    }
+
     // 3d clips behind the camera at every shutter sample, or fully transparent, are not drawn, and the frame stays the same;
     // a picture behind the camera is read once and kept, and so is a merged group that blinks
     #[test]
