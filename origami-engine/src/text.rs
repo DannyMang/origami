@@ -94,11 +94,13 @@ pub fn recheck() {
 }
 
 fn found(path: &str, at: u32, text: &str, plain: &str) -> Option<Arc<Font>> {
-    let id = id(path, at);
+    let seen = id(path, at);
     let mut fonts = FONTS.lock().unwrap();
-    if let Some(f) = fonts.get(&id).filter(|f| text.chars().all(|c| f.1.contains(&c))) {
+    if let Some(f) = fonts.get(&seen).filter(|f| text.chars().all(|c| f.1.contains(&c))) {
         return Some(f.0.clone());
     }
+    FILES.lock().unwrap().remove(path);
+    let id = id(path, at);
     let mut asked = fonts.pop(&id).map_or_else(|| (' '..='~').collect(), |f| f.1);
     asked.extend(text.chars());
     let load = |p: &str, at| few(fs::read(p).ok()?, at, &asked).map(Arc::new);
@@ -347,15 +349,17 @@ pub fn glyphs(c: &Clip, k: f64, ink: bool) -> (Vec<Glyph>, usize, usize) {
 }
 
 pub fn size(c: &Clip, k: f64) -> (usize, usize) {
-    let (id, mut key) = (id(&c.font, c.face), DefaultHasher::new());
+    let (seen, mut key) = (id(&c.font, c.face), DefaultHasher::new());
     let sides = [c.size, c.scale.max(), k, c.wrap].map(f64::to_bits);
     (&c.src, c.background.is_empty(), sides).hash(&mut key);
     let key = key.finish();
-    if let Some(size) = FONTS.lock().unwrap().get_mut(&id).and_then(|f| f.2.get(&key)) {
+    if let Some(size) = FONTS.lock().unwrap().get_mut(&seen).and_then(|f| f.2.get(&key)) {
         return *size;
     }
     let (_, w, h) = glyphs(c, k, false);
-    if let Some(font) = FONTS.lock().unwrap().peek_mut(&id) {
+    if id(&c.font, c.face) == seen
+        && let Some(font) = FONTS.lock().unwrap().peek_mut(&seen)
+    {
         if font.2.len() >= 1 << 16 {
             font.2.clear();
         }
@@ -804,7 +808,7 @@ mod tests {
         assert_eq!((sizes(1.), sizes(0.5), LAID.get()), (one, half, 0));
     }
 
-    // text set in a font file that was replaced is measured in the new font from the next frame, or the next export, on
+    // text set in a font file that was replaced is measured in the new font from the next frame, export or loaded script on
     #[test]
     fn replaced_fonts_are_measured_again() {
         let _tidy = crate::tests::TIDY.read();
@@ -822,13 +826,65 @@ mod tests {
         let mut was = size(&c, 1.);
         let frame = || drop(crate::Preview::default().frame(&crate::tests::timeline(30, (64, 36), 1., vec![]), 0., (64, 36)));
         let export = || assert_eq!(fontless(std::slice::from_ref(&c)), None);
-        for (name, again) in [("Impact", &frame as &dyn Fn()), ("Courier New", &export)] {
+        let load = || learn(std::slice::from_ref(&c));
+        for (name, again) in [("Impact", &frame as &dyn Fn()), ("Courier New", &export), ("Georgia", &load)] {
             put(name);
             again();
             let now = size(&c, 1.);
             assert!(now != was && now == (glyphs(&c, 1., false).1, glyphs(&c, 1., false).2), "{name}");
             was = now;
         }
+    }
+
+    // a font moved to a new name, with another font put in its place, is still itself when the other one is read before
+    // the next frame
+    #[test]
+    fn moved_fonts_stay_themselves() {
+        let _tidy = crate::tests::TIDY.read();
+        for round in 0..8 {
+            let dir = scratch(&format!("moved-font-{round}"));
+            let [old, new, next] = ["a.ttf", "b.ttf", "c.ttf"].map(|n| dir.join(n));
+            for (name, to) in [("Georgia", &old), ("Impact", &next)] {
+                fs::copy(format!("/System/Library/Fonts/Supplemental/{name}.ttf"), to).unwrap();
+            }
+            let set = |font: &std::path::Path, src: &str| Clip {
+                font: font.to_string_lossy().into(),
+                ..said(src, 0.)
+            };
+            let (first, more) = (set(&old, "a title"), set(&old, "a titl\u{e9}"));
+            let was = size(&first, 1.);
+            fs::rename(&old, &new).unwrap();
+            fs::rename(&next, &old).unwrap();
+            let late = size(&more, 1.);
+            recheck();
+            assert_eq!(size(&set(&new, "a title"), 1.), was);
+            for (font, same) in [(&old, true), (&new, false)] {
+                let c = set(font, "a titl\u{e9}");
+                let (kept, (_, w, h)) = (size(&c, 1.), glyphs(&c, 1., false));
+                assert!(kept == (w, h) && (late == kept) == same);
+            }
+        }
+    }
+
+    // the sizes kept for a font are dropped once there are very many
+    #[test]
+    fn kept_sizes_are_bounded() {
+        let _tidy = crate::tests::TIDY.read();
+        let font = scratch("many-sizes").join("a.ttf");
+        fs::copy("/System/Library/Fonts/Supplemental/Georgia.ttf", &font).unwrap();
+        let c = Clip {
+            font: font.to_string_lossy().into(),
+            ..said("a title", 0.)
+        };
+        let (was, id) = (size(&c, 1.), id(&c.font, c.face));
+        let kept = |more: u64| {
+            let mut fonts = FONTS.lock().unwrap();
+            let sizes = &mut fonts.get_mut(&id).unwrap().2;
+            sizes.extend((0..more).map(|i| (i, (0, 0))));
+            sizes.len()
+        };
+        assert!(kept(0) == 1 && kept(1 << 16) > 1 << 16);
+        assert!(size(&c, 2.) != was && kept(0) == 1 && size(&c, 1.) == was);
     }
 
     // a script that asks where a wrapped text sits before the frame size is known still puts the clip
