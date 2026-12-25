@@ -137,6 +137,13 @@ Fades in and out, in seconds: `.fade(1, 2)` fades in over 1 second and out over 
 video("clips/waterfall.mp4").trim(0, 4).fade(1, 2)
 ```
 
+Two more numbers bend the fades, first the one in, then the one out. Each is how far up the fade is at its halfway point, from 0.05 to 0.95. 0.5 is a straight line, and what you get without them. A higher number stays bright and loud for longer, a lower one stays dark and quiet for longer.
+
+```origami
+video("clips/waterfall.mp4").trim(0, 4).fade(1, 2, 0.7, 0.3)
+```
+
+- On the [timeline](editor.html#timeline), a fade shows as a curve on the clip, with a dot to drag.
 - The order of `fade` and [`loop`](#loop) matters. `music.loop(4).fade(0, 2)` fades out once, at the end of the last repeat. `music.fade(0, 2).loop(4)` fades every repeat.
 - After `loop`, a `stack` or `cat` fades once as a whole. Otherwise each clip inside fades on its own, unless the group is [merged](arranging.html#merge).
 - On a merged group, the picture and the sound fade together.

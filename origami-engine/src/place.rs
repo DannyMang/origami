@@ -1,5 +1,5 @@
 use crate::{pixels::reach, shape, text};
-use origami_lang::{Clip, Fx, Joint, Kind, Val};
+use origami_lang::{Bend, Clip, Fx, Joint, Kind, Val};
 
 fn spot(c: &Clip, (w, h): (f64, f64), (tw, th): (f64, f64)) -> (f64, f64, f64, f64) {
     let (at, m) = (
@@ -118,6 +118,7 @@ pub fn plain(c: &Clip) -> bool {
 
 fn still(c: &Clip, free: &[&str]) -> bool {
     c.veils.iter().all(|v| !v.4)
+        && (c.bend.0, c.bend.1) == (0.5, 0.5)
         && c.points.iter().all(|(x, y)| x.fixed() && y.fixed())
         && c.dash.iter().all(Val::fixed)
         && c.vals().all(|(n, v)| free.contains(&n) || v.fixed())
@@ -211,10 +212,26 @@ pub fn held(c: &Clip, t: f64) -> f64 {
     }
 }
 
+pub fn bent(x: f64, mid: f64) -> f64 {
+    match mid == 0.5 {
+        true => x.clamp(0., 1.),
+        false => x.clamp(0., 1.).powf(mid.ln() / 0.5f64.ln()),
+    }
+}
+
+fn ramp(since: f64, left: f64, (a, b): (f64, f64), bend: Bend) -> f64 {
+    let side = |d: f64, f: f64, mid| if f > 0. { bent(d / f, mid) } else { 1. };
+    side(since, a, bend.0).min(side(left, b, bend.1))
+}
+
+pub fn level(c: &Clip, t: f64, heard: bool) -> f64 {
+    let own = ramp(t - c.start, c.end - t, c.fade, c.bend);
+    let veils = c.veils.iter().filter(|v| v.4 || heard);
+    own * veils
+        .map(|v| ramp(t - c.start - v.0, v.1 - (t - c.start), (v.2, v.3), v.5))
+        .product::<f64>()
+}
+
 pub fn alpha(c: &Clip, t: f64) -> f64 {
-    let side = |d: f64, f: f64| if f > 0. { d / f } else { 1. };
-    let own = side(t - c.start, c.fade.0).min(side(c.end - t, c.fade.1)).clamp(0., 1.);
-    let veils = c.veils.iter().filter(|v| v.4);
-    let whole = veils.map(|v| side(t - c.start - v.0, v.2).min(side(v.1 - (t - c.start), v.3)).clamp(0., 1.));
-    own * whole.product::<f64>()
+    level(c, t, false)
 }

@@ -63,6 +63,7 @@ pub enum Grab {
     Move,
     Left,
     Right,
+    Fade(bool, Pixels, (f64, f64)),
 }
 
 impl Origami {
@@ -190,10 +191,7 @@ impl Origami {
     }
 
     fn halt(&self, grab: &Grab, c: &Clip, dt: f64) -> f64 {
-        let mut chain = self.lines.iter().take(c.line as usize).skip((c.home as usize).saturating_sub(1));
-        let looped = chain.any(|l| l.contains(".loop("));
-        let twins = self.tl.clips.iter().filter(|o| looped && o.id == c.id && o.line == c.line);
-        let first = twins.map(|o| o.start).fold(c.start, f64::min);
+        let first = self.copies(c).iter().map(|o| o.start).fold(c.start, f64::min);
         match grab {
             Grab::Right => dt,
             Grab::Left if matches!(c.kind, Kind::Video | Kind::Sound) => dt,
@@ -217,6 +215,7 @@ impl Origami {
             Grab::Right if media => vec![("trim", trim(a, b + d))],
             Grab::Right => vec![("for", last(len + dt))],
             Grab::Left => vec![("for", last(len - dt)), ("shift", by)],
+            Grab::Fade(..) => vec![],
         };
         let same = [format!("{a:.3}, {b:.3}"), last(len), "0.0000".into(), "-0.0000".into()];
         edits.retain(|e| dt != 0. && !same.contains(&e.1));
@@ -240,6 +239,17 @@ impl Origami {
         let Some((grab, c, t0, was)) = self.drag.take() else {
             return;
         };
+        if let Grab::Fade(out, y, was) = grab {
+            let now = self.bend(&c, out, t - t0, f32::from(y - window.mouse_position().y), window);
+            if now != was && !self.locked() {
+                self.lines = self.base.clone();
+                self.fade(&c, out, now);
+                self.store();
+            }
+            let moved = (self.lines != self.base) as u8 as f64;
+            self.drag = Some((Grab::Fade(out, y, now), c, t0, moved));
+            return;
+        }
         let mut dt = if (t - t0).abs() < snap / 2. {
             0.
         } else {
@@ -264,6 +274,11 @@ impl Origami {
 
     pub fn ahead(&self) -> Arc<Timeline> {
         let mut tl = self.tl.clone();
+        if let Some((Grab::Fade(out, _, now), c, ..)) = &self.drag
+            && self.lines != self.base
+        {
+            self.swell(Arc::make_mut(&mut tl), c, *out, *now);
+        }
         if let Some((Grab::Move, c, _, dt)) = &self.drag
             && self.lines != self.base
             && let Some(by) = tl

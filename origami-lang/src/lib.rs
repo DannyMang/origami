@@ -22,7 +22,7 @@ pub use disk::{load, save};
 pub use error::Error;
 pub use fonts::fonts;
 pub use grade::{Curves, Grade, Secondary, Vignette, Wheels};
-pub use ir::{Clip, Fx, Joint, Kind, Part, Timeline, Val};
+pub use ir::{Bend, Clip, Fx, Joint, Kind, Part, Timeline, Val, Veil};
 pub use picture::picture;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -2750,6 +2750,11 @@ text('a').for(2).pos(t => k(t), (t, d) => half(t, d)).opacity(k(0.5))");
             ("text('a')\n  .loop(Infinity)", 2, "loop takes a number"),
             ("text('a')\n  .loop(1e9)", 2, "loop takes a whole number from 1 to 1000"),
             ("text('a')\n  .fade('a')", 2, "fade takes seconds, 0 or more"),
+            (
+                "text('a')\n  .fade(1, 1, 0)",
+                2,
+                "fade takes its curves from 0.05 to 0.95: 0.5 is a straight line",
+            ),
             ("text('a')\ntext('c', { size: 'big' })", 2, "size takes a number, 0 or more"),
             ("\nsettings({ fps: 0 })\ntext('a')", 2, "fps takes a whole number from 1 to 240"),
             ("settings({ fps: 1e9 })\ntext('a')", 1, "fps takes a whole number from 1 to 240"),

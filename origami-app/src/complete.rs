@@ -128,7 +128,11 @@ pub const DEFS: &[Def] = &[
     method("speed", "factor", "Plays faster or slower."),
     method("volume", "factor", "Scales loudness."),
     method("mute", "", "Silences the clip."),
-    method("fade", "in, out", "Fades in and out, in seconds."),
+    method(
+        "fade",
+        "in, out",
+        "Fades in and out, in seconds. Two more numbers bend the curves: 0.5 is straight.",
+    ),
     method("loop", "count", "Repeats the clip."),
     method("scale", "factor", "Resizes the picture. A number, a function of time, or keys."),
     method(

@@ -1,4 +1,4 @@
-use crate::place::{place, plain};
+use crate::place::{bent, place, plain};
 use crate::preview::{Preview, exact, flat, head, last, lead, learn, mark, probe, rate, recheck, sealed, torn, track, warm, zero};
 use crate::{
     grade,
@@ -243,6 +243,21 @@ fn parts(tl: &Timeline) -> Vec<(i64, i64)> {
     cuts
 }
 
+fn hushed(opens: bool, from: f64, len: f64, mid: f64) -> String {
+    let way = if opens { "in" } else { "out" };
+    if mid == 0.5 || len < 0.02 {
+        return format!(",afade=t={way}:st={from}:d={len}");
+    }
+    let at = |i: usize| (i as f64 / 16.).powi(2);
+    let part = |i: usize| {
+        let (a, b) = (at(i), at(i + 1));
+        let start = from + len * if opens { a } else { 1. - b };
+        let low = bent(a, mid) / bent(b, mid);
+        format!(",afade=t={way}:st={start:.6}:d={:.6}:silence={low}", len * (b - a))
+    };
+    (0..16).map(part).collect()
+}
+
 fn graph(
     tl: &Timeline,
     video: bool,
@@ -454,14 +469,14 @@ fn graph(
                 synced(late, c.speed),
                 c.gain
             );
-            let own = (0., c.end - c.start, c.fade.0, c.fade.1, true);
+            let own = (0., c.end - c.start, c.fade.0, c.fade.1, true, c.bend);
             for v in iter::once(&own).chain(&c.veils).filter(|v| v.2 + v.3 > 0.) {
                 s += &format!(",asetpts=PTS+{}/TB", skip - v.0);
                 if v.2 > 0. {
-                    s += &format!(",afade=t=in:d={}", v.2);
+                    s += &hushed(true, 0., v.2, v.5.0);
                 }
                 if v.3 > 0. {
-                    s += &format!(",afade=t=out:st={}:d={}", (v.1 - v.0 - v.3).max(0.), v.3);
+                    s += &hushed(false, (v.1 - v.0 - v.3).max(0.), v.3, v.5.1);
                 }
                 s += ",asetpts=PTS-STARTPTS";
             }
@@ -1147,6 +1162,61 @@ stack(color('#000000'), video('w.mp4').scale(0.8).pos(-0.5, 0), video('w.mp4').s
                 assert!(
                     [shown, kept, whole, late].iter().all(|v| (v - want).abs() < 0.08),
                     "{chain} {t}: {want} {shown} {kept} {whole} {late}"
+                );
+            }
+        }
+    }
+
+    // a bent fade follows the same curve in the preview, in an export and in sound, from any start, on a clip, over a loop
+    // and on a merged group
+    #[test]
+    fn bent_fades_match_everywhere() {
+        let _tidy = TIDY.read();
+        let dir = scratch("bent-fade");
+        film(&dir.join("s.wav"), "sine=r=48000:d=4", &[]);
+        let level = |tl: &Timeline, from: f64, at: f64| {
+            let heard = origami_lang::output(ffmpeg().args(["-v", "error"]).args(audio_args(tl, from, 48000, 1.)));
+            let pcm = heard.unwrap().stdout;
+            let all: Vec<f32> = pcm
+                .chunks_exact(8)
+                .map(|b| f32::from_le_bytes(b[..4].try_into().unwrap()))
+                .collect();
+            let i = ((at - from) * 48000.) as usize;
+            all[i..i + 480].iter().fold(0f32, |a, b| a.max(b.abs())) as f64
+        };
+        let full = level(&script(&dir, "sound('s.wav')"), 0., 0.5);
+        for (chain, merged) in [
+            (".fade(1, 2, 0.8, 0.2)", false),
+            (".for(2).loop(2).fade(1, 2, 0.8, 0.2)", false),
+            (".fade(1, 2, 0.8, 0.2)", true),
+        ] {
+            let (all, one) = match merged {
+                true => (format!("stack(color('#fff').for(4), sound('s.wav')).merge(){chain}"), String::new()),
+                false => (format!("color('#fff').for(4){chain}"), format!(", sound('s.wav'){chain}")),
+            };
+            let tl = script(
+                &dir,
+                &format!("settings({{ size: [64, 36] }})\nstack(color('#000').for(4), {all}{one})"),
+            );
+            let (mut pv, out) = (Preview::default(), dir.join("out.mp4").to_string_lossy().to_string());
+            render(&tl, &out, &Opts::default(), |_| {}).unwrap();
+            let px = grays(&out);
+            let made: Vec<u8> = px.chunks(64 * 36).map(|f| f[18 * 64 + 32]).collect();
+            for (t, x, mid) in [
+                (0.1, 0.1, 0.8),
+                (0.5, 0.5, 0.8),
+                (1.5, 1., 0.5),
+                (2.5, 0.75, 0.2),
+                (3., 0.5, 0.2),
+                (3.5, 0.25, 0.2),
+            ] {
+                let want = f64::powf(x, f64::ln(mid) / 0.5f64.ln());
+                let shown = pv.frame(&tl, t, (64, 36))[(18 * 64 + 32) * 4] as f64 / 255.;
+                let kept = made[(t * 30f64).round() as usize] as f64 / 255.;
+                let (whole, late) = (level(&tl, 0., t) / full, level(&tl, t, t) / full);
+                assert!(
+                    [shown, kept, whole, late].iter().all(|v| (v - want).abs() < 0.04),
+                    "{chain} {merged} {t}: {want} {shown} {kept} {whole} {late}"
                 );
             }
         }
