@@ -105,14 +105,16 @@ impl Val {
 
     pub fn mid(&self, f: f64) -> f64 {
         let f = f.max(0.);
-        let (a, b) = (self.at(f as usize), self.at(f.ceil() as usize));
-        let jump = match self {
-            Self::Frames(_, _, j) => j.get(j.partition_point(|x| *x <= f.floor())).filter(|x| **x <= f.ceil()),
+        let (lo, hi) = (f as usize, f.ceil() as usize);
+        let (a, b) = (self.at(lo), self.at(hi));
+        let jump = |i: usize| match self {
+            Self::Frames(_, _, j) => j.get(j.partition_point(|x| *x <= i as f64)).filter(|x| **x <= (i + 1) as f64),
             Self::Fixed(_) => None,
         };
-        match jump {
-            Some(x) if f < *x => a,
-            Some(_) => b,
+        let gain = |i: usize| if jump(i).is_none() { self.at(i + 1) - self.at(i) } else { 0. };
+        match jump(lo).filter(|_| lo < hi) {
+            Some(x) if f < *x => a + lo.checked_sub(1).map_or(0., gain) * f.fract(),
+            Some(_) => b - gain(hi) * (hi as f64 - f),
             None => a + (b - a) * f.fract(),
         }
     }

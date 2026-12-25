@@ -1,7 +1,7 @@
 use crate::{
     export::CEASED,
     memo::{self, films, home},
-    place::{held, live, nth, opens},
+    place::{held, leaps, live, nth, opens},
     preview::{known, probe},
     space::{Eye, Mat, eye, inverse, mul, pose},
     text::rgba,
@@ -215,6 +215,14 @@ fn job(tl: &Timeline, c: &Clip) -> Value {
     let (zoom, open) = (view(tl, c, (0., 0.), size, None).1, tl.shutter / 360.);
     let views = |ahead: f64| -> Vec<Vec<f64>> {
         let at = |k| {
+            let t = when(tl, c, k as f64);
+            let cam = tl.clips.iter().rev().find(|c| c.kind == Kind::Camera && live(c, t));
+            let hops = [leaps(c, k as f64, open), cam.map_or(vec![], |m| leaps(m, nth(m, t, fps), open))].concat();
+            let ahead = hops.iter().fold(ahead, |a, h| match (ahead < 0., *h <= 0.) {
+                (true, true) => a.max(h + 1e-6),
+                (false, false) => a.min(h - 1e-6),
+                _ => a,
+            });
             let (mut m, z) = view(tl, c, (k as f64, ahead), size, None);
             m[..2].as_flattened_mut().iter_mut().for_each(|v| *v *= z / zoom);
             m.as_flattened().to_vec()

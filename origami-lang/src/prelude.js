@@ -4,7 +4,7 @@
   let L = {}, F = new Map(), code = '', at = 0, N = 0, P = [], Q = new Map(), D = 0, W = [1, 1], note, nested = [0, 0]
   const M = new Map(), R = new Map(), V = new Map(), U = new Map(), reads = ['x', 'y', 'scale', 'rotate', 'opacity', 'depth', 'rotateX', 'rotateY'], even = n => Math.round(n / 2) * 2
   const digits = /^\d+$/, hue = /^#?([\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/i, share = /^[\d.]+%$/, written = 'keys are written keys([0, 0], ["50%", 1], [-0.5, 0])', named = /(?:const|let|var)\s+(\w+)\s*=/, made = 'video sound image model text captions caption color', bare = 'keys rect line path star camera light empty add mul cat stack settings delay bezier'
-  const DAY = 86400, run = Symbol(), calm = Symbol(), late = Symbol(), curved = Symbol(), wait = Symbol(), same = Symbol(), jump = Symbol(), rides = Symbol(), stands = Symbol(), owned = Symbol()
+  const DAY = 86400, run = Symbol(), calm = Symbol(), late = Symbol(), curved = Symbol(), wait = Symbol(), same = Symbol(), jump = Symbol(), between = Symbol(), rides = Symbol(), stands = Symbol(), owned = Symbol()
   const lined = (say, n = at) => n ? `line ${n}: ${say}` : say
   const here = () => +(new Error().stack?.match(/script:(\d+):/)?.[1] ?? 0)
   const must = (ok, say) => { if (!ok) throw new Error(lined(say)) }
@@ -841,7 +841,29 @@
     for (let i = 0; i < n; i += 128) s.push(piece(c, v, d, i, Math.min(i + 128, n)))
     return kid ? undefined : s.length > 1 ? s.flat() : s[0]
   }
-  const sample = (c, v) => {
+  const leaps = (c, v, d, kept, s) => {
+    const at = x => {
+      try {
+        return v(x / S.fps, d, c.start + x / S.fps)
+      } catch {}
+    }
+    within++
+    try {
+      return __leaps(kept).flatMap(i => {
+        let lo = i, hi = i + 1, low = s ? s[lo] : at(lo), high = s ? s[hi] : at(hi)
+        for (let k = 0; k < 4; k++) {
+          const m = (lo + hi) / 2, mid = at(m), gap = Math.abs(high - low)
+          if (Math.abs(mid - low) >= Math.abs(high - mid)) [hi, high] = [m, mid]
+          else [lo, low] = [m, mid]
+          if (!(Math.abs(high - low) * 4 >= gap * 3)) return []
+        }
+        return [hi]
+      })
+    } finally {
+      within--
+    }
+  }
+  const sample = (c, v, deep) => {
     if (typeof v !== 'function') return v
     const d = c.end - c.start, n = frames(d)
     if (n > 1e7) throw new Error(lined('a value that moves for over 10 million frames is too long: shorten the clip or lower the fps', v.line))
@@ -853,7 +875,9 @@
       if (kid) return 0
       far.push([c, v, d, 0, was[1]], [c, v, d, n >> 1, was[2]], [c, v, d, n - 1, was[3]])
       took = true
-      return was[0] === false ? v.held?.(was[1]) ?? was[1] : [v.line, __keep(was[0])]
+      if (was[0] === false) return v.held?.(was[1]) ?? was[1]
+      if (deep) was[6] ??= leaps(c, v, d, was[0])
+      return deep && was[6].length ? [v.line, __keep(was[0]), was[6]] : [v.line, __keep(was[0])]
     }
     let s
     if (!within) __sampling(v.line)
@@ -866,8 +890,9 @@
       within--
     }
     const kept = s && __keep(s)
+    if (deep && (v[between] || !v[run]) && !rolled && typeof kept === 'number') s[jump] = leaps(c, v[between] ?? v, d, kept, s)
     if (own && !rolled) {
-      const e = [kept, s?.[0], s?.[n >> 1], s?.[n - 1], c.start, c.end]
+      const e = [kept, s?.[0], s?.[n >> 1], s?.[n - 1], c.start, c.end, deep ? s?.[jump] : undefined]
       if (!had) seen.set(own, e)
       else (had.get ? had : seen.set(own, new Map([[`${had[4]} ${had[5]}`, had]])).get(own)).set(`${c.start} ${c.end}`, e)
     }
@@ -882,10 +907,11 @@
     return on?.length ? on.map(([from, to, ...v]) => [from - c.start, to - c.start, ...v]) : undefined
   }
   const ir = (c, z) => {
-    const scale = sample(c, c.scale), pos = c.pos?.map(v => v == null ? null : sample(c, v)), opacity = sample(c, c.opacity), rotate = sample(c, c.rotate), shown = sample(c, c.shown)
+    const deep = S.shutter > 0 && (c.depth != null || ['camera', 'model', 'light'].includes(c.kind))
+    const scale = sample(c, c.scale, deep), pos = c.pos?.map(v => v == null ? null : sample(c, v, deep)), opacity = sample(c, c.opacity), rotate = sample(c, c.rotate, deep), shown = sample(c, c.shown)
     const parts = c.parts?.map(p => ({ from: p.from, to: p.to, opacity: sample(c, p.opacity), x: sample(c, p.x), y: sample(c, p.y), scale: sample(c, p.scale), rotate: sample(c, p.rotate) })), points = c.points?.map(q => q.map(v => sample(c, v))), fx = c.fx?.map(f => drawn(c, f))
-    const depth = c.depth == null ? undefined : sample(c, c.depth), pitch = sample(c, (c.aim ? c.rotateX : tilt(c)) ?? 0), yaw = sample(c, c.rotateY ?? 0), bones = kid ? undefined : rig(c)
-    const dash = c.dash?.map(v => sample(c, v)), focus = c.focus == null ? undefined : sample(c, c.focus), aim = c.aim?.map(v => sample(c, v))
+    const depth = c.depth == null ? undefined : sample(c, c.depth, deep), pitch = sample(c, (c.aim ? c.rotateX : tilt(c)) ?? 0, deep), yaw = sample(c, c.rotateY ?? 0, deep), bones = kid ? undefined : rig(c)
+    const dash = c.dash?.map(v => sample(c, v)), focus = c.focus == null ? undefined : sample(c, c.focus, deep), aim = c.aim?.map(v => sample(c, v, deep))
     if (kid && !within) return
     return {
       line: c.line, kind: c.kind, src: unless(c.src, ''), w: unless(c.kind === 'group' ? W[0] : c.w ?? 0, 0), h: unless(c.kind === 'group' ? W[1] : c.h ?? 0, 0), id: unless(c.id, 0), into: unless(c.into, 0), start: unless(c.start, 0), end: c.end, src_in: unless(c.in, 0), speed: unless(c.speed, 1), z: unless(z, 0),
@@ -907,7 +933,7 @@
       const box = joints.get(p) ?? joints.set(p, new Map()).get(p), was = box.get('still') ?? box.get(when)
       if (was) {
         const [j, moves] = was
-        out.push(moves.length ? { ...j, ...Object.fromEntries(moves.map(k => [k, [j[k][0], __keep(j[k][1])]])) } : j)
+        out.push(moves.length ? { ...j, ...Object.fromEntries(moves.map(k => [k, [j[k][0], __keep(j[k][1]), ...j[k].slice(2)]])) } : j)
         continue
       }
       const seeks = ['x', 'y', 'depth', 'scale', 'rotate', 'rotateX', 'rotateY'].map(k => read(p, k, true)), [x, y, z, scale, rotate, pitch, yaw] = seeks
@@ -915,7 +941,7 @@
         within++
         const v = f.steady && f(from)
         within--
-        return Number.isFinite(v) ? v : sample(c, Object.assign((t, d, T) => f(T), { line: p.line, [run]: (n, d, from) => f.all(n, from) }))
+        return Number.isFinite(v) ? v : sample(c, Object.assign((t, d, T) => f(T), { line: p.line, [run]: (n, d, from) => f.all(n, from), [between]: (t, d, T) => f.fine(T) }), S.shutter > 0)
       }
       const j = { x: held(x), y: held(y), z: held(z), at: [x(from), y(from), z(from)], scale: held(scale), rotate: held(rotate), pitch: held(pitch), yaw: held(yaw) }
       box.set(seeks.every(f => f.steady) ? 'still' : when, [j, Object.keys(j).filter(k => k !== 'at' && Array.isArray(j[k]))])
@@ -990,7 +1016,8 @@
       const F = nearest(from) - lag.reduce((a, b) => a + b, 0) * S.fps
       return Array.from({ length: n }, (_, i) => shown(Math.round(F + i + 1e-6)))
     }
-    return Object.assign(T => shown(nearest(T)), { steady, all: (n, from, lag = []) => runs[[n, from, lag]] ??= walk(n, from, lag) })
+    const fine = T => typeof v === 'function' && !eager ? get(v, Math.min(Math.max(T * S.fps - nearest(s.start), 0), frames(n) - 1)) : NaN
+    return Object.assign(T => shown(nearest(T)), { steady, fine, all: (n, from, lag = []) => runs[[n, from, lag]] ??= walk(n, from, lag) })
   }
   globalThis.__out = r => {
     if (!r || !r.$) throw new Error(`line ${tail()}: script must end with a clip`)

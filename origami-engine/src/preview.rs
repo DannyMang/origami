@@ -10,11 +10,12 @@ use crate::{
         unrolled, wider, wipe,
     },
     place::{
-        alpha, drifts, frozen, grown, held, inky, live, nth, part, place, plain, seat, stays, steady, tame, unmoved, unseen, values, within,
+        alpha, drifts, frozen, grown, held, inky, leaps, live, nth, part, place, plain, seat, stays, steady, tame, unmoved, unseen, values,
+        within,
     },
     shade::{Lamp, Lens, Map, Sheds, Up, inked, up},
     shape,
-    space::{Eye, Flat, Look, ahead, drift, eye, flip, framed, frustum, inverse, mul, plane, pose, sharp, window},
+    space::{Eye, Flat, Look, ahead, eye, flip, framed, frustum, inverse, mul, plane, pose, sharp, travel, window},
     text::{self, Glyph, rgba},
     timing::{index, seam, stamp, us},
 };
@@ -2362,30 +2363,35 @@ impl Preview {
             }
         };
         let shining = |l: &&Clip| l.kind == Kind::Light && l.shadow && l.lamp != "point" && live(l, t) && self.look.is_none();
+        let sheet = |ahead: f64, e: &Eye, ((c, i, a, baked, mips, tile, fine, depth), cut): (&'_ Flat3, &Option<Cut>)| {
+            let world = pose(c, i + ahead, size, *tile, *baked).map(|r| [r[0] / fine.0, r[1] / fine.1, r[2], r[3]]);
+            let (back, span) = match depth {
+                Some(d) => ([[0.; 3]; 3], d.span(e)?),
+                None => plane(&world, e, (pw, ph), mips.size())?,
+            };
+            let span = match cut {
+                Some((_, b, (_, false), _)) => [span[0].max(b[0]), span[1].min(b[2]), span[2].max(b[1]), span[3].min(b[3])],
+                _ => span,
+            };
+            let seen = c.casts != "only" && span[0] < span[1] && span[2] < span[3];
+            let casts = !c.casts.is_empty() && c.matte.is_none();
+            (seen || casts).then_some((back, if seen { span } else { [0; 4] }, *a, c.blend == "multiply"))
+        };
         let shot = |ahead: f64| {
             let e = see(ahead);
-            let sheet = |((c, i, a, baked, mips, tile, fine, depth), cut): (&'_ Flat3, &Option<Cut>)| {
-                let world = pose(c, i + ahead, size, *tile, *baked).map(|r| [r[0] / fine.0, r[1] / fine.1, r[2], r[3]]);
-                let (back, span) = match depth {
-                    Some(d) => ([[0.; 3]; 3], d.span(&e)?),
-                    None => plane(&world, &e, (pw, ph), mips.size())?,
-                };
-                let span = match cut {
-                    Some((_, b, (_, false), _)) => [span[0].max(b[0]), span[1].min(b[2]), span[2].max(b[1]), span[3].min(b[3])],
-                    _ => span,
-                };
-                let seen = c.casts != "only" && span[0] < span[1] && span[2] < span[3];
-                let casts = !c.casts.is_empty() && c.matte.is_none();
-                (seen || casts).then_some((back, if seen { span } else { [0; 4] }, *a, c.blend == "multiply"))
-            };
             let lamps: Vec<Lamp> = tl.clips.iter().filter(shining).map(|l| lamp(l, &e, ahead)).collect();
-            (flats.iter().zip(&cuts).map(sheet).collect::<Vec<_>>(), e, lamps)
+            (flats.iter().zip(&cuts).map(|f| sheet(ahead, &e, f)).collect::<Vec<_>>(), e, lamps)
         };
-        let poses: Vec<_> = (0..5).map(|q| shot((q as f64 / 4. - 0.5) * open)).collect();
+        let poses: Vec<_> = ahead.iter().map(|a| shot(*a)).collect();
         let plain = !self.live && poses.iter().all(|(_, e, lamps)| e.iris == 0. && lamps.is_empty());
+        let cam = tl.clips.iter().rev().find(|c| c.kind == Kind::Camera && live(c, t));
+        let roam = cam.filter(|_| seen.is_none()).map_or(vec![], |c| leaps(c, nth(c, t, fps), open));
         let moved = (0..flats.len()).filter_map(|j| {
-            let path: Vec<Flat> = poses.iter().filter_map(|s| Some(s.0[j]?.0)).collect();
-            (path.len() > 1).then(|| drift(&path, size, plain.then(|| flats[j].4.size())))
+            let hops = [leaps(flats[j].0, flats[j].1, open), roam.clone()].concat();
+            let at = |a: f64| (a, sheet(a, &see(a), (&flats[j], &cuts[j])).map(|f| f.0));
+            let mut path: Vec<_> = ahead.iter().zip(&poses).map(|(a, s)| (*a, s.0[j].map(|f| f.0))).collect();
+            path.extend(hops.iter().flat_map(|h| [h - 1e-6, h + 1e-6]).map(at));
+            travel(&mut path, &hops, size, plain.then(|| flats[j].4.size()))
         });
         let shots = match !stirred && poses.iter().all(|s| s.0 == poses[0].0) {
             true => 1,
@@ -4854,6 +4860,23 @@ stack(color('#04050a'), rect(150, 80, {{ color: '#d0d0d0' }}).centered().pos(0.5
         let mut pv = Preview::default();
         let lit = [0., 0.9].map(|t| pv.frame(&tl, t, (160, 90)).chunks_exact(4).any(|p| p[0] > 200));
         assert_eq!(lit, [false, true]);
+    }
+
+    // a clip whose position wraps round from one side of the frame to the other is blurred up to the jump and
+    // from it on, with nothing drawn across the frame in between
+    #[test]
+    fn blur_stops_at_a_jump() {
+        let dir = scratch("wraps");
+        let tl = script(
+            &dir,
+            "settings({ size: [160, 90], fps: 30, shutter: 180 })\nstack(color('#000'), rect(8, 8, { color: '#fff' }).centered().pos(t => (0.851 + 2.4 * t) % 1, 0.5).depth(0)).for(1)",
+        );
+        let mut pv = Preview::default();
+        for f in [1., 2.] {
+            let px = pv.frame(&tl, f / 30., (160, 90));
+            let lit = |cols: std::ops::Range<usize>| px.chunks_exact(4).enumerate().any(|(n, p)| cols.contains(&(n % 160)) && p[0] > 0);
+            assert_eq!([lit(0..160), lit(20..140)], [true, false], "{f}");
+        }
     }
 
     // what stays still in a merged group shown small does not shimmer when another member moves the group's edge

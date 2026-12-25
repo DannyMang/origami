@@ -191,6 +191,22 @@ pub fn unmoved(c: &Clip, from: usize, to: usize) -> bool {
     all.chain(parts).chain(rig).chain(fx.flatten()).all(same)
 }
 
+pub fn leaps(c: &Clip, i: f64, open: f64) -> Vec<f64> {
+    let own = [&c.scale, &c.rotate, &c.pitch, &c.yaw].into_iter();
+    let set = [&c.pos.0, &c.pos.1, &c.depth, &c.focus].into_iter().flatten();
+    let all = own
+        .chain(set)
+        .chain(c.aim.iter().flatten())
+        .chain(c.rig.iter().flat_map(Joint::vals));
+    all.flat_map(|v| match v {
+        Val::Frames(_, _, j) => &j[..],
+        Val::Fixed(_) => &[],
+    })
+    .map(|x| x - i)
+    .filter(|x| x.abs() <= open / 2.)
+    .collect()
+}
+
 pub fn live(c: &Clip, t: f64) -> bool {
     c.start <= t + 1e-6 && t + 1e-6 < c.end
 }

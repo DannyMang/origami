@@ -821,6 +821,20 @@ fn keep(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
         .into())
 }
 
+fn leaps(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
+    let odd = KEPT.with_borrow(|k| {
+        let Some(s) = args.get_or_undefined(0).as_number().and_then(|i| k.get(i as usize)) else {
+            return vec![];
+        };
+        let d: Vec<f32> = s.windows(2).map(|w| w[1] - w[0]).collect();
+        let unlike = |i: usize, near: Option<&f32>| near.is_none_or(|n| d[i] * n <= 0. || d[i].abs() > 2. * n.abs());
+        let alone = |i: &usize| d[*i] != 0. && unlike(*i, i.checked_sub(1).map(|j| &d[j])) && unlike(*i, d.get(i + 1));
+        let odd: Vec<JsValue> = (0..d.len()).filter(alone).map(JsValue::from).collect();
+        if odd.len() * 4 > d.len() { vec![] } else { odd }
+    });
+    Ok(JsArray::from_iter(odd, cx).into())
+}
+
 type Job = Box<dyn FnOnce(&mut Context) + Send>;
 
 static VM: Mutex<Option<mpsc::Sender<Job>>> = Mutex::new(None);
@@ -1000,6 +1014,7 @@ fn boot() -> Context {
         (js_string!("__ramp"), ramp),
         (js_string!("__bezier"), bezier),
         (js_string!("__keep"), keep),
+        (js_string!("__leaps"), leaps),
         (js_string!("__json"), json),
         (js_string!("__sampling"), sampled),
         (js_string!("__claim"), kin::claim),
@@ -2007,6 +2022,41 @@ stack(Array.from({{ length: 199 }}, (_, i) => (i + 1) / 100).map(t => rect(1, 1)
                 }
             }
         }
+    }
+
+    // with motion blur on, a function of time that jumps between two frames, like a position that wraps round, marks
+    // where on a clip with depth: the value carries on up to the jump and from it on; fast movement gets no mark,
+    // nor does a value that jumps more often than every fourth frame
+    #[test]
+    fn functions_mark_where_they_jump() {
+        let t = tl("settings({ fps: 30, shutter: 180 })
+const wrap = t => (0.851 + 2.4 * t) % 1, whip = t => Math.min(Math.max((t - 0.5) * 30, 0), 1)
+stack(
+  rect(8, 8).pos(wrap, whip).rotate(t => 390 * t % 360).scale(t => 1 + Math.floor(t * 2 + 0.33)).depth(t => Math.floor(t * 10 + 0.3) / 10),
+  rect(8, 8).pos(wrap, 0.5),
+).for(1)");
+        let jumps = |v: &Val| match v {
+            Val::Frames(_, _, j) => j.clone(),
+            Val::Fixed(_) => vec![],
+        };
+        let near = |v: &Val, at: &[f64]| {
+            let j = jumps(v);
+            assert!(
+                j.len() == at.len() && j.iter().zip(at).all(|(j, x)| x < j && *j < x + 0.0626),
+                "{j:?}"
+            );
+            j
+        };
+        let (a, b) = (&t.clips[0], &t.clips[1]);
+        let (x, y) = (a.pos.0.as_ref().unwrap(), a.pos.1.as_ref().unwrap());
+        let j = near(x, &[1.8625, 14.3625, 26.8625]);
+        assert!((x.mid(1.5) - 0.971).abs() < 1e-6 && (x.mid(j[0] - 1e-3) - 1.).abs() < 6e-3 && x.mid(j[0]) < 6e-3);
+        assert!(jumps(y).is_empty() && (y.mid(15.5) - 0.5).abs() < 1e-6);
+        let j = near(&a.rotate, &[360. / 13.]);
+        assert!((a.rotate.mid(j[0] - 1e-3) - 360.).abs() < 1. && a.rotate.mid(j[0]) < 1.);
+        near(&a.scale, &[10.05, 25.05]);
+        assert_eq!([a.scale.mid(10.04), a.scale.mid(10.2)], [1., 2.]);
+        assert!(jumps(a.depth.as_ref().unwrap()).is_empty() && jumps(b.pos.0.as_ref().unwrap()).is_empty());
     }
 
     // eased keys worked out all at once give the very same numbers as the keys asked frame by frame
@@ -3218,7 +3268,7 @@ const out = ['fetch', 'XMLHttpRequest', 'WebSocket', 'require', 'process', 'Deno
 text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
         assert_eq!(
             tl(src).clips[0].label,
-            "__assigns __at __bezier __claim __d __dots __file __font __give __json __keep __late __lut __measure __model __n __out __plain __prep __probe __ramp __read __sampling __split __src __tag __take __used"
+            "__assigns __at __bezier __claim __d __dots __file __font __give __json __keep __late __leaps __lut __measure __model __n __out __plain __prep __probe __ramp __read __sampling __split __src __tag __take __used"
         );
     }
 
@@ -3378,6 +3428,8 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
             "__ramp([], 1, 1, 1)",
             "__keep()",
             "__keep({ length: 1e9 })",
+            "__leaps()",
+            "__leaps(1e9)",
             "__dots('x')",
         ] {
             assert!(run(&dir, &format!("text('z')\n{call}\ntext('y')")).is_ok(), "{call}");

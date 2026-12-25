@@ -349,6 +349,15 @@ pub fn drift(path: &[Flat], (w, h): (f64, f64), clip: Option<(f64, f64)>) -> (f6
     (across, within.map(|all| all.into_iter().fold(0., f64::max)))
 }
 
+pub fn travel(path: &mut [(f64, Option<Flat>)], hops: &[f64], size: (f64, f64), clip: Option<(f64, f64)>) -> Option<(f64, Option<f64>)> {
+    path.sort_by(|a, b| a.0.total_cmp(&b.0));
+    path.chunk_by(|a, b| !hops.iter().any(|h| a.0 < *h && *h <= b.0))
+        .map(|leg| leg.iter().filter_map(|p| p.1).collect::<Vec<Flat>>())
+        .filter(|leg| leg.len() > 1)
+        .map(|leg| drift(&leg, size, clip))
+        .reduce(|a, b| (a.0 + b.0, a.1.zip(b.1).map(|(x, y)| x + y)))
+}
+
 pub fn plane(world: &Mat, e: &Eye, (pw, ph): (usize, usize), (sw, sh): (f64, f64)) -> Option<(Flat, [usize; 4])> {
     let (m, (cx, cy)) = (mul(&e.view, world), (pw as f64 / 2., ph as f64 / 2.));
     let col = |k: usize| [e.zoom * m[0][k] + cx * m[2][k], e.zoom * m[1][k] + cy * m[2][k], m[2][k]];
@@ -377,7 +386,10 @@ pub fn plane(world: &Mat, e: &Eye, (pw, ph): (usize, usize), (sw, sh): (f64, f64
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::{clip, timeline};
+    use crate::{
+        place::leaps,
+        tests::{clip, timeline},
+    };
 
     const FRAME: (f64, f64) = (1920., 1080.);
 
@@ -518,6 +530,47 @@ mod tests {
             "{ends} {arc:?}"
         );
         assert_eq!(arc[1], (arc[0].0, None));
+    }
+
+    // a clip that jumps within the shutter counts its travel up to the jump and from it on, not the jump itself,
+    // also when a measured pose or the edge of the shutter sits right on the jump
+    #[test]
+    fn a_jump_in_the_shutter_is_not_travel() {
+        let e = rest();
+        let at = |s: f64, x: f64| {
+            let c = Clip {
+                pos: fixed(x / 1920., 0.5),
+                ..clip("rect", r#","depth":0"#)
+            };
+            (
+                s,
+                plane(&pose(&c, 0., FRAME, (40., 20.), false), &e, (1920, 1080), (40., 20.)).map(|p| p.0),
+            )
+        };
+        let path = || {
+            [
+                at(-0.25, 900.),
+                at(-0.125, 910.),
+                at(-1e-6, 920.),
+                at(0., 100.),
+                at(1e-6, 100.),
+                at(0.125, 110.),
+                at(0.25, 120.),
+            ]
+        };
+        let (split, whole) = (
+            travel(&mut path(), &[0.], FRAME, None).unwrap(),
+            travel(&mut path(), &[], FRAME, None).unwrap(),
+        );
+        assert!((split.0 - 40.).abs() < 1e-6 && (whole.0 - 860.).abs() < 1e-6, "{split:?} {whole:?}");
+        let late = Clip {
+            pos: (Some(Val::Frames(1, vec![0.25, 0.5, 0.75], vec![1.25])), Some(Val::Fixed(0.5))),
+            ..clip("rect", r#","depth":0"#)
+        };
+        assert_eq!(
+            [leaps(&late, 1., 0.5), leaps(&late, 1., 0.4), leaps(&late, 2., 0.5)],
+            [vec![0.25], vec![], vec![]]
+        );
     }
 
     // a far layer scaled up to keep its framing is drawn at about the size it shows rather than its own size,
