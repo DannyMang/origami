@@ -1698,7 +1698,11 @@ impl Preview {
             }
             None => make()?,
         };
-        match runs.or_else(|| rolled(&px).map(Arc::new)).filter(|_| !room && px.len() == len) {
+        let small = match room || px.len() != len {
+            true => None,
+            false => runs.or_else(|| rolled(&px).map(Arc::new)),
+        };
+        match small {
             Some(runs) => {
                 now.insert(name, Some(runs));
                 self.open = Some((base.into(), px.clone()));
