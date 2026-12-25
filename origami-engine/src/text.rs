@@ -108,6 +108,7 @@ fn found(path: &str, at: u32, text: &str, plain: &str) -> Option<Arc<Font>> {
 }
 
 pub fn fontless(all: &[Clip]) -> Option<String> {
+    recheck();
     let bare = all.iter().any(|c| c.kind == Kind::Text && face(&c.font, c.face, "").is_none());
     bare.then(|| format!("text cannot be drawn: the system font {PLAIN} is missing or unreadable"))
 }
@@ -803,22 +804,31 @@ mod tests {
         assert_eq!((sizes(1.), sizes(0.5), LAID.get()), (one, half, 0));
     }
 
-    // text set in a font file that was replaced is measured in the new font from the next frame on
+    // text set in a font file that was replaced is measured in the new font from the next frame, or the next export, on
     #[test]
     fn replaced_fonts_are_measured_again() {
         let _tidy = crate::tests::TIDY.read();
         let dir = scratch("swapped-font");
         let (font, next) = (dir.join("a.ttf"), dir.join("b.ttf"));
-        fs::copy("/System/Library/Fonts/Supplemental/Georgia.ttf", &font).unwrap();
-        fs::copy("/System/Library/Fonts/Supplemental/Impact.ttf", &next).unwrap();
+        let put = |name: &str| {
+            fs::copy(format!("/System/Library/Fonts/Supplemental/{name}.ttf"), &next).unwrap();
+            fs::rename(&next, &font).unwrap();
+        };
+        put("Georgia");
         let c = Clip {
             font: font.to_string_lossy().into(),
             ..said("a title", 0.)
         };
-        let was = size(&c, 1.);
-        fs::rename(next, font).unwrap();
-        recheck();
-        assert!(size(&c, 1.) != was && size(&c, 1.) == (glyphs(&c, 1., false).1, glyphs(&c, 1., false).2));
+        let mut was = size(&c, 1.);
+        let frame = || drop(crate::Preview::default().frame(&crate::tests::timeline(30, (64, 36), 1., vec![]), 0., (64, 36)));
+        let export = || assert_eq!(fontless(std::slice::from_ref(&c)), None);
+        for (name, again) in [("Impact", &frame as &dyn Fn()), ("Courier New", &export)] {
+            put(name);
+            again();
+            let now = size(&c, 1.);
+            assert!(now != was && now == (glyphs(&c, 1., false).1, glyphs(&c, 1., false).2), "{name}");
+            was = now;
+        }
     }
 
     // a script that asks where a wrapped text sits before the frame size is known still puts the clip
