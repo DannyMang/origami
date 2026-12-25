@@ -335,8 +335,8 @@ pub fn drift(path: &[Flat], (w, h): (f64, f64), clip: Option<(f64, f64)>) -> (f6
     };
     let run = |seen: &[(f64, f64)]| seen.windows(2).map(|s| (s[1].0 - s[0].0).hypot(s[1].1 - s[0].1)).sum::<f64>();
     let moved = |(x, y): (f64, f64)| {
-        let (a, seen) = (&path[0], path.iter().map(|m| at(m, x, y)).collect::<Option<Vec<_>>>()?);
-        let ((u, v), right, down) = (seen[0], at(a, x + 1., y)?, at(a, x, y + 1.)?);
+        let (from, seen): (Vec<_>, Vec<_>) = path.iter().filter_map(|m| Some((m, at(m, x, y)?))).unzip();
+        let ((u, v), right, down) = (*seen.first()?, at(from[0], x + 1., y)?, at(from[0], x, y + 1.)?);
         let grain = (right.0 - u).hypot(right.1 - v).max((down.0 - u).hypot(down.1 - v));
         Some(run(&seen) / grain.max(1e-9))
     };
@@ -571,6 +571,27 @@ mod tests {
             [leaps(&late, 1., 0.5), leaps(&late, 1., 0.4), leaps(&late, 2., 0.5)],
             [vec![0.25], vec![], vec![]]
         );
+    }
+
+    // a clip that turns through edge-on in the middle of the shutter still counts the travel on either side of it
+    #[test]
+    fn a_turn_through_edge_on_counts_its_travel() {
+        let e = rest();
+        let turned = |a: f64| {
+            let c = Clip {
+                pos: fixed(0.5, 0.5),
+                yaw: Val::Fixed(a),
+                mid: true,
+                ..clip("rect", r#","depth":0"#)
+            };
+            plane(&pose(&c, 0., FRAME, (300., 200.), false), &e, (1920, 1080), (300., 200.)).map(|p| p.0)
+        };
+        let path: Vec<Flat> = [89.0625, 91.40625, 93.75, 96.09375, 98.4375]
+            .into_iter()
+            .filter_map(turned)
+            .collect();
+        let across = drift(&path, FRAME, None).0;
+        assert!(across > 20., "{across} {}", path.len());
     }
 
     // a far layer scaled up to keep its framing is drawn at about the size it shows rather than its own size,
