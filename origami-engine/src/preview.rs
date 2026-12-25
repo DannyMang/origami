@@ -2177,7 +2177,7 @@ impl Preview {
                 flats.push((*c, i as f64, a, baked, mips, tile, fine, None));
             }
         }
-        let (mut mask, mut last): (Mask, (Px, bool)) = Default::default();
+        let (mut mask, mut last): (Mask, [Option<Px>; 2]) = Default::default();
         let ahead: Vec<f64> = (0..5).map(|q| (q as f64 / 4. - 0.5) * open).collect();
         let to = |m: &Flat, (u, v): (f64, f64)| {
             let p = m.map(|r| r[0] * u + r[1] * v + r[2]);
@@ -2225,12 +2225,13 @@ impl Preview {
                 if self.pinhole != (pinhole || onto.is_some()) {
                     (self.pinhole, mask.1) = (pinhole || onto.is_some(), vec![]);
                 }
-                if self.matte(&mut mask, tl, t, (pw, ph), k, *id) || last.1 != how.0 {
-                    last = (Arc::new(keyed(&mask.1, pw, mask.2, how.0)), how.0);
+                if self.matte(&mut mask, tl, t, (pw, ph), k, *id) {
+                    last = Default::default();
                 }
+                let last = last[how.0 as usize].get_or_insert_with(|| Arc::new(keyed(&mask.1, pw, mask.2, how.0)));
                 let [x0, y0, x1, y1] = mask.2;
                 let at = |x: f64, y: f64| match x >= x0 as f64 && y >= y0 as f64 && x < x1 as f64 && y < y1 as f64 {
-                    true => shown(&last.0, (y as usize - y0) * (x1 - x0) + x as usize - x0, how),
+                    true => shown(last, (y as usize - y0) * (x1 - x0) + x as usize - x0, how),
                     false => shows(&[0; 4], how),
                 };
                 let blend = |(x, y): (f64, f64)| {
@@ -2241,7 +2242,7 @@ impl Preview {
                 };
                 let soft = onto.map(|m| {
                     let mut seal = DefaultHasher::new();
-                    (Arc::as_ptr(mips), &last.0[..], mask.2, how, m.map(|r| r.map(f64::to_bits))).hash(&mut seal);
+                    (Arc::as_ptr(mips), &last[..], mask.2, how, m.map(|r| r.map(f64::to_bits))).hash(&mut seal);
                     let [now, was] = &mut self.carved;
                     let back = base.filter(|_| depth.is_none()).map_or(m, |b| b.0);
                     let ends = [x0 as f64 - 1., x1 as f64 + 1.].map(|x| [y0 as f64 - 1., y1 as f64 + 1.].map(|y| to(&back, (x, y))));
@@ -2260,7 +2261,7 @@ impl Preview {
                     })
                     .1
                 });
-                Some((last.0.clone(), mask.2, how, soft))
+                Some((last.clone(), mask.2, how, soft))
             })
             .collect();
         self.pinhole = pinhole;
@@ -5242,22 +5243,29 @@ stack(color('#000000'), at(rect(10, 10, { color: '#ffffff' })).depth(0.1),
         assert_eq!([at(32), at(22), at(12)], [vec![255, 255, 255], vec![0, 0, 255], vec![0, 0, 0]]);
     }
 
-    // clips in 3D cut by the same matte one after the other, some by its shape and some by its brightness, draw as each does alone
+    // clips in 3D cut by one matte or by two, by shape or by brightness, draw as each does alone
     #[test]
     fn deep_clips_share_a_matte_read_both_ways() {
         let dir = scratch("matte-ways");
-        let shot = |ways: &[(f64, &str)]| {
-            let row = |(y, how): &(f64, &str)| format!("rect(90, 20).centered().pos(0.5, {y}).depth(0).matte(shape, '{how}')");
+        let shot = |ways: &[(f64, &str, &str)]| {
+            let row =
+                |(y, matte, how): &(f64, &str, &str)| format!("rect(90, 20).centered().pos(0.5, {y}).depth(0).matte({matte}, '{how}')");
             let src = format!(
                 "settings({{ size: [128, 72] }})
-const shape = star(5, 34, 20, {{ color: '#30a060' }}).centered().pos(0.5, 0.5)
+const at = c => c.centered().pos(0.5, 0.5)
+const shape = at(star(5, 34, 20, {{ color: '#30a060' }})), bar = at(rect(20, 70, {{ color: '#a03060' }}))
 stack(color('#000000'), {}).for(1)",
                 ways.iter().map(row).collect::<Vec<_>>().join(", ")
             );
             Preview::default().frame(&crate::tests::script(&dir, &src), 0., (128, 72))
         };
-        for pair in [["alpha", "luma"], ["lumaInverted", "alphaInverted"]] {
-            let [top, low] = [(0.3, pair[0]), (0.7, pair[1])];
+        for [(a, how), (b, then)] in [
+            [("shape", "alpha"), ("shape", "luma")],
+            [("shape", "lumaInverted"), ("shape", "alphaInverted")],
+            [("shape", "alpha"), ("bar", "alpha")],
+            [("bar", "luma"), ("shape", "luma")],
+        ] {
+            let [top, low] = [(0.3, a, how), (0.7, b, then)];
             let (both, half) = (shot(&[top, low]), 128 * 36 * 4);
             assert!(both == [&shot(&[top])[..half], &shot(&[low])[half..]].concat() && both[..half] != both[half..]);
         }
