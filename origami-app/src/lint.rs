@@ -255,13 +255,11 @@ mod tests {
     #[gpui::test]
     fn warnings_sit_on_their_lines(cx: &mut gpui::TestAppContext) {
         let src = "let i = 0\nwhile (i < 3) {}\ntext('a').for(1).trim(0, 2).for(4)";
-        let (view, cx) = cx.add_window_view(|_, cx| {
-            let mut app = crate::fresh(cx.focus_handle(), vec![]);
+        let (view, cx) = crate::tests::shown(cx, false, |app, _| {
             app.lines = src.lines().map(String::from).collect();
             let mut tl = (*app.tl).clone();
             tl.note = "line 3: for(4) is longer than the trim, which lasts 2 seconds".into();
             app.tl = std::sync::Arc::new(tl);
-            app
         });
         let seen = |o: &crate::Origami| o.issues().into_iter().map(|i| (i.row, i.warn, i.text)).collect::<Vec<_>>();
         let (spin, long) = (
@@ -292,11 +290,9 @@ mod tests {
         let marked = |cx: &mut gpui::TestAppContext, name: &str, src: String| {
             let path = dir.join(name);
             std::fs::write(&path, &src).unwrap();
-            let (view, cx) = cx.add_window_view(|_, cx| {
-                let mut app = crate::fresh(cx.focus_handle(), vec![]);
+            let (view, cx) = crate::tests::shown(cx, false, |app, cx| {
                 (app.script, app.lines) = (path.clone(), src.lines().map(String::from).collect());
                 app.took(origami_lang::eval(&path, false, origami_engine::footprint), cx);
-                app
             });
             view.update(cx, |o, _| (o.err.clone(), o.issues().iter().map(|i| i.row + 1).collect::<Vec<_>>()))
         };
@@ -310,15 +306,13 @@ mod tests {
     // warnings on enormous lines of brackets stay fast and stop after the first few hundred
     #[gpui::test]
     fn huge_lines_lint_quickly(cx: &mut gpui::TestAppContext) {
-        let (view, cx) = cx.add_window_view(|_, cx| {
-            let mut app = crate::fresh(cx.focus_handle(), vec![]);
+        let (view, cx) = crate::tests::shown(cx, false, |app, _| {
             let lines = [
                 format!("  ab({}", "a(".repeat(50_000)),
                 "(\\\"".repeat(50_000),
                 "(/*".repeat(50_000),
             ];
             (app.lines, app.bad, app.err, app.dirty) = (lines.into(), 1, "wrong".into(), true);
-            app
         });
         view.update(cx, |o, _| {
             let start = std::time::Instant::now();

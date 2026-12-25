@@ -11,6 +11,7 @@ What changed in each version of Origami. The launch screen shows the version you
 - A project is shown by its folder's name when its script is called `edit.js`, in the title bar, the launch screen and Open Recent. Before, every such project showed as `edit.js`.
 - 3D plugin 0.1.1, which Origami offers in Settings, under Plugins: a model reads only the plain files it names, and films with motion blur render about 40% faster. It is signed by Origami's developer team, which 0.4.0 and later require.
 - Following a centred clip, as in `b.pos(a.pos)`, follows the point `a.pos` places: its middle. Before, it read the top-left corner, so a layout that follows a centred clip moves.
+- Scripts load faster where keys are multiplied, as in `.scale(keys(...)).scale(0.8)`, and where keys use a `bezier()` ease.
 - `delay(a.scale, 0.5)` holds back a followed value, like After Effects' `valueAtTime`, and a `keys` value can be read inside a function as `k(t)`.
 - Text sets up to 9% narrower: letter advances are no longer rounded up, so centred and width-dependent text in existing projects shifts slightly, and wrapped text can fit one more word on a row.
 - Letters scaled past about 3x, and groups zoomed 4x or more, no longer have hard, cut-off edges.
@@ -38,11 +39,15 @@ What changed in each version of Origami. The launch screen shows the version you
 - **Changes existing projects:** `rotateX` after a camera's `follow` tilts the camera from looking along the path. Before, it replaced that pose, so `rotateX(65)` is now written `rotateX(-25)`: subtract 90.
 - **Changes existing projects:** sound that starts partway into its file plays at its own time. Before, it was moved to the start of the clip.
 - A clip with a matte sorts by distance with the other 3D clips and is blurred by the camera's `aperture`, so what is in front can change.
+- **Changes existing projects:** a `stack` in which no clip has a length has none itself: its clips last until the longest clip around it ends, or 5 seconds in a `cat` or on their own. Before, it ended where its last clip started, so that clip never showed. For the old length, write `for` on the stack. A clip that starts once its stack has ended is named in the status bar.
 - `fade` on a merged group fades its sound with its picture.
+- A merged group can be scaled up as far as you like. Before, one scaled past about 5.6 times at 1080p stopped the script with an error about its size.
 - Captions from a file whose times overlap are stacked instead of drawn over each other.
 - Closing a window while its export runs stops the export, also when another window stays open.
 - With "Reload when the script changes on disk" off, a change on disk asks which code to keep. Before, it was merged into unsaved code.
 - A clip copied in one window pastes in another, with the files and values it names.
+- Clips, and letters animated with `each`, that zoom to less than 0.6 of their largest size keep small text, thin lines and photo detail together instead of breaking into dots that flicker. A `scale` that never changes is drawn as before.
+- Text and shapes outside the frame are no longer drawn, flat or in 3D, except 3D ones that move with motion blur on. A chat of 1,000 messages exports with about half the work and a fifth of the memory.
 - Playback started inside a sound's fade-out is as quiet as the export there. Before, it started at full level.
 - The Editor docs are split in two: Editor, and Shortcuts and settings.
 

@@ -671,7 +671,7 @@ pub fn render(tl: &Timeline, out: &str, o: &Opts, mut progress: impl FnMut(f64))
         bail!(lost);
     }
     let (k, size) = sized(tl, o);
-    if let Some(c) = tl.clips.iter().filter(|c| !c.projected()).find(|c| {
+    if let Some(c) = tl.clips.iter().filter(|c| !c.projected() && c.kind != Kind::Group).find(|c| {
         let (w, h, ..) = place(c, (size.0 as f64, size.1 as f64), k);
         w.max(h) > 16384. || w * h > 64e6_f64.max((size.0 * size.1) as f64) || (w + 128.) * (h + 128.) >= (1 << 28) as f64
     }) {
@@ -837,7 +837,7 @@ mod tests {
     use super::*;
     use crate::{
         footprint,
-        tests::{TIDY, film, scratch, script},
+        tests::{TIDY, film, grays, scratch, script, until},
     };
     use origami_lang::status;
 
@@ -882,10 +882,7 @@ mod tests {
             let all = fs::read_dir(env::temp_dir()).unwrap().flatten();
             all.filter(|e| e.file_name().to_string_lossy().starts_with(&mine)).count()
         };
-        let since = Instant::now();
-        while left() > 0 && since.elapsed() < Duration::from_secs(30) {
-            thread::sleep(Duration::from_millis(50));
-        }
+        until(|| left() == 0);
         assert_eq!(left(), 0);
         let gone = tl("text('a').for(1)\nvideo('b.mp4').trim(0, 1)");
         fs::remove_file(dir.join("b.mp4")).unwrap();
@@ -989,8 +986,7 @@ mod tests {
         assert!(tl.clips[2].start > 0.3);
         let out = dir.join("meet.mp4").to_string_lossy().to_string();
         render(&tl, &out, &Opts::default(), |_| {}).unwrap();
-        let args = ["-v", "error", "-i", &out, "-f", "rawvideo", "-pix_fmt", "gray", "-"];
-        let px = origami_lang::output(ffmpeg().args(args)).unwrap().stdout;
+        let px = grays(&out);
         let shown = Preview::default().frame(&tl, 9. / 30., (64, 36))[(18 * 64 + 32) * 4];
         assert!(px[9 * 64 * 36 + 18 * 64 + 32] > 200 && shown > 200);
     }
@@ -1005,8 +1001,7 @@ mod tests {
 stack(color('#000000'), video('w.mp4').scale(0.8).pos(-0.5, 0), video('w.mp4').scale(0.5).pos(1.5, 0)).for(0.5)";
         let out = dir.join("cut.mp4").to_string_lossy().to_string();
         render(&script(&dir, src), &out, &Opts::default(), |_| {}).unwrap();
-        let args = ["-v", "error", "-i", &out, "-f", "rawvideo", "-pix_fmt", "gray", "-"];
-        let px = origami_lang::output(ffmpeg().args(args)).unwrap().stdout;
+        let px = grays(&out);
         assert!(
             px[10 * 64 + 18] > 100 && px[10 * 64 + 19] < 50,
             "{:?}",
@@ -1031,8 +1026,7 @@ stack(color('#000000'), video('w.mp4').scale(0.8).pos(-0.5, 0), video('w.mp4').s
             .collect();
         let out = dir.join("ends.mp4").to_string_lossy().to_string();
         render(&tl, &out, &Opts::default(), |_| {}).unwrap();
-        let args = ["-v", "error", "-i", &out, "-f", "rawvideo", "-pix_fmt", "gray", "-"];
-        let px = origami_lang::output(ffmpeg().args(args)).unwrap().stdout;
+        let px = grays(&out);
         let made: Vec<u8> = px.chunks(64 * 36).map(|f| f[18 * 64 + 32]).collect();
         assert_eq!(made.len(), n);
         assert!(shown.iter().chain(&made).all(|v| *v > 200), "{shown:?} {made:?}");
@@ -1046,10 +1040,7 @@ stack(color('#000000'), video('w.mp4').scale(0.8).pos(-0.5, 0), video('w.mp4').s
         let dir = scratch("match");
         film(&dir.join("w.mp4"), "color=white:s=64x36:r=30:d=1", &[]);
         film(&dir.join("s.wav"), "sine=d=4", &[]);
-        let tl = |src: &str| {
-            fs::write(dir.join("edit.js"), format!("settings({{ size: [64, 36] }})\n{src}")).unwrap();
-            origami_lang::eval(&dir.join("edit.js"), false, footprint).unwrap()
-        };
+        let tl = |src: &str| script(&dir, &format!("settings({{ size: [64, 36] }})\n{src}"));
         let out = dir.join("out.mp4").to_string_lossy().to_string();
         for src in [
             "stack(color('#000').for(2), color('#fff').for(2).fade(1))",
@@ -1062,8 +1053,7 @@ stack(color('#000000'), video('w.mp4').scale(0.8).pos(-0.5, 0), video('w.mp4').s
                 .map(|k| pv.frame(&tl, k as f64 / 30., (64, 36))[(18 * 64 + 32) * 4])
                 .collect();
             render(&tl, &out, &Opts::default(), |_| {}).unwrap();
-            let args = ["-v", "error", "-i", &out, "-f", "rawvideo", "-pix_fmt", "gray", "-"];
-            let px = origami_lang::output(ffmpeg().args(args)).unwrap().stdout;
+            let px = grays(&out);
             let made: Vec<u8> = px.chunks(64 * 36).map(|f| f[18 * 64 + 32]).collect();
             assert_eq!(made.len(), n, "{src}");
             assert!(
@@ -1142,8 +1132,7 @@ stack(color('#000000'), video('w.mp4').scale(0.8).pos(-0.5, 0), video('w.mp4').s
             assert_eq!(tl.duration, 4.);
             let (mut pv, out) = (Preview::default(), dir.join("out.mp4").to_string_lossy().to_string());
             render(&tl, &out, &Opts::default(), |_| {}).unwrap();
-            let px = ["-v", "error", "-i", &out, "-f", "rawvideo", "-pix_fmt", "gray", "-"];
-            let px = origami_lang::output(ffmpeg().args(px)).unwrap().stdout;
+            let px = grays(&out);
             let made: Vec<u8> = px.chunks(64 * 36).map(|f| f[18 * 64 + 32]).collect();
             let full = level(&script(&dir, "sound('s.wav')"), 0., 0.5);
             for (t, want) in [0.3, 1.3, 1.8, 3., 3.8].into_iter().zip(fades) {
@@ -1211,8 +1200,7 @@ stack(color('#000000'), video('w.mp4').scale(0.8).pos(-0.5, 0), video('w.mp4').s
             ),
         ] {
             let src = format!("settings({{ size: [64, 36] }})\nstack(color('#000').for(1), rect(4100, 4100){more}.for(1))");
-            fs::write(dir.join("edit.js"), src).unwrap();
-            let tl = origami_lang::eval(&dir.join("edit.js"), false, footprint).unwrap();
+            let tl = script(&dir, &src);
             let opts = Opts {
                 height: 72,
                 ..Opts::default()
@@ -1225,18 +1213,33 @@ stack(color('#000000'), video('w.mp4').scale(0.8).pos(-0.5, 0), video('w.mp4').s
         }
     }
 
+    // a merged group is drawn at the size of the frame however far it is scaled, so a large scale loads and
+    // exports, while a single clip that would be drawn too large is still refused
+    #[test]
+    fn merged_groups_scale_past_the_size_limit() {
+        let dir = scratch("zoomed");
+        let read = |src: &str| {
+            fs::write(dir.join("edit.js"), format!("settings({{ size: [64, 36] }})\n{src}.for(0.1)")).unwrap();
+            origami_lang::eval(&dir.join("edit.js"), false, footprint)
+        };
+        for more in ["", ".depth(0).rotateY(20)", ".depth(0).casts()"] {
+            let tl = read(&format!("stack(rect(9, 9)).merge(){more}.scale(1000)")).unwrap();
+            render(&tl, &dir.join("out.mp4").to_string_lossy(), &Opts::default(), |_| {}).unwrap();
+        }
+        let e = read("stack(rect(90, 90).scale(1000)).merge()").unwrap_err().to_string();
+        assert!(e.starts_with("line 2: rect would be drawn 90000x90000 pixels"), "{e}");
+    }
+
     // a star() that does not move exports looking like it does in the preview
     #[test]
     fn still_stars_export() {
         let _tidy = TIDY.read();
         let dir = scratch("star");
         let src = "settings({ size: [64, 36] })\nstack(color('#000').for(1), star(5, 16, 8).for(1))";
-        fs::write(dir.join("edit.js"), src).unwrap();
-        let tl = origami_lang::eval(&dir.join("edit.js"), false, footprint).unwrap();
+        let tl = script(&dir, src);
         let out = dir.join("out.mp4").to_string_lossy().to_string();
         render(&tl, &out, &Opts::default(), |_| {}).unwrap();
-        let args = ["-v", "error", "-i", &out, "-f", "rawvideo", "-pix_fmt", "gray", "-"];
-        let px = origami_lang::output(ffmpeg().args(args)).unwrap().stdout;
+        let px = grays(&out);
         assert!(px[18 * 64 + 32] > 200 && px[0] < 50, "{} {}", px[18 * 64 + 32], px[0]);
     }
 
@@ -1275,20 +1278,7 @@ stack(color('#000000'), video('w.mp4').scale(0.8).pos(-0.5, 0), video('w.mp4').s
                     spots(w, h).map(|at| px[at * 4 + 1])
                 };
                 render(&tl, &out, &Opts::default(), |_| {}).unwrap();
-                let args = [
-                    "-v",
-                    "error",
-                    "-i",
-                    &out,
-                    "-frames:v",
-                    "1",
-                    "-f",
-                    "rawvideo",
-                    "-pix_fmt",
-                    "gray",
-                    "-",
-                ];
-                let px = origami_lang::output(ffmpeg().args(args)).unwrap().stdout;
+                let px = grays(&out);
                 let made = spots(size.0, size.1).map(|at| px[at]);
                 for (seen, how) in [
                     (shown(size.0, size.1), "preview"),
@@ -1321,22 +1311,9 @@ stack(color('#000000'), video('w.mp4').scale(0.8).pos(-0.5, 0), video('w.mp4').s
         for (height, w) in [(0, 320), (360, 640)] {
             let opts = Opts { height, ..Opts::default() };
             render(&tl, &out, &opts, |_| {}).unwrap();
-            let args = [
-                "-v",
-                "error",
-                "-i",
-                &out,
-                "-frames:v",
-                "1",
-                "-f",
-                "rawvideo",
-                "-pix_fmt",
-                "gray",
-                "-",
-            ];
-            let made = origami_lang::output(ffmpeg().args(args)).unwrap().stdout;
-            assert!(bands(&shown, 320) > 2 && bands(&made, w) == bands(&shown, 320), "{height}");
-            let off = shown.iter().zip(&made).filter(|(a, b)| a.abs_diff(**b) > 96).count();
+            let made = &grays(&out)[..w * w * 9 / 16];
+            assert!(bands(&shown, 320) > 2 && bands(made, w) == bands(&shown, 320), "{height}");
+            let off = shown.iter().zip(made).filter(|(a, b)| a.abs_diff(**b) > 96).count();
             assert!(height > 0 || off < 320 * 180 / 200, "{off}");
         }
     }
@@ -1358,8 +1335,7 @@ stack(color('#000000'), video('w.mp4').scale(0.8).pos(-0.5, 0), video('w.mp4').s
             for (range, part) in [(None, &shown[..]), (Some((0.5, 1.)), &shown[15..30])] {
                 let opts = Opts { range, ..Opts::default() };
                 render(&tl, &out, &opts, |_| {}).unwrap();
-                let args = ["-v", "error", "-i", &out, "-f", "rawvideo", "-pix_fmt", "gray", "-"];
-                let px = origami_lang::output(ffmpeg().args(args)).unwrap().stdout;
+                let px = grays(&out);
                 let made: Vec<u8> = px.chunks(64 * 80).map(|f| f[40 * 64 + 8]).collect();
                 assert_eq!(made.len(), part.len(), "{name}");
                 assert!(
@@ -1507,10 +1483,7 @@ stack(color('#000000'), video('w.mp4').scale(0.8).pos(-0.5, 0), video('w.mp4').s
         };
         thread::scope(|s| {
             let job = s.spawn(|| render(&tl, &out, &Opts::default(), |_| {}));
-            let since = Instant::now();
-            while left() != (1, 1) && since.elapsed() < Duration::from_secs(30) {
-                thread::sleep(Duration::from_millis(50));
-            }
+            until(|| left() == (1, 1));
             let before = left();
             halt();
             let after = left();
@@ -1610,20 +1583,7 @@ stack(color('#000000'), video('w.mp4').scale(0.8).pos(-0.5, 0), video('w.mp4').s
         let tl = script(&dir, src);
         let out = dir.join("odd.mp4").to_string_lossy().to_string();
         render(&tl, &out, &Opts::default(), |_| {}).unwrap();
-        let args = [
-            "-v",
-            "error",
-            "-i",
-            &out,
-            "-frames:v",
-            "1",
-            "-f",
-            "rawvideo",
-            "-pix_fmt",
-            "gray",
-            "-",
-        ];
-        let made = origami_lang::output(ffmpeg().args(args)).unwrap().stdout;
+        let made = grays(&out);
         let shown = Preview::default().frame(&tl, 0., (64, 36));
         let lit = |x: usize, y: usize| (made[y * 64 + x] > 128, shown[(y * 64 + x) * 4] > 128);
         assert_eq!(
@@ -1642,8 +1602,7 @@ stack(color('#000000'), video('w.mp4').scale(0.8).pos(-0.5, 0), video('w.mp4').s
             "settings({ size: [64, 36] })\ncat(Array.from({ length: 300 }, (_, i) => video('a.mp4').trim(i % 30 / 10, i % 30 / 10 + 0.1)))";
         let out = dir.join("cuts.mp4").to_string_lossy().to_string();
         render(&script(&dir, src), &out, &Opts::default(), |_| {}).unwrap();
-        let args = ["-v", "error", "-i", &out, "-f", "rawvideo", "-pix_fmt", "gray", "-"];
-        assert_eq!(origami_lang::output(ffmpeg().args(args)).unwrap().stdout.len(), 64 * 36 * 900);
+        assert_eq!(grays(&out).len(), 64 * 36 * 900);
     }
 
     // a long list of cuts is exported in pieces, with the same pictures and sound as exporting it in one go
@@ -2071,24 +2030,10 @@ file tone.mov
         film(&dir.join("w.png"), "color=white:s=16x16", &["-frames:v", "1"]);
         film(&dir.join("a1.png"), "color=black:s=8x8", &["-frames:v", "1"]);
         fs::rename(dir.join("w.png"), dir.join("a%d.png")).unwrap();
-        fs::write(dir.join("edit.js"), "settings({ size: [16, 16] })\nimage('a%d.png').for(1)").unwrap();
-        let tl = origami_lang::eval(&dir.join("edit.js"), true, footprint).unwrap();
+        let tl = script(&dir, "settings({ size: [16, 16] })\nimage('a%d.png').for(1)");
         let [src, out] = ["a%d.png", "out.mp4"].map(|f| dir.join(f).to_string_lossy().to_string());
         render(&tl, &out, &Opts::default(), |_| {}).unwrap();
-        let args = [
-            "-v",
-            "error",
-            "-i",
-            &out,
-            "-frames:v",
-            "1",
-            "-f",
-            "rawvideo",
-            "-pix_fmt",
-            "gray",
-            "-",
-        ];
-        let made = origami_lang::output(ffmpeg().args(args)).unwrap().stdout;
+        let made = grays(&out);
         let shown = Preview::default().frame(&tl, 0.5, (16, 16));
         let thumb = crate::thumb(&src, 0., 16, 16, false).unwrap();
         let white = [made[8 * 16 + 8], shown[(8 * 16 + 8) * 4], thumb[(8 * 16 + 8) * 4]].map(|v| v > 200);

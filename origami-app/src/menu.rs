@@ -3,12 +3,12 @@ use crate::{
     prefs::{COMMANDS, Prefs},
     pulse,
     release::{Update, VERSION, back, latest},
-    view::DOCS,
+    view::{BG, DOCS, FONT, TEXT},
     windows::{front, label, lift},
 };
 use gpui::{
     Action, App, Bounds, ClipboardItem, Context, Div, ElementInputHandler, KeyBinding, KeyDownEvent, Keystroke, Menu, MenuItem, OsAction,
-    PathPromptOptions, Pixels, PromptButton, PromptLevel, Window, actions, canvas, prelude::*, px, size,
+    PathPromptOptions, Pixels, PromptButton, PromptLevel, Window, actions, canvas, div, prelude::*, px, rgb, size,
 };
 use std::{
     env,
@@ -291,7 +291,7 @@ impl Origami {
         .detach();
     }
 
-    pub fn listen(&self, root: Div, cx: &mut Context<Self>) -> Div {
+    pub fn listen(&self, cx: &mut Context<Self>) -> Div {
         let chord = |this: &mut Self, Chord(keys): &Chord, window: &mut Window, cx: &mut Context<Self>| {
             let keystroke = Keystroke::parse(keys).unwrap();
             this.key(&KeyDownEvent { keystroke, is_held: false }, window, cx);
@@ -302,7 +302,16 @@ impl Origami {
             let near = Bounds::new(window.mouse_position(), size(px(0.), px(20.)));
             window.handle_input(&focus, ElementInputHandler::new(near, me), cx);
         };
-        root.track_focus(&self.focus)
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(BG))
+            .text_color(rgb(TEXT))
+            .text_size(px(13.))
+            .font_family(FONT)
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| this.typed(e, window, cx)))
+            .track_focus(&self.focus)
             .children(self.heard.then(|| canvas(|_, _, _| (), hear).absolute()))
             .capture_any_mouse_down(cx.listener(|this, _, _, _| this.keyed = false))
             .on_action(cx.listener(|this, _: &Close, window, cx| this.leave(window, cx)))
@@ -494,7 +503,7 @@ impl Origami {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use gpui::{ClipboardItem, Entity, TestAppContext, VisualTestContext};
     use std::sync::Arc;
@@ -528,10 +537,11 @@ mod tests {
         used
     }
 
-    fn project<'a>(cx: &'a mut TestAppContext, name: &str) -> (Entity<Origami>, &'a mut VisualTestContext, PathBuf) {
+    const PAIR: &str = "stack(\n  color(\"#203040\").for(4),\n  text(\"a\").for(4),\n)";
+
+    pub(crate) fn project<'a>(cx: &'a mut TestAppContext, name: &str, src: &str) -> (Entity<Origami>, &'a mut VisualTestContext, PathBuf) {
         let dir = crate::tests::scratch(name);
         let path = fs::canonicalize(&dir).unwrap().join("edit.js");
-        let src = "stack(\n  color(\"#203040\").for(4),\n  text(\"a\").for(4),\n)";
         fs::write(&path, src).unwrap();
         let tl = origami_lang::eval(&path, false, origami_engine::footprint).unwrap();
         cx.update(install);
@@ -572,7 +582,7 @@ mod tests {
     // a shortcut that also has a menu item acts once, not twice: cmd+z undoes one step and cmd+v pastes once
     #[gpui::test]
     fn menu_keys_fire_once(cx: &mut TestAppContext) {
-        let (view, cx, _) = project(cx, "keys-once");
+        let (view, cx, _) = project(cx, "keys-once", PAIR);
         for keys in CHORDS.iter().chain(&["f"]) {
             assert!(press(cx, keys), "{keys}");
         }
@@ -609,13 +619,7 @@ mod tests {
     // and report a bug opens a message to support
     #[gpui::test]
     fn launch_menus(cx: &mut TestAppContext) {
-        cx.update(install);
-        let (view, cx) = cx.add_window_view(|window, cx| {
-            let app = crate::fresh(cx.focus_handle(), vec![]);
-            window.focus(&app.focus);
-            window.activate_window();
-            app
-        });
+        let (view, cx) = crate::basics::launch(cx);
         let on = |a: &dyn Action| cx.cx.update(|cx| cx.is_action_available(a));
         assert_eq!([on(&Chord("cmd-z")), on(&FullScreen), on(&Export)], [false; 3]);
         assert_eq!([on(&New), on(&Open), on(&Quit), on(&Updates)], [true; 4]);
@@ -629,7 +633,7 @@ mod tests {
     // after a crash the launch screen says so, and clicking the line starts a bug report
     #[gpui::test]
     fn launch_tells_of_a_crash(cx: &mut TestAppContext) {
-        let (view, cx) = cx.add_window_view(|_, cx| crate::fresh(cx.focus_handle(), vec![]));
+        let (view, cx) = crate::tests::shown(cx, false, |_, _| {});
         cx.run_until_parked();
         assert!(cx.debug_bounds("crashed").is_none());
         view.update(cx, |o, cx| {
@@ -647,7 +651,7 @@ mod tests {
     // for the open-source parts: the copy inside the app when there is one, the one on GitHub otherwise
     #[gpui::test]
     fn about_shows_the_licence(cx: &mut TestAppContext) {
-        let (_, cx, path) = project(cx, "about");
+        let (_, cx, path) = project(cx, "about", PAIR);
         cx.dispatch_action(About);
         cx.run_until_parked();
         let about = format!("Version {VERSION}\n\u{a9} 2026 Daniel Ung \u{b7} GPL-3.0-only");
@@ -672,7 +676,7 @@ mod tests {
     #[gpui::test]
     fn closing_stops_the_export(cx: &mut TestAppContext) {
         let _one = crate::ship::tests::ONE.lock();
-        let (view, cx, path) = project(cx, "close-export");
+        let (view, cx, path) = project(cx, "close-export", PAIR);
         let out = path.with_file_name("older.mp4");
         fs::write(&out, "older").unwrap();
         fs::write(&path, "settings({ size: [64, 36] })\ncolor(\"#fff\").for(3000)").unwrap();
@@ -692,7 +696,7 @@ mod tests {
     // unsaved changes are asked about before that
     #[gpui::test]
     fn quit_asks_while_exporting(cx: &mut TestAppContext) {
-        let (view, cx, path) = project(cx, "quit-export");
+        let (view, cx, path) = project(cx, "quit-export", PAIR);
         let job = Arc::new(std::sync::Mutex::new(("exporting 10%".to_string(), false)));
         view.update(cx, |o, _| o.export = Some(job));
         let asked = |cx: &mut VisualTestContext| cx.pending_prompt().map(|p| p.0);
@@ -723,7 +727,7 @@ mod tests {
     // pressing cmd+q again while the quit question or the question about unsaved changes is open does not ask twice
     #[gpui::test]
     fn quit_asks_once(cx: &mut TestAppContext) {
-        let (view, cx, _) = project(cx, "quit-once");
+        let (view, cx, _) = project(cx, "quit-once", PAIR);
         let job = Arc::new(std::sync::Mutex::new(("exporting 10%".to_string(), false)));
         view.update(cx, |o, _| o.export = Some(job));
         cx.simulate_keystrokes("cmd-q cmd-q");
@@ -751,7 +755,7 @@ mod tests {
     // while choosing to discard changes on quit keeps nothing
     #[gpui::test]
     fn forced_quit_keeps_unsaved(cx: &mut TestAppContext) {
-        let (view, cx, path) = project(cx, "forced-quit");
+        let (view, cx, path) = project(cx, "forced-quit", PAIR);
         let spare = crate::crash::spare(&path);
         fs::create_dir_all(spare.parent().unwrap()).unwrap();
         fs::write(&spare, format!("{}\0// mine\n", path.display())).unwrap();
@@ -774,7 +778,7 @@ mod tests {
     // and a file that is not a readable script is refused
     #[gpui::test]
     fn opening_keeps_unsaved(cx: &mut TestAppContext) {
-        let (view, cx, path) = project(cx, "open-unsaved");
+        let (view, cx, path) = project(cx, "open-unsaved", PAIR);
         let other = path.with_file_name("other.js");
         fs::write(&other, "stack(text(\"b\").for(1))\n").unwrap();
         view.update(cx, |o, _| {
@@ -816,7 +820,7 @@ mod tests {
     #[gpui::test]
     fn failed_save_stays_unsaved(cx: &mut TestAppContext) {
         use std::os::unix::fs::PermissionsExt;
-        let (view, cx, path) = project(cx, "failed-save");
+        let (view, cx, path) = project(cx, "failed-save", PAIR);
         let (disk, other) = (fs::read_to_string(&path).unwrap(), path.with_file_name("other.js"));
         fs::write(&other, "stack(text(\"b\").for(1))\n").unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
@@ -846,7 +850,7 @@ mod tests {
     // and a withdrawn version is told to go back to the one the feed names
     #[gpui::test]
     fn offers_updates(cx: &mut TestAppContext) {
-        let (view, cx, _) = project(cx, "offer");
+        let (view, cx, _) = project(cx, "offer", PAIR);
         let get = "https://origami.video/Origami.dmg".to_string();
         let up: Update = ("99.0.0".into(), get.clone(), false);
         let offer = |cx: &mut VisualTestContext, found: Option<Option<Update>>, asked: bool| {

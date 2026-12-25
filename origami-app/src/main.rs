@@ -48,7 +48,7 @@ mod words;
 use gpui::{App, Application, Bounds, Context, FocusHandle, Keystroke, Pixels, Point, RenderImage, Window, point, px, size};
 use image::{Frame, RgbaImage};
 use mouse::Grab;
-use origami_engine::{Film, Look, Player, Preview, film, fontless, footprint, halt, near, peaks, pressure, thumb, warm};
+use origami_engine::{Film, Look, Player, Preview, film, fontless, footprint, halt, near, peaks, thumb, warm};
 use origami_lang::{Clip, Fx, Kind, Timeline};
 use std::{
     cell::RefCell,
@@ -64,6 +64,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
+    task::Waker,
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -230,6 +231,9 @@ struct Origami {
     words: Option<words::Words>,
     mics: Vec<String>,
     stir: Instant,
+    stirs: usize,
+    lively: Instant,
+    waker: Option<Waker>,
     latest: Option<release::Update>,
     plug: plug::Plug,
     prefs: prefs::Prefs,
@@ -494,7 +498,11 @@ impl Origami {
 
     fn nearby(&self) -> Vec<i64> {
         let ((f, _, (w, h)), last) = (self.here(), (self.end() * self.fps()).round() as i64);
-        let most = ((60i64 << 20) >> (2 * (pressure() - 1))) / (w * h * 4) as i64;
+        #[cfg(test)]
+        let level = tests::LEVEL.get();
+        #[cfg(not(test))]
+        let level = origami_engine::pressure();
+        let most = ((60i64 << 20) >> (2 * (level - 1))) / (w * h * 4) as i64;
         let near = (0..most.min(12)).map(|i| if i % 3 == 1 { -i / 3 - 1 } else { (2 * i + 3) / 3 });
         let way = if self.back { -1 } else { 1 };
         [0].into_iter()
@@ -1001,6 +1009,9 @@ fn fresh(focus: FocusHandle, recent: Vec<PathBuf>) -> Origami {
         words: None,
         mics: vec![],
         stir: Instant::now(),
+        stirs: 0,
+        lively: Instant::now(),
+        waker: None,
         latest: None,
         plug: plug::Plug::default(),
         prefs: Default::default(),
@@ -1101,7 +1112,7 @@ fn main() {
 #[cfg(test)]
 pub mod tests {
     use crate::Origami;
-    use gpui::{Entity, TestAppContext, VisualTestContext};
+    use gpui::{Context, Entity, TestAppContext, VisualTestContext};
     use origami_lang::{ffmpeg, status};
     use std::{
         cell::Cell,
@@ -1118,6 +1129,7 @@ pub mod tests {
     }
 
     thread_local!(pub static MUTE: Cell<bool> = const { Cell::new(false) });
+    thread_local!(pub static LEVEL: Cell<u32> = const { Cell::new(1) });
 
     pub static ALONE: RwLock<()> = RwLock::new(());
 
@@ -1139,15 +1151,45 @@ pub mod tests {
         assert!(made.unwrap().success());
     }
 
+    pub(crate) fn shown<'a>(
+        cx: &'a mut TestAppContext,
+        focused: bool,
+        set: impl FnOnce(&mut Origami, &mut Context<Origami>),
+    ) -> (Entity<Origami>, &'a mut VisualTestContext) {
+        cx.add_window_view(|window, cx| {
+            let mut app = crate::fresh(cx.focus_handle(), vec![]);
+            set(&mut app, cx);
+            if focused {
+                window.focus(&app.focus);
+            }
+            app
+        })
+    }
+
     pub(crate) fn window<'a>(cx: &'a mut TestAppContext, name: &str, src: &str) -> (Entity<Origami>, &'a mut VisualTestContext) {
         let path = env::temp_dir().join(format!("origami-{name}-test.js"));
         fs::write(&path, src).unwrap();
         let tl = origami_lang::eval(&path, false, origami_engine::footprint).unwrap();
-        cx.add_window_view(|_, cx| {
-            let mut app = crate::fresh(cx.focus_handle(), vec![]);
-            (app.script, app.lines, app.tl) = (path, src.lines().map(String::from).collect(), Arc::new(tl));
-            app
+        shown(cx, false, |app, _| {
+            (app.script, app.lines, app.tl) = (path, src.lines().map(String::from).collect(), Arc::new(tl))
         })
+    }
+
+    pub(crate) fn settle(view: &Entity<Origami>, cx: &mut VisualTestContext) {
+        cx.run_until_parked();
+        view.update(cx, |o, cx| o.watch(cx));
+        cx.run_until_parked();
+    }
+
+    fn readers(media: &Path) -> usize {
+        let found = Command::new("/usr/bin/pgrep").arg("-f").arg(media).output().unwrap();
+        found.stdout.iter().filter(|b| **b == b'\n').count()
+    }
+
+    fn tick(view: &Entity<Origami>, cx: &mut VisualTestContext) {
+        view.update_in(cx, |o, window, cx| o.tick(window, cx));
+        cx.run_until_parked();
+        thread::sleep(Duration::from_millis(200));
     }
 
     // when another app is in front and nothing is playing, the hidden video reader shuts down,
@@ -1157,25 +1199,16 @@ pub mod tests {
         let media = env::temp_dir().join("origami-away-test.mp4");
         film(&media, "color=red:s=640x360:r=30:d=2", &[]);
         let (view, cx) = window(cx, "away", "stack(video(\"origami-away-test.mp4\"))");
-        let count = || {
-            let found = Command::new("/usr/bin/pgrep").arg("-f").arg(&media).output().unwrap();
-            found.stdout.iter().filter(|b| **b == b'\n').count()
-        };
-        let tick = |cx: &mut VisualTestContext| {
-            view.update_in(cx, |o, window, cx| o.tick(window, cx));
-            cx.run_until_parked();
-            thread::sleep(Duration::from_millis(200));
-        };
         view.update_in(cx, |_, window, _| window.activate_window());
         cx.run_until_parked();
-        tick(cx);
-        tick(cx);
-        assert_eq!(count(), 1);
+        tick(&view, cx);
+        tick(&view, cx);
+        assert_eq!(readers(&media), 1);
         cx.deactivate_window();
-        tick(cx);
+        tick(&view, cx);
         let gone = |_| {
             thread::sleep(Duration::from_millis(10));
-            count() == 0
+            readers(&media) == 0
         };
         assert!((0..500).any(gone));
     }
@@ -1234,30 +1267,21 @@ pub mod tests {
         }
         let src = format!("cat(video(\"{}\"), video(\"{}\"))", a.display(), b.display());
         let (view, cx) = window(cx, "rest", &src);
-        let count = |media: &Path| {
-            let found = Command::new("/usr/bin/pgrep").arg("-f").arg(media).output().unwrap();
-            found.stdout.iter().filter(|b| **b == b'\n').count()
-        };
-        let tick = |cx: &mut VisualTestContext| {
-            view.update_in(cx, |o, window, cx| o.tick(window, cx));
-            cx.run_until_parked();
-            thread::sleep(Duration::from_millis(200));
-        };
         view.update_in(cx, |_, window, _| window.activate_window());
         cx.run_until_parked();
-        tick(cx);
+        tick(&view, cx);
         view.update(cx, |o, _| o.seek(3.));
-        tick(cx);
-        tick(cx);
-        assert_eq!((count(&a), count(&b)), (1, 1));
+        tick(&view, cx);
+        tick(&view, cx);
+        assert_eq!((readers(&a), readers(&b)), (1, 1));
         view.update(cx, |o, _| o.rest = o.rest.map(|r| r - Duration::from_secs(11)));
-        tick(cx);
+        tick(&view, cx);
         let gone = |_| {
             thread::sleep(Duration::from_millis(10));
-            count(&a) == 0
+            readers(&a) == 0
         };
         assert!((0..500).any(gone));
-        assert_eq!(count(&b), 1);
+        assert_eq!(readers(&b), 1);
     }
 
     // the program runs as the command-line tool when started as origami or with a tool command,

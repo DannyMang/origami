@@ -208,13 +208,7 @@ mod tests {
         let dir = fs::canonicalize(env::temp_dir()).unwrap().join("origami-begin-test");
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("films/.hidden")).unwrap();
-        cx.update(crate::menu::install);
-        let (view, cx) = cx.add_window_view(|window, cx| {
-            let app = crate::fresh(cx.focus_handle(), vec![]);
-            window.focus(&app.focus);
-            window.activate_window();
-            app
-        });
+        let (view, cx) = crate::basics::launch(cx);
         let seen = |cx: &mut gpui::VisualTestContext| view.update(cx, |o, _| o.begin.as_ref().map(|b| (b.dir.clone(), b.folders.clone())));
         cx.simulate_keystrokes("cmd-n");
         cx.run_until_parked();

@@ -1,6 +1,7 @@
 use crate::{
     Mode, Origami,
     shelf::{DAY, Entry, Shelf, diff, now},
+    ship::hint,
     view::{BAR, BG, BLUE, BORDER, COMMENT, DIM, GREEN, GUTTER, INK, MUTED, PANEL, RED, TEXT, card, tokens},
 };
 use gpui::{
@@ -641,11 +642,7 @@ impl Origami {
                     .child(painted(span.clone(), vec![ink(since.len()..span.len(), DIM)])),
             )
             .child(div().flex_1())
-            .child(div().text_size(px(11.)).text_color(rgb(DIM)).child(format!(
-                "change {}/{}",
-                (d.hunk + 1).min(d.hunks.len()),
-                d.hunks.len()
-            )))
+            .child(hint(&format!("change {}/{}", (d.hunk + 1).min(d.hunks.len()), d.hunks.len())))
             .child(arrow(self.tool("\u{2191}", cx, |t, _, _| t.hop(false))))
             .child(arrow(self.tool("\u{2193}", cx, |t, _, _| t.hop(true))));
         let lit = d
@@ -708,9 +705,13 @@ impl Origami {
             .bg(rgb(PANEL))
             .border_t_1()
             .border_color(rgb(BORDER))
-            .child(div().flex_1().min_w_0().text_size(px(11.)).text_color(rgb(DIM)).child(format!(
-                "Restoring saves {when} as a new version. Nothing is lost, and cmd+z undoes it."
-            )))
+            .child(
+                hint(&format!(
+                    "Restoring saves {when} as a new version. Nothing is lost, and cmd+z undoes it."
+                ))
+                .flex_1()
+                .min_w_0(),
+            )
             .child(
                 div()
                     .h(px(26.))

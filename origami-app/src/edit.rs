@@ -1,5 +1,5 @@
 use crate::{Origami, clip::put, menu::place};
-use gpui::{Context, Pixels, Point, Window};
+use gpui::{App, Context, Pixels, Point, Window};
 use std::{mem, time::Instant};
 
 fn reach(wide: f32, room: f32) -> f32 {
@@ -21,6 +21,10 @@ pub fn links(chain: &str) -> Vec<String> {
         out.last_mut().unwrap().push(c);
     }
     out
+}
+
+pub fn pasted(cx: &App) -> String {
+    cx.read_from_clipboard().and_then(|i| i.text()).unwrap_or_default()
 }
 
 pub fn same<T: PartialEq>(old: &[T], new: &[T]) -> (usize, usize) {
@@ -411,7 +415,7 @@ impl Origami {
     }
 
     pub fn paste(&mut self, cx: &mut Context<Self>) {
-        let text = cx.read_from_clipboard().and_then(|i| i.text()).unwrap_or_default();
+        let text = pasted(cx);
         self.draft(|this| {
             for c in text.chars().filter(|c| *c != '\r') {
                 this.edit(&c.to_string(), false);
@@ -496,14 +500,9 @@ mod tests {
         assert_eq!(got, [".trim(0, 39.673)", ".inputLut(\"a.cube\")", ".exposure(0.3),"]);
     }
 
-    use gpui::{Entity, TestAppContext, VisualTestContext};
+    use crate::tests::settle;
+    use gpui::{TestAppContext, VisualTestContext};
     use std::{fs, os::unix::fs::PermissionsExt};
-
-    fn settle(view: &Entity<crate::Origami>, cx: &mut VisualTestContext) {
-        cx.run_until_parked();
-        view.update(cx, |o, cx| o.watch(cx));
-        cx.run_until_parked();
-    }
 
     // replacing a media file under the same name reloads the timeline and its thumbnails,
     // and unsaved code on screen stays as it is
@@ -518,11 +517,7 @@ mod tests {
         };
         make(2);
         fs::write(&path, "stack(video(\"v.mp4\"))\n").unwrap();
-        let (view, cx) = cx.add_window_view(|_, cx| {
-            let mut app = crate::fresh(cx.focus_handle(), vec![]);
-            app.open(path.clone(), cx);
-            app
-        });
+        let (view, cx) = crate::tests::shown(cx, false, |app, cx| app.open(path.clone(), cx));
         settle(&view, cx);
         let thumb = format!("{}@0.0", view.update(cx, |o, _| o.tl.clips[0].src.clone()));
         let state = |cx: &mut VisualTestContext| {
@@ -555,12 +550,7 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("edit.js");
         fs::write(&path, "stack()\n").unwrap();
-        let (view, cx) = cx.add_window_view(|window, cx| {
-            let mut app = crate::fresh(cx.focus_handle(), vec![]);
-            app.open(path.clone(), cx);
-            window.focus(&app.focus);
-            app
-        });
+        let (view, cx) = crate::tests::shown(cx, true, |app, cx| app.open(path.clone(), cx));
         settle(&view, cx);
         fs::write(&path, "while (true) {}").unwrap();
         settle(&view, cx);
@@ -633,11 +623,7 @@ mod tests {
     fn redo_keeps_a_change_from_disk(cx: &mut TestAppContext) {
         let path = crate::tests::scratch("redo-disk").join("edit.js");
         fs::write(&path, "text(\"a\").for(1)\n").unwrap();
-        let (view, cx) = cx.add_window_view(|_, cx| {
-            let mut app = crate::fresh(cx.focus_handle(), vec![]);
-            app.open(path.clone(), cx);
-            app
-        });
+        let (view, cx) = crate::tests::shown(cx, false, |app, cx| app.open(path.clone(), cx));
         settle(&view, cx);
         view.update(cx, |o, _| o.change(|o| o.lines[0] = "text(\"b\").for(1)".into()));
         settle(&view, cx);
@@ -655,11 +641,7 @@ mod tests {
     fn long_errors_are_cut(cx: &mut TestAppContext) {
         let path = crate::tests::scratch("long-error").join("edit.js");
         fs::write(&path, "throw new Error('x'.repeat(1e5))\n").unwrap();
-        let (view, cx) = cx.add_window_view(|_, cx| {
-            let mut app = crate::fresh(cx.focus_handle(), vec![]);
-            app.open(path.clone(), cx);
-            app
-        });
+        let (view, cx) = crate::tests::shown(cx, false, |app, cx| app.open(path.clone(), cx));
         settle(&view, cx);
         assert_eq!(view.update(cx, |o, _| o.err.clone()), format!("line 1: {}", "x".repeat(992)));
     }
@@ -669,11 +651,7 @@ mod tests {
     fn caret_stays_in_shorter_code(cx: &mut TestAppContext) {
         let path = crate::tests::scratch("caret-short").join("edit.js");
         fs::write(&path, "stack(\n  text(\"a\").for(1),\n  text(\"b\"),\n)\n").unwrap();
-        let (view, cx) = cx.add_window_view(|_, cx| {
-            let mut app = crate::fresh(cx.focus_handle(), vec![]);
-            app.open(path.clone(), cx);
-            app
-        });
+        let (view, cx) = crate::tests::shown(cx, false, |app, cx| app.open(path.clone(), cx));
         settle(&view, cx);
         view.update(cx, |o, _| (o.anchor, o.cursor) = (Some((2, 3)), Some((3, 1))));
         fs::write(&path, "text(\"c\")\n").unwrap();
@@ -698,11 +676,7 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("edit.js");
         fs::write(&path, "stack()\n").unwrap();
-        let (view, cx) = cx.add_window_view(|_, cx| {
-            let mut app = crate::fresh(cx.focus_handle(), vec![]);
-            app.open(path.clone(), cx);
-            app
-        });
+        let (view, cx) = crate::tests::shown(cx, false, |app, cx| app.open(path.clone(), cx));
         settle(&view, cx);
         open(0o555).unwrap();
         view.update(cx, |o, _| o.change(|o| o.lines = vec!["t".into()]));

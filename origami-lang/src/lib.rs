@@ -53,7 +53,7 @@ use std::{
 pub use tool::{NEEDS, ffmpeg, ffprobe, heavy, info, literal, lost, missing, output, plugin, prefer, start, status, stop, watch};
 pub use trust::{UNTRUSTED, trusted};
 
-#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Default, Clone, PartialEq, Serialize, Deserialize)]
 struct Media {
     size: u64,
     mtime: u64,
@@ -172,12 +172,11 @@ fn scan(path: &Path, prev: Option<&Media>, relock: bool, rel: &str) -> Result<Me
             size,
             mtime,
             sha,
-            dur: 0.,
             w,
             h,
             video: true,
-            audio: false,
             native: true,
+            ..Media::default()
         });
     }
     let named = literal(&path.to_string_lossy());
@@ -259,13 +258,9 @@ fn media(path: &Path, old: &Lock, new: &mut Lock, relock: bool, rel: &str) -> Re
                     Some(Media {
                         size,
                         mtime,
-                        sha: String::new(),
-                        dur: 0.,
-                        w: 0,
-                        h: 0,
                         video: true,
                         audio: true,
-                        native: false,
+                        ..Media::default()
                     })
                 }
                 false => probed.get(rel).filter(|m| same(m)).cloned(),
@@ -679,6 +674,21 @@ fn pow(x: f64, n: f64) -> f64 {
     x.powf(std::hint::black_box(n))
 }
 
+fn curve([x1, y1, x2, y2]: [f64; 4], x: f64) -> f64 {
+    let at = |p: f64, q: f64, s: f64| 3. * p * s * pow(1. - s, 2.) + 3. * q * s * s * (1. - s) + pow(s, 3.);
+    let (mut lo, mut hi) = (0., 1.);
+    for _ in 0..24 {
+        let mid = (lo + hi) / 2.;
+        if at(x1, x2, mid) < x { lo = mid } else { hi = mid }
+    }
+    at(y1, y2, (lo + hi) / 2.)
+}
+
+fn bezier(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
+    let mut num = |i: usize| args.get_or_undefined(i).to_number(cx);
+    Ok(curve([num(0)?, num(1)?, num(2)?, num(3)?], num(4)?).into())
+}
+
 fn ease(e: usize, x: f64) -> f64 {
     let out = |x: f64| 1. - pow(1. - x, 3.);
     match e {
@@ -710,10 +720,19 @@ fn ramp(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
         return Ok(JsValue::undefined());
     };
     let (t, v): (Vec<f64>, Vec<f64>) = keys.iter().map(|k| (k.0, k.1)).unzip();
+    let mut bends = vec![None; keys.len()];
+    if let Some(all) = list(args.get_or_undefined(5)) {
+        for (j, bend) in bends.iter_mut().enumerate().skip(1) {
+            if let Some(p) = list(&all.get(j, cx)?) {
+                let mut num = |i: usize| p.get(i, cx)?.to_number(cx);
+                *bend = Some([num(0)?, num(1)?, num(2)?, num(3)?]);
+            }
+        }
+    }
     let named = |(j, k): (usize, &(f64, f64, JsValue))| match k.2.as_string() {
         _ if j == 0 || k.2.is_undefined() => Some(0),
         Some(s) => EASES.iter().position(|n| s == *n),
-        None => None,
+        None => bends[j].map(|_| EASES.len()),
     };
     let Some(e) = keys.iter().enumerate().map(named).collect::<Option<Vec<usize>>>() else {
         return Ok(JsValue::undefined());
@@ -747,7 +766,7 @@ fn ramp(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
                     5 => h * (lean(i - 1) * (pow(s, 3.) - 2. * s * s + s) + lean(i) * (pow(s, 3.) - s * s)),
                     _ => 0.,
                 };
-                v[i - 1] + (v[i] - v[i - 1]) * ease(e[i], s) + glide
+                v[i - 1] + (v[i] - v[i - 1]) * bends[i].map_or_else(|| ease(e[i], s), |b| curve(b, s)) + glide
             }
         })
     };
@@ -979,6 +998,7 @@ fn boot() -> Context {
         (js_string!("__plain"), plain),
         (js_string!("__dots"), dots),
         (js_string!("__ramp"), ramp),
+        (js_string!("__bezier"), bezier),
         (js_string!("__keep"), keep),
         (js_string!("__json"), json),
         (js_string!("__sampling"), sampled),
@@ -1576,7 +1596,7 @@ fn finish(out: &str, kept: Vec<Vec<f32>>, files: Vec<(u32, PathBuf)>, note: Stri
         .clips
         .iter()
         .zip(sizes.iter().copied())
-        .find(|(c, (w, h))| !c.projected() && (w.max(*h) > 16384. || w * h > 64e6_f64.max(frame.0 * frame.1)))
+        .find(|(c, (w, h))| !c.projected() && c.kind != Kind::Group && (w.max(*h) > 16384. || w * h > 64e6_f64.max(frame.0 * frame.1)))
     {
         let fix = if c.flat() {
             ", and a clip that casts a shadow is drawn whole: lower its size or scale, or drop casts()"
@@ -1745,6 +1765,49 @@ mod tests {
         assert_eq!((t.duration, t.clips[0].label.as_str(), t.clips[3].line), (10., "a", 2));
     }
 
+    // clips without a length in a stack inside another last until the longest clip around it ends, or 5
+    // seconds in a cat() or on their own, also when some start late; a loop still repeats up to the latest start
+    #[test]
+    fn stacks_without_a_length_fill_theirs() {
+        let late = "stack(text('a'), text('b').at(1))";
+        let spans = |src: &str| {
+            let t = tl(src);
+            assert_eq!(t.note, "", "{src}");
+            t.clips.iter().map(|c| (c.start, c.end)).collect::<Vec<_>>()
+        };
+        let all = [(0., 10.), (0., 10.), (1., 10.)];
+        assert_eq!(spans(&format!("stack(color('#000').for(10), {late})")), all);
+        assert_eq!(spans(&format!("stack(color('#000'), {late}).for(10)")), all);
+        assert_eq!(
+            spans(&format!("stack(color('#000').for(10), stack({late}.merge()))"))[2..],
+            all[1..]
+        );
+        assert_eq!(spans(&format!("cat({late}, text('c'))")), [(0., 5.), (1., 5.), (5., 10.)]);
+        assert_eq!(spans(late), [(0., 5.), (1., 5.)]);
+        let t = tl(&format!("{late}.loop(2)"));
+        assert_eq!((t.duration, t.clips[2].start), (2., 1.));
+    }
+
+    // a clip without a length that starts once its stack has ended keeps its place, and a note names its line
+    #[test]
+    fn clips_past_their_stack_are_noted() {
+        for (src, end) in [
+            ("stack(text('a').for(2),\n  text('b').at(2))", 2.),
+            ("stack(color('#000').for(2),\n  stack(text('a'), text('b').at(3)))", 3.),
+            ("cat(stack(text('a'),\n  text('b').at(7)), text('c'))", 12.),
+        ] {
+            let t = tl(src);
+            assert_eq!(
+                (t.duration, t.note.as_str()),
+                (
+                    end,
+                    "line 2: b starts at or after the end of its stack, so it is never seen: give it a length, like .for(2)"
+                ),
+                "{src}"
+            );
+        }
+    }
+
     // a colour setting on a group reaches every clip inside it, the last value wins, and a missing look
     // file names its line
     #[test]
@@ -1864,6 +1927,36 @@ stack(all.flatMap(k => [k, slow(k)].map(v => text('a').for(1.3).opacity(0.5).opa
         assert!(matches!(&t.clips[6].rotate, Val::Frames(_, s, _) if s[0] == 3. && s[31] < 0.1));
     }
 
+    // keys times a number, or times other keys, give the very same numbers in either order as when asked
+    // frame by frame, and keep the marks where they jump
+    #[test]
+    fn multiplied_keys_match_frame_by_frame() {
+        let t = tl("settings({ fps: 24 })
+const a = keys([0, 0.3], [0.4, 0.9, 'slowOut'], [0.8, 0.1, 'step']), b = keys([0.1, 1], ['50%', 0.4, 'smooth'], [-0.1, 0.7, 'smooth'])
+const lead = text('l').for(1.3).opacity(b), read = (v, t, d) => typeof v === 'number' ? v : v(t, d)
+stack(lead, [[a, 0.82, 0.82], [0.82, a, a], [a, b, b], [a, lead.opacity, b]].map(([x, y, z]) =>
+  text('a').for(1.3).scale(x).scale(y).opacity((t, d) => read(x, t, d) * read(z, t, d))))");
+        for c in &t.clips[1..] {
+            let (Val::Frames(_, fast, jumps), Val::Frames(_, slow, _)) = (&c.scale, &c.opacity) else {
+                panic!("{c:?}")
+            };
+            assert_eq!((fast, &jumps[..]), (slow, &[0.8 * 24.][..]));
+        }
+    }
+
+    // keys read inside a function find their place without walking the whole list, and give the same
+    // numbers as when given straight, also before the first key, after the last and at two keys in one place
+    #[test]
+    fn keys_read_in_a_function_are_looked_up() {
+        let t = tl("Array.prototype.findIndex = () => { throw new Error('walked') }
+const k = keys([0.2, 1], [0.5, 2], [0.5, 3], [0.7, 5, 'slowIn'], [0.9, 4])
+stack(text('a').for(2).rotate(k), text('a').for(2).rotate(t => k(t)))");
+        let (Val::Frames(_, a, _), Val::Frames(_, b, _)) = (&t.clips[0].rotate, &t.clips[1].rotate) else {
+            panic!()
+        };
+        assert_eq!((a, a[0], a[59]), (b, 1., 4.));
+    }
+
     // a step key or two keys at one time make the value jump: the timeline marks where, delay moves the
     // mark and scale and add keep it, and between two frames the value holds until the jump
     #[test]
@@ -1924,6 +2017,27 @@ const k = [[0.1, 123456789.123, 'overshootOut'], [0.6, 0, 'overshootOut'], [0.9,
   [1.5, 7, 'smooth'], [1.8, -0, 'smooth'], [2.1, 2, 'slowInSlowOut'], [2.5, 0.25, 'slowIn'], [3, 1, 'step']]
 const f = keys(...k), all = __ramp(k, 4, 240, 60, [1 / 3])
 if (!all.every((v, i) => Object.is(v, f(i / 60 - 1 / 3, 4)))) throw new Error('eased keys differ')
+text('a')");
+    }
+
+    // a bezier() ease worked out natively, alone or for all keys at once, gives the very same numbers as the
+    // curve solved in the script
+    #[test]
+    fn bezier_eases_are_exact() {
+        tl("settings({ fps: 60 })
+const solved = (x1, y1, x2, y2) => x => {
+  const B = (p, q, s) => 3 * p * s * (1 - s) ** 2 + 3 * q * s * s * (1 - s) + s ** 3
+  let lo = 0, hi = 1
+  for (let i = 0; i < 24; i++) B(x1, x2, (lo + hi) / 2) < x ? lo = (lo + hi) / 2 : hi = (lo + hi) / 2
+  return B(y1, y2, (lo + hi) / 2)
+}
+for (const c of [[0.3, 0, 0.6, 1], [0.65, 0, 0.15, 1], [0, 0, 1, 1], [0.2, -1.7, 0.4, 2.3], [2, 0.1, -1, 0.9]]) {
+  const ease = bezier(...c), own = solved(...c)
+  for (const x of [0, 1e-9, 0.1, 1 / 3, 0.5, 0.75, 0.999, 1, -1, 2, NaN]) if (!Object.is(ease(x), own(x))) throw new Error('ease differs at ' + x)
+  const k = e => [[0.1, 5, e], [0.6, 0.25, e], [1.1, -3.5, 'smooth'], [1.4, 7, 'smooth'], [1.7, 1e-9, e]]
+  const f = keys(...k(own)), all = __ramp(k(ease), 2, 120, 60, [1 / 3], [0, 1, 4].reduce((a, j) => (a[j] = c, a), Array(5).fill()))
+  if (!all.every((v, i) => Object.is(v, f(i / 60 - 1 / 3, 2)))) throw new Error('keys differ')
+}
 text('a')");
     }
 
@@ -2505,7 +2619,7 @@ text('a').for(2).pos(t => k(t), (t, d) => half(t, d)).opacity(k(0.5))");
         );
         assert_eq!(
             fails(&dir, "rect(9, 9)\n  .lens(Infinity)"),
-            "line 2: lens takes a number or a function of time"
+            "line 2: lens takes a number, keys, a function of time or another clip's value"
         );
     }
 
@@ -2551,6 +2665,22 @@ text('a').for(2).pos(t => k(t), (t, d) => half(t, d)).opacity(k(0.5))");
                 "rect(9, 9)\n  .rotatY(30)",
                 2,
                 "rotatY is not a clip method: did you mean rotate or rotateY?",
+            ),
+            ("rect(9, 9).morph(rect(5, 5))", 1, "morph is not a clip method: check the spelling"),
+            (
+                "const a = [[0, 0], [1, 0], [1, 1]]\npath(keys([0, a], [1, a]))",
+                2,
+                "path takes a list of points, and each number in a point takes keys or a function of time",
+            ),
+            (
+                "path(t => [[0, t], [1, 0], [1, 1]])",
+                1,
+                "path takes a list of points, and each number in a point takes keys or a function of time",
+            ),
+            (
+                "const a = rect(9, 9).depth(0.5)\nstack(a, camera({ focus: a }))",
+                2,
+                "focus takes a number, keys, a function of time or another clip's value, like title.depth",
             ),
             (
                 "rect(9, 9).depht(1).parnet(empty())",
@@ -3083,7 +3213,7 @@ const out = ['fetch', 'XMLHttpRequest', 'WebSocket', 'require', 'process', 'Deno
 text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
         assert_eq!(
             tl(src).clips[0].label,
-            "__assigns __at __claim __d __dots __file __font __give __json __keep __late __lut __measure __model __n __out __plain __prep __probe __ramp __read __sampling __split __src __tag __take __used"
+            "__assigns __at __bezier __claim __d __dots __file __font __give __json __keep __late __lut __measure __model __n __out __plain __prep __probe __ramp __read __sampling __split __src __tag __take __used"
         );
     }
 
@@ -3142,8 +3272,7 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
     #[test]
     fn inherited_names_are_not_clip_methods() {
         let dir = scratch("inherited");
-        let unknown =
-            |name: &str| format!("line 2: {name} is not a clip method: check the spelling, or the script may need a newer Origami");
+        let unknown = |name: &str| format!("line 2: {name} is not a clip method: check the spelling");
         assert_eq!(fails(&dir, "text('z')\ntext('a').for(2).wiggle(1)"), unknown("wiggle"));
         assert_eq!(fails(&dir, "text('z')\ntext('a').wiggle().nada()"), unknown("wiggle"));
         for name in [
@@ -3994,6 +4123,23 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
         assert!(calls < 10000., "{calls}");
         assert!(t.clips.iter().all(|c| c.opacity == t.clips[0].opacity));
         assert_eq!(t.clips[999].opacity.at(1799), (1799f64 / 30. / 100.) as f32 as f64);
+    }
+
+    // a curved path that a clip rides and a text split into letters are worked out without taking an array
+    // apart at every step, which costs the script engine eight times as much as reading it by index
+    #[test]
+    fn paths_and_letters_skip_the_iterator() {
+        let src = "var calls = 0
+const own = Array.prototype[Symbol.iterator]
+Array.prototype[Symbol.iterator] = function () {
+  calls++
+  return own.call(this)
+}
+const road = path(Array.from({ length: 20 }, (_, i) => [i / 20, i % 3 / 3]), { width: 4, curve: true })
+stack(road, rect(9, 9).follow(road, 0.5), text('a'.repeat(200)).each('char', i => ({ x: i }))).for(1)";
+        let (calls, _, t) = counted("iterator", src);
+        assert!(calls < 1000., "{calls}");
+        assert_eq!((t.clips.len(), &t.clips[2].parts[199].x), (3, &Val::Fixed(199.)));
     }
 
     // a plain clip is written without the values it leaves as they are, so the 100,000 clips a script may make fit

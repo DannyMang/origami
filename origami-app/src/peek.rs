@@ -3,6 +3,7 @@ use crate::{
     keys::stamp,
     knob::groove,
     view::{BG, BLUE, BORDER, DIM, GREEN, TEXT, card},
+    voice::defined,
 };
 use gpui::{
     App, Bounds, Context, Div, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, PathBuilder, Pixels, RenderImage, StyledImage,
@@ -64,7 +65,7 @@ impl Origami {
         let Some(line) = self.lines.get(row).map(|l| l.trim_start()) else {
             return;
         };
-        let named = ["const ", "let ", "var "].iter().find_map(|k| line.strip_prefix(k));
+        let named = defined(line);
         let Some(name) = named
             .filter(|_| line.contains("video(") || line.contains("sound("))
             .and_then(|l| l.split('=').next())
@@ -302,12 +303,10 @@ mod tests {
         let src = "sound(\"s.wav\").trim(1)";
         std::fs::write(dir.join("edit.js"), src).unwrap();
         let tl = origami_lang::eval(&dir.join("edit.js"), false, footprint).unwrap();
-        let (view, cx) = cx.add_window_view(|_, cx| {
-            let mut app = crate::fresh(cx.focus_handle(), vec![]);
+        let (view, cx) = crate::tests::shown(cx, false, |app, _| {
             (app.script, app.lines) = (dir.join("edit.js"), vec![src.into()]);
             app.assets.insert(tl.clips[0].src.clone(), Some(Asset::Wave(vec![])));
             app.peek = Some(Peek::new(0, tl));
-            app
         });
         cx.run_until_parked();
         assert!(view.update_in(cx, |o, window, cx| o.peep(window, cx).is_some()));
@@ -319,12 +318,7 @@ mod tests {
         use gpui::{MouseDownEvent, MouseUpEvent};
         let path = crate::tests::scratch("peek-reload").join("edit.js");
         std::fs::write(&path, "stack(\n  color(\"#203040\").for(1),\n  color(\"#203040\").for(1),\n)\n").unwrap();
-        let (view, cx) = cx.add_window_view(|window, cx| {
-            let mut app = crate::fresh(cx.focus_handle(), vec![]);
-            app.open(path.clone(), cx);
-            window.focus(&app.focus);
-            app
-        });
+        let (view, cx) = crate::tests::shown(cx, true, |app, cx| app.open(path.clone(), cx));
         cx.run_until_parked();
         let at = view.update_in(cx, |o, window, _| {
             let w = f32::from(window.viewport_size().width);
@@ -356,7 +350,7 @@ mod tests {
     // closing the hover preview frees the frames it held, and the next one uses the cache size from settings
     #[gpui::test]
     fn closed_previews_keep_nothing(cx: &mut gpui::TestAppContext) {
-        let (view, cx) = cx.add_window_view(|_, cx| crate::fresh(cx.focus_handle(), vec![]));
+        let (view, cx) = crate::tests::shown(cx, false, |_, _| {});
         view.update(cx, |o, cx| {
             let was = o.scout.clone();
             (o.prefs.cache, o.peek) = (512, Some(Peek::new(0, Timeline::default())));
@@ -374,11 +368,9 @@ mod tests {
         let path = std::env::temp_dir().join("origami-peek-test.js");
         std::fs::write(&path, "stack(color(\"#203040\").for(4))\n").unwrap();
         let tl = origami_lang::eval(&path, false, footprint).unwrap();
-        let (view, cx) = cx.add_window_view(|_, cx| {
-            let mut app = crate::fresh(cx.focus_handle(), vec![]);
+        let (view, cx) = crate::tests::shown(cx, false, |app, _| {
             (app.script, app.lines) = (path.clone(), vec!["stack(color(\"#203040\").for(4))".into()]);
             app.peek = Some(Peek::new(0, tl));
-            app
         });
         let (left, top) = view.update_in(cx, |o, window, _| o.perch(window)).unwrap();
         cx.run_until_parked();

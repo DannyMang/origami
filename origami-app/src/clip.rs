@@ -6,7 +6,7 @@ use crate::{
     keys::{link, rewrite, secs, stamp},
     knob::close,
     view::{BORDER, DIM, RED},
-    voice::placed,
+    voice::{defined, placed},
 };
 use gpui::{AnyElement, ClipboardItem, Context, Window, div, prelude::*, px, rgb};
 use origami_engine::{Preview, opens};
@@ -135,7 +135,7 @@ fn plain(line: &str) -> &str {
 }
 
 fn named(line: &str) -> Option<&str> {
-    let rest = ["let ", "const ", "var "].iter().find_map(|k| line.trim_start().strip_prefix(k))?;
+    let rest = defined(line.trim_start())?;
     Some(rest.split_once('=')?.0.trim())
 }
 
@@ -450,12 +450,7 @@ mod tests {
         for (file, src) in [("a.wav", "sine=d=10"), ("v.mp4", "color=black:s=64x64:r=30:d=10")] {
             crate::tests::film(&dir.join(file), src, &[]);
         }
-        cx.add_window_view(|window, cx| {
-            let mut app = crate::fresh(cx.focus_handle(), vec![]);
-            app.script = dir.join("edit.js");
-            window.focus(&app.focus);
-            app
-        })
+        crate::tests::shown(cx, true, |app, _| app.script = dir.join("edit.js"))
     }
 
     fn sync(view: &Entity<Origami>, cx: &mut VisualTestContext) -> Vec<(f64, f64)> {
