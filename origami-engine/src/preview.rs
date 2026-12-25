@@ -5,7 +5,10 @@ use crate::{
     lut::{self, Stamp, bands, spread},
     memo::{films, key, memo},
     model::{Film, SIDE, deep, lights, lit, look, shade, view},
-    pixels::{KEPT, Level, Small, blit, crop, halvings, join, lift, meet, nudge, shows, solid, spin, straight, under, wider, wipe},
+    pixels::{
+        KEPT, Level, Small, blit, crop, halvings, join, lift, meet, nudge, rolled, shows, solid, spin, straight, under, unrolled, wider,
+        wipe,
+    },
     place::{
         alpha, drifts, frozen, grown, held, inky, live, nth, part, place, plain, seat, stays, steady, unmoved, unseen, values, within,
     },
@@ -70,6 +73,7 @@ type Info = (
     usize,
 );
 
+const ROOM: usize = 1 << 27;
 const AGAIN: u32 = 300;
 static PIPE: i32 = 4 << 20;
 static KNOWN: LazyLock<Mutex<HashMap<String, (Info, u32)>>> = LazyLock::new(Mutex::default);
@@ -882,6 +886,7 @@ pub struct Preview {
     groups: [HashMap<Spot, Held>; 2],
     lately: [HashMap<u32, (u8, bool)>; 2],
     twins: Vec<(Clip, String, Px)>,
+    open: Option<(String, Px)>,
     filmed: Vec<String>,
     carved: [HashMap<u64, (Arc<Mips>, Arc<Mips>)>; 2],
     depths: [HashMap<(usize, u64), Arc<Depth>>; 2],
@@ -928,6 +933,7 @@ impl Default for Preview {
             groups: Default::default(),
             lately: Default::default(),
             twins: vec![],
+            open: None,
             filmed: vec![],
             depths: Default::default(),
             carved: Default::default(),
@@ -1600,7 +1606,12 @@ impl Preview {
                     _ if hole != [0; 4] => Some(Arc::new(shape::rim(c, frame, k, hole, ink()))),
                     _ => (len > 0).then(|| Arc::new(shape::cut(c, frame, k, i, cut, ink()))),
                 };
-                (kept(&mut self.stills, &mut self.was.0, base.clone(), make)?, base)
+                let thin = c.kind != Kind::Image && c.depth.is_none() && now.is_empty() && matches!(c.scale, Val::Fixed(_));
+                let px = match thin && len > 1 << 20 {
+                    true => self.thin(&base, len, make),
+                    false => kept(&mut self.stills, &mut self.was.0, base.clone(), make),
+                };
+                (px?, base)
             }
         };
         let graded = c
@@ -1666,6 +1677,35 @@ impl Preview {
             }
         };
         (px.len() >= len).then_some((px, (tw, th), (x as i64, y as i64), cut))
+    }
+
+    fn thin(&mut self, base: &str, len: usize, make: impl FnOnce() -> Option<Px>) -> Option<Px> {
+        let ([now, was], name) = ([&mut self.stills, &mut self.was.0], format!("{base}|runs"));
+        let room = now.values().flatten().map(|px| px.len()).sum::<usize>() + len <= ROOM;
+        if [&*now, &*was].iter().any(|m| m.contains_key(base)) {
+            return kept(now, was, base.into(), || None);
+        }
+        if let Some(open) = self.open.as_ref().filter(|o| o.0 == base) {
+            return Some(open.1.clone());
+        }
+        let runs = now.get(&name).cloned().or_else(|| was.remove(&name)).flatten();
+        let px = match &runs {
+            Some(runs) => {
+                let old = self.open.take().and_then(|o| Arc::try_unwrap(o.1).ok());
+                let mut px = old.unwrap_or_default();
+                px.resize(len, 0);
+                Arc::new(unrolled(runs, px))
+            }
+            None => make()?,
+        };
+        match runs.or_else(|| rolled(&px).map(Arc::new)).filter(|_| !room && px.len() == len) {
+            Some(runs) => {
+                now.insert(name, Some(runs));
+                self.open = Some((base.into(), px.clone()));
+            }
+            None => drop(now.insert(base.into(), Some(px.clone()))),
+        }
+        Some(px)
     }
 
     fn copied(
@@ -2751,6 +2791,7 @@ impl Preview {
         self.spare.clear();
         self.blank.clear();
         self.twins.clear();
+        self.open = None;
         self.copies.clear();
         self.kin.clear();
         out
@@ -4756,6 +4797,23 @@ stack(color('#04050a'), rect(150, 80, {{ color: '#d0d0d0' }}).centered().pos(0.5
         };
         let ((cut, most), (whole, all)) = (draw(&wedge), draw(&turned));
         assert!(cut == whole && cut[0] != cut[1] && most <= Some(68 * 40 * 4) && all > Some(190 * 100 * 4));
+    }
+
+    // once the shapes of a frame fill their room, a large one is kept as runs of one colour, and draws the same from them
+    #[test]
+    fn large_shapes_are_kept_small() {
+        let band = clip("path", r#","points":[[0,0.5],[1,0],[1,0.1],[0,0.6]]"#);
+        let (tl, size) = (timeline(30, (1600, 900), 1., vec![]), (1600., 900.));
+        let draw = |pv: &mut Preview| pv.layer(&band, 0., &tl, size, 1., 1., None).unwrap().0;
+        let (mut pv, plain) = (Preview::default(), draw(&mut Preview::default()));
+        let mut full = HashMap::from([(String::new(), Some(Arc::new(vec![0; ROOM])))]);
+        pv.stills = full.clone();
+        assert!(plain.len() > 1 << 20 && draw(&mut pv) == plain && draw(&mut pv) == plain);
+        let held = |pv: &Preview| pv.stills.values().flatten().map(|px| px.len()).sum::<usize>();
+        assert!(held(&pv) > ROOM && held(&pv) < ROOM + plain.len() / 8);
+        full.clear();
+        (pv.was.0, pv.open) = (std::mem::replace(&mut pv.stills, full), None);
+        assert!(draw(&mut pv) == plain && held(&pv) == plain.len());
     }
 
     // a shape with a colour grade looks the same as grading the shape's finished picture

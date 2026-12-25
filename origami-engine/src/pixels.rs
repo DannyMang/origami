@@ -513,6 +513,33 @@ pub fn lift(px: &[u8], from: [usize; 4], to: [usize; 4]) -> Vec<u8> {
     out
 }
 
+pub fn rolled(px: &[u8]) -> Option<Vec<u8>> {
+    let (mut out, mut rest) = (vec![], px.as_chunks::<4>().0);
+    while let Some(&ink) = rest.first() {
+        if out.len() * 8 > px.len() {
+            return None;
+        }
+        let n = match rest.first_chunk::<256>() {
+            Some(run) if *run == [ink; 256] => 256,
+            _ => rest.iter().take(256).take_while(|p| **p == ink).count(),
+        };
+        out.extend(ink);
+        out.push((n - 1) as u8);
+        rest = &rest[n..];
+    }
+    Some(out)
+}
+
+pub fn unrolled(runs: &[u8], mut out: Vec<u8>) -> Vec<u8> {
+    let mut rest = out.as_chunks_mut::<4>().0;
+    for [b, g, r, a, more] in runs.as_chunks().0 {
+        let (run, left) = rest.split_at_mut(*more as usize + 1);
+        run.fill([*b, *g, *r, *a]);
+        rest = left;
+    }
+    out
+}
+
 pub fn crop(px: Arc<Vec<u8>>, (w, h): (usize, usize), step: usize) -> (Arc<Vec<u8>>, [usize; 4]) {
     let (rows, whole) = (px.chunks_exact(w.max(1) * 4), |r: Option<&[u8]>| {
         r.and_then(lit) == Some((0, w.saturating_sub(1)))
