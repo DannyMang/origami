@@ -440,7 +440,9 @@ pub fn zero(src: &str) -> String {
 
 pub fn last(src: &str) -> Option<(f64, f64)> {
     match Path::new(src).is_file().then(|| probe(src)) {
-        Some((_, _, n, d, dur, ..)) if n > 0. && d > 0. && dur > 0. => Some((((dur * n / d + 1e-3).round().max(1.) - 1.) * d / n, d / n)),
+        Some((_, _, n, d, dur, _, _, start, ..)) if n > 0. && d > 0. && dur > 0. => {
+            Some((start + ((dur * n / d + 1e-3).round().max(1.) - 1.) * d / n, d / n))
+        }
         _ => None,
     }
 }
@@ -3512,15 +3514,20 @@ mod tests {
         let args = ["-v", "error", "-itsoffset", "0.7", "-i", &base, "-f", "lavfi", "-i", "sine=d=6"];
         let args = [&args[..], &["-c:v", "copy", &late]].concat();
         assert!(origami_lang::status(ffmpeg().args(args)).unwrap().success());
-        let tl = script(&dir, "settings({ size: [64, 36] })\nvideo('late.mp4').trim(4.1667, 4.9).speed(3)");
         let out = dir.join("out.mp4").to_string_lossy().to_string();
-        crate::render(&tl, &out, &Default::default(), |_| {}).unwrap();
-        let px = grays(&out);
         let frame = |lum: u8| (lum as f64 * 219. / 255. / 8.).round() as i64;
-        let made: Vec<i64> = px.chunks(64 * 36).map(|f| frame(f[18 * 64 + 32])).collect();
-        let shown = |k| frame(Preview::default().frame(&tl, k as f64 / 30., (64, 36))[(18 * 64 + 32) * 4]);
-        assert_eq!(made[0], 5);
-        assert_eq!(made, (0..made.len()).map(shown).collect::<Vec<_>>());
+        for (from, to, speed, first) in [(4.1667, 4.9, 3., vec![5]), (5.2, 5.6, 1., vec![10, 11, 12, 13])] {
+            let tl = script(
+                &dir,
+                &format!("settings({{ size: [64, 36] }})\nvideo('late.mp4').trim({from}, {to}).speed({speed})"),
+            );
+            crate::render(&tl, &out, &Default::default(), |_| {}).unwrap();
+            let px = grays(&out);
+            let made: Vec<i64> = px.chunks(64 * 36).map(|f| frame(f[18 * 64 + 32])).collect();
+            let shown = |k| frame(Preview::default().frame(&tl, k as f64 / 30., (64, 36))[(18 * 64 + 32) * 4]);
+            assert_eq!(made[..first.len()], first, "{from} {speed}");
+            assert_eq!(made, (0..made.len()).map(shown).collect::<Vec<_>>(), "{from} {speed}");
+        }
     }
 
     // a film with two pictures in it shows the one marked as the default, at its size, in the preview, in
