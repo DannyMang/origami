@@ -41,7 +41,7 @@ What changed in each version of Origami. The launch screen shows the version you
 - A clip with a matte sorts by distance with the other 3D clips and is blurred by the camera's `aperture`, so what is in front can change.
 - **Changes existing projects:** a `stack` in which no clip has a length has none itself: its clips last until the longest clip around it ends, or 5 seconds in a `cat` or on their own. Before, it ended where its last clip started, so that clip never showed. For the old length, write `for` on the stack. A clip that starts once its stack has ended is named in the status bar.
 - `fade` on a merged group fades its sound with its picture.
-- A long reason for a failed export is cut short in the status bar, so "esc dismisses" and the playhead's time stay in view. Undo and redo clear the last message there.
+- A long reason for a failed export is cut short in the status bar, so "esc dismisses" and the playhead's time stay in view. Undo and redo clear the last message there. Dismissing the error no longer brings back the export's progress, and a long file name no longer pushes "Choose…" out of the export dialog.
 - A merged group can be scaled up as far as you like. Before, one scaled past about 5.6 times at 1080p stopped the script with an error about its size.
 - Captions from a file whose times overlap are stacked instead of drawn over each other.
 - Closing a window while its export runs stops the export, also when another window stays open.
