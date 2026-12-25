@@ -314,10 +314,14 @@ mod tests {
         film(&dir.join("a.wav"), "anullsrc=r=48000:cl=stereo", &["-t", "3"]);
         let tl = script(&dir, "sound('a.wav')");
         let dead = || {
-            let all = Command::new("ps").args(["-axo", "ppid=,stat=,pid="]).output().unwrap().stdout;
+            let all = Command::new("ps")
+                .args(["-axo", "ppid=,stat=,pid=,ucomm="])
+                .output()
+                .unwrap()
+                .stdout;
             let (all, mine) = (String::from_utf8_lossy(&all).into_owned(), format!("{} Z", process::id()));
             let rows = all.lines().map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "));
-            rows.filter(|r| r.starts_with(&mine)).collect::<Vec<_>>()
+            rows.filter(|r| r.starts_with(&mine) && r.ends_with("ffmpeg")).collect::<Vec<_>>()
         };
         let Ok(Plan(dev, _, feeds, t, speed)) = Player::plan(&tl, 0., 1.) else {
             return;
