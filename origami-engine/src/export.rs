@@ -1319,24 +1319,10 @@ stack(color('#000000'), video('w.mp4').scale(0.8).pos(-0.5, 0), video('w.mp4').s
     fn resized_video_keeps_its_brightness() {
         let _tidy = TIDY.read();
         let dir = scratch("bright");
-        let grey = |deep: usize| {
-            let (fmt, luma) = (["yuv420p", "yuv420p10le"][deep], [42, 125, 208].map(|y| y << (2 * deep)));
-            let patches = format!("if(lt(X,107),{},if(lt(X,214),{},{}))", luma[0], luma[1], luma[2]);
-            format!(
-                "color=gray:s=320x180:r=30:d=0.5,format={fmt},geq=lum='{patches}':cb={0}:cr={0}",
-                128 << (2 * deep)
-            )
-        };
-        film(
-            &dir.join("8.mp4"),
-            &grey(0),
-            &["-c:v", "libx264", "-qp", "0", "-pix_fmt", "yuv420p"],
-        );
-        let deep = ["-c:v", "libx265", "-x265-params", "lossless=1:log-level=error", "-tag:v", "hvc1"];
-        film(&dir.join("10.mp4"), &grey(1), &[&deep[..], &["-pix_fmt", "yuv420p10le"]].concat());
         let want = [42., 125., 208.].map(|y: f64| ((y - 16.) * 255. / 219.).round() as u8);
         let out = dir.join("out.mp4").to_string_lossy().to_string();
         for name in ["8.mp4", "10.mp4"] {
+            fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/grey").join(name), dir.join(name)).unwrap();
             for (size, more, x0) in [((160, 90), "", 0), ((320, 180), ".scale(0.5)", 80)] {
                 let tl = script(
                     &dir,

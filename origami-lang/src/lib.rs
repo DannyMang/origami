@@ -3508,7 +3508,7 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
         make(&["-frames:v", "1", "-pix_fmt", "gray", "grey.png"]);
         make(&["-frames:v", "1", "-pix_fmt", "pal8", "palette.png"]);
         make(&["-plays", "0", "-f", "apng", "moving.png"]);
-        make(&["-frames:v", "1", "-f", "mjpeg", "photo.png"]);
+        make(&["-frames:v", "1", "-c:v", "mjpeg", "photo.png"]);
         let deep = fs::read(dir.join("deep.png")).unwrap();
         fs::write(dir.join("short.png"), &deep[..40]).unwrap();
         fs::write(dir.join("frame%d.png"), &deep).unwrap();

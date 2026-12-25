@@ -3179,7 +3179,7 @@ mod tests {
     #[test]
     fn keyframes_are_remembered() {
         let file = scratch("kept").join("a.mp4");
-        film(&file, "testsrc=s=64x36:r=30:d=2", &["-bf", "2", "-g", "30", "-sc_threshold", "0"]);
+        film(&file, "testsrc=s=64x36:r=30:d=1.9", &["-bf", "2", "-g", "30", "-sc_threshold", "0"]);
         let src: String = file.to_string_lossy().into();
         until(|| keys(&src).is_some());
         let kept = key(&asking(&src, "v", "packet=pts,flags"), &src).map(|k| k + "\nkeys");
@@ -3190,7 +3190,7 @@ mod tests {
     #[test]
     fn keyframes_of_a_changing_video_are_read_once_and_dropped() {
         let file = scratch("changing").join("a.mp4");
-        film(&file, "testsrc=s=64x36:r=30:d=2", &["-bf", "2", "-g", "30", "-sc_threshold", "0"]);
+        film(&file, "testsrc=s=64x36:r=30:d=1.9", &["-bf", "2", "-g", "30", "-sc_threshold", "0"]);
         let src: String = file.to_string_lossy().into();
         let asked = || key(&asking(&src, "v", "packet=pts,flags"), &src).map(|k| k + "\nkeys");
         let kept = |asked: Option<String>| memo(asked, || (String::new(), false));
