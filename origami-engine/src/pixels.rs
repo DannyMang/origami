@@ -418,6 +418,18 @@ pub fn under(
     };
     let first = cols.first().filter(|_| k == 1. && cols.iter().all(|u| u.fract() == 0.));
     let lay = |d: &mut [u8], sum: [f64; 4]| lay(d, sum, a, mul);
+    let copy = |d: &mut [u8], s: &[u8]| {
+        for (d, s) in d.chunks_exact_mut(4).zip(s.chunks_exact(4)) {
+            match s[3] {
+                0 => {}
+                255 if a == 1. && !mul => d.copy_from_slice(s),
+                _ => {
+                    let m = s[3] as f64 / 255.;
+                    lay(d, [s[0] as f64 * m, s[1] as f64 * m, s[2] as f64 * m, m]);
+                }
+            }
+        }
+    };
     let dots = |row: &mut [u8], lo: usize, hi: usize, dy: f64, flat: f64| {
         let (mut x, mut gap) = (lo, 0);
         while x < hi {
@@ -467,16 +479,7 @@ pub fn under(
                     if lo < hi && (0..part[3] as i64).contains(&sy) {
                         let s = &src[(sy as usize * part[2] + (lo - left) as usize) * 4..];
                         let d = &mut row[lo as usize * 4..hi as usize * 4];
-                        for (d, s) in d.chunks_exact_mut(4).zip(s.chunks_exact(4)) {
-                            match s[3] {
-                                0 => {}
-                                255 if a == 1. && !mul => d.copy_from_slice(s),
-                                _ => {
-                                    let m = s[3] as f64 / 255.;
-                                    lay(d, [s[0] as f64 * m, s[1] as f64 * m, s[2] as f64 * m, m]);
-                                }
-                            }
-                        }
+                        copy(d, s);
                     }
                     continue;
                 }
