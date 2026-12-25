@@ -41,7 +41,7 @@ pub fn place(c: &Clip, (w, h): (f64, f64), k: f64) -> (f64, f64, f64, f64) {
     let r = (bw / c.w as f64).min(bh / c.h as f64);
     match c.kind {
         Kind::Text => {
-            let (_, tw, th) = text::glyphs(c, k, false);
+            let (tw, th) = text::size(c, k);
             spot(c, (w, h), (tw as f64, th as f64))
         }
         Kind::Color | Kind::Rect | Kind::Line | Kind::Path | Kind::Star => {

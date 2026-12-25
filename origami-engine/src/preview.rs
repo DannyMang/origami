@@ -2676,6 +2676,7 @@ impl Preview {
     }
 
     pub fn frame(&mut self, tl: &Timeline, t: f64, (pw, ph): (usize, usize)) -> Vec<u8> {
+        text::recheck();
         let k = pw as f64 / tl.size.0 as f64;
         let (primed, size) = std::mem::take(&mut self.primed);
         if self.fast || size != (pw, ph) {

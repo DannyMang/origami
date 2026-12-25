@@ -7,6 +7,7 @@ use origami_lang::{Clip, Kind};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     fs,
+    hash::{DefaultHasher, Hash, Hasher},
     num::NonZeroUsize,
     os::unix::fs::MetadataExt,
     sync::{Arc, LazyLock, Mutex},
@@ -17,10 +18,11 @@ const SPARE: &str = "/System/Library/Fonts/Supplemental/Arial Unicode.ttf";
 const PLAIN: &str = "/System/Library/Fonts/HelveticaNeue.ttc";
 const TYPED: [char; 7] = ['\n', '\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}'];
 
-type Kept = (Arc<Font>, BTreeSet<char>);
+type Kept = (Arc<Font>, BTreeSet<char>, HashMap<u64, (usize, usize)>);
+type Id = Option<(u64, u64, u32)>;
 
-static FONTS: LazyLock<Mutex<LruCache<Option<(u64, u64, u32)>, Kept>>> =
-    LazyLock::new(|| Mutex::new(LruCache::new(NonZeroUsize::new(16).unwrap())));
+static FILES: LazyLock<Mutex<HashMap<String, Option<(u64, u64)>>>> = LazyLock::new(Mutex::default);
+static FONTS: LazyLock<Mutex<LruCache<Id, Kept>>> = LazyLock::new(|| Mutex::new(LruCache::new(NonZeroUsize::new(16).unwrap())));
 
 fn mapped(cmap: Option<cmap::Table>, asked: &BTreeSet<char>, glyphs: u16) -> Option<BTreeMap<u32, u32>> {
     let (mut map, mut fits) = (BTreeMap::new(), true);
@@ -76,11 +78,23 @@ fn face(path: &str, at: u32, text: &str) -> Option<Arc<Font>> {
     found(path, at, text, PLAIN)
 }
 
+fn id(path: &str, at: u32) -> Id {
+    let mut files = FILES.lock().unwrap();
+    if let Some(file) = files.get(path) {
+        return file.map(|(dev, ino)| (dev, ino, at));
+    }
+    let meta = fs::metadata(path).ok().filter(|m| m.is_file() && m.len() < 1 << 27);
+    let file = meta.map(|m| (m.dev(), m.ino()));
+    files.insert(path.into(), file);
+    file.map(|(dev, ino)| (dev, ino, at))
+}
+
+pub fn recheck() {
+    FILES.lock().unwrap().clear();
+}
+
 fn found(path: &str, at: u32, text: &str, plain: &str) -> Option<Arc<Font>> {
-    let id = fs::metadata(path)
-        .ok()
-        .filter(|m| m.is_file() && m.len() < 1 << 27)
-        .map(|m| (m.dev(), m.ino(), at));
+    let id = id(path, at);
     let mut fonts = FONTS.lock().unwrap();
     if let Some(f) = fonts.get(&id).filter(|f| text.chars().all(|c| f.1.contains(&c))) {
         return Some(f.0.clone());
@@ -89,7 +103,7 @@ fn found(path: &str, at: u32, text: &str, plain: &str) -> Option<Arc<Font>> {
     asked.extend(text.chars());
     let load = |p: &str, at| few(fs::read(p).ok()?, at, &asked).map(Arc::new);
     let font = id.and_then(|_| load(path, at)).or_else(|| load(plain, 0))?;
-    fonts.put(id, (font.clone(), asked));
+    fonts.put(id, (font.clone(), asked, HashMap::new()));
     Some(font)
 }
 
@@ -103,6 +117,7 @@ fn lacks(font: &Font, text: &str) -> String {
 }
 
 pub fn learn(all: &[Clip]) {
+    recheck();
     let mut said: BTreeMap<(&str, u32), String> = BTreeMap::new();
     for c in all.iter().filter(|c| c.kind == Kind::Text) {
         *said.entry((&c.font, c.face)).or_default() += &c.src;
@@ -160,11 +175,16 @@ pub struct Glyph {
     pub px: Arc<Vec<u8>>,
 }
 
+#[cfg(test)]
+thread_local!(pub static LAID: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+
 fn laid(
     c: &Clip,
     k: f64,
     mut make: impl FnMut(usize, (usize, usize), &Font, &GlyphPosition<usize>) -> Glyph,
 ) -> (Vec<Glyph>, usize, usize) {
+    #[cfg(test)]
+    LAID.set(LAID.get() + 1);
     let mut layout = Layout::new(CoordinateSystem::PositiveYDown);
     let Some(main) = face(&c.font, c.face, &c.src) else {
         return (vec![], 0, 0);
@@ -323,6 +343,24 @@ pub fn glyphs(c: &Clip, k: f64, ink: bool) -> (Vec<Glyph>, usize, usize) {
                 .collect(),
         ),
     })
+}
+
+pub fn size(c: &Clip, k: f64) -> (usize, usize) {
+    let (id, mut key) = (id(&c.font, c.face), DefaultHasher::new());
+    let sides = [c.size, c.scale.max(), k, c.wrap].map(f64::to_bits);
+    (&c.src, c.background.is_empty(), sides).hash(&mut key);
+    let key = key.finish();
+    if let Some(size) = FONTS.lock().unwrap().get_mut(&id).and_then(|f| f.2.get(&key)) {
+        return *size;
+    }
+    let (_, w, h) = glyphs(c, k, false);
+    if let Some(font) = FONTS.lock().unwrap().peek_mut(&id) {
+        if font.2.len() >= 1 << 16 {
+            font.2.clear();
+        }
+        font.2.insert(key, (w, h));
+    }
+    (w, h)
 }
 
 pub fn fine(c: &Clip, k: f64) -> (Vec<Glyph>, usize, usize) {
@@ -721,6 +759,66 @@ mod tests {
         let ((px, w, h), bare) = (raster(&plated, 1.), glyphs(&plain, 1., false));
         assert!(w <= 300 && w > 150 && h > bare.2 && rows(&plated, 1.).len() >= rows(&plain, 1.).len());
         assert!(px.chunks(4).all(|p| p[3] == 255));
+    }
+
+    // a text is measured once for each way it is set, and measured again when anything that changes its size changes
+    #[test]
+    fn sizes_are_kept_until_the_text_changes() {
+        let _tidy = crate::tests::TIDY.read();
+        let plain = said("a long title 日 wraps", 0.);
+        let all = [
+            plain.clone(),
+            said("a long title 日 wrap", 0.),
+            said(&plain.src, 200.),
+            Clip {
+                wrap: 200.,
+                background: "#fff".into(),
+                ..plain.clone()
+            },
+            Clip {
+                size: 41.,
+                ..plain.clone()
+            },
+            Clip {
+                scale: Val::Frames(1, vec![1., 3.], vec![]),
+                ..plain.clone()
+            },
+            Clip {
+                font: "/System/Library/Fonts/Supplemental/Georgia.ttf".into(),
+                ..plain.clone()
+            },
+            Clip {
+                font: "/System/Library/Fonts/Menlo.ttc".into(),
+                face: 1,
+                ..plain
+            },
+        ];
+        learn(&all);
+        let sizes = |k| all.each_ref().map(|c| size(c, k));
+        let fresh = |k| all.each_ref().map(|c| glyphs(c, k, false)).map(|(_, w, h)| (w, h));
+        let (one, half) = (sizes(1.), sizes(0.5));
+        assert!(one == fresh(1.) && half == fresh(0.5) && one != half);
+        assert!((1..all.len()).all(|i| one[i] != one[0]));
+        LAID.set(0);
+        assert_eq!((sizes(1.), sizes(0.5), LAID.get()), (one, half, 0));
+    }
+
+    // text set in a font file that was replaced is measured in the new font from the next frame on
+    #[test]
+    fn replaced_fonts_are_measured_again() {
+        let _tidy = crate::tests::TIDY.read();
+        let dir = scratch("swapped-font");
+        let (font, next) = (dir.join("a.ttf"), dir.join("b.ttf"));
+        fs::copy("/System/Library/Fonts/Supplemental/Georgia.ttf", &font).unwrap();
+        fs::copy("/System/Library/Fonts/Supplemental/Impact.ttf", &next).unwrap();
+        let c = Clip {
+            font: font.to_string_lossy().into(),
+            ..said("a title", 0.)
+        };
+        let was = size(&c, 1.);
+        fs::rename(next, font).unwrap();
+        recheck();
+        assert!(size(&c, 1.) != was && size(&c, 1.) == (glyphs(&c, 1., false).1, glyphs(&c, 1., false).2));
     }
 
     // a script that asks where a wrapped text sits before the frame size is known still puts the clip
