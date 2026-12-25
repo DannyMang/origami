@@ -166,6 +166,7 @@ impl Origami {
     }
 
     fn apply(&mut self) {
+        self.note.clear();
         self.hem();
         if !self.dirty {
             self.store();
@@ -627,7 +628,11 @@ mod tests {
         settle(&view, cx);
         view.update(cx, |o, _| o.change(|o| o.lines[0] = "text(\"b\").for(1)".into()));
         settle(&view, cx);
-        view.update(cx, |o, _| o.undo());
+        view.update(cx, |o, _| {
+            o.note = "pasted text(\"b\")".into();
+            o.undo();
+            assert_eq!(o.note, "");
+        });
         settle(&view, cx);
         fs::write(&path, "text(\"c\").for(1)\n").unwrap();
         settle(&view, cx);

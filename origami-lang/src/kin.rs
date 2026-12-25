@@ -1,7 +1,7 @@
 use crate::{_exit, HEAVY, SERVING, heft, kill, list};
 use boa_engine::{Context, JsArgs, JsResult, JsValue, js_string, object::builtins::JsArray};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     os::unix::process::parent_id,
     process, ptr, slice,
     sync::atomic::{
@@ -33,6 +33,7 @@ const FAILED: u64 = 255;
 #[derive(Default)]
 struct Kin {
     free: bool,
+    due: bool,
     spent: Duration,
     began: Option<Instant>,
     shared: Option<*mut u64>,
@@ -42,6 +43,7 @@ struct Kin {
 
 thread_local! {
     static KIN: RefCell<Kin> = RefCell::default();
+    pub static FULL: Cell<bool> = const { Cell::new(false) };
 }
 
 fn cell(base: *mut u64, i: usize) -> &'static AtomicU64 {
@@ -51,7 +53,7 @@ fn cell(base: *mut u64, i: usize) -> &'static AtomicU64 {
 impl Kin {
     fn split(&mut self) {
         let n = thread::available_parallelism().map_or(1, |n| n.get()) - 1;
-        if n == 0 || heft(process::id()) > SPLIT {
+        if n == 0 || if cfg!(test) { FULL.get() } else { heft(process::id()) > SPLIT } {
             return;
         }
         let base = unsafe { mmap(ptr::null_mut(), LEN, 3, 0x1001, -1, 0) };
@@ -74,7 +76,7 @@ impl Kin {
 
     fn claim(&mut self, u: usize) -> i32 {
         if self.free && self.spent > SOON {
-            self.free = false;
+            (self.free, self.due) = (false, true);
             self.split();
         }
         let free = |base, by| cell(base, 1 + u).compare_exchange(0, by, Relaxed, Relaxed).is_ok();
@@ -186,7 +188,7 @@ pub fn take(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue
 }
 
 pub fn split(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
-    Ok(KIN.with_borrow(|k| k.shared.is_some()).into())
+    Ok(KIN.with_borrow(|k| k.due).into())
 }
 
 pub fn kid() -> bool {
@@ -214,5 +216,5 @@ pub fn shut() -> bool {
     if let Some(base) = k.shared {
         unsafe { munmap(base, LEN) };
     }
-    k.shared.is_some()
+    k.due
 }

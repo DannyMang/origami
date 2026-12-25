@@ -227,6 +227,10 @@ impl Origami {
             .flex_col()
             .text_size(px(13.))
             .occlude()
+            .capture_any_mouse_down(cx.listener(|t, _, _, cx| {
+                t.menu = "";
+                cx.notify();
+            }))
             .debug_selector(|| "project list".into())
             .child(heading("This Window"))
             .child(here)
@@ -272,7 +276,7 @@ mod tests {
         assert_eq!(named("/m/Desktop/test.js"), ("test".into(), "Desktop".into()));
     }
 
-    // a long project name is cut short so it and the folder beside it stay inside the project list
+    // a long project name is cut short so it and the folder beside it stay inside the project list, which closes on a click
     #[gpui::test]
     fn long_names_stay_in_the_list(cx: &mut TestAppContext) {
         let (view, cx) = crate::tests::window(cx, "windows-long", "color(\"#000\").for(1)");
@@ -284,6 +288,8 @@ mod tests {
         cx.run_until_parked();
         let (list, held) = (cx.debug_bounds("project list").unwrap(), cx.debug_bounds("held").unwrap());
         assert!(held.right() <= list.right() && held.left() > list.left(), "{held:?} {list:?}");
+        cx.simulate_click(held.center(), gpui::Modifiers::default());
+        assert_eq!(view.update(cx, |o, _| o.menu), "");
     }
 
     // a project opens in its own window, an open one comes to the front instead, windows share the frame memory, closing one keeps the other

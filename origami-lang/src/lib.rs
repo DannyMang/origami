@@ -4085,10 +4085,11 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
         assert_eq!((t.clips.len(), t.duration, t.clips[483].start), (484, 124., 123.));
     }
 
-    fn counted(name: &str, src: &str) -> (f64, usize, Timeline) {
+    fn counted(name: &str, src: &str, full: bool) -> (f64, usize, Timeline) {
         let dir = scratch(name);
         fs::write(dir.join("edit.js"), src).unwrap();
         let work = move || {
+            kin::FULL.set(full);
             let mut cx = boot();
             let (out, kept, files, note) = half(&mut cx, &dir.join("edit.js"), false, None, size).unwrap();
             (
@@ -4105,7 +4106,7 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
     #[test]
     fn moving_clips_are_shared_out() {
         let src = "var calls = 0\nconst slow = t => {\n  calls++\n  let x = 0\n  for (let i = 0; i < 300; i++) x += i % 7\n  return x * 0 + t / 10\n}\nstack(Array.from({ length: 24 }, () => text('a').for(10).opacity(t => slow(t))))";
-        let (calls, _, t) = counted("shared", src);
+        let (calls, _, t) = counted("shared", src, false);
         let at = |i: usize| t.clips[23].opacity.at(i);
         assert!(calls < 24. * 300., "{calls}");
         assert_eq!(
@@ -4115,14 +4116,16 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
     }
 
     // one function of time given to many clips at the same time is worked out once, and each clip still gets
-    // every value
+    // every value, also when the script is too heavy to be shared out over the cores
     #[test]
     fn shared_motion_is_worked_out_once() {
         let src = "var calls = 0\nconst f = t => {\n  calls++\n  let x = 0\n  for (let i = 0; i < 100; i++) x += i % 7\n  return x * 0 + t / 100\n}\nstack(Array.from({ length: 1000 }, () => rect(8, 8).for(60).opacity(f)))";
-        let (calls, _, t) = counted("same", src);
-        assert!(calls < 10000., "{calls}");
-        assert!(t.clips.iter().all(|c| c.opacity == t.clips[0].opacity));
-        assert_eq!(t.clips[999].opacity.at(1799), (1799f64 / 30. / 100.) as f32 as f64);
+        for full in [false, true] {
+            let (calls, _, t) = counted("same", src, full);
+            assert!(calls < 10000., "{calls}");
+            assert!(t.clips.iter().all(|c| c.opacity == t.clips[0].opacity));
+            assert_eq!(t.clips[999].opacity.at(1799), (1799f64 / 30. / 100.) as f32 as f64);
+        }
     }
 
     // a curved path that a clip rides and a text split into letters are worked out without taking an array
@@ -4137,7 +4140,7 @@ Array.prototype[Symbol.iterator] = function () {
 }
 const road = path(Array.from({ length: 20 }, (_, i) => [i / 20, i % 3 / 3]), { width: 4, curve: true })
 stack(road, rect(9, 9).follow(road, 0.5), text('a'.repeat(200)).each('char', i => ({ x: i }))).for(1)";
-        let (calls, _, t) = counted("iterator", src);
+        let (calls, _, t) = counted("iterator", src, false);
         assert!(calls < 1000., "{calls}");
         assert_eq!((t.clips.len(), &t.clips[2].parts[199].x), (3, &Val::Fixed(199.)));
     }
@@ -4147,18 +4150,18 @@ stack(road, rect(9, 9).follow(road, 0.5), text('a'.repeat(200)).each('char', i =
     #[test]
     fn plain_clips_are_written_short() {
         let src = "var calls = 0\nstack(Array.from({ length: 1000 }, (_, i) => rect(4, 4, { color: '#ffffff' }).pos(i / 1000, 0.5)))";
-        let (_, len, t) = counted("short", src);
+        let (_, len, t) = counted("short", src, false);
         assert!(len < 1000 * (1 << 24) / 100_000, "{len}");
         let full = serde_json::to_string(&t).unwrap();
         assert_eq!(serde_json::from_str::<Timeline>(&full).unwrap(), t);
     }
 
     // a function of time shared by clips at the same time that is random or counts its calls, but starts at the same
-    // number, still gives each clip its own numbers
+    // number, still gives each clip its own numbers, also when the script is too heavy to be shared out
     #[test]
     fn shared_changing_functions_are_not_copied() {
-        let t = tl(
-            "const heavy = t => { let s = 0; for (let i = 0; i < 3000; i++) s += i; return 0.5 + s * 0 + t * 0.001 }
+        let src = "var calls = 0
+const heavy = t => { let s = 0; for (let i = 0; i < 3000; i++) s += i; return 0.5 + s * 0 + t * 0.001 }
 const jit = t => Math.random() * t
 let n = 0
 const late = t => t < 0.1 ? 0 : n++ % 360
@@ -4166,11 +4169,13 @@ stack(
   ...Array.from({ length: 40 }, (_, i) => rect(4, 4).for(4).opacity(t => heavy(t + i))),
   ...Array.from({ length: 4 }, () => rect(4, 4).for(4).rotate(jit)),
   ...Array.from({ length: 4 }, () => rect(4, 4).for(4).pos(late, 0.5)),
-)",
-        );
-        assert!(t.clips[40..44].windows(2).all(|w| w[0].rotate != w[1].rotate));
-        let third: Vec<_> = t.clips[44..].iter().map(|c| c.pos.0.as_ref().unwrap().at(3)).collect();
-        assert_eq!(third, [0., 117., 234., 351.]);
+)";
+        for full in [false, true] {
+            let t = counted(if full { "changing-full" } else { "changing" }, src, full).2;
+            assert!(t.clips[40..44].windows(2).all(|w| w[0].rotate != w[1].rotate));
+            let third: Vec<_> = t.clips[44..].iter().map(|c| c.pos.0.as_ref().unwrap().at(3)).collect();
+            assert_eq!(third, [0., 117., 234., 351.]);
+        }
     }
 
     // a function of time shared by clips at the same time that is random only for a moment still gives each clip

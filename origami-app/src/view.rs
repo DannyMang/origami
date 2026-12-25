@@ -1157,7 +1157,7 @@ impl Origami {
         };
         let (color, info) = match (&self.take, focus, self.filmed()) {
             (Some(take), ..) => (RED, take.about()),
-            _ if !self.failed.is_empty() => (RED, format!("export failed: {} \u{b7} esc dismisses", self.failed)),
+            _ if !self.failed.is_empty() => (RED, format!("export failed: {}", self.failed)),
             _ if !hint.is_empty() && self.note.is_empty() => (TEXT, hint.into()),
             _ if !self.err.is_empty() => (RED, self.err.clone()),
             _ if !self.note.is_empty() => (TEXT, self.note.clone()),
@@ -1170,10 +1170,12 @@ impl Origami {
         footer()
             .child(
                 div()
+                    .min_w_0()
                     .flex()
                     .gap_4()
                     .child(
                         div()
+                            .flex_none()
                             .font_weight(FontWeight::MEDIUM)
                             .when(self.prefs.vim, |d| d.cursor_pointer())
                             .on_mouse_down(
@@ -1187,10 +1189,17 @@ impl Origami {
                     )
                     .children((!self.mouse).then(|| div().text_color(rgb(DIM)).child("i or click here for mouse")))
                     .children(self.aside())
-                    .child(div().text_color(rgb(color)).child(info)),
+                    .child(div().min_w_0().truncate().text_color(rgb(color)).child(info))
+                    .children((!self.failed.is_empty()).then(|| {
+                        let help = div().flex_none().text_color(rgb(DIM)).child("esc dismisses");
+                        help.debug_selector(|| "dismiss".into())
+                    })),
             )
             .child(
                 div()
+                    .debug_selector(|| "position".into())
+                    .flex_none()
+                    .pl_4()
                     .flex()
                     .gap_4()
                     .text_color(rgb(MUTED))
@@ -1733,7 +1742,8 @@ mod tests {
         assert_eq!(said, ((true, Some(done.clone())), None, done));
     }
 
-    // a failed export stays in the status bar as an error through other keys, until escape or the next export
+    // a failed export stays in the status bar as an error through other keys, until escape or the next export,
+    // and a long reason is cut short so the way to dismiss it and the playhead's time stay in view
     #[gpui::test]
     fn failed_export_stays_until_dismissed(cx: &mut gpui::TestAppContext) {
         let (view, cx) = crate::tests::window(cx, "failed", "color('#ff0000').for(1)");
@@ -1748,6 +1758,14 @@ mod tests {
         cx.simulate_keystrokes("j k");
         let kept = view.update(cx, |o, _| (o.failed.clone(), o.export.is_some()));
         assert_eq!(kept, ("disk full".into(), false));
+        view.update(cx, |o, cx| {
+            o.failed = "a long reason ".repeat(60);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let (help, end) = (cx.debug_bounds("dismiss").unwrap(), cx.debug_bounds("position").unwrap());
+        let wide = cx.update(|window, _| window.viewport_size().width);
+        assert!(help.right() <= end.left() && end.right() <= wide, "{help:?} {end:?} {wide:?}");
         cx.simulate_keystrokes("escape");
         assert_eq!(view.update(cx, |o, _| o.failed.clone()), "");
         fail(cx);
