@@ -493,15 +493,12 @@ fn graph(
             ins.splice(at..at, own(&["-threads", "2"]));
         }
     }
-    let n = mix.matches('[').count();
     if part.is_none() {
-        f.push(match n {
-            0 => format!("anullsrc=r=48000:cl=stereo,atrim=0:{}[a]", tl.duration - from),
-            _ => format!(
-                "{mix}amix=inputs={n}:normalize=0:duration=longest,apad=whole_dur={0},atrim=0:{0}[a]",
-                tl.duration - from
-            ),
-        });
+        f.push(format!(
+            "anullsrc=r=48000:cl=stereo,atrim=0:{}[all];[all]{mix}amix=inputs={}:normalize=0:duration=first[a]",
+            tl.duration - from,
+            mix.matches('[').count() + 1
+        ));
     }
     if video {
         let cut = part.map_or(String::new(), |(a, b)| format!(",trim=start_frame={a}:end_frame={b}"));
@@ -1955,6 +1952,44 @@ file tone.mov
             let drawn = crate::peaks(&path(name)).iter().any(|p| *p > 0.3);
             assert_eq!([made, heard(audio_args(&tl, 0., 48000, 1.)), drawn], [loud; 3], "{name}");
         }
+    }
+
+    // sound pieces that end before the last picture leave the export's sound as long as its picture every time
+    #[test]
+    fn sound_lasts_as_long_as_the_picture_every_time() {
+        let _tidy = TIDY.read();
+        let dir = scratch("steady-sound");
+        let sine = ["-f", "lavfi", "-i", "sine=r=48000:d=4", "-c:a", "aac"];
+        film(&dir.join("a.mov"), "testsrc=s=320x180:r=60:d=4", &sine);
+        let cut = |i| {
+            format!(
+                "video('a.mov').trim({}, {}).speed(0.5).at({})",
+                i as f64 / 9.,
+                i as f64 / 9. + 0.05,
+                i as f64 / 7.
+            )
+        };
+        let tl = script(
+            &dir,
+            &format!(
+                "settings({{ size: [320, 180], fps: 50 }})\nstack({})",
+                (0..27).map(cut).collect::<Vec<_>>().join(", ")
+            ),
+        );
+        let long = &|k: usize| {
+            let out = dir.join(format!("{k}.mp4")).to_string_lossy().to_string();
+            let line = command(&tl, &out, &Opts::default());
+            assert!(origami_lang::status(ffmpeg().args(["-v", "error"]).args(line)).unwrap().success());
+            let args = ["-v", "error", "-i", &out, "-map", "0:a", "-f", "f32le", "-"];
+            origami_lang::output(ffmpeg().args(args)).unwrap().stdout.len()
+        };
+        let all: Vec<usize> = thread::scope(|s| {
+            let jobs: Vec<_> = (0..6)
+                .map(|j| s.spawn(move || (0..8).map(|i| long(j * 8 + i)).collect::<Vec<_>>()))
+                .collect();
+            jobs.into_iter().flat_map(|j| j.join().unwrap()).collect()
+        });
+        assert!(all.iter().all(|n| *n == all[0]), "{all:?}");
     }
 
     // a very short piece of sound at a high speed exports and plays, also when its first block of sound is one sample
