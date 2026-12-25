@@ -654,6 +654,9 @@ fn may(s: &Sheet, e: &Eye, y: f64, (t0, t1): (f64, f64), grain: f64) -> bool {
 }
 
 fn trim(s: &Sheet, e: &Eye, y: usize, (mut lo, mut hi): (usize, usize), grain: f64) -> (usize, usize) {
+    if s.mips.0[0].0.is_empty() {
+        return (lo, lo);
+    }
     let open = |a: usize, b: usize| may(s, e, y as f64 + 0.5, (a as f64 + 0.5, b as f64 - 0.5), grain);
     let mut k = 8;
     while lo < hi {
@@ -1221,6 +1224,23 @@ mod tests {
             }
         }
         assert!(skipped * 2 > kept, "{kept} {skipped}");
+    }
+
+    // a picture with no pixels of its own leaves nothing of a row to gather, also where its corner is in the frame
+    #[test]
+    fn rows_of_an_empty_picture_are_skipped() {
+        let (mips, e) = (Mips::new(Arc::new(vec![]), (40, 30), [0; 4], [0; 4], true), eye(0.));
+        for (deg, at) in [(0., [60., 40., 0.]), (50., [200., 90., -60.]), (85., [100., 90., -395.])] {
+            let (s, c) = f64::to_radians(deg).sin_cos();
+            let world = [[c * 8., 0., s, at[0]], [0., 8., 0., at[1]], [-s * 8., 0., c, at[2]]];
+            let (back, span) = crate::space::plane(&world, &e, (320, 180), (40., 30.)).unwrap();
+            let sheet = sheet(&mips, back, span);
+            let kept = (0..180)
+                .map(|y| trim(&sheet, &e, y, (0, 320), 1.))
+                .filter(|(lo, hi)| lo < hi)
+                .count();
+            assert_eq!(kept, 0, "{deg}");
+        }
     }
 
     // a pixel left out of a row's runs is one the full gather leaves as it was, and in focus the inside of a hollow frame is left out
