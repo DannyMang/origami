@@ -708,6 +708,36 @@ fn runs(s: &Sheet, e: &Eye, y: usize, (lo, hi): (usize, usize), grain: f64, keep
     }
 }
 
+pub fn unread(b: &Flat, [x0, x1, y0, y1]: [usize; 4], (w, h): (f64, f64)) -> bool {
+    let col = |c: usize| [0, 1, 2].map(|r| b[r][c]);
+    let vol = |a: [f64; 3], b: [f64; 3], c: [f64; 3]| {
+        let parts = [0, 1, 2].map(|i| (a[i] * b[(i + 1) % 3] * c[(i + 2) % 3], a[i] * b[(i + 2) % 3] * c[(i + 1) % 3]));
+        parts
+            .iter()
+            .fold((0., 0.), |(sum, size), (p, n)| (sum + p - n, size + p.abs() + n.abs()))
+    };
+    let top = (w.max(h) as usize).next_power_of_two() as f64;
+    let ends = [-top / 2. - 1., top * 1.5 + 1.];
+    let clear = |way: usize, lo: f64, hi: f64| {
+        let side = |sign: f64| {
+            let past = |u: f64, v: f64, at: f64| {
+                let ((turn, wide), (rest, more)) = (vol(col(way), col(1 - way), [u, v, 1.]), vol(col(2), col(1 - way), [u, v, 1.]));
+                (at * turn + rest) * sign > 1e-9 * (at.abs() * wide + more)
+            };
+            ends.iter().all(|&u| ends.iter().all(|&v| past(u, v, lo) && past(u, v, hi)))
+        };
+        side(1.) || side(-1.)
+    };
+    let bend = |r: usize| {
+        let (p, n) = (b[r][0] * b[2][1], b[2][0] * b[r][1]);
+        (p - n).abs() + 1e-9 * (p.abs() + n.abs())
+    };
+    let ((det, size), bend) = (vol(col(0), col(1), col(2)), bend(0).powi(2) + bend(1).powi(2));
+    let lean = |near: f64, far: f64| near == 0. || (far.abs() - near.abs() * (1. + 1e-9)) * (det.abs() - 1e-9 * size).max(0.) > bend;
+    let (wide, high) = (clear(0, x0 as f64 - 1., x1 as f64 + 1.), clear(1, y0 as f64 - 1., y1 as f64 + 1.));
+    wide && (high || lean(b[2][0], b[2][1])) || high && lean(b[2][1], b[2][0])
+}
+
 fn after(hits: &[Hit], z: f64) -> usize {
     hits.iter().rposition(|h| h.0 >= z * (1. - 1e-7)).map_or(0, |i| i + 1)
 }
@@ -1129,7 +1159,10 @@ pub fn cast(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::{eye, sheet};
+    use crate::{
+        space::mul,
+        tests::{eye, sheet},
+    };
 
     // in 3d, areas of a picture that are one flat colour or fully see-through are recognised so they draw quickly
     #[test]
@@ -1250,6 +1283,49 @@ mod tests {
             }
         }
         assert!(skipped * 5 > seen, "{seen} {skipped}");
+    }
+
+    // a picture the rule calls unread gives no pixel of its span any ink, wherever it stands: beside the view, under the
+    // camera or behind it, square on or turned so that its vanishing line crosses the frame
+    #[test]
+    fn unread_pictures_ink_nothing() {
+        let px: Vec<u8> = (0..40 * 30)
+            .flat_map(|i| if (i % 40 + i / 40) % 3 == 0 { [0; 4] } else { [200, 120, 40, 255] })
+            .collect();
+        let (mips, e) = (Mips::new(Arc::new(px), (40, 30), [0, 0, 40, 30], [0; 4], true), eye(0.));
+        let (mut seed, mut dark, mut lit) = (7u64, 0, 0);
+        let mut next = |span: f64| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((seed >> 33) as f64 / (1u64 << 31) as f64 - 0.5) * span
+        };
+        for n in 0..6000 {
+            let [(sx, cx), (sy, cy), (sz, cz)] = [180., 180., if n % 2 == 0 { 0. } else { 90. }].map(|d| next(d).to_radians().sin_cos());
+            let (k, at) = (4. + next(6.), [160. + next(1600.), 90. + next(900.), -400. + next(1400.)]);
+            let turn = mul(
+                &mul(
+                    &[[1., 0., 0., 0.], [0., cx, -sx, 0.], [0., sx, cx, 0.]],
+                    &[[cy, 0., sy, 0.], [0., 1., 0., 0.], [-sy, 0., cy, 0.]],
+                ),
+                &[[cz * k, -sz * k, 0., 0.], [sz * k, cz * k, 0., 0.], [0., 0., k, 0.]],
+            );
+            let world = [0, 1, 2].map(|r| [turn[r][0], turn[r][1], turn[r][2], at[r]]);
+            let Some((back, span)) = crate::space::plane(&world, &e, (320, 180), (40., 30.)) else {
+                continue;
+            };
+            let (sheet, spots) = (
+                sheet(&mips, back, span),
+                (span[2]..span[3]).flat_map(|y| (span[0]..span[1]).map(move |x| (x, y))),
+            );
+            let inked = |at: (usize, usize)| ink(&sheet, &e, at, 0, &[(0., 0.)], (1., false), 0.) != Ok(None);
+            match unread(&back, span, (40., 30.)) {
+                true => {
+                    assert!(!{ spots }.any(inked), "{world:?}");
+                    dark += 1;
+                }
+                false => lit += 1,
+            }
+        }
+        assert!(dark > 1000 && lit > 1000, "{dark} {lit}");
     }
 
     // a picture kept only where it drew has the same levels and draws in 3d exactly like the whole picture with

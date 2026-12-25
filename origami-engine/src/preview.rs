@@ -1,5 +1,5 @@
 use crate::{
-    cast::{Depth, Mips, Sheet, Shot, cast, halve},
+    cast::{Depth, Mips, Sheet, Shot, cast, halve, unread},
     export::{FILL, synced},
     fx, grade,
     lut::{self, Stamp, bands, spread},
@@ -1965,7 +1965,7 @@ impl Preview {
                 false => vec![(0., front)],
             }
         };
-        let (mut eyes, mut stirred): (Option<Vec<(f64, Eye)>>, bool) = (None, false);
+        let (mut eyes, mut stirred, mut late): (Option<Vec<(f64, Eye)>>, bool, Vec<_>) = (None, false, vec![]);
         for c in run {
             let at = held(c, t);
             let i = nth(c, at, fps) as usize;
@@ -2108,10 +2108,14 @@ impl Preview {
                     Some(v) => v.map(|v| (within(v, full()), [0; 4])),
                     None => hole.map(|h| ([0, 0, full().0 - h[2], full().1 - h[3]], h)),
                 };
-                let got = match view == Some(None) {
+                let waits = some.is_none() && view.is_none() && a > 0. && inky(c) && c.casts.is_empty() && c.matte.is_none();
+                let got = match waits || view == Some(None) {
                     true => (full().0 * full().1 > 0).then(|| (Arc::new(vec![]), full(), (0, 0), [0; 4])),
                     false => self.layer(c, at, tl, fit, k * fine, 1., some),
                 };
+                if waits && got.is_some() {
+                    late.push((flats.len(), at, fit, k * fine, left));
+                }
                 let hole = hole.unwrap_or([0; 4]);
                 got.map(|(px, s, _, cut)| match fill {
                     true => (px, s, cut, (tw, th), (s.0 as f64 / tw, s.1 as f64 / th), hole),
@@ -2279,6 +2283,19 @@ impl Preview {
                 .fold(least, f64::max) as usize,
         };
         let all: Vec<_> = (0..shots).map(|n| shot(((n as f64 + 0.5) / shots as f64 - 0.5) * open)).collect();
+        for (j, at, fit, k, left) in late {
+            let (c, size) = (flats[j].0, flats[j].4.size());
+            let read = (all.iter()).any(|s| s.0[j].is_some_and(|(back, span, ..)| s.1.iris > 0. || !unread(&back, span, size)));
+            if !read {
+                self.lately[0].entry(c.id).and_modify(|l| l.0 = left.saturating_sub(1));
+            }
+            if let Some((px, s, _, cut)) = (read || left > 0).then(|| self.layer(c, at, tl, fit, k, 1., None)).flatten() {
+                let [now, was] = &mut self.mips;
+                flats[j].4 = kept(now, was, Arc::as_ptr(&px) as usize, || {
+                    Arc::new(Mips::new(px, s, cut, [0; 4], true))
+                });
+            }
+        }
         let taps = match (self.live, shots > 1) {
             (true, _) => (6 / shots).max(1),
             (false, true) => 4,
@@ -4156,6 +4173,36 @@ stack(color('#000000'), stack(rect(300, 200, {{ color: '#ff8800' }}).centered().
         };
         let ((none, _), (flat, most), (_, grain)) = (shot(""), map(""), map(".noise(0.2)"));
         assert!(flat != none && most == Some(640 * 360 * 4) && grain > most, "{most:?} {grain:?}");
+    }
+
+    // shapes standing well beside the view are not drawn while the camera flies past them, with or without a shutter,
+    // also where they reach behind the camera, and the frame stays the same; in view they are drawn
+    #[test]
+    fn shapes_beside_a_moving_camera_are_not_drawn() {
+        let dir = scratch("beside");
+        let shot = |shutter: u32, tris: &str| {
+            let src = format!(
+                "settings({{ fps: 30, size: [160, 90], shutter: {shutter} }})
+const tri = at => path([[0.4, 0.4], [0.6, 0.4], [0.5, 0.75]], {{ color: '#5a8f4a' }}).pos(at, 0.75).centered().depth(0).rotateX(-88)
+stack(color('#04050a'), rect(60, 40, {{ color: '#ff8800' }}).centered().pos(0.5, 0.5).depth(1), {tris}
+  camera({{ lens: 30 }}).depth(t => -0.1 + 0.05 * t).rotate(3)).for(1)"
+            );
+            let mut pv = Preview::default();
+            let px = pv.frame(&crate::tests::script(&dir, &src), 0.5, (160, 90));
+            let kept = pv.stills.values().chain(pv.was.0.values()).flatten().map(|p| p.len());
+            (px, kept.sum::<usize>())
+        };
+        for shutter in [0, 180] {
+            let ((none, bare), (beside, kept), (ahead, held)) = (
+                shot(shutter, ""),
+                shot(shutter, "...[6, 6.2, -5].map(tri),"),
+                shot(shutter, "tri(0.3).depth(0.6),"),
+            );
+            assert!(
+                beside == none && kept == bare && ahead != none && held > bare,
+                "{shutter} {kept} {bare} {held}"
+            );
+        }
     }
 
     // 3d clips behind the camera at every shutter sample, or fully transparent, are not drawn, and the frame stays the same;
