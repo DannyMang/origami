@@ -51,6 +51,8 @@ The Timeline tab shows every clip as a bar: pictures in the lanes above, sound b
 | Select a clip | click it | |
 | Move a clip | drag it | `.shift(...)` |
 | Trim a clip | drag an edge | `.trim(...)` on a video or sound, `.for(...)` on anything else |
+| Fade a clip in or out | point at it and drag the dot in its bottom corner inwards | `.fade(...)` |
+| Change a fade | drag the dot on its curve: sideways for the length, up or down to bend it | `.fade(...)` |
 | Add text or a caption | + menu | `text("text")` or `caption("caption")` at the playhead, for 3 seconds |
 | Add files | drag them from Finder | see [Add files](#add-files) |
 | Zoom | scroll, or cmd+scroll when there are more lanes than fit | |
@@ -59,6 +61,7 @@ The Timeline tab shows every clip as a bar: pictures in the lanes above, sound b
 
 - A dragged clip snaps to the edges of other clips, the start and the playhead. Hold cmd while you drag to move it freely.
 - Esc while you drag puts the clip back. Any other key ends the drag where it is, as one undo step, and then does its work.
+- Dragging a fade's dot back to the end of its clip takes the fade away. A looped clip fades once over all its repeats, so its corner dots are on the first and the last one. Clips too narrow on screen show no dots: zoom in.
 - A clip is never shorter than 0.04 seconds. Trimming a video or sound removes its `.for(...)`, so the clip is exactly as long as you dragged it.
 - Selecting a clip scrolls the code to it, sideways too when its line is long, and outlines the clip's own code, such as `song.at(3.6)` inside a longer `stack(...)` line. Clicking a line of code moves the playhead to the clip on that line.
 - A thin bar in the clip's colour marks the code of every clip under the playhead, where it is made and where it is used.
@@ -239,7 +242,7 @@ clip.temperature(-10)
 | Colour | a square with saturation across and brightness down, a hue slider, a row of swatches (white, black and the eight colours picked last) and a strength slider for how solid it is | any hex colour: `color`, the `color` and `background` options, `duotone`, `hslSecondary` key |
 
 - On a curve pad, drag a point to move it, click empty space to add one, and double-click a point to remove it. The last two points stay. The pad is coloured by what it acts on: a hue strip for the hue curves, grey for luma, grey to vivid for saturation, and red, green or blue for those channels.
-- `trim` slides up to the length of the file and `fade` up to the length of the clip, so they need a clip that is on the timeline.
+- `trim` slides up to the length of the file and `fade` times up to the length of the clip, so they need a clip that is on the timeline.
 - A time written as `"0:10"` becomes seconds once you drag it.
 - These get no control: a variable, a sum, keys, or a value that follows another clip.
 - `loop`, `for`, `at` and `shift` have no range to slide over. Type the number, or drag the clip on the [timeline](#timeline).

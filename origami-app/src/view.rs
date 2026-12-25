@@ -1,5 +1,6 @@
 use crate::{
     Asset, Mode, Origami,
+    fade::curve,
     feel::{ENTER, enter, press},
     fold::Region,
     full::corners,
@@ -17,10 +18,10 @@ use crate::{
 use gpui::{
     AnyElement, App, Bounds, ClipboardItem, Context, Div, DragMoveEvent, ElementId, ElementInputHandler, ExternalPaths, FontWeight,
     GlobalElementId, HighlightStyle, InspectorElementId, IntoElement, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ObjectFit, ParentElement, Path, PathBuilder, Pixels, Render, ScrollWheelEvent, Stateful, Styled, StyledImage, StyledText, Window,
-    canvas, deferred, div, img, point, prelude::*, px, relative, rgb, rgba,
+    ObjectFit, ParentElement, Path, PathBuilder, Pixels, Render, ScrollWheelEvent, SharedString, Stateful, Styled, StyledImage, StyledText,
+    Window, canvas, deferred, div, img, point, prelude::*, px, relative, rgb, rgba,
 };
-use origami_engine::Look;
+use origami_engine::{Look, level};
 use origami_lang::{Clip, Kind, Timeline};
 use std::{
     borrow::Cow,
@@ -315,10 +316,12 @@ impl Origami {
         let wide = len / per;
         let (a, b) = (c.start, c.end);
         let edge = || div().absolute().top_0().bottom_0().w(px(8.)).cursor_col_resize();
+        let ring = SharedString::from(format!("fade-{z}-{}", c.kind == Kind::Sound));
         let color = tint(c.kind);
         let rim = if focused { rgb(TEXT) } else { rgba(color << 8 | 0x80) };
+        let thumbs = matches!(c.kind, Kind::Video | Kind::Image) && self.prefs.thumbs;
         let body = match c.kind {
-            Kind::Video | Kind::Image if self.prefs.thumbs => {
+            _ if thumbs => {
                 let n = ((b - a) / d * 12.).ceil().clamp(1., 48.) as usize;
                 let grid = 2f64.powf((len * c.speed / n as f64).max(0.1).log2().floor());
                 let at = |i| {
@@ -352,7 +355,9 @@ impl Origami {
                         .collect(),
                     _ => vec![],
                 };
-                Some(wave(bars, GREEN))
+                let k = len / bars.len().max(1) as f64;
+                let loud = |(i, v)| v * level(c, c.start + (i as f64 + 0.5) * k, true) as f32;
+                Some(wave(bars.into_iter().enumerate().map(loud).collect(), GREEN))
             }
             _ => None,
         };
@@ -390,7 +395,9 @@ impl Origami {
                     cx.notify();
                 }),
             )
+            .group(ring.clone())
             .children(body)
+            .child(curve(c, thumbs))
             .map(|d| match wide < 16. {
                 true => d.cursor_col_resize(),
                 false => d.child(edge().left_0()).child(edge().right_0()),
@@ -408,6 +415,7 @@ impl Origami {
                     .whitespace_nowrap()
                     .child(c.label.clone())
             }))
+            .children(self.dots(c, wide, &ring, cx))
     }
 
     pub fn tool(
@@ -589,6 +597,7 @@ impl Origami {
         let live = self.growing();
         let room = rows.iter().map(|r| tall(r.0)).sum::<f32>() + live.iter().map(|_| tall(false)).sum::<f32>();
         let fit = ((self.dock - 30.) / room).clamp(0.5, 1.);
+        self.squash = fit;
         self.climb.1 = (room * fit - self.dock + 30.).max(0.);
         self.climb.0 = self.climb.0.clamp(0., self.climb.1);
         let step = [1., 2., 5., 10., 15., 30., 60., 120., 300., 600.]

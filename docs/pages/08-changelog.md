@@ -50,6 +50,7 @@ What changed in each version of Origami. The launch screen shows the version you
 - Clips, and letters animated with `each`, that zoom to less than 0.6 of their largest size keep small text, thin lines and photo detail together instead of breaking into dots that flicker. A `scale` that never changes is drawn as before.
 - Text and shapes outside the frame are no longer drawn, flat or in 3D, except 3D ones that move with motion blur on. A chat of 1,000 messages exports with about half the work and a fifth of the memory.
 - Playback started inside a sound's fade-out is as quiet as the export there. Before, it started at full level.
+- Fades show on the timeline as a curve on the clip. Point at a clip and drag the dot on the curve sideways to change the fade's length, or up and down to bend it. Dragging a dot in from a corner makes a fade. In a script, two more numbers bend a fade, as in `.fade(1, 2, 0.7, 0.3)`; without them it stays a straight line.
 - The Editor docs are split in two: Editor, and Shortcuts and settings.
 
 ## 0.4.0 (Dec 18, 2026)

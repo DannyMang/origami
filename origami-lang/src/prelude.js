@@ -232,9 +232,10 @@
       return { ...d, gain: d.gain * x }
     },
     mute: d => ({ ...d, gain: 0 }),
-    fade: (d, a, b = a) => {
+    fade: (d, a, b = a, m = 0.5, n = 0.5) => {
       must([a, b].every(x => Number.isFinite(x) && x >= 0), 'fade takes seconds, 0 or more')
-      return d.loop > 1 ? { ...d, whole: [a, b] } : { ...d, fade: [a, b] }
+      must([m, n].every(x => x >= 0.05 && x <= 0.95), 'fade takes its curves from 0.05 to 0.95: 0.5 is a straight line')
+      return { ...d, [d.loop > 1 ? 'whole' : 'fade']: [a, b, [m, n, at]] }
     },
     scale: (d, x, y, z) => {
       must(typeof y !== 'number' || z !== undefined, 'scale takes one number, a function of time or keys, which sizes the clip across and down alike')
@@ -391,7 +392,7 @@
   const loud = ['volume', 'mute'], heard = ['trim', 'for', 'at', 'shift', 'speed', 'volume', 'mute', 'fade', 'loop']
   const nums = new Set(['speed', 'volume', 'loop', 'fps', 'sharpen', ...dials])
   const called = Object.keys(ops).join(' ')
-  const takes = { __proto__: null, mute: 0, centered: 0, merge: 0, trim: 2, fade: 2, pos: 2, follow: 2, light: 2, each: 2, matte: 2, noise: 2, look: 2, curve: 2, wheel: 2, duotone: 2, aim: 3, levels: 3 }
+  const takes = { __proto__: null, mute: 0, centered: 0, merge: 0, trim: 2, fade: 4, pos: 2, follow: 2, light: 2, each: 2, matte: 2, noise: 2, look: 2, curve: 2, wheel: 2, duotone: 2, aim: 3, levels: 3 }
   const moved = { __proto__: null, rotateZ: 'rotate', rotation: 'rotate', orientation: 'rotateX and rotateY', position: 'pos', pointAt: 'aim', lookAt: 'aim', orbit: 'aim, with the camera parented to a turning empty()', shadow: 'casts', mask: 'matte' }
   const gone = { __proto__: null, substr: 'slice' }, peek = eval
   const methods = v => {
@@ -406,9 +407,9 @@
     if (!d.kids && d.kind !== 'text' && (k === 'each' || k === 'shown' && !(d.kind === 'path' && d.size))) throw new Error(lined(k === 'shown' ? 'shown is for text, caption and a path with a width' : 'each is for text and caption'))
     if (n && (d.kind === 'sound' || d.kind === 'video' && !d.video) && !heard.includes(k)) throw new Error(lined(`${d.label} is a sound, with no picture for ${k}: a sound takes ${heard.join(', ')}`))
     if (n && (d.kind === 'light' || d.kind === 'camera') && (k === 'casts' || k === 'accepts')) hint(`${k} goes on a clip or a model and does nothing on a ${d.kind}: shadows come from light({ shadow: true })`)
-    const o = d.kids && (d.kind ? loud : deep).includes(k) && !(k === 'fade' && d.loop > 1) ? { ...d, kids: spread(d.kids, k, a) } : ops[k](d, a[0], a[1], a[2])
+    const o = d.kids && (d.kind ? loud : deep).includes(k) && !(k === 'fade' && d.loop > 1) ? { ...d, kids: spread(d.kids, k, a) } : ops[k](d, a[0], a[1], a[2], a[3])
     const most = takes[k] ?? 1
-    if (n && a.length > most) hint(`${k} takes ${['no value', 'one value', 'two values', 'three values'][most]}, not ${a.length}: the rest does nothing`, n)
+    if (n && a.length > most) hint(`${k} takes ${['no value', 'one value', 'two values', 'three values', 'four values'][most]}, not ${a.length}: the rest does nothing`, n)
     o.line = n || d.line
     return clip(o)
   }
@@ -712,7 +713,7 @@
     out.slice(k).forEach(c => c.gain = 0)
     return [id, how]
   }
-  const veil = (veils, fade, from, to, seen) => fade?.some(f => f > 0) ? [...veils, [from, to, ...fade.map(f => Math.min(f, to - from)), seen]] : veils
+  const veil = (veils, fade, from, to, seen) => fade?.some(f => f > 0) ? [...veils, [from, to, Math.min(fade[0], to - from), Math.min(fade[1], to - from), seen, fade[2]]] : veils
   const place = (d, t, fill, out, into = 0, stop = Infinity, veils = []) => {
     if (out.length > 1e5) throw new Error(lined('the script makes over 100000 clips: loop or repeat less', d.line))
     if (!d.kids) {
@@ -732,7 +733,7 @@
     for (let i = 0; i < d.loop && t + i * D < stop - 1e-9; i++) {
       const s = t + i * D, end = d.dur == null ? stop : upto(s + D, stop)
       if (d.kind) out.push({ __proto__: base, ...d, start: s, end: upto(s + D, stop), into, veils, matte: cut(d, s, upto(D, stop - s), out), id: ++N })
-      const inner = d.kind ? N : into, under = d.kind ? veil(veils.map(v => [...v.slice(0, 4), false]), d.fade, s, upto(s + D, stop), false) : veils
+      const inner = d.kind ? N : into, under = d.kind ? veil(veils.map(v => [...v.slice(0, 4), false, v[5]]), d.fade, s, upto(s + D, stop), false) : veils
       let p = 0
       for (const c of d.kids.map(c => c.$)) {
         const seq = d.cat && vid(c), o = (c.at ?? (seq ? p : 0)) + c.shift, n = len(c) ?? Math.max(latest(c), d.cat ? 5 : D - o)
@@ -888,7 +889,7 @@
     if (kid && !within) return
     return {
       line: c.line, kind: c.kind, src: unless(c.src, ''), w: unless(c.kind === 'group' ? W[0] : c.w ?? 0, 0), h: unless(c.kind === 'group' ? W[1] : c.h ?? 0, 0), id: unless(c.id, 0), into: unless(c.into, 0), start: unless(c.start, 0), end: c.end, src_in: unless(c.in, 0), speed: unless(c.speed, 1), z: unless(z, 0),
-      scale: unless(scale, 1), pos, gain: unless(c.gain, 1), fade: zeros(c.fade.map(f => Math.min(f, c.end - c.start))), veils: dims(c), label: c.label, home: unless(c.home, 0), total: unless(c.total ?? 0, 0),
+      scale: unless(scale, 1), pos, gain: unless(c.gain, 1), fade: zeros(c.fade.slice(0, 2).map(f => Math.min(f, c.end - c.start))), bend: c.fade[2], veils: dims(c), label: c.label, home: unless(c.home, 0), total: unless(c.total ?? 0, 0),
       video: unless(c.video, true), audio: unless(c.audio, false), size: unless(c.fov ? 18 * W[1] / W[0] / Math.tan(c.fov / 2) : c.size ?? (c.kind === 'text' ? Math.min(...W) * 44 / 1080 : 0), 0), color: unless(c.color ?? '', ''), font: unless(c.font ?? '', ''), face: c.face, grade: c.grade,
       radius: unless(c.radius ?? 0, 0), ends: zeros(c.ends ?? [0, 0, 0, 0]), background: unless(c.background ?? '', ''), align: unless(c.align ?? '', ''), wrap: unless((c.wrap ?? 0) * W[0], 0),
       opacity: unless(opacity, 1), rotate: unless(rotate, 0), shown: unless(shown, 1),

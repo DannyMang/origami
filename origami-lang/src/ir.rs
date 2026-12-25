@@ -170,6 +170,17 @@ impl Joint {
     }
 }
 
+pub type Bend = (f64, f64, u32);
+pub type Veil = (f64, f64, f64, f64, bool, Bend);
+
+fn even() -> Bend {
+    (0.5, 0.5, 0)
+}
+
+fn straight(b: &Bend) -> bool {
+    *b == even()
+}
+
 fn zero() -> Val {
     Val::Fixed(0.)
 }
@@ -221,7 +232,9 @@ pub struct Clip {
     #[serde(default)]
     pub fade: (f64, f64),
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub veils: Vec<(f64, f64, f64, f64, bool)>,
+    pub veils: Vec<Veil>,
+    #[serde(default = "even", skip_serializing_if = "straight")]
+    pub bend: Bend,
     pub label: String,
     #[serde(deserialize_with = "line")]
     pub line: u32,

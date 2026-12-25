@@ -8,6 +8,7 @@ mod comment;
 mod complete;
 mod crash;
 mod edit;
+mod fade;
 mod feel;
 mod fold;
 mod full;
@@ -134,6 +135,7 @@ struct Origami {
     cord: Option<motion::Cord>,
     lift: f32,
     climb: (f32, f32),
+    squash: f32,
     key: Option<(u32, &'static str, usize)>,
     slip: Option<motion::Slip>,
     stage: Bounds<Pixels>,
@@ -912,6 +914,7 @@ fn fresh(focus: FocusHandle, recent: Vec<PathBuf>) -> Origami {
         cord: None,
         lift: 0.,
         climb: (0., 0.),
+        squash: 1.,
         key: None,
         slip: None,
         stage: Bounds::default(),

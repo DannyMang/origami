@@ -65,6 +65,7 @@ fn range(call: &str, label: &str) -> Option<(f64, f64)> {
         ("rotate" | "rotateX" | "rotateY", "0") => (-360., 360.),
         ("depth", "0") => (-2., 2.),
         ("pos", _) => (0., 1.),
+        ("fade", "2" | "3") => (0.05, 0.95),
         ("trim" | "fade" | "for" | "at" | "shift", _) | ("rect", "0" | "1") | (_, "radius" | "width") => (0., 0.),
         ("curve", "x" | "y") | (_, "x") if CURVES.contains(&call) => (0., 1.),
         (_, "y") if CURVES.contains(&call) => (-1., 1.),
@@ -77,6 +78,8 @@ fn said(call: &str, label: &str, both: bool) -> String {
         ("fade", "0") if both => "in & out",
         ("fade", "0") => "in",
         ("fade", "1") => "out",
+        ("fade", "2") => "in curve",
+        ("fade", "3") => "out curve",
         ("trim", "0") => "from",
         ("trim", "1") => "to",
         ("for", "0") => "length",
@@ -279,7 +282,7 @@ fn live(call: &str, found: &[Knob]) -> bool {
 
 fn bound(found: &mut Vec<Knob>, top: Option<f64>) {
     for k in found.iter_mut().filter(|k| k.label != "#") {
-        k.hi = top.unwrap_or(k.hi);
+        k.hi = top.filter(|_| k.hi == 0.).unwrap_or(k.hi);
     }
     found.retain(|k| k.hi > k.lo);
 }

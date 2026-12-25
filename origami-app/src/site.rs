@@ -11,10 +11,40 @@ fn turn(op: &str, old: &str, new: &str) -> String {
     let (was, by) = (old.trim(), new.parse::<f64>().unwrap_or(0.));
     let plain = was.chars().all(|c| c.is_alphanumeric() || "_$.".contains(c));
     match secs(was.trim_matches(['"', '\''])).or(Some(0.).filter(|_| was.is_empty())) {
+        _ if op == "fade" => faded(old, new),
         _ if op != "shift" => new.into(),
         Some(t) => Some(format!("{:.4}", t + by)).filter(|s| s.parse() != Ok(0.)).unwrap_or_default(),
         None if plain => format!("{was} {} {:.4}", if by < 0. { '-' } else { '+' }, by.abs()),
         None => format!("({was}) {} {:.4}", if by < 0. { '-' } else { '+' }, by.abs()),
+    }
+}
+
+fn faded(old: &str, new: &str) -> String {
+    let (code, mut depth, mut args) = (blank(old), 0, vec![String::new()]);
+    for (i, c) in old.char_indices() {
+        match code[i] {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth -= 1,
+            b',' if depth == 0 => {
+                args.push(String::new());
+                continue;
+            }
+            _ => {}
+        }
+        args.last_mut().unwrap().push(c);
+    }
+    let mut args: Vec<String> = args.iter().map(|a| a.trim().into()).filter(|a: &String| !a.is_empty()).collect();
+    args.resize(args.len().max(1), "0".into());
+    args.resize(args.len().max(2), args[0].clone());
+    args.resize(4, "0.5".into());
+    for (i, v) in new.split(' ').enumerate().filter(|(_, v)| *v != "_") {
+        args[i] = v.into();
+    }
+    let all = |r: Range<usize>, n: f64| args[r].iter().all(|a| a.parse() == Ok(n));
+    match (all(0..2, 0.), all(2..4, 0.5)) {
+        (true, _) => String::new(),
+        (_, true) => args[..2].join(", "),
+        _ => args.join(", "),
     }
 }
 
@@ -188,6 +218,25 @@ impl Origami {
         }
     }
 
+    pub fn refade(&mut self, c: &Clip, line: u32, new: String) {
+        let text = self.lines.join("\n");
+        let code = blank(&text);
+        let row = if line as usize > self.sure() { 0..0 } else { span(&code, line) };
+        let mut calls = row.filter(|i| code[*i..].starts_with(b".fade("));
+        match (calls.next(), calls.next()) {
+            (Some(dot), None) if let Some(shut) = close(&code, dot + 5) => {
+                let mut text = text.clone();
+                match faded(&text[dot + 6..shut], &new) {
+                    args if args.is_empty() => text.replace_range(dot..=shut, ""),
+                    args => text.replace_range(dot + 6..shut, &args),
+                }
+                self.lines = text.split('\n').map(String::from).collect();
+                self.note.clear();
+            }
+            _ => self.retime(c, "fade", &[("fade", new)]),
+        }
+    }
+
     pub fn retime(&mut self, c: &Clip, verb: &str, edits: &[(&str, String)]) {
         if edits.is_empty() {
             return;
@@ -237,6 +286,21 @@ mod tests {
     };
     use gpui::TestAppContext;
     use std::{env, fs};
+
+    // a drag keeps the arguments it does not change, sums and names included, writes the curves only when one is bent, and
+    // takes the call away when both fades are gone
+    #[test]
+    fn fades_keep_the_other_arguments() {
+        for (old, new, want) in [
+            ("", "1.5 _ 0.7", "1.5, 0, 0.7, 0.5"),
+            ("1", "_ 2 _ 0.5", "1, 2"),
+            ("Math.max(a, 1), b", "_ 2 _ 0.3", "Math.max(a, 1), 2, 0.5, 0.3"),
+            ("1, 2, 0.7, 0.3", "0 _ 0.5", "0, 2, 0.5, 0.3"),
+            ("1, 0, 0.7", "0 _ 0.5", ""),
+        ] {
+            assert_eq!(super::faded(old, new), want, "{old}");
+        }
+    }
 
     type Moved = Vec<(usize, f64, f64)>;
 
