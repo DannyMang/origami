@@ -98,22 +98,24 @@ fn level(src: &str) -> Option<bool> {
     (depth == 0).then_some(lone)
 }
 
+fn starts(l: &str, name: &str) -> bool {
+    defined(l).and_then(|l| l.split_once('=')).is_some_and(|p| p.0.trim() == name)
+}
+
 fn meaning(lines: &[String], name: &str) -> Option<String> {
-    let starts = |l: &str| defined(l).and_then(|l| l.split_once('=')).map(|p| p.0.trim() == name);
     let set = |l: &String| {
         l.trim_start()
             .strip_prefix(name)
             .is_some_and(|l| l.trim_start().starts_with(['=', '+', '-', '*', '/']))
     };
-    let at = lines
-        .iter()
-        .position(|l| starts(l) == Some(true))
-        .filter(|_| !lines.iter().any(set))?;
+    let at = lines.iter().position(|l| starts(l, name)).filter(|_| !lines.iter().any(set))?;
     let mut all = String::new();
     for (i, line) in lines.iter().enumerate().skip(at) {
         all += line[..bare(line)].trim();
-        let more = lines.get(i + 1).is_some_and(|l| l.trim_start().starts_with('.'));
-        if !more && level(&all).is_some() {
+        let mut rest = lines[i + 1..].iter().map(|l| l[..bare(l)].trim());
+        let next = rest.find(|l| !l.is_empty()).unwrap_or_default();
+        let more = next.starts_with(['.', '?', ':', '+', '-', '*', '&', '|']);
+        if !more && !all.ends_with(['=', '?', ':', '+', '-', '*', '/', '&', '|']) && level(&all).is_some() {
             break;
         }
     }
@@ -141,6 +143,11 @@ pub fn packed(lines: &[String], item: &str, dir: &Path) -> Result<String, String
         if quotes.iter().any(|q| item[q.clone()].contains("${")) {
             return Err("this clip's text is put together from other values in its script, nothing pasted".into());
         }
+        if let Some(name) = own.iter().find(|name| lines.iter().any(|l| starts(l, name))) {
+            return Err(format!(
+                "{name} is a value in that script and also a name inside this clip, nothing pasted"
+            ));
+        }
         let Some(odd) = odd else { break };
         let name = item[odd.clone()].to_string();
         let value = meaning(lines, &name).filter(|_| round < 64);
@@ -151,7 +158,17 @@ pub fn packed(lines: &[String], item: &str, dir: &Path) -> Result<String, String
         let short = head.ends_with(['{', ',']) && tail.starts_with([',', '}']) && inside(head) == Some('{');
         item.replace_range(odd, &if short { format!("{name}: {value}") } else { value });
     }
-    for q in split(&item).1.into_iter().rev() {
+    let quotes = split(&item).1;
+    let made = LOADS.iter().flat_map(|k| item.match_indices(k)).any(|(i, k)| {
+        let arg = item[i + k.len()..].trim_start();
+        let at = item.len() - arg.len();
+        let ends = |q: &Range<usize>| item[q.end + 1..].trim_start().starts_with([',', ')', '}']);
+        !quotes.iter().any(|q| q.contains(&i)) && (arg.starts_with('(') || quotes.iter().any(|q| q.start == at + 1 && !ends(q)))
+    });
+    if made {
+        return Err("this clip's file or font name is put together from other values in its script, nothing pasted".into());
+    }
+    for q in quotes.into_iter().rev() {
         let said = item[..q.start - 1].trim_end();
         if let Some(path) = find(dir, &item[q.clone()]).filter(|_| LOADS.iter().any(|k| said.ends_with(k))) {
             let whole = serde_json::to_string(&path.to_string_lossy()).unwrap_or_default();

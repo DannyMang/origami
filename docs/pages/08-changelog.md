@@ -27,13 +27,18 @@ What changed in each version of Origami. The launch screen shows the version you
 - Resting the pointer on a line that ends in an accented letter, an emoji or another non-English character no longer closes Origami.
 - Unsaved code from a crash is offered back even when another program changed the script afterwards.
 - Saving twice while a slow script runs no longer shows a conflict with your own save.
-- While a conflict is open, dragging clips, points and controls, pasting, dropping files and finishing a shape are refused with a message. Before, some of them changed the script and accepting a side could remove the wrong lines. A voiceover finished then is kept in `voice`, and the message says how to add it.
+- While a conflict is open, dragging clips, points and controls, pasting, starting a voiceover, dropping files and finishing a shape are refused with a message. Before, some of them changed the script and accepting a side could remove the wrong lines. A voiceover finished then is kept in `voice`, and the message says how to add it.
 - A new project cannot be created while a voiceover is recording. Before, the take was added to the new project.
+- Pressing Quit again while Origami asks about unsaved changes no longer asks a second time after Cancel.
+- Saving no longer replaces a change another program made while the script was still running. The two are merged, or shown as a conflict.
 - An export name keeps everything after a dot: `cut v1.2` is saved as `cut v1.2.mp4`.
 - A crash in a session started with `ORIGAMI_NO_TELEMETRY` is no longer reported the next time Origami opens.
 - Help › Copy Agent Setup Command connects Claude Code in every folder, and agents can read the 3D page.
 - **Changes existing projects:** `fade` written after `loop` fades once over the whole clip, not on every repeat. For the old look, write `fade` before `loop`.
 - **Changes existing projects:** a caption without a `size` scales with the frame. It stays 44 pixels at 1080p, wide or tall, and is smaller in a smaller frame and larger in 4K. For the old size, write `{ size: 44 }`.
+- **Changes existing projects:** `rotateX` after a camera's `follow` tilts the camera from looking along the path. Before, it replaced that pose, so `rotateX(65)` is now written `rotateX(-25)`: subtract 90.
+- **Changes existing projects:** sound that starts partway into its file plays at its own time. Before, it was moved to the start of the clip.
+- A clip with a matte sorts by distance with the other 3D clips and is blurred by the camera's `aperture`, so what is in front can change.
 - **Changes existing projects:** a `stack` in which no clip has a length has none itself: its clips last until the longest clip around it ends, or 5 seconds in a `cat` or on their own. Before, it ended where its last clip started, so that clip never showed. For the old length, write `for` on the stack. A clip that starts once its stack has ended is named in the status bar.
 - `fade` on a merged group fades its sound with its picture.
 - A merged group can be scaled up as far as you like. Before, one scaled past about 5.6 times at 1080p stopped the script with an error about its size.

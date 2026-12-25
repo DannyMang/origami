@@ -131,6 +131,9 @@ impl Origami {
         if self.take.is_some() {
             return self.finish(true, false);
         }
+        if self.locked() {
+            return;
+        }
         let dir = self.script.parent().unwrap().join("voice");
         if fs::symlink_metadata(&dir).is_ok_and(|m| m.is_symlink()) {
             return self.note = "cannot record: voice is a link to another folder".into();
@@ -482,12 +485,15 @@ mod tests {
         assert_eq!(files(), ["take-1.wav"]);
     }
 
-    // a take finished while a conflict is open is kept on disk, and the message says it is not in the script yet
+    // a voiceover does not start while a conflict is open, and one finished while a conflict is open is kept on disk,
+    // with a message that it is not in the script yet
     #[gpui::test]
     fn conflicts_keep_the_take(cx: &mut gpui::TestAppContext) {
         let (view, cx) = crate::tests::window(cx, "voice-rift", "color(\"#000\").for(1)");
         view.update(cx, |o, _| {
             (o.rifts, o.clash) = (vec![(0, 1, 0)], true);
+            o.record();
+            assert!(o.take.is_none() && o.note.starts_with("the file changed on disk"), "{}", o.note);
             o.take = Some(Take {
                 n: 1,
                 from: 0.,

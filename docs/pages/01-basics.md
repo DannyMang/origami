@@ -4,7 +4,7 @@ A script is a JavaScript file that describes one video. This page covers times, 
 
 ## Script
 
-Plain JavaScript. The last expression is the video.
+Plain JavaScript. The last expression is the video, and a clip on a line of its own before it is not shown: put clips together with `stack` or `cat`.
 
 ```origami
 settings({ size: [640, 360] })

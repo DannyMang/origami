@@ -110,6 +110,7 @@ impl Origami {
         self.hoist(cx);
         (self.script, self.mtime, self.t, self.dirty, self.clash) = (path, None, 0., false, false);
         self.rifts.clear();
+        self.copied.clear();
         (self.past, self.future, self.cursor, self.top, self.left) = (Default::default(), Default::default(), None, 0., 0.);
         (self.folded, self.fresh, self.saves, self.ship) = (vec![], true, None, None);
         (self.finding, self.seeker, self.away, self.hit) = (None, None, false, 0);

@@ -107,7 +107,7 @@ stack(
 
 Loads every caption from an .srt file. The file can be up to 16 MB and 262,144 lines, saved as UTF-8 or UTF-16.
 
-A caption starts at the line with its times and runs to the next one, blank lines included. A number or name just above the times is left out. A caption that ends when it starts, or whose times are mistyped, is left out with a note naming its line.
+A caption starts at the line with its times and runs to the next one, blank lines included. A number or name just above the times is left out. A caption that ends when it starts, or that has a mistyped arrow or spaces inside its times, is left out with a note naming its line. A time that cannot be read, or an end before its start, stops the script with an error naming the line.
 
 ```origami
 stack(

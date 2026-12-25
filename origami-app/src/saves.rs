@@ -905,7 +905,8 @@ mod tests {
         cx.run_until_parked();
         view.update(cx, |o, cx| {
             assert!(o.clash);
-            (o.clash, o.lines[1]) = (false, "mine 2".into());
+            o.stay();
+            o.lines[1] = "mine 2".into();
             o.store();
             o.stow(cx);
         });

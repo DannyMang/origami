@@ -111,7 +111,12 @@ impl Origami {
     }
 
     pub fn store(&mut self) {
-        self.dirty = self.clash || self.sealed;
+        let unseen = |text: String| {
+            let disk: Vec<&str> = text.lines().collect();
+            disk != self.agreed && disk != self.lines
+        };
+        let late = self.mtime.is_some() && origami_lang::load(&self.script).is_ok_and(unseen);
+        self.dirty = self.clash || self.sealed || late;
         if !self.dirty {
             let text = self.text();
             if let Err(e) = origami_lang::save(&self.script, &text) {
