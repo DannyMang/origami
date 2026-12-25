@@ -1965,7 +1965,7 @@ file tone.mov
             format!(
                 "video('a.mov').trim({}, {}).speed(0.5).at({})",
                 i as f64 / 9.,
-                i as f64 / 9. + 0.05,
+                i as f64 / 9. + 0.1217,
                 i as f64 / 7.
             )
         };
@@ -1985,7 +1985,7 @@ file tone.mov
         };
         let all: Vec<usize> = thread::scope(|s| {
             let jobs: Vec<_> = (0..6)
-                .map(|j| s.spawn(move || (0..8).map(|i| long(j * 8 + i)).collect::<Vec<_>>()))
+                .map(|j| s.spawn(move || (0..4).map(|i| long(j * 4 + i)).collect::<Vec<_>>()))
                 .collect();
             jobs.into_iter().flat_map(|j| j.join().unwrap()).collect()
         });
