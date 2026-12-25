@@ -97,6 +97,7 @@ impl Origami {
         self.desk = None;
         if path != self.script {
             let old = mem::take(&mut self.preview);
+            self.blink(cx);
             self.room(cx);
             cx.background_executor().spawn(async move { drop(old) }).detach();
         }

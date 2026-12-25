@@ -347,7 +347,8 @@ mod tests {
         assert_eq!(view.update(cx, |o, _| (o.lines.len(), o.peek.is_none())), (1, true));
     }
 
-    // closing the hover preview frees the frames it held, and the next one uses the cache size from settings
+    // closing the hover preview frees the frames it held, and the next one uses the cache size from settings.
+    // opening another project closes it too
     #[gpui::test]
     fn closed_previews_keep_nothing(cx: &mut gpui::TestAppContext) {
         let (view, cx) = crate::tests::shown(cx, false, |_, _| {});
@@ -359,6 +360,9 @@ mod tests {
             let kept = o.scout.clone();
             o.blink(cx);
             assert!(Arc::ptr_eq(&kept, &o.scout));
+            o.peek = Some(Peek::new(0, Timeline::default()));
+            o.open(crate::tests::scratch("peek-open").join("edit.js"), cx);
+            assert!(o.peek.is_none() && !Arc::ptr_eq(&kept, &o.scout));
         });
     }
 
