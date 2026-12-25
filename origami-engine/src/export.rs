@@ -80,6 +80,7 @@ static LIVE: Mutex<Vec<(u32, String, PathBuf)>> = Mutex::new(vec![]);
 thread_local! {
     pub(crate) static CEASED: Cell<bool> = const { Cell::new(false) };
 }
+const LANES: usize = 16;
 const CHECK: Duration = Duration::from_secs(10);
 const STALL: Duration = Duration::from_secs(if cfg!(test) { 5 } else { 30 });
 
@@ -258,6 +259,13 @@ fn hushed(opens: bool, from: f64, len: f64, mid: f64) -> String {
     (0..16).map(part).collect()
 }
 
+fn blend(sounds: &mut [(u64, usize, String)], from: u64, tier: usize) -> (String, String) {
+    sounds.sort_by_key(|s| s.1);
+    let late = |(at, i, s): &(u64, usize, String)| format!("{s},adelay={}S:all=1,asetpts=N/SR/TB[s{tier}-{i}];", at - from);
+    let names = sounds.iter().map(|s| format!("[s{tier}-{}]", s.1));
+    (sounds.iter().map(late).collect(), names.collect())
+}
+
 fn graph(
     tl: &Timeline,
     video: bool,
@@ -267,7 +275,7 @@ fn graph(
     (k, (w, h)): (f64, (usize, usize)),
 ) -> (Vec<String>, String) {
     let size = (w as f64, h as f64);
-    let (mut ins, mut f, mut mix, mut b0, mut fills, mut films) = (vec![], vec![], String::new(), 0, 0, vec![]);
+    let (mut ins, mut f, mut sounds, mut b0, mut fills, mut films) = (vec![], vec![], vec![], 0, 0, vec![]);
     learn(tl, from);
     let seen = |c: &Clip| {
         part.is_none_or(|(a, b)| {
@@ -481,11 +489,8 @@ fn graph(
                 }
                 s += ",asetpts=PTS-STARTPTS";
             }
-            f.push(format!(
-                "{s},adelay={}:all=1,asetpts=N/SR/TB[a{i}]",
-                ((c.start - from).max(0.) * 1000.).round()
-            ));
-            mix += &format!("[a{i}]");
+            let at = ((c.start - from).max(0.) * 1000.).round() as f32 * 48000. / 1000.;
+            sounds.push((at as u64, i, s));
         }
     }
     for &(at, on, off) in films.iter().rev() {
@@ -494,10 +499,24 @@ fn graph(
         }
     }
     if part.is_none() {
+        let mut tier = 0;
+        while sounds.len() > LANES {
+            sounds.sort_by_key(|s| s.0);
+            sounds = sounds
+                .chunks_mut(LANES)
+                .map(|s| {
+                    let (heard, names) = blend(s, s[0].0, tier);
+                    let mix = format!("{heard}{names}amix=inputs={}:normalize=0:duration=longest", s.len());
+                    (s.iter().map(|s| s.0).min().unwrap(), s[0].1, mix)
+                })
+                .collect();
+            tier += 1;
+        }
+        let (heard, names) = blend(&mut sounds, 0, tier);
         f.push(format!(
-            "anullsrc=r=48000:cl=stereo,atrim=0:{}[all];[all]{mix}amix=inputs={}:normalize=0:duration=first[a]",
+            "{heard}anullsrc=r=48000:cl=stereo,atrim=0:{}[all];[all]{names}amix=inputs={}:normalize=0:duration=first[a]",
             tl.duration - from,
-            mix.matches('[').count() + 1
+            sounds.len() + 1
         ));
     }
     if video {
@@ -2009,6 +2028,51 @@ file tone.mov
             render(&tl, &dir.join("out.mp4").to_string_lossy(), &Opts::default(), |_| {}).unwrap();
             let played = origami_lang::output(ffmpeg().args(["-v", "error"]).args(audio_args(&tl, 0., 48000, 4.))).unwrap();
             assert!(played.status.success(), "{speed} {by}");
+        }
+    }
+
+    // forty sounds that start out of order and overlap are heard at the same samples as when a quarter of them play at
+    // a time, from the start and from the middle, and no mix waits on more than sixteen
+    #[test]
+    fn many_sounds_add_up() {
+        let _tidy = TIDY.read();
+        let dir = scratch("many-sounds");
+        film(&dir.join("s.wav"), "sine=r=48000:d=2,aformat=channel_layouts=stereo", &[]);
+        let sound = |i: usize| {
+            let (from, at) = (i as f64 / 50., (i * 17 % 40) as f64 / 7.);
+            format!("sound('s.wav').trim({from}, {}).at({at:.4})", from + 0.1 + (i % 9) as f64 / 7.)
+        };
+        let args = |of: &[usize], from: f64| {
+            let all: Vec<_> = of.iter().map(|&i| sound(i)).collect();
+            audio_args(
+                &script(&dir, &format!("stack(color('#000').for(8), {})", all.join(", "))),
+                from,
+                48000,
+                1.,
+            )
+        };
+        let heard = |args: Vec<String>| {
+            let pcm = origami_lang::output(ffmpeg().args(["-v", "error"]).args(args)).unwrap().stdout;
+            pcm.chunks_exact(4)
+                .map(|s| f32::from_le_bytes(s.try_into().unwrap()))
+                .collect::<Vec<_>>()
+        };
+        let every: Vec<usize> = (0..40).collect();
+        for from in [0., 2.9] {
+            let whole = args(&every, from);
+            let widest = whole
+                .join("")
+                .split("amix=inputs=")
+                .skip(1)
+                .map(|s| s[..s.find(':').unwrap()].parse().unwrap())
+                .max();
+            assert!(widest <= Some(16), "{widest:?}");
+            let parts: Vec<_> = every.chunks(10).map(|of| heard(args(of, from))).collect();
+            let whole = heard(whole);
+            let at = |p: &Vec<f32>, j: usize| p.get(j).copied().unwrap_or(0.);
+            let sums = (0..8 * 96000).map(|j| parts.iter().map(|p| at(p, j)).sum::<f32>());
+            assert!(whole.iter().any(|v| v.abs() > 0.3), "{from}");
+            assert!(sums.enumerate().all(|(j, sum)| at(&whole, j) == sum), "{from}");
         }
     }
 
