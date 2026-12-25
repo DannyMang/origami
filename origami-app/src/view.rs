@@ -1743,18 +1743,21 @@ mod tests {
     }
 
     // a failed export stays in the status bar as an error through other keys, until escape or the next export,
-    // and a long reason is cut short so the way to dismiss it and the playhead's time stay in view
+    // and a long reason is cut short so the way to dismiss it and the playhead's time stay in view.
+    // the export's progress does not come back once the error is dismissed
     #[gpui::test]
     fn failed_export_stays_until_dismissed(cx: &mut gpui::TestAppContext) {
         let (view, cx) = crate::tests::window(cx, "failed", "color('#ff0000').for(1)");
         let fail = |cx: &mut gpui::VisualTestContext| {
             view.update_in(cx, |o, window, cx| {
+                o.note = "exporting 40%".into();
                 o.export = Some(std::sync::Arc::new(std::sync::Mutex::new(("disk full".to_string(), true))));
                 o.tick(window, cx);
             });
         };
         view.update_in(cx, |o, window, _| window.focus(&o.focus));
         fail(cx);
+        assert_eq!(view.update(cx, |o, _| o.note.clone()), "");
         cx.simulate_keystrokes("j k");
         let kept = view.update(cx, |o, _| (o.failed.clone(), o.export.is_some()));
         assert_eq!(kept, ("disk full".into(), false));

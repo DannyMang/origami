@@ -817,7 +817,7 @@ impl Origami {
         if let Some(job) = self.export.clone() {
             let (note, done) = mem::take(&mut *job.lock().unwrap());
             if done && !note.starts_with("exported ") {
-                self.failed = note;
+                (self.failed, self.note) = (note, String::new());
                 cx.notify();
             } else if !note.is_empty() {
                 self.note = note;

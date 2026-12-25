@@ -421,6 +421,7 @@ impl Origami {
             .child(
                 div()
                     .flex_1()
+                    .min_w_0()
                     .h(px(30.))
                     .px(px(10.))
                     .flex()
@@ -430,10 +431,15 @@ impl Origami {
                     .border_color(rgb(BORDER))
                     .rounded(px(6.))
                     .cursor_pointer()
-                    .child(file)
+                    .child(div().truncate().child(file))
                     .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.locate(cx))),
             )
-            .child(button("Choose\u{2026}", false).on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.locate(cx))));
+            .child(
+                button("Choose\u{2026}", false)
+                    .flex_none()
+                    .debug_selector(|| "export-choose".into())
+                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.locate(cx))),
+            );
         let say = match o.codec {
             Codec::H264 => "Plays everywhere.",
             Codec::Hevc => "Smaller files; plays on Apple devices and most recent players.",
@@ -713,6 +719,21 @@ pub mod tests {
             assert_eq!(shown(cx, row.clone()), want, "{row}");
         }
         fs::remove_file(&kept).unwrap();
+    }
+
+    // a long file name is cut short in the export dialog, so the button that picks another place stays in it
+    #[gpui::test]
+    fn long_names_keep_the_choose_button(cx: &mut gpui::TestAppContext) {
+        let _one = ONE.lock();
+        let (view, cx) = crate::tests::window(cx, "long", "color('#ff0000').for(1)");
+        view.update(cx, |o, cx| {
+            o.ask();
+            o.ship.as_mut().unwrap().path = format!("/tmp/{}.mp4", "long-name-".repeat(16)).into();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let (choose, go) = (cx.debug_bounds("export-choose").unwrap(), cx.debug_bounds("export-go").unwrap());
+        assert!(choose.right() <= go.right() + px(1.), "{choose:?} {go:?}");
     }
 
     // in a short window the export dialog's cancel and export buttons stay visible and the options scroll
