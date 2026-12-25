@@ -2,7 +2,7 @@ use crate::place::{bent, place, plain};
 use crate::preview::{Preview, exact, flat, head, last, lead, learn, mark, probe, rate, recheck, sealed, torn, track, warm, zero};
 use crate::{
     grade,
-    lut::Lut,
+    lut::{Lut, bands},
     model::{self, wait},
     shape, text, timing,
 };
@@ -657,15 +657,19 @@ type Used = BTreeMap<String, (u32, f64, Option<String>)>;
 
 fn stops(used: Used) -> Vec<String> {
     let until = Instant::now() + CHECK;
-    let notes = used.iter().filter_map(|(src, (line, end, was))| {
+    let note = |(src, (line, end, was)): &(String, (u32, f64, Option<String>))| {
         let read = |cmd: &mut Command| Some(until).filter(|u| *u > Instant::now()).and_then(|u| brief(cmd, u));
         let (stop, whole) = torn(src, was.as_deref()?, read).filter(|t| *end > t.0 + 0.1)?;
         let name = Path::new(src).file_name()?.to_string_lossy();
         Some(format!(
             "line {line}: {name} stops at {stop:.1} s of {whole:.1} s: its picture stands still from there, so the file may be damaged or only partly copied"
         ))
+    };
+    let mut all: Vec<_> = used.into_iter().map(|u| (u, None)).collect();
+    bands(&mut all, 1, 4, |_, part| {
+        part.iter_mut().for_each(|(film, told)| *told = note(film))
     });
-    notes.collect()
+    all.into_iter().filter_map(|(_, told)| told).collect()
 }
 
 pub fn render(tl: &Timeline, out: &str, o: &Opts, mut progress: impl FnMut(f64)) -> Result<Vec<String>> {
@@ -844,7 +848,7 @@ pub fn render(tl: &Timeline, out: &str, o: &Opts, mut progress: impl FnMut(f64))
     })?;
     let (tell, told) = mpsc::channel();
     thread::spawn(move || tell.send(stops(used)));
-    Ok(told.recv_timeout(CHECK).unwrap_or_default())
+    Ok(told.recv_timeout(CHECK + Duration::from_secs(1)).unwrap_or_default())
 }
 
 #[cfg(test)]
