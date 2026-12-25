@@ -253,21 +253,21 @@ impl Mips {
         (w as f64, h as f64)
     }
 
-    fn ink(&self) -> [f64; 4] {
+    pub(crate) fn ink(&self) -> [f64; 4] {
         let ([x, y, w, h], [_, _, r, s]) = (self.0[0].3, self.0[0].4);
         [x, y, x + w + r, y + h + s].map(|v| v as f64)
     }
 
-    pub fn cut(&self, key: impl Fn(f64, f64) -> f64 + Sync) -> Self {
-        let (w, h) = self.0[0].2;
+    pub fn cut(&self, [left, top, w, h]: [usize; 4], key: impl Fn(f64, f64) -> f64 + Sync) -> Self {
         let mut own = vec![0; w * h * 4];
         spread(&mut own, w * 4, |from, rows| {
             for (i, d) in (from / 4..).zip(rows.chunks_exact_mut(4)) {
-                d.copy_from_slice(texel(&self.0[0], i % w, i / w));
-                d[3] = (d[3] as f64 * key((i % w) as f64 + 0.5, (i / w) as f64 + 0.5)).round() as u8;
+                let (x, y) = (left + i % w, top + i / w);
+                d.copy_from_slice(texel(&self.0[0], x, y));
+                d[3] = (d[3] as f64 * key(x as f64 + 0.5, y as f64 + 0.5)).round() as u8;
             }
         });
-        Self::new(Arc::new(own), (w, h), [0, 0, w, h], [0; 4], true)
+        Self::new(Arc::new(own), self.0[0].2, [left, top, w, h], [0; 4], true)
     }
 
     fn blank(&self, [[u0, u1], [v0, v1]]: [[f64; 2]; 2]) -> (usize, usize) {

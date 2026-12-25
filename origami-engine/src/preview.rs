@@ -2199,8 +2199,22 @@ impl Preview {
                     let mut seal = DefaultHasher::new();
                     (Arc::as_ptr(mips), &last[..], mask.2, how, m.map(|r| r.map(f64::to_bits))).hash(&mut seal);
                     let [now, was] = &mut self.carved;
-                    kept(now, was, seal.finish(), || (mips.clone(), Arc::new(mips.cut(|u, v| key(to(&m, (u, v)).unwrap_or((-1., -1.)))))))
-                        .1
+                    let back = base.filter(|_| depth.is_none()).map_or(m, |b| b.0);
+                    let ends = [x0 as f64 - 1., x1 as f64 + 1.].map(|x| [y0 as f64 - 1., y1 as f64 + 1.].map(|y| to(&back, (x, y))));
+                    let part = match ends {
+                        [[Some(a), Some(b)], [Some(c), Some(d)]] if !how.1 => {
+                            let all = [a, b, c, d];
+                            let low = |f: fn(&(f64, f64)) -> f64, n: f64| (all.iter().map(f).fold(n, f64::min) - 1.).max(0.) as usize;
+                            let top = |f: fn(&(f64, f64)) -> f64, n: f64| (all.iter().map(f).fold(0., f64::max) + 1.).ceil().min(n) as usize;
+                            let (left, up) = (low(|p| p.0, w - 1.), low(|p| p.1, h - 1.));
+                            [left, up, top(|p| p.0, w).max(left + 1) - left, top(|p| p.1, h).max(up + 1) - up]
+                        }
+                        _ => [0, 0, w as usize, h as usize],
+                    };
+                    kept(now, was, seal.finish(), || {
+                        (mips.clone(), Arc::new(mips.cut(part, |u, v| key(to(&m, (u, v)).unwrap_or((-1., -1.))))))
+                    })
+                    .1
                 });
                 Some((last.clone(), mask.2, how, soft))
             })
@@ -5181,6 +5195,23 @@ stack(color('#000000'), {clip}, camera({{ aperture: 600, focus: 0.5 }})).for(1)"
         let own = shot("at(rect(40, 40, { color: '#ffffff', radius: 12 }))");
         let most = cut.iter().zip(&own).map(|(a, b)| a.abs_diff(*b)).max();
         assert!(most < Some(10), "{most:?}");
+    }
+
+    // out of focus, a clip cut by a small matte keeps only the part of its picture that the matte lets through
+    #[test]
+    fn matted_deep_clips_blur_only_what_shows() {
+        let dir = scratch("matte-part");
+        let src = "settings({ size: [128, 72] })
+const at = (c, turn) => c.centered().pos(0.4, 0.5).depth(0.8).rotateY(turn)
+stack(color('#000000'), [0, 40].map(turn => at(image('a.png'), turn).matte(at(rect(12, 20, { radius: 4 }), turn))),
+  camera({ aperture: 600, focus: 0.5 })).for(1)";
+        film(&dir.join("a.png"), "testsrc2=s=128x72", &["-frames:v", "1"]);
+        let (tl, mut pv) = (crate::tests::script(&dir, src), Preview::default());
+        let shown = pv.frame(&tl, 0., (128, 72));
+        let area = |m: &Mips| (m.ink()[2] - m.ink()[0]) * (m.ink()[3] - m.ink()[1]);
+        let cut: Vec<(f64, f64)> = pv.carved[0].values().map(|(all, part)| (area(all), area(part))).collect();
+        assert!(cut.len() == 2 && cut.iter().all(|(all, part)| part * 8. < *all), "{cut:?}");
+        assert!(shown.chunks_exact(4).any(|p| p[1] > 40));
     }
 
     // a camera riding a curved road stays in the road's own plane, where the road has no thickness to see
