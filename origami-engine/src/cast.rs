@@ -32,7 +32,7 @@ fn spot(l: &Level, x: usize, y: usize) -> Option<usize> {
     let ([x0, y0, w, h], [p, q, r, s]) = (l.3, l.4);
     let (x, y) = (slip(x as i64, p, r) as usize, slip(y as i64, q, s) as usize);
     let (dx, dy) = (x.wrapping_sub(x0), y.wrapping_sub(y0));
-    (dx < w && dy < h).then_some(dy * w + dx)
+    (dx < w && dy < h).then_some(dy.wrapping_mul(w).wrapping_add(dx))
 }
 
 fn texel(l: &Level, x: usize, y: usize) -> &[u8] {
@@ -277,7 +277,7 @@ impl Mips {
         }
         let l = ((u1 - u0).min(v1 - v0) / 2.).log2().ceil().min(top as f64) as usize;
         let (level, (lw, lh)) = (&self.0[l], self.0[l].2);
-        let cell = |a: f64, n: usize| ((a.max(0.) as usize) >> l).min(n - 1);
+        let cell = |a: f64, n: usize| ((a.max(0.) as usize) >> l).min(n.saturating_sub(1));
         let ((x0, x1), (y0, y1)) = ((cell(u0, lw), cell(u1, lw)), (cell(v0, lh), cell(v1, lh)));
         let cells = (y0..y1 + 1).flat_map(|y| (x0..x1 + 1).map(move |x| (x, y)));
         (
