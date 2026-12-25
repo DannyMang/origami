@@ -435,7 +435,10 @@ pub fn under(
                 continue;
             }
             gap = 0;
-            lay(d, sum);
+            match a == 1. && !mul && sum[3] == 1. {
+                true => d.copy_from_slice(&[sum[0] as u8, sum[1] as u8, sum[2] as u8, 255]),
+                false => lay(d, sum),
+            }
         }
     };
     let paint = |from: usize, rows: &mut [u8]| {
@@ -737,6 +740,22 @@ mod tests {
         assert_eq!([at(&far, 0, 0), at(&far, 2, 1), at(&far, 3, 2)], [110, 220, 220]);
         let tiny = nudge(&px, 4, (0.5, 0.25));
         assert_eq!([at(&tiny, 0, 0), at(&tiny, 3, 2)], [30, 220]);
+    }
+
+    // an opaque picture moved by a fraction of a pixel at full opacity gets the bytes that blending each pixel gives
+    #[test]
+    fn opaque_pixels_are_written_as_blended() {
+        let src: Vec<u8> = (0..40 * 30).flat_map(|i| [i as u8 * 7, (i / 40) as u8 * 9, 90, 255]).collect();
+        for (cx, cy) in [(32.25, 24.5), (31.7, 23.3), (32.5, 24.), (30.123, 25.877)] {
+            let mut out = [50, 60, 70, 200].repeat(64 * 48);
+            let mut want = out.clone();
+            blit(&mut out, (64, 48), &src, (40, 30), 1., 0., (cx, cy), 1., false, [0, 0, 40, 30]);
+            for (i, d) in want.chunks_exact_mut(4).enumerate() {
+                let (u, v) = ((i % 64) as f64 + 0.5 - cx + 20. - 0.5, (i / 64) as f64 + 0.5 - cy + 15. - 0.5);
+                lay(d, fx::taps(&src, [0, 0, 40, 30], u, v), 1., false);
+            }
+            assert!(out == want && out[(24 * 64 + 32) * 4 + 3] == 255, "{cx} {cy}");
+        }
     }
 
     // a layer with see-through edges, turned or not, near or far, small or big, looks the same whether or not its empty edges are skipped
