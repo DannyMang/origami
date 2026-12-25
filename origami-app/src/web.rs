@@ -324,7 +324,7 @@ stack(shot, title, text(\"loose\").scale(title.scale), tag, dot)";
         let path = std::env::temp_dir().join("origami-graph-test.js");
         std::fs::write(&path, "text('t')").unwrap();
         let mut tl = origami_lang::eval(&path, false, origami_engine::footprint).unwrap();
-        let (view, cx) = cx.add_window_view(|_, cx| crate::fresh(cx.focus_handle(), vec![]));
+        let (view, cx) = crate::tests::shown(cx, false, |_, _| {});
         cx.update(|window, cx| {
             view.update(cx, |o, cx| {
                 o.lines = (0..20000)

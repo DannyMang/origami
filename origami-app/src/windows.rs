@@ -4,16 +4,24 @@ use crate::{
     journal, menu, mouse,
     prefs::Prefs,
     pulse, release,
-    view::{BORDER, DIM, TEXT, card},
+    ship::hint,
+    view::{BORDER, TEXT, card},
 };
 use gpui::{
     AnyWindowHandle, App, AppContext, Bounds, Context, Div, MouseButton, MouseDownEvent, Pixels, TitlebarOptions, Window, WindowBounds,
     WindowOptions, deferred, div, point, prelude::*, px, rgb, size,
 };
 use std::{
+    future::{Future, poll_fn},
     path::{Path, PathBuf},
-    time::Duration,
+    pin::pin,
+    task::Poll,
+    time::{Duration, Instant},
 };
+
+const PACE: Duration = Duration::from_millis(16);
+const NAP: Duration = Duration::from_millis(50);
+const REST: Duration = Duration::from_secs(3);
 
 pub fn label(p: &Path) -> (String, String) {
     let name = |p: Option<&Path>| p.and_then(Path::file_name).unwrap_or_default().to_string_lossy().to_string();
@@ -84,9 +92,30 @@ pub fn raise(cx: &mut App, prefs: Prefs, frame: Bounds<Pixels>, script: PathBuf,
                 }
             })
             .detach();
+            cx.observe_self(|this, _| this.rouse()).detach();
             cx.spawn_in(window, async move |this, cx| {
-                while this.update_in(cx, |this, window, cx| this.tick(window, cx)).is_ok() {
-                    cx.background_executor().timer(Duration::from_millis(16)).await;
+                let turn = |this: &mut Origami, window: &mut Window, cx: &mut Context<Origami>| {
+                    let seen = this.stirs;
+                    this.tick(window, cx);
+                    this.resting().then_some(seen)
+                };
+                while let Ok(rest) = this.update_in(cx, turn) {
+                    let Some(seen) = rest else {
+                        cx.background_executor().timer(PACE).await;
+                        continue;
+                    };
+                    let mut nap = pin!(cx.background_executor().timer(NAP));
+                    poll_fn(|task| {
+                        let stirred = this.update(cx, |this, _| {
+                            this.waker = Some(task.waker().clone());
+                            this.stirs != seen
+                        });
+                        match stirred.unwrap_or(true) {
+                            true => Poll::Ready(()),
+                            false => nap.as_mut().poll(task),
+                        }
+                    })
+                    .await;
                 }
             })
             .detach();
@@ -136,6 +165,20 @@ fn share(cx: &mut App) {
 }
 
 impl Origami {
+    fn rouse(&mut self) {
+        (self.stirs, self.lively) = (self.stirs + 1, Instant::now());
+        if let Some(waker) = self.waker.take() {
+            waker.wake();
+        }
+    }
+
+    fn resting(&mut self) -> bool {
+        if self.player.is_some() || self.busy || self.export.is_some() || self.filming() {
+            self.lively = Instant::now();
+        }
+        self.lively.elapsed() > REST
+    }
+
     pub fn travel(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let Some(path) = menu::readable(&path, window, cx) else { return };
         if path == self.script || lift(&path, window, cx) {
@@ -151,25 +194,16 @@ impl Origami {
     }
 
     pub fn projects(&self, cx: &mut Context<Self>) -> Div {
-        let heading = |s: &'static str| {
-            div()
-                .px(px(8.))
-                .pt(px(6.))
-                .pb(px(2.))
-                .text_size(px(11.))
-                .text_color(rgb(DIM))
-                .child(s)
-        };
+        let heading = |s: &str| hint(s).px(px(8.)).pt(px(6.)).pb(px(2.));
         let line = |p: &Path| {
             let (name, held) = label(p);
-            let held = div().text_size(px(11.)).text_color(rgb(DIM)).child(held);
             div()
                 .flex_1()
                 .flex()
                 .justify_between()
                 .gap_4()
                 .child(div().text_color(rgb(TEXT)).child(name))
-                .child(held)
+                .child(hint(&held))
         };
         let here = div().h(px(26.)).px(px(8.)).flex().items_center().child(line(&self.script));
         let others: Vec<Div> = self
@@ -283,6 +317,57 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(scripts(cx), [b]);
         assert_eq!(rooms(cx), [room]);
+    }
+
+    // a window where nothing has happened for a while looks for changes 20 times a second instead of 60 and still loads
+    // a script changed on disk. anything that redraws it wakes it at once, and playing, drawing or exporting keeps the full pace
+    #[gpui::test]
+    fn quiet_windows_rest(cx: &mut TestAppContext) {
+        let path = fs::canonicalize(crate::tests::scratch("windows-rest")).unwrap().join("a.js");
+        fs::write(&path, "text(\"a\").for(9)\n").unwrap();
+        let frame = Bounds::new(point(px(0.), px(0.)), size(px(800.), px(500.)));
+        cx.update(|cx| raise(cx, Prefs::default(), frame, path.clone(), false)).unwrap();
+        let view = cx.update(|cx| cx.windows()[0].downcast::<Origami>().unwrap());
+        let pass = |cx: &mut TestAppContext, ms: usize, quiet: bool| -> u8 {
+            view.update(cx, |o, _, _| o.desk = Some(Default::default())).unwrap();
+            for _ in 0..ms {
+                if quiet {
+                    view.update(cx, |o, _, _| o.lively = Instant::now() - REST * 2).unwrap();
+                }
+                cx.executor().advance_clock(Duration::from_millis(1));
+                cx.run_until_parked();
+            }
+            view.update(cx, |o, _, _| o.desk.take().unwrap().ticks).unwrap()
+        };
+        assert!(pass(cx, 480, false) >= 28);
+        let slow = pass(cx, 500, true);
+        assert!((9..=11).contains(&slow), "{slow}");
+        fs::write(&path, "text(\"b\").for(9)\n").unwrap();
+        pass(cx, 50, true);
+        assert_eq!(view.update(cx, |o, _, _| o.lines.clone()).unwrap(), ["text(\"b\").for(9)"]);
+        pass(cx, 500, true);
+        while view.update(cx, |o, _, _| o.waker.is_none()).unwrap() {
+            pass(cx, 1, true);
+        }
+        let woken = view.update(cx, |o, _, cx| {
+            o.desk = Some(Default::default());
+            cx.notify();
+        });
+        woken.unwrap();
+        cx.run_until_parked();
+        assert_eq!(view.update(cx, |o, _, _| o.desk.as_ref().unwrap().ticks).unwrap(), 1);
+        assert!(pass(cx, 480, false) >= 28);
+        let states: [fn(&mut Origami); 3] = [
+            |o| o.player = Some((Instant::now(), 0., None)),
+            |o| (o.player, o.busy) = (None, true),
+            |o| (o.busy, o.export) = (false, Some(Default::default())),
+        ];
+        for (i, set) in states.into_iter().enumerate() {
+            view.update(cx, |o, _, _| set(o)).unwrap();
+            pass(cx, 60, true);
+            let ticks = pass(cx, 480, true);
+            assert!(ticks >= 28, "{i} {ticks}");
+        }
     }
 
     // quitting with several windows closes the saved ones and asks about each unsaved one, whose text is kept against a crash

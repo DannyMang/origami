@@ -4,7 +4,7 @@
   let L = {}, F = new Map(), code = '', at = 0, N = 0, P = [], Q = new Map(), D = 0, W = [1, 1], note, nested = [0, 0]
   const M = new Map(), R = new Map(), V = new Map(), U = new Map(), reads = ['x', 'y', 'scale', 'rotate', 'opacity', 'depth', 'rotateX', 'rotateY'], even = n => Math.round(n / 2) * 2
   const digits = /^\d+$/, hue = /^#?([\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/i, share = /^[\d.]+%$/, written = 'keys are written keys([0, 0], ["50%", 1], [-0.5, 0])', named = /(?:const|let|var)\s+(\w+)\s*=/, made = 'video sound image model text captions caption color', bare = 'keys rect line path star camera light empty add mul cat stack settings delay bezier'
-  const DAY = 86400, run = Symbol(), calm = Symbol(), late = Symbol(), wait = Symbol(), same = Symbol(), jump = Symbol(), rides = Symbol(), stands = Symbol(), owned = Symbol()
+  const DAY = 86400, run = Symbol(), calm = Symbol(), late = Symbol(), curved = Symbol(), wait = Symbol(), same = Symbol(), jump = Symbol(), rides = Symbol(), stands = Symbol(), owned = Symbol()
   const lined = (say, n = at) => n ? `line ${n}: ${say}` : say
   const here = () => +(new Error().stack?.match(/script:(\d+):/)?.[1] ?? 0)
   const must = (ok, say) => { if (!ok) throw new Error(lined(say)) }
@@ -102,7 +102,7 @@
       const led = () => f ??= read(of, p, of.mid)
       v = Object.assign((t, d, T) => led()(T), { [run]: (n, d, from, lag) => led().all(n, from, lag), [calm]: 'drawn', [late]: true })
     }
-    if (typeof v !== 'function') throw new Error(lined(`${k} takes a number or a function of time`))
+    if (typeof v !== 'function') throw new Error(lined(`${k} takes a number, keys${k.startsWith('each') ? ' or a function of time' : `, a function of time or another clip's value${v?.$ ? ', like title.depth' : ''}`}`))
     return Object.assign((t, d, T) => v(t, d, T), { line: at || here(), [run]: v[run], [calm]: v[calm], [late]: v[late], [same]: v[same] ?? v })
   }
   const num = (v, t, d, T) => typeof v === 'number' ? v : v(t, d, T)
@@ -115,13 +115,17 @@
     return typeof a === 'number' && typeof b === 'number' ? anim(k, a * b) : product(k, a, b)
   }
   const product = (k, a, b) => {
-    const all = typeof a === 'number' && b[run] && ((n, d, from) => remap(b[run](n, d, from), x => a * x))
+    const moves = [a, b].filter(v => typeof v === 'function'), calms = moves.map(v => v[calm])
+    const all = moves.every(v => v[run]) && ((n, d, from) => {
+      const [p, q] = moves.map(v => v[run](n, d, from)), still = typeof a === 'number' ? a : b
+      return q ? Object.assign(p.map((x, i) => x * q[i]), { [jump]: [...p[jump] ?? [], ...q[jump] ?? []].sort((x, y) => x - y) }) : remap(p, x => x * still)
+    })
     const one = a === 1 ? ones.get(b[same]) ?? ones.set(b[same], {}).get(b[same]) : undefined
-    return anim(k, Object.assign((t, d, T) => num(a, t, d, T) * num(b, t, d, T), { [run]: all, [calm]: all && b[calm], [same]: one }))
+    return anim(k, Object.assign((t, d, T) => num(a, t, d, T) * num(b, t, d, T), { [run]: all, [calm]: all && calms.every(Boolean) && (calms.includes('drawn') ? 'drawn' : true), [same]: one }))
   }
   const split = { __proto__: null, char: /\S/gu, word: /\S+/gu, line: /.+/gu }
   const fx = (d, f) => ({ ...d, fx: [...d.fx ?? [], f] })
-  const bend = ([a, b, c, e], t) => 0.5 * (2 * b + (c - a) * t + (2 * a - 5 * b + 4 * c - e) * t * t + (3 * b - a - 3 * c + e) * t * t * t)
+  const bend = (s, t) => 0.5 * (2 * s[1] + (s[2] - s[0]) * t + (2 * s[0] - 5 * s[1] + 4 * s[2] - s[3]) * t * t + (3 * s[1] - s[0] - 3 * s[2] + s[3]) * t * t * t)
   const turns = ([a, b, c, e]) => {
     const x = 3 * (3 * b - a - 3 * c + e), y = 2 * (2 * a - 5 * b + 4 * c - e), z = c - a
     const q = -0.5 * (y + (y < 0 ? -1 : 1) * Math.sqrt(Math.max(y * y - 4 * x * z, 0)))
@@ -142,9 +146,10 @@
   const trace = (d, steps) => {
     const { p, n, open, pick } = picker(d), out = []
     if (!d.curve) return open ? p : [...p, p[0]]
+    let near
     for (let i = 0; i <= (open ? n - 1 : n) * steps; i++) {
-      const k = Math.floor(i / steps), t = i % steps / steps, [a, b, c, e] = [-1, 0, 1, 2].map(o => pick(k + o))
-      out.push([0, 1].map(x => bend([a[x], b[x], c[x], e[x]], t)))
+      if (i % steps === 0) near = [0, 1].map(x => [-1, 0, 1, 2].map(o => pick(i / steps + o)[x]))
+      out.push(near.map(s => bend(s, i % steps / steps)))
     }
     return out
   }
@@ -434,7 +439,7 @@
     return this[k](...a)
   } })
   const base = { __proto__: null, in: 0, out: null, speed: 1, gain: 1, fade: [0, 0], scale: 1, opacity: 1, rotate: 0, shown: 1, shift: 0, loop: 1 }
-  const leaf = f => line(n => (...a) => { at = n; const d = f(...a); return clip({ ...d, line: n, home: n, label: L[n] ?? d.label, id: ++N }) })
+  const leaf = f => line(n => (...a) => { at = n; const d = f.apply(null, a); return clip({ ...d, line: n, home: n, label: L[n] ?? d.label, id: ++N }) })
   const stem = p => p.split('/').pop().replace(/\.\w+$/, '')
   const swaps = { __proto__: null, position: 'pos', rotation: 'rotate', duration: 'for', muted: 'mute', width: 'scale', height: 'scale' }
   const none = (k, o, only) => {
@@ -519,7 +524,7 @@
       at = n
       if (k.some(p => Array.isArray(p?.[1]))) return Object.assign(() => { throw new Error(lined(apiece('', k), n)) }, { apiece: k, line: n })
       const e = []
-      let odd, D, T
+      let odd, D, T, up
       for (let i = __plain(k) ? k.length : 0; i < k.length; i++) {
         const p = k[i]
         if (!Array.isArray(p) || !Number.isFinite(p[0]) && !share.test(p[0]) || !Number.isFinite(p[1])) throw new Error(lined(`${written}`))
@@ -529,12 +534,22 @@
       }
       must(k.length, written)
       if (odd) throw new Error(lined(`"${odd[0]}" is not an ease (${Object.keys(eases).join(', ')}, bezier)`))
-      const calmed = e.every(f => f[calm])
+      const calmed = e.every(f => f[calm]), curves = e.some(f => f[curved]) ? e.map(f => f[curved]) : undefined
       const lay = d => {
         if (d === D && T) return
-        const laid = k.map(([s]) => typeof s === 'string' ? parseFloat(s) / 100 * d : s < 0 ? d + s : s)
+        const laid = k.map(p => typeof p[0] === 'string' ? parseFloat(p[0]) / 100 * d : p[0] < 0 ? d + p[0] : p[0])
         if (d == null && laid.some(Number.isNaN)) throw new Error(`keys with a time like -0.5 or "30%" need the clip's length to be read: give it, like (t, d) => k(t, d)`)
-        ;[D, T] = [d, laid]
+        ;[D, T, up] = [d, laid, laid.every((t, i) => !i || laid[i - 1] <= t)]
+      }
+      const next = t => {
+        if (!up) return T.findIndex(s => t < s)
+        let i = 0, j = T.length
+        while (i < j) {
+          const m = (i + j) >> 1
+          if (t < T[m]) j = m
+          else i = m + 1
+        }
+        return i < T.length ? i : -1
       }
       const lean = i => i > 0 && e[i] === eases.smooth && e[i + 1] === eases.smooth ? (k[i + 1][1] - k[i - 1][1]) / (T[i + 1] - T[i - 1]) : 0
       const mix = (t, i) => {
@@ -545,7 +560,7 @@
       }
       const one = (t, d) => {
         lay(d)
-        return mix(t, T.findIndex(s => t < s))
+        return mix(t, next(t))
       }
       const slow = (n, d, lag) => {
         lay(d)
@@ -559,7 +574,7 @@
         return s
       }
       const all = (n, d, from, lag = []) => {
-        const s = calmed && __ramp(k, d, n, S.fps, lag) || slow(n, d, lag), by = lag.reduce((a, b) => a + b, 0)
+        const s = calmed && __ramp(k, d, n, S.fps, lag, curves) || slow(n, d, lag), by = lag.reduce((a, b) => a + b, 0)
         lay(d)
         const sudden = (t, i) => i && (e[i] === eases.step || t === T[i - 1]) && k[i][1] !== k[i - 1][1]
         const when = f => lag.reduce((x, l) => x - l, f / S.fps)
@@ -569,7 +584,7 @@
           while (when(f) < t) f++
           return Math.min(f, Math.max((t + by) * S.fps, f - 1 + 1e-6))
         }
-        s[jump] = T.every((t, i) => !i || T[i - 1] <= t) ? T.flatMap((t, i) => sudden(t, i) ? [mark(t)] : []) : []
+        s[jump] = up ? T.flatMap((t, i) => sudden(t, i) ? [mark(t)] : []) : []
         return s
       }
       return Object.assign(one, { [run]: all, [calm]: calmed, [late]: true })
@@ -577,12 +592,7 @@
     bezier: line(n => (x1, y1, x2, y2) => {
       at = n
       must([x1, y1, x2, y2].every(Number.isFinite), 'bezier is written bezier(0.3, 0, 0.6, 1)')
-      return tame(x => {
-        const B = (p, q, s) => 3 * p * s * (1 - s) ** 2 + 3 * q * s * s * (1 - s) + s ** 3
-        let lo = 0, hi = 1
-        for (let i = 0; i < 24; i++) B(x1, x2, (lo + hi) / 2) < x ? lo = (lo + hi) / 2 : hi = (lo + hi) / 2
-        return B(y1, y2, (lo + hi) / 2)
-      })
+      return Object.assign(tame(x => __bezier(x1, y1, x2, y2, x)), { [curved]: [x1, y1, x2, y2] })
     }),
     delay: line(n => (v, s) => {
       at = n
@@ -634,6 +644,7 @@
     line: shape('line', 4, 'line(0.1, 0.5, 0.9, 0.5, { color: "#ffffff", width: 4 })', ['color', 'width'], (a, o) => ({ ends: a.slice(0, 4), size: fin('width', o.width ?? 4) })),
     path: leaf((p, o = {}) => {
       picks('path', o, ['color', 'curve', 'width', 'closed', 'dash', 'dashOffset'])
+      must(typeof p !== 'function', 'path takes a list of points, and each number in a point takes keys or a function of time, like path([[keys([0, 0.2], [1, 0.4]), 0.2], [0.8, 0.3], [0.5, 0.8]])')
       must(Array.isArray(p) && typeof o === 'object' && p.length > (o.width ? 1 : 2) && p.every(q => Array.isArray(q) && q.length === 2), 'path is written path([[0.2, 0.2], [0.8, 0.3], [0.5, 0.8]], { color: "#ffffff", curve: true }), or with a width to draw the line through its points')
       must(p.length <= 1e4, `path has ${p.length} points, over 10000: use fewer points`)
       must(o.dash == null || o.width, 'dash needs a width: a path without one is filled, with no line to break into dashes, so write { width: 4, dash: [12, 8] }')
@@ -676,17 +687,17 @@
     note ??= lined(`for(${d.dur}) is longer than the trim, which lasts ${secs(all)}`, d.held)
     return all
   }
-  const once = d => {
-    if (d.dur != null) return d.dur
+  const spans = d => {
     if (U.has(d)) return U.get(d)
-    const k = d.kids.map(c => c.$), end = c => (c.at ?? 0) + c.shift + (len(c) ?? 0)
+    const k = d.kids.map(c => c.$), end = c => (c.at ?? 0) + c.shift + (len(c) ?? latest(c))
     const m = d.cat
-      ? Math.max(k.filter(vid).reduce((a, c) => a + (len(c) ?? 5), 0), ...k.filter(c => !vid(c)).map(end))
+      ? Math.max(k.filter(vid).reduce((a, c) => a + (len(c) ?? Math.max(latest(c), 5)), 0), ...k.filter(c => !vid(c)).map(end))
       : Math.max(0, ...k.map(end))
-    return U.set(d, m > 0 ? m : null).get(d)
+    return U.set(d, [m, m > 0 && (d.cat || d.loop > 1 || k.some(c => len(c) != null)) ? m : null]).get(d)
   }
+  const latest = d => d.kids ? spans(d)[0] : 0
   const len = d => {
-    const one = d.kids ? once(d) : own(d), all = one * d.loop
+    const one = d.kids ? d.dur ?? spans(d)[1] : own(d), all = one * d.loop
     if (!d.cap) return one && all
     if (one && d.cap[0] > all + 1e-9) note ??= lined(`for(${d.cap[0]}) is longer than the ${d.loop} repeats, which last ${secs(all)}`, d.cap[1])
     return one ? Math.min(d.cap[0], all) : d.cap[0]
@@ -715,7 +726,7 @@
       }
       return
     }
-    const D = each(d, once(d), fill)
+    const D = d.dur ?? spans(d)[1] ?? each(d, null, Math.max(latest(d), fill))
     stop = ends(d, t, stop)
     veils = veil(veils, d.whole, t, upto(t + d.loop * D, stop), true)
     for (let i = 0; i < d.loop && t + i * D < stop - 1e-9; i++) {
@@ -724,7 +735,8 @@
       const inner = d.kind ? N : into, under = d.kind ? veil(veils.map(v => [...v.slice(0, 4), false]), d.fade, s, upto(s + D, stop), false) : veils
       let p = 0
       for (const c of d.kids.map(c => c.$)) {
-        const seq = d.cat && vid(c), o = (c.at ?? (seq ? p : 0)) + c.shift, n = len(c) ?? (d.cat ? 5 : D - o)
+        const seq = d.cat && vid(c), o = (c.at ?? (seq ? p : 0)) + c.shift, n = len(c) ?? Math.max(latest(c), d.cat ? 5 : D - o)
+        if (n <= 1e-9 && vid(c)) hint(`${c.label ?? 'a group'} starts at or after the end of its stack, so it is never seen: give it a length, like .for(2)`, c.line)
         place(c, s + o, n, out, inner, end, under)
         if (seq) p += n
       }
@@ -773,7 +785,7 @@
     const near = odd ? (kind ? methods(v ?? '') : Object.keys(ops)).map(m => [gap(odd.toLowerCase(), m.toLowerCase()), m]).filter(([g, m]) => g <= Math.min(2, m.length / 2)) : []
     const like = near.filter(([g]) => g === Math.min(...near.map(([g]) => g))).map(([, m]) => m).join(' or ')
     const swap = kind ? kind === 'strings' && gone[odd] : moved[odd]
-    const why = swap ? `use ${swap}` : like ? `did you mean ${like}?` : kind ? 'check the spelling' : 'check the spelling, or the script may need a newer Origami'
+    const why = swap ? `use ${swap}` : like ? `did you mean ${like}?` : 'check the spelling'
     const what = odd ? `${odd} ${kind ? `is not available on ${kind}` : 'is not a clip method'}: ${why}` : slip ?? head
     return row ? `line ${row}: ${what}` : what
   }
@@ -870,7 +882,7 @@
   }
   const ir = (c, z) => {
     const scale = sample(c, c.scale), pos = c.pos?.map(v => v == null ? null : sample(c, v)), opacity = sample(c, c.opacity), rotate = sample(c, c.rotate), shown = sample(c, c.shown)
-    const parts = c.parts?.map(p => Object.fromEntries(Object.entries(p).map(([k, v]) => [k, sample(c, v)]))), points = c.points?.map(q => q.map(v => sample(c, v))), fx = c.fx?.map(f => drawn(c, f))
+    const parts = c.parts?.map(p => ({ from: p.from, to: p.to, opacity: sample(c, p.opacity), x: sample(c, p.x), y: sample(c, p.y), scale: sample(c, p.scale), rotate: sample(c, p.rotate) })), points = c.points?.map(q => q.map(v => sample(c, v))), fx = c.fx?.map(f => drawn(c, f))
     const depth = c.depth == null ? undefined : sample(c, c.depth), pitch = sample(c, (c.aim ? c.rotateX : tilt(c)) ?? 0), yaw = sample(c, c.rotateY ?? 0), bones = kid ? undefined : rig(c)
     const dash = c.dash?.map(v => sample(c, v)), focus = c.focus == null ? undefined : sample(c, c.focus), aim = c.aim?.map(v => sample(c, v))
     if (kid && !within) return
@@ -950,8 +962,8 @@
         const top = Math.max(...Array.from({ length: frames(n) }, (_, j) => get(d.scale, j)))
         M.set(d, [top, [0, 1].map(a => extent(d, n, top, a))])
       }
-      const [top, box] = M.get(d)
-      return box[i] * get(d.scale, j) / top / 2 / W[i]
+      const m = M.get(d)
+      return m[1][i] * get(d.scale, j) / m[0] / 2 / W[i]
     }
     const look = j => {
       const own = eager ? (all ??= v[run](frames(n), n, s.start))[j] : v != null ? get(v, j) : null
@@ -1009,5 +1021,5 @@
     const tl = { fps: S.fps, size: W, duration: D, preview: S.preview, proxy: S.proxy, shutter: S.shutter, note, clips }
     return __json(tl) ?? JSON.stringify(tl)
   }
-  for (const k of ['__prep', '__late', '__out', '__n', '__d', '__at', '__used', '__probe', '__read', '__file', '__model', '__lut', '__font', '__measure', '__assigns', '__tag', '__plain', '__dots', '__ramp', '__keep', '__json', '__claim', '__give', '__take', '__sampling', '__split']) Object.defineProperty(globalThis, k, { writable: false, configurable: false })
+  for (const k of ['__prep', '__late', '__out', '__n', '__d', '__at', '__used', '__probe', '__read', '__file', '__model', '__lut', '__font', '__measure', '__assigns', '__tag', '__plain', '__dots', '__ramp', '__bezier', '__keep', '__json', '__claim', '__give', '__take', '__sampling', '__split']) Object.defineProperty(globalThis, k, { writable: false, configurable: false })
 })()

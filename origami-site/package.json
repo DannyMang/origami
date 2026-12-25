@@ -4,8 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
-    "build": "next build && pagefind --site out && rm out/pagefind/pagefind-*ui.* out/pagefind/pagefind-highlight.js",
-    "start": "next start"
+    "build": "next build && pagefind --site out && rm out/pagefind/pagefind-*ui.* out/pagefind/pagefind-highlight.js"
   },
   "dependencies": {
     "marked": "18.2.0",
@@ -22,11 +21,9 @@
   },
   "packageManager": "bun@1.4.4",
   "ignoreScripts": [
-    "sharp",
-    "unrs-resolver"
+    "sharp"
   ],
   "trustedDependencies": [
-    "sharp",
-    "unrs-resolver"
+    "sharp"
   ]
 }

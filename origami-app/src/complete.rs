@@ -1,6 +1,7 @@
 use crate::{
     Origami,
     scene::stem,
+    ship::hint,
     view::{BLUE, DIM, card},
 };
 use gpui::{Div, Styled, Window, div, prelude::*, px, rgb, rgba};
@@ -629,13 +630,7 @@ impl Origami {
                 .flex_col()
                 .text_size(px(self.prefs.font))
                 .children(rows)
-                .children((list.len() > shown).then(|| {
-                    div()
-                        .px(px(6.))
-                        .text_size(px(11.))
-                        .text_color(rgb(DIM))
-                        .child(format!("{} of {}", self.pick + 1, list.len()))
-                })),
+                .children((list.len() > shown).then(|| hint(&format!("{} of {}", self.pick + 1, list.len())).px(px(6.)))),
         )
     }
 }

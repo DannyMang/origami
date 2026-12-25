@@ -149,13 +149,10 @@ mod tests {
         let src = "stack(\n  color(\"#203040\").for(4),\n  text(\"a\").for(4),\n)";
         std::fs::write(&path, src).unwrap();
         let tl = origami_lang::eval(&path, false, footprint).unwrap();
-        let (view, cx) = cx.add_window_view(|window, cx| {
-            let mut app = crate::fresh(cx.focus_handle(), vec![]);
+        let (view, cx) = crate::tests::shown(cx, true, |app, _| {
             (app.script, app.lines, app.tl) = (path.clone(), src.lines().map(String::from).collect(), Arc::new(tl));
             app.full = true;
             app.past.push(vec![]);
-            window.focus(&app.focus);
-            app
         });
         cx.run_until_parked();
         cx.simulate_keystrokes("backspace delete s cmd-x cmd-d cmd-v cmd-z x");

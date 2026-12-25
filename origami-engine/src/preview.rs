@@ -5,8 +5,10 @@ use crate::{
     lut::{self, Stamp, bands, spread},
     memo::{films, key, memo},
     model::{Film, SIDE, deep, lights, lit, look, shade, view},
-    pixels::{blit, crop, join, lift, meet, nudge, shows, solid, spin, straight, under, wider, wipe},
-    place::{alpha, drifts, frozen, grown, held, live, nth, part, place, plain, seat, stays, steady, unmoved, values, within},
+    pixels::{KEPT, Level, Small, blit, crop, halvings, join, lift, meet, nudge, shows, solid, spin, straight, under, wider, wipe},
+    place::{
+        alpha, drifts, frozen, grown, held, inky, live, nth, part, place, plain, seat, stays, steady, unmoved, unseen, values, within,
+    },
     shade::{Lamp, Lens, Map, Sheds, Up, inked, up},
     shape,
     space::{Eye, Flat, Look, ahead, drift, eye, flip, framed, frustum, inverse, mul, plane, pose, sharp, window},
@@ -31,7 +33,7 @@ use std::{
     process::{Child, Command, Output, Stdio},
     ptr,
     sync::{
-        Arc, LazyLock, Mutex,
+        Arc, LazyLock, Mutex, Weak,
         atomic::AtomicBool,
         mpsc::{self, Receiver, Sender, TryRecvError},
     },
@@ -41,6 +43,7 @@ use std::{
 
 type Key = (String, usize, usize, [usize; 4]);
 type Px = Arc<Vec<u8>>;
+type Shrunk = HashMap<usize, (Weak<Vec<u8>>, Vec<Level>, [f64; 2])>;
 type Copied = ((u64, (usize, usize), u64, bool), Vec<(usize, u32)>, (Px, [usize; 4]), Trail);
 type Layer = (Px, (usize, usize), (i64, i64), [usize; 4]);
 type Laid = Arc<(Vec<Glyph>, usize, usize)>;
@@ -127,6 +130,29 @@ fn bytes(key: &Key) -> usize {
 
 fn turn(key: String) -> Arc<Mutex<()>> {
     TURNS.lock().unwrap().entry(key).or_default().clone()
+}
+
+fn once<K: Clone + Hash + Eq, V: Clone>(
+    all: &Mutex<HashMap<K, (V, u32)>>,
+    key: K,
+    gate: impl Fn() -> String,
+    make: impl Fn() -> (V, u32),
+) -> V {
+    let known = || {
+        all.lock().unwrap().get_mut(&key).and_then(|(found, left)| {
+            *left = left.checked_sub(1)?;
+            Some(found.clone())
+        })
+    };
+    known().unwrap_or_else(|| {
+        let turn = turn(gate());
+        let _held = turn.lock();
+        known().unwrap_or_else(|| {
+            let made = make();
+            all.lock().unwrap().insert(key.clone(), made.clone());
+            made.0
+        })
+    })
 }
 
 fn asking(path: &str, stream: &str, show: &str) -> Command {
@@ -217,6 +243,11 @@ fn scan(path: &str, stream: &str, span: &str) -> Vec<(f64, bool)> {
         .collect()
 }
 
+fn packet(line: &str) -> Option<(f64, bool)> {
+    let (pts, flags) = line.split_once(',')?;
+    Some((pts.parse().ok().filter(|p: &f64| p.is_finite())?, flags.starts_with('K')))
+}
+
 fn open(packets: &[(f64, bool)]) -> bool {
     let mut top = f64::MIN;
     packets.iter().any(|&(pts, key)| {
@@ -253,11 +284,7 @@ pub fn probe(path: &str) -> Info {
         let packets: Vec<Option<(f64, bool)>> = match ts || vfr || flv {
             true => ask(path, &stream, "packet=pts,flags")
                 .lines()
-                .map(|l| {
-                    let (pts, flags) = l.split_once(',')?;
-                    let pts = pts.parse::<f64>().ok().filter(|p| p.is_finite())?;
-                    Some((pts - (zero * tb).round(), flags.starts_with('K')))
-                })
+                .map(|l| packet(l).map(|(pts, key)| (pts - (zero * tb).round(), key)))
                 .collect(),
             false => vec![],
         };
@@ -284,21 +311,7 @@ pub fn probe(path: &str) -> Info {
         let info = (lead, down, n, d, dur, tb, late, start, stamps.into(), early, track);
         (info, if text.is_empty() { AGAIN } else { u32::MAX })
     };
-    let known = || {
-        KNOWN.lock().unwrap().get_mut(path).and_then(|(info, left)| {
-            *left = left.checked_sub(1)?;
-            Some(info.clone())
-        })
-    };
-    known().unwrap_or_else(|| {
-        let turn = turn(path.into());
-        let _held = turn.lock();
-        known().unwrap_or_else(|| {
-            let made = make();
-            KNOWN.lock().unwrap().insert(path.into(), made.clone());
-            made.0
-        })
-    })
+    once(&KNOWN, path.into(), || path.into(), make)
 }
 
 fn lands(src: &str, at: f64, start: f64) -> f64 {
@@ -318,22 +331,7 @@ fn lands(src: &str, at: f64, start: f64) -> f64 {
         let pts = finite(&pts);
         (pts.map_or(at.max(start), |p| at + p), if pts.is_none() { AGAIN } else { u32::MAX })
     };
-    let key = (src.to_string(), at.to_bits());
-    let known = || {
-        LANDS.lock().unwrap().get_mut(&key).and_then(|(found, left)| {
-            *left = left.checked_sub(1)?;
-            Some(*found)
-        })
-    };
-    known().unwrap_or_else(|| {
-        let turn = turn(format!("{src}|{at}"));
-        let _held = turn.lock();
-        known().unwrap_or_else(|| {
-            let made = make();
-            LANDS.lock().unwrap().insert(key.clone(), made);
-            made.0
-        })
-    })
+    once(&LANDS, (src.into(), at.to_bits()), || format!("{src}|{at}"), make)
 }
 
 pub fn recheck(tl: &Timeline) {
@@ -601,13 +599,7 @@ fn keys(src: &str) -> Option<(Arc<[i64]>, i64)> {
         let told = memo(asked.clone(), || {
             let (told, whole) = output(&mut asking(&src, &track, "packet=pts,flags"))
                 .map_or_else(|_| (vec![], false), |o| (o.stdout, o.status.success() && o.stderr.is_empty()));
-            let packets: Vec<(f64, bool)> = String::from_utf8_lossy(&told)
-                .lines()
-                .filter_map(|l| {
-                    let (pts, flags) = l.split_once(',')?;
-                    Some((pts.parse::<f64>().ok().filter(|p| p.is_finite())?, flags.starts_with('K')))
-                })
-                .collect();
+            let packets: Vec<(f64, bool)> = String::from_utf8_lossy(&told).lines().filter_map(packet).collect();
             let first = packets.iter().map(|p| p.0).reduce(f64::min).unwrap_or(0.);
             let keys: Vec<i64> = packets
                 .iter()
@@ -646,6 +638,22 @@ fn recycle(spare: &mut Vec<Vec<u8>>, give: &Sender<Vec<u8>>, len: usize) {
 
 fn kept<K: Hash + Eq, V: Clone>(now: &mut HashMap<K, V>, was: &mut HashMap<K, V>, key: K, make: impl FnOnce() -> V) -> V {
     now.entry(key).or_insert_with_key(|k| was.remove(k).unwrap_or_else(make)).clone()
+}
+
+fn shrunk<'a>([now, was]: &'a mut [Shrunk; 2], px: &'a Px, size: (usize, usize), k: f64) -> Option<Small<'a>> {
+    if !(k > 0. && k < 0.6) {
+        return None;
+    }
+    let (_, levels, [most, _]) = now.entry(Arc::as_ptr(px) as usize).or_insert_with_key(|at| {
+        let Some((px, mut levels, [most, before])) = was.remove(at) else {
+            return (Arc::downgrade(px), vec![], [0.; 2]);
+        };
+        let larger = halvings(most).0.saturating_sub(1 + (most != before) as usize).min(KEPT - 1);
+        levels.iter_mut().take(larger).for_each(|l| *l = Level::default());
+        (px, levels, [0., most])
+    });
+    *most = most.max(k);
+    Small::new(px, size, levels, k)
 }
 
 fn inside(tl: &Timeline, id: u32, t: f64) -> Vec<&Clip> {
@@ -848,6 +856,7 @@ pub struct Preview {
     most_held: usize,
     was: (HashMap<String, Option<Px>>, HashMap<String, Laid>),
     mips: [HashMap<usize, Arc<Mips>>; 2],
+    small: [Shrunk; 2],
     groups: [HashMap<Spot, Held>; 2],
     lately: [HashMap<u32, (u8, bool)>; 2],
     twins: Vec<(Clip, String, Px)>,
@@ -893,6 +902,7 @@ impl Default for Preview {
             most_held: 0,
             was: Default::default(),
             mips: Default::default(),
+            small: Default::default(),
             groups: Default::default(),
             lately: Default::default(),
             twins: vec![],
@@ -1383,6 +1393,9 @@ impl Preview {
         let (tw, th, fps) = (tw as usize, th as usize, tl.fps);
         let len = cut[2] * cut[3] * 4;
         let i = nth(c, t, fps as f64) as usize;
+        if c.depth.is_none() && inky(c) && unseen(c, frame, (tw as f64, th as f64), i as f64) {
+            return None;
+        }
         if c.kind == Kind::Group {
             let cast = || tl.clips.iter().filter(|m| m.into == c.id && m.video && live(m, t));
             let flat = cast().all(frozen);
@@ -1459,6 +1472,11 @@ impl Preview {
                 Some(_) => [0; 4],
                 None => whole,
             };
+            let step = match c.depth.is_some() || matches!(c.scale, Val::Fixed(_)) {
+                true => 1,
+                false => 1 << (KEPT + 1),
+            };
+            let area = [area[0] / step * step, area[1] / step * step, area[2], area[3]];
             let (w, h) = (area[2] - area[0], area[3] - area[1]);
             let px = if area == raw.1 {
                 raw.0.clone()
@@ -1474,7 +1492,7 @@ impl Preview {
             if !still {
                 return window;
             }
-            let (px, [x, y, w, h]) = match (now == c.fx || c.depth.is_some()).then(|| crop(px.clone(), (w, h))) {
+            let (px, [x, y, w, h]) = match (now == c.fx || c.depth.is_some()).then(|| crop(px.clone(), (w, h), step)) {
                 Some(part) if !most(part.1[2], part.1[3]) => part,
                 _ => (px, [0, 0, w, h]),
             };
@@ -1716,7 +1734,7 @@ impl Preview {
         snap: bool,
     ) -> [usize; 4] {
         let ((w, h), q, turn) = ((pw as f64, ph as f64), grown(c, i as f64), c.rotate.at(i));
-        let mul = c.blend == "multiply";
+        let (mul, sized) = (c.blend == "multiply", !matches!(c.scale, Val::Fixed(_)));
         let skip = std::mem::take(&mut self.skip);
         let mid = |tw, th| match snap {
             true => {
@@ -1787,19 +1805,9 @@ impl Preview {
                     }
                 }
             }
-            return under(
-                out,
-                (pw, ph),
-                &px,
-                (sw, sh),
-                q * tw as f64 / sw as f64,
-                turn,
-                at,
-                a,
-                mul,
-                cut,
-                &skip,
-            );
+            let q = q * tw as f64 / sw as f64;
+            let small = shrunk(&mut self.small, &px, (cut[2], cut[3]), if sized { q } else { 1. });
+            return under(out, (pw, ph), &px, (sw, sh), q, turn, at, a, mul, cut, &skip, small);
         }
         if !c.fx.is_empty() {
             let mut own = vec![0; out.len()];
@@ -1848,16 +1856,23 @@ impl Preview {
         }
         let mut used = [0; 4];
         if !c.background.is_empty() {
-            let plate = Arc::new(text::flat(&c.background, tw * th));
-            let plate = c
-                .grade
-                .as_ref()
-                .map_or(plate.clone(), |g| grade::paint(g, plate, (*tw, *th), [0, 0, *tw, *th], vec![]));
-            used = blit(out, (pw, ph), &plate, (*tw, *th), q, turn, mid, a, mul, [0, 0, *tw, *th]);
+            let flat = || {
+                let plate = Arc::new(text::flat(&c.background, tw * th));
+                Some(match &c.grade {
+                    Some(g) => grade::paint(g, plate, (*tw, *th), [0, 0, *tw, *th], vec![]),
+                    None => plate,
+                })
+            };
+            let plate = kept(&mut self.stills, &mut self.was.0, format!("{}|plate", key()), flat).unwrap_or_default();
+            let (cut, small) = (
+                [0, 0, *tw, *th],
+                shrunk(&mut self.small, &plate, (*tw, *th), if sized { q } else { 1. }),
+            );
+            used = under(out, (pw, ph), &plate, (*tw, *th), q, turn, mid, a, mul, cut, &[], small);
         }
         for g in glyphs.iter().filter(|g| g.i < n && g.w > 0) {
             let mut at = (g.x as f64 + g.w as f64 / 2., g.y as f64 + g.h as f64 / 2.);
-            let (mut ps, mut pr, mut pa, mut dx, mut dy) = (1., 0., 1., 0., 0.);
+            let (mut ps, mut pr, mut pa, mut dx, mut dy, mut grows) = (1., 0., 1., 0., 0., sized);
             for j in of(g.i) {
                 let (p, b) = (&c.parts[j], boxes[j]);
                 let pc = ((b.0 + b.2) as f64 / 2., (b.1 + b.3) as f64 / 2.);
@@ -1865,9 +1880,11 @@ impl Preview {
                 at = (pc.0 + v.0, pc.1 + v.1);
                 (ps, pr, pa) = (ps * p.scale.at(i), pr + p.rotate.at(i), pa * p.opacity.at(i));
                 (dx, dy) = (dx + p.x.at(i) * w, dy + p.y.at(i) * h);
+                grows |= !matches!(p.scale, Val::Fixed(_));
             }
             let u = spin((at.0 - *tw as f64 / 2., at.1 - *th as f64 / 2.), q, turn);
-            let drawn = blit(
+            let small = shrunk(&mut self.small, &g.px, (g.w, g.h), if grows { q * ps } else { 1. });
+            let drawn = under(
                 out,
                 (pw, ph),
                 &g.px,
@@ -1878,6 +1895,8 @@ impl Preview {
                 (a * pa).min(1.),
                 mul,
                 [0, 0, g.w, g.h],
+                &[],
+                small,
             );
             used = join(used, drawn);
         }
@@ -1987,9 +2006,13 @@ impl Preview {
             }
             let hidden = !warm
                 && (a <= 0.
-                    || c.casts.is_empty() && ahead(&mul(&front.view, &turn(0.)), &front, size, 4.) == 0 && {
-                        let eyes = eyes.get_or_insert_with(&times);
-                        eyes.iter().all(|(s, e)| ahead(&mul(&e.view, &turn(*s)), e, size, 4.) == 0)
+                    || c.casts.is_empty() && {
+                        let mut all = |f: &dyn Fn(&(f64, Eye)) -> bool| f(&(0., front)) && eyes.get_or_insert_with(&times).iter().all(f);
+                        let span = if baked { size } else { (tw, th) };
+                        let off = || plane(&turn(0.), &front, (pw + 32, ph + 32), span).is_none_or(|(_, p)| p[0] == p[1] || p[2] == p[3]);
+                        let still = open == 0. || unmoved(c, i.saturating_sub(1), i + 1);
+                        inky(c) && still && off() && all(&|(_, e)| *e == front)
+                            || all(&|(s, e)| ahead(&mul(&e.view, &turn(*s)), e, size, 4.) == 0)
                     });
             let (left, whole) = self.lately[1].get(&c.id).copied().unwrap_or_default();
             if hidden && left == 0 {
@@ -2015,7 +2038,6 @@ impl Preview {
                 self.moved(&mut own, &bare, at, tl, (pw, ph), k, i, 1., false);
                 Some((Arc::new(straight(own)), (pw, ph), [0, 0, pw, ph], (tw, th), (1., 1.), [0; 4]))
             } else {
-                let up = matches!(c.kind, Kind::Text | Kind::Rect | Kind::Line | Kind::Path | Kind::Star);
                 let seen = [(0., &front), (-open / 2., &ends[0]), (open / 2., &ends[1])]
                     .map(|(a, e)| (pose(c, i as f64 + a, size, (tw, th), false), e));
                 let grain = |m: &Clip| m.fx.iter().any(|f| matches!(f, Fx::Noise(..) | Fx::Fractal { .. }));
@@ -2027,7 +2049,7 @@ impl Preview {
                     true => ((c.w as f64).max(size.0) / tw).min((c.h as f64).max(size.1) / th),
                     false => f64::INFINITY,
                 };
-                let fine = sharp(&seen, (tw, th), (up, c.projected() || small, c.projected())).min(most);
+                let fine = sharp(&seen, (tw, th), (inky(c), c.projected() || small, c.projected())).min(most);
                 let fill = fine < 1. && matches!(c.kind, Kind::Rect | Kind::Line | Kind::Image | Kind::Color);
                 let (fit, near) = ((size.0 * fine, size.1 * fine), tw * th * fine * fine / (size.0 * size.1));
                 let full = || {
@@ -2242,9 +2264,15 @@ impl Preview {
         };
         let lean = self.live && shots > 1;
         self.rough |= self.live && (shots > 1 || front.iris > 0.);
-        let calm = all.iter().all(|(_, e, lamps)| e.iris == 0. && lamps.is_empty());
+        let fixed = |j: usize| all.iter().all(|s| s.0[j] == all[0].0[j]);
+        let dark = all.iter().all(|s| s.2.is_empty());
+        let lone = |(_, e, lamps): &(_, Eye, Vec<Lamp>)| {
+            *e == all[0].1 && lamps.iter().zip(&all[0].2).all(|(a, b)| (a.at, a.way) == (b.at, b.way))
+        };
+        let lit = shots > 1 && all.iter().all(lone) && (0..flats.len()).all(|j| flats[j].0.casts.is_empty() || fixed(j));
+        let calm = all.iter().all(|s| s.1.iris == 0.) && (dark || lit);
         let still: Vec<bool> = (0..flats.len())
-            .map(|j| calm && all.iter().all(|s| s.0[j] == all[0].0[j]))
+            .map(|j| calm && fixed(j) && (dark || flats[j].7.is_none()))
             .collect();
         let area = |keep: bool| {
             let held = all[0].0.iter().zip(&still).filter(|f| *f.1 == keep);
@@ -2286,13 +2314,19 @@ impl Preview {
         let (all, mid, halt): (Vec<_>, _, _) = (
             all.iter()
                 .map(|(found, e, lamps)| {
-                    let loose = found.iter().enumerate().filter(|f| !still[f.0]).filter_map(laid);
+                    let loose = found.iter().enumerate().filter_map(|(j, s)| match still[j] {
+                        true if dark || flats[j].0.casts.is_empty() => None,
+                        true => laid((j, &s.map(|s| (s.0, [0; 4], s.2, s.3)))),
+                        false => laid((j, s)),
+                    });
                     (loose.collect::<Vec<_>>(), e, lamps)
                 })
                 .collect(),
             (size.0 / 2., size.1 / 2.),
             self.halt.clone(),
         );
+        let hush: Vec<Sheds> = all[0].2.iter().map(|l| l.sheds(&quiet, all[0].1, mid)).collect();
+        let calm: Shot = (&quiet, all[0].2, &hush, all[0].1);
         let pairs: Vec<_> = all
             .iter()
             .flat_map(|(sheets, e, lamps)| lamps.iter().map(move |l| (sheets, e, l)))
@@ -2311,7 +2345,7 @@ impl Preview {
             .map(|((sheets, e, lamps), sheds)| (&sheets[..], &lamps[..], &sheds[..], *e))
             .collect();
         spread(&mut out[used[1] * pw * 4..used[3] * pw * 4], pw * 4, |from, rows| {
-            cast(rows, (used[1] + from / (pw * 4), pw), &quiet, &shots, mid, (taps, lean), &halt);
+            cast(rows, (used[1] + from / (pw * 4), pw), &calm, &shots, mid, (taps, lean), &halt);
         });
         for (c, i, a) in ghosts {
             let (m, zoom) = view(tl, c, (i, 0.), size, seen);
@@ -2610,6 +2644,7 @@ impl Preview {
         self.at = t;
         let was = std::mem::replace(&mut self.was, (std::mem::take(&mut self.stills), std::mem::take(&mut self.texts)));
         self.mips[1] = std::mem::take(&mut self.mips[0]);
+        self.small[1] = std::mem::take(&mut self.small[0]);
         self.groups[1] = std::mem::take(&mut self.groups[0]);
         self.lately[1] = std::mem::take(&mut self.lately[0]);
         self.depths[1] = std::mem::take(&mut self.depths[0]);
@@ -2673,9 +2708,20 @@ mod tests {
     use super::*;
     use crate::{
         export::hold,
-        tests::{TIDY, clip, film, scratch, script, timeline},
+        pixels::READ,
+        tests::{TIDY, clip, film, grays, scratch, script, timeline, until},
     };
     use std::process::Command;
+
+    fn footage(file: impl AsRef<Path>, (w, h): (u32, u32), end: f64) -> Clip {
+        Clip {
+            src: file.as_ref().to_string_lossy().into(),
+            w,
+            h,
+            end,
+            ..clip("video", "")
+        }
+    }
 
     // while scrubbing, a broken or too-short low-res proxy file is skipped and the real video is shown instead
     #[test]
@@ -2692,13 +2738,7 @@ mod tests {
         let made = origami_lang::status(Command::new("mkfifo").arg(dir.join("pipe.LRF")));
         assert!(made.unwrap().success());
         let seen = |name: &str, t: f64| {
-            let c = Clip {
-                src: dir.join(format!("{name}.mp4")).to_string_lossy().into(),
-                w: 64,
-                h: 36,
-                end: 4.,
-                ..clip("video", "")
-            };
+            let c = footage(dir.join(format!("{name}.mp4")), (64, 36), 4.);
             let tl = timeline(30, (64, 36), 4., vec![c]);
             let mut pv = Preview {
                 fast: true,
@@ -2795,13 +2835,9 @@ mod tests {
         let file = scratch("montage").join("a.mp4");
         film(&file, "color=red:s=64x36:r=30:d=1", &[]);
         let clips = (0..8).map(|i| Clip {
-            src: file.to_string_lossy().into(),
-            w: 64,
-            h: 36,
             start: i as f64 * 0.1,
-            end: (i + 1) as f64 * 0.1,
             scale: Val::Fixed(1. - i as f64 * 0.05),
-            ..clip("video", "")
+            ..footage(&file, (64, 36), (i + 1) as f64 * 0.1)
         });
         let tl = timeline(30, (64, 36), 0.8, clips.collect());
         let mut pv = Preview::default();
@@ -2827,11 +2863,8 @@ mod tests {
         film(&file, "testsrc=s=64x36:r=30:d=1", &[]);
         let n = Preview::default().most + 2;
         let layer = |i: usize| Clip {
-            src: file.to_string_lossy().into(),
-            w: 64,
-            h: 36,
             scale: Val::Fixed(1. - i as f64 * 0.1),
-            ..clip("video", "")
+            ..footage(&file, (64, 36), 1.)
         };
         let tl = timeline(30, (64, 36), 1., (0..n).map(layer).collect());
         let mut pv = Preview::default();
@@ -2856,12 +2889,8 @@ mod tests {
         film(&file, "testsrc=s=64x36:r=30:d=4", &[]);
         let n = Preview::default().most * 3;
         let layer = |i: usize| Clip {
-            src: file.to_string_lossy().into(),
-            w: 64,
-            h: 36,
-            end: 4.,
             scale: Val::Fixed(1. - i as f64 * 0.04),
-            ..clip("video", "")
+            ..footage(&file, (64, 36), 4.)
         };
         let tl = timeline(30, (64, 36), 4., (0..n).map(layer).collect());
         let (mut back, mut played, mut ids) = (Preview::default(), Preview::default(), vec![]);
@@ -2888,13 +2917,7 @@ mod tests {
         for (ink, path) in [("red", &file), ("blue", &take)] {
             film(path, &format!("color={ink}:s=64x36:r=30:d=2"), &[]);
         }
-        let c = Clip {
-            src: file.to_string_lossy().into(),
-            w: 64,
-            h: 36,
-            end: 2.,
-            ..clip("video", "")
-        };
+        let c = footage(&file, (64, 36), 2.);
         let tl = timeline(30, (64, 36), 2., vec![c]);
         let mut pv = Preview::default();
         let blue = |pv: &mut Preview| pv.frame(&tl, 1., (64, 36))[(18 * 64 + 32) * 4] > 128;
@@ -2915,18 +2938,7 @@ mod tests {
         ] {
             let file = dir.join(name);
             film(&file, src, &[codec, &["-bf", "3", "-g", "24", "-pix_fmt", "yuv420p"]].concat());
-            let tl = timeline(
-                30,
-                (64, 36),
-                2.,
-                vec![Clip {
-                    src: file.to_string_lossy().into(),
-                    w: 64,
-                    h: 36,
-                    end: 2.,
-                    ..clip("video", "")
-                }],
-            );
+            let tl = timeline(30, (64, 36), 2., vec![footage(&file, (64, 36), 2.)]);
             let mut played = Preview::default();
             let wrong: Vec<usize> = (0..60)
                 .filter(|k| played.frame(&tl, *k as f64 / 30., (64, 36)) != Preview::default().frame(&tl, *k as f64 / 30., (64, 36)))
@@ -2941,18 +2953,7 @@ mod tests {
     fn stepping_back_reads_ahead() {
         let file = scratch("back").join("a.mp4");
         film(&file, "testsrc=s=64x36:r=30:d=4", &[]);
-        let tl = timeline(
-            30,
-            (64, 36),
-            4.,
-            vec![Clip {
-                src: file.to_string_lossy().into(),
-                w: 64,
-                h: 36,
-                end: 4.,
-                ..clip("video", "")
-            }],
-        );
+        let tl = timeline(30, (64, 36), 4., vec![footage(&file, (64, 36), 4.)]);
         let (mut back, mut played) = (Preview::default(), Preview::default());
         let shown = |pv: &mut Preview, k: i64| pv.frame(&tl, k as f64 / 30., (64, 36));
         let mut stepped: Vec<_> = (60..=100).rev().map(|k| shown(&mut back, k)).collect();
@@ -2978,12 +2979,8 @@ mod tests {
             film(f, "testsrc=s=64x36:r=30:d=2", &[]);
         }
         let part = |i: usize| Clip {
-            src: files[i].to_string_lossy().into(),
-            w: 64,
-            h: 36,
             start: 2. * i as f64,
-            end: 2. * i as f64 + 2.,
-            ..clip("video", "")
+            ..footage(&files[i], (64, 36), 2. * i as f64 + 2.)
         };
         let tl = timeline(30, (64, 36), 4., vec![part(0), part(1)]);
         let (mut back, mut played) = (Preview::default(), Preview::default());
@@ -3006,18 +3003,7 @@ mod tests {
     fn dead_decoders_are_replaced() {
         let file = scratch("dead").join("a.mp4");
         film(&file, "testsrc=s=64x36:r=30:d=4", &[]);
-        let tl = timeline(
-            30,
-            (64, 36),
-            4.,
-            vec![Clip {
-                src: file.to_string_lossy().into(),
-                w: 64,
-                h: 36,
-                end: 4.,
-                ..clip("video", "")
-            }],
-        );
+        let tl = timeline(30, (64, 36), 4., vec![footage(&file, (64, 36), 4.)]);
         let (mut cut, mut played) = (Preview::default(), Preview::default());
         let shown = |pv: &mut Preview, k: i64| pv.frame(&tl, k as f64 / 30., (64, 36));
         let mut seen: Vec<_> = (0..40).map(|k| shown(&mut cut, k)).collect();
@@ -3057,13 +3043,9 @@ mod tests {
                 "{name}"
             );
             let part = |start: f64, src_in: f64| Clip {
-                src: src.clone(),
-                w: 64,
-                h: h as u32,
                 start,
-                end: start + 0.5,
                 src_in,
-                ..clip("video", "")
+                ..footage(&src, (64, h as u32), start + 0.5)
             };
             let tl = timeline(30, (64, h as u32), 1., vec![part(0., 0.5), part(0.5, 0.1)]);
             let want = |k: usize| plain[if k < 15 { k + 15 } else { k - 12 }];
@@ -3091,13 +3073,7 @@ mod tests {
     fn stills_read_only_their_frame() {
         let file = scratch("still-frame").join("a.mp4");
         film(&file, "testsrc2=s=320x180:r=30:d=3", &[]);
-        let first = Clip {
-            src: file.to_string_lossy().into(),
-            w: 320,
-            h: 180,
-            end: 2.,
-            ..clip("video", "")
-        };
+        let first = footage(&file, (320, 180), 2.);
         let again = Clip {
             src_in: 0.1,
             opacity: Val::Fixed(0.5),
@@ -3107,14 +3083,11 @@ mod tests {
         let mut pv = Preview::default();
         (pv.wait, pv.once) = (true, true);
         assert!(pv.frame(&tl, 1., (320, 180)) == Preview::default().frame(&tl, 1., (320, 180)));
-        let from = std::time::Instant::now();
         let running = |pv: &mut Preview| {
             let all = pv.decoders.iter_mut().flat_map(|(_, d)| d.child.as_mut());
             all.map(|c| c.try_wait().unwrap().is_none()).filter(|&r| r).count()
         };
-        while running(&mut pv) > 0 && from.elapsed() < std::time::Duration::from_secs(10) {
-            thread::sleep(std::time::Duration::from_millis(10));
-        }
+        until(|| running(&mut pv) == 0);
         assert_eq!((pv.decoders.len(), running(&mut pv)), (2, 0));
         assert!(pv.frame(&tl, 1.5, (320, 180)) == Preview::default().frame(&tl, 1.5, (320, 180)));
     }
@@ -3125,12 +3098,8 @@ mod tests {
         let file = scratch("waiting").join("a.mp4");
         film(&file, "testsrc2=s=1920x1080:r=30:d=2", &[]);
         let layer = |scale: f64| Clip {
-            src: file.to_string_lossy().into(),
-            w: 1920,
-            h: 1080,
-            end: 2.,
             scale: Val::Fixed(scale),
-            ..clip("video", "")
+            ..footage(&file, (1920, 1080), 2.)
         };
         let tl = timeline(30, (1920, 1080), 2., vec![layer(1.), layer(0.05)]);
         let mut pv = Preview::default();
@@ -3151,18 +3120,7 @@ mod tests {
     fn playing_reads_ahead() {
         let file = scratch("ahead").join("a.mp4");
         film(&file, "testsrc=s=256x144:r=30:d=1", &[]);
-        let tl = timeline(
-            30,
-            (256, 144),
-            1.,
-            vec![Clip {
-                src: file.to_string_lossy().into(),
-                w: 256,
-                h: 144,
-                end: 1.,
-                ..clip("video", "")
-            }],
-        );
+        let tl = timeline(30, (256, 144), 1., vec![footage(&file, (256, 144), 1.)]);
         let mut pv = Preview::default();
         let ids = |pv: &Preview| {
             pv.decoders
@@ -3187,18 +3145,7 @@ mod tests {
         let file = scratch("gap").join("a.mp4");
         film(&file, "testsrc=s=512x288:r=30:d=4", &["-g", "300", "-sc_threshold", "0"]);
         let src: String = file.to_string_lossy().into();
-        let tl = timeline(
-            30,
-            (512, 288),
-            4.,
-            vec![Clip {
-                src: src.clone(),
-                w: 512,
-                h: 288,
-                end: 4.,
-                ..clip("video", "")
-            }],
-        );
+        let tl = timeline(30, (512, 288), 4., vec![footage(&src, (512, 288), 4.)]);
         let ids = |pv: &Preview| {
             pv.decoders
                 .iter()
@@ -3208,12 +3155,7 @@ mod tests {
         let mut pv = Preview::default();
         pv.frame(&tl, 0., (128, 72));
         let first = ids(&pv);
-        for _ in 0..500 {
-            if keys(&src).is_some() {
-                break;
-            }
-            thread::sleep(std::time::Duration::from_millis(10));
-        }
+        until(|| keys(&src).is_some());
         let far = pv.frame(&tl, 2., (128, 72));
         assert_eq!((first.len(), ids(&pv), pv.frames.len()), (1, first, 2));
         assert!(far == Preview::default().frame(&tl, 2., (128, 72)));
@@ -3225,24 +3167,8 @@ mod tests {
         let file = scratch("open").join("a.mp4");
         film(&file, "testsrc=s=64x36:r=30:d=2", &["-bf", "2", "-g", "30", "-sc_threshold", "0"]);
         let src: String = file.to_string_lossy().into();
-        let tl = timeline(
-            30,
-            (64, 36),
-            2.,
-            vec![Clip {
-                src: src.clone(),
-                w: 64,
-                h: 36,
-                end: 2.,
-                ..clip("video", "")
-            }],
-        );
-        for _ in 0..500 {
-            if keys(&src).is_some() {
-                break;
-            }
-            thread::sleep(std::time::Duration::from_millis(10));
-        }
+        let tl = timeline(30, (64, 36), 2., vec![footage(&src, (64, 36), 2.)]);
+        until(|| keys(&src).is_some());
         let mut pv = Preview::default();
         let read = (0..=35).map(|i| pv.frame(&tl, i as f64 / 30., (64, 36))).last();
         assert_eq!(begin(&src, 35), 32);
@@ -3255,12 +3181,7 @@ mod tests {
         let file = scratch("kept").join("a.mp4");
         film(&file, "testsrc=s=64x36:r=30:d=2", &["-bf", "2", "-g", "30", "-sc_threshold", "0"]);
         let src: String = file.to_string_lossy().into();
-        for _ in 0..500 {
-            if keys(&src).is_some() {
-                break;
-            }
-            thread::sleep(std::time::Duration::from_millis(10));
-        }
+        until(|| keys(&src).is_some());
         let kept = key(&asking(&src, "v", "packet=pts,flags"), &src).map(|k| k + "\nkeys");
         assert_eq!(memo(kept, || (String::new(), false)), "0 30");
     }
@@ -3273,12 +3194,7 @@ mod tests {
         let src: String = file.to_string_lossy().into();
         let asked = || key(&asking(&src, "v", "packet=pts,flags"), &src).map(|k| k + "\nkeys");
         let kept = |asked: Option<String>| memo(asked, || (String::new(), false));
-        let wait = || {
-            let busy = || SCANS.lock().unwrap().contains(&src);
-            (0..500)
-                .take_while(|_| busy())
-                .for_each(|_| thread::sleep(std::time::Duration::from_millis(10)));
-        };
+        let wait = || until(|| !SCANS.lock().unwrap().contains(&src));
         let (gate, was) = (turn(src.clone()), asked());
         let held = gate.lock();
         assert!(keys(&src).is_none());
@@ -3311,10 +3227,7 @@ mod tests {
         fs::write(&file, &bytes[..bytes.len() / 2]).unwrap();
         let src: String = file.to_string_lossy().into();
         assert!(keys(&src).is_none());
-        let busy = || SCANS.lock().unwrap().contains(&src);
-        (0..500)
-            .take_while(|_| busy())
-            .for_each(|_| thread::sleep(std::time::Duration::from_millis(10)));
+        until(|| !SCANS.lock().unwrap().contains(&src));
         let kept = key(&asking(&src, "v", "packet=pts,flags"), &src).map(|k| k + "\nkeys");
         assert!(memo(kept, || ("unread".into(), false)) == "unread" && keys(&src).is_some());
     }
@@ -3326,10 +3239,7 @@ mod tests {
         film(&file, "testsrc=s=64x36:r=30:d=2", &["-c:v", "prores_ks"]);
         let src: String = file.to_string_lossy().into();
         assert!(keys(&src).is_none());
-        let busy = || SCANS.lock().unwrap().contains(&src);
-        (0..500)
-            .take_while(|_| busy())
-            .for_each(|_| thread::sleep(std::time::Duration::from_millis(10)));
+        until(|| !SCANS.lock().unwrap().contains(&src));
         let kept = key(&asking(&src, "v", "packet=pts,flags"), &src).map(|k| k + "\nkeys");
         assert!(memo(kept, || ("unread".into(), false)).is_empty() && keys(&src).is_none());
     }
@@ -3345,12 +3255,8 @@ mod tests {
             film(Path::new(f), "testsrc=s=64x36:r=30:d=1", &[]);
         }
         let part = |i: usize| Clip {
-            src: files[i].clone(),
-            w: 64,
-            h: 36,
             start: i as f64,
-            end: i as f64 + 1.,
-            ..clip("video", "")
+            ..footage(&files[i], (64, 36), i as f64 + 1.)
         };
         let tl = timeline(30, (64, 36), 3., (0..3).map(part).collect());
         let mut pv = Preview {
@@ -3395,17 +3301,12 @@ mod tests {
         lands(&path, 0.38, 0.);
         film(&file, "color=black:s=64x36:r=30:d=1,geq=lum='N*12':cb=128:cr=128", &["-bf", "2"]);
         let c = Clip {
-            src: path,
-            w: 64,
-            h: 36,
-            end: 0.2,
             src_in: 0.38,
             opacity: Val::Fixed(0.999),
-            ..clip("video", "")
+            ..footage(&path, (64, 36), 0.2)
         };
         crate::render(&timeline(30, (64, 36), 0.2, vec![c]), &out, &Default::default(), |_| {}).unwrap();
-        let px = output(ffmpeg().args(["-v", "error", "-i", &out, "-f", "rawvideo", "-pix_fmt", "gray", "-"]));
-        let first = px.unwrap().stdout[18 * 64 + 32];
+        let first = grays(&out)[18 * 64 + 32];
         assert!(first.abs_diff(12 * 12) < 5, "{first}");
     }
 
@@ -3417,13 +3318,9 @@ mod tests {
         let path = file.to_string_lossy().into_owned();
         let clips: Vec<Clip> = (0..6)
             .map(|i| Clip {
-                src: path.clone(),
-                w: 64,
-                h: 36,
                 start: i as f64 * 0.2,
-                end: (i + 1) as f64 * 0.2,
                 src_in: 0.1 + i as f64 * 0.13,
-                ..clip("video", "")
+                ..footage(&path, (64, 36), (i + 1) as f64 * 0.2)
             })
             .collect();
         let tl = timeline(30, (64, 36), 1.2, clips);
@@ -3447,13 +3344,9 @@ mod tests {
         film(&file, "testsrc=s=64x36:r=30:d=2", &["-bf", "2"]);
         let path = file.to_string_lossy().into_owned();
         let cut = |i: usize, start: f64| Clip {
-            src: path.clone(),
-            w: 64,
-            h: 36,
             start,
-            end: start + 0.2,
             src_in: 0.1 + i as f64 * 0.13,
-            ..clip("video", "")
+            ..footage(&path, (64, 36), start + 0.2)
         };
         let tl = timeline(
             30,
@@ -3580,18 +3473,7 @@ mod tests {
             "color=black:s=64x36:r=25:d=2,format=yuv444p,geq=lum='16+4*N':cb=128:cr=128",
             &[],
         );
-        let tl = timeline(
-            30,
-            (64, 36),
-            2.,
-            vec![Clip {
-                src: path.clone(),
-                w: 64,
-                h: 36,
-                end: 2.,
-                ..clip("video", "")
-            }],
-        );
+        let tl = timeline(30, (64, 36), 2., vec![footage(&path, (64, 36), 2.)]);
         let shown = |pv: &mut Preview| (0..30).map(|k| pv.frame(&tl, k as f64 / 30., (64, 36))).collect::<Vec<_>>();
         let mut pv = Preview::default();
         shown(&mut pv);
@@ -3610,13 +3492,10 @@ mod tests {
         let args = ["-v", "error", "-itsoffset", "0.7", "-i", &base, "-f", "lavfi", "-i", "sine=d=6"];
         let args = [&args[..], &["-c:v", "copy", &late]].concat();
         assert!(origami_lang::status(ffmpeg().args(args)).unwrap().success());
-        let script = "settings({ size: [64, 36] })\nvideo('late.mp4').trim(4.1667, 4.9).speed(3)";
-        fs::write(dir.join("edit.js"), script).unwrap();
-        let tl = origami_lang::eval(&dir.join("edit.js"), true, crate::footprint).unwrap();
+        let tl = script(&dir, "settings({ size: [64, 36] })\nvideo('late.mp4').trim(4.1667, 4.9).speed(3)");
         let out = dir.join("out.mp4").to_string_lossy().to_string();
         crate::render(&tl, &out, &Default::default(), |_| {}).unwrap();
-        let args = ["-v", "error", "-i", &out, "-f", "rawvideo", "-pix_fmt", "gray", "-"];
-        let px = output(ffmpeg().args(args)).unwrap().stdout;
+        let px = grays(&out);
         let frame = |lum: u8| (lum as f64 * 219. / 255. / 8.).round() as i64;
         let made: Vec<i64> = px.chunks(64 * 36).map(|f| frame(f[18 * 64 + 32])).collect();
         let shown = |k| frame(Preview::default().frame(&tl, k as f64 / 30., (64, 36))[(18 * 64 + 32) * 4]);
@@ -3654,8 +3533,7 @@ mod tests {
             ];
             let marks = ["-disposition:v:0", first, "-disposition:v:1", second, &path(name)];
             assert!(origami_lang::status(ffmpeg().args(args).args(marks)).unwrap().success());
-            fs::write(dir.join("edit.js"), format!("settings({{ size: [64, 36] }})\nvideo('{name}')")).unwrap();
-            let tl = origami_lang::eval(&dir.join("edit.js"), true, crate::footprint).unwrap();
+            let tl = script(&dir, &format!("settings({{ size: [64, 36] }})\nvideo('{name}')"));
             assert_eq!(tl.clips[0].w == 64, blue, "{name}");
             let out = path("out.mp4");
             crate::render(&tl, &out, &Default::default(), |_| {}).unwrap();
@@ -3698,13 +3576,10 @@ mod tests {
             ("a.mpg", 30, "trim(2.5)", 45),
             ("a.mpg", 24, "trim(0.72, 2.2)", 36),
         ] {
-            let script = format!("settings({{ fps: {fps}, size: [64, 36] }})\nvideo('{file}').{trim}");
-            fs::write(dir.join("edit.js"), script).unwrap();
-            let tl = origami_lang::eval(&dir.join("edit.js"), true, crate::footprint).unwrap();
+            let tl = script(&dir, &format!("settings({{ fps: {fps}, size: [64, 36] }})\nvideo('{file}').{trim}"));
             let out = dir.join("out.mp4").to_string_lossy().to_string();
             crate::render(&tl, &out, &Default::default(), |_| {}).unwrap();
-            let args = ["-v", "error", "-i", &out, "-f", "rawvideo", "-pix_fmt", "gray", "-"];
-            let px = output(ffmpeg().args(args)).unwrap().stdout;
+            let px = grays(&out);
             let mut played = Preview::default();
             let wrong: Vec<usize> = (0..px.len() / (64 * 36))
                 .filter(|k| {
@@ -3751,13 +3626,13 @@ mod tests {
                 (lead(&path) > 0., sealed(&path, 1., 3.), sealed(&path, 0., 0.5)),
                 (marked, !marked, true)
             );
-            let script = format!("settings({{ size: [64, 36] }})\nvideo('{file}').trim(1.966667, 2.1)");
-            fs::write(dir.join("edit.js"), script).unwrap();
-            let tl = origami_lang::eval(&dir.join("edit.js"), true, crate::footprint).unwrap();
+            let tl = script(
+                &dir,
+                &format!("settings({{ size: [64, 36] }})\nvideo('{file}').trim(1.966667, 2.1)"),
+            );
             let out = dir.join("out.mp4").to_string_lossy().to_string();
             crate::render(&tl, &out, &Default::default(), |_| {}).unwrap();
-            let args = ["-v", "error", "-i", &out, "-f", "rawvideo", "-pix_fmt", "gray", "-"];
-            let px = output(ffmpeg().args(args)).unwrap().stdout;
+            let px = grays(&out);
             let made: Vec<u8> = px.chunks(64 * 36).map(|f| f[18 * 64 + 32]).collect();
             let shown = (0..4).map(|k| Preview::default().frame(&tl, k as f64 / 30., (64, 36))[(18 * 64 + 32) * 4]);
             let frames = |lums: Vec<u8>| lums.iter().map(|l| (*l as f64 * 219. / 510.).round() as i64).collect::<Vec<_>>();
@@ -3767,9 +3642,10 @@ mod tests {
                 "{file}"
             );
             if marked {
-                let script = format!("settings({{ size: [64, 36] }})\nvideo('{file}').trim(2.133333, 2.4).speed(8)");
-                fs::write(dir.join("edit.js"), script).unwrap();
-                let tl = origami_lang::eval(&dir.join("edit.js"), true, crate::footprint).unwrap();
+                let tl = script(
+                    &dir,
+                    &format!("settings({{ size: [64, 36] }})\nvideo('{file}').trim(2.133333, 2.4).speed(8)"),
+                );
                 crate::render(&tl, &out, &Default::default(), |_| {}).unwrap();
             }
         }
@@ -3787,12 +3663,10 @@ mod tests {
         let more = [&["-f", "lavfi", "-i", "sine=d=2", "-shortest", "-pix_fmt", "yuv420p"], &codec[..]].concat();
         film(&dir.join("a.flv"), &src, &more);
         for (trim, first, frames) in [("", 0, 61), (".trim(0.1, 1.5)", 3, 42)] {
-            fs::write(dir.join("edit.js"), format!("settings({{ size: [64, 36] }})\nvideo('a.flv'){trim}")).unwrap();
-            let tl = origami_lang::eval(&dir.join("edit.js"), true, crate::footprint).unwrap();
+            let tl = script(&dir, &format!("settings({{ size: [64, 36] }})\nvideo('a.flv'){trim}"));
             let out = dir.join("out.mp4").to_string_lossy().to_string();
             crate::render(&tl, &out, &Default::default(), |_| {}).unwrap();
-            let args = ["-v", "error", "-i", &out, "-f", "rawvideo", "-pix_fmt", "gray", "-"];
-            let px = output(ffmpeg().args(args)).unwrap().stdout;
+            let px = grays(&out);
             let mut played = Preview::default();
             let wrong: Vec<usize> = (0..px.len() / (64 * 36))
                 .filter(|k| {
@@ -4319,6 +4193,34 @@ stack(stack(rect(60, 40, { color: '#ff8800' })).merge().depth(1).opacity(t => Ma
         );
     }
 
+    // under a light that stands still, clips that stand still are shaded once while small clips move:
+    // the ground and the shadow on it come out the same however fast a small clip flies past,
+    // and a small clip moving inside the shadow of a still clip is still darkened by it
+    #[test]
+    fn still_clips_under_a_still_light_are_shaded_once() {
+        let dir = scratch("shaded-once");
+        let shot = |to: f64, casts: &str| {
+            let src = format!(
+                "settings({{ fps: 30, size: [160, 90], shutter: 180 }})
+stack(color('#04050a'), rect(150, 80, {{ color: '#d0d0d0' }}).centered().pos(0.5, 0.5).depth(1),
+  rect(30, 30).centered().pos(0.3, 0.6).depth(0.5){casts},
+  rect(6, 6, {{ color: '#ff2020' }}).centered().pos(keys([0, 0.29], [1, 0.31]), 0.6).depth(0.55),
+  rect(4, 4, {{ color: '#2ad8ff' }}).centered().pos(keys([0, 0.2], [1, {to}]), 0.2).depth(0.5),
+  light({{ shadow: true }}).rotateY(30), camera({{ lens: 24 }})).for(1)"
+            );
+            Preview::default().frame(&crate::tests::script(&dir, &src), 0.5, (160, 90))
+        };
+        let (slow, fast, bare, below) = (
+            shot(0.4, ".casts('only')"),
+            shot(0.9, ".casts('only')"),
+            shot(0.4, ".opacity(0)"),
+            160 * 4 * 40,
+        );
+        let reds = |px: &[u8]| px.chunks(4).filter(|p| p[2] > 0x80 && p[1] < 0x40).count();
+        assert!(slow[..below] != fast[..below] && slow[below..] == fast[below..]);
+        assert!(reds(&slow) == 0 && reds(&bare) > 0, "{} {}", reds(&slow), reds(&bare));
+    }
+
     // a big 3d shape is drawn only where it can reach the frame, with or without a vignette, and not at all when it is
     // off screen, and looks the same
     #[test]
@@ -4466,12 +4368,8 @@ stack(stack(rect(60, 40, { color: '#ff8800' })).merge().depth(1).opacity(t => Ma
             ..clip("group", "")
         };
         let c = Clip {
-            src: file.to_string_lossy().into(),
             into: 7,
-            w: 64,
-            h: 36,
-            end: 2.,
-            ..clip("video", "")
+            ..footage(&file, (64, 36), 2.)
         };
         let dot = Clip {
             into: 7,
@@ -4591,6 +4489,96 @@ stack(stack(rect(60, 40, { color: '#ff8800' })).merge().depth(1).opacity(t => Ma
             [vec![9], vec![9, 5], vec![5, 7], vec![5, 7]]
         );
         assert!(left(1, 9).is_empty());
+    }
+
+    // a layer held small keeps only the copies it is drawn from, and one whose size sways makes none of them again
+    #[test]
+    fn small_layers_keep_the_copies_they_draw() {
+        let (px, mut small): (Px, [Shrunk; 2]) = (Arc::new(vec![255; 64 * 64 * 4]), Default::default());
+        let mut held = |ks: &[f64]| {
+            small[1] = std::mem::take(&mut small[0]);
+            for &k in ks {
+                assert!(shrunk(&mut small, &px, (64, 64), k).is_some());
+            }
+            let levels = &small[0].values().next().unwrap().1;
+            levels.iter().map(|l| (l.0.len(), l.0.as_ptr() as usize)).collect::<Vec<_>>()
+        };
+        let sizes = |levels: Vec<(usize, usize)>| levels.iter().map(|l| l.0).collect::<Vec<_>>();
+        assert_eq!(sizes(held(&[0.1 + 1e-9])), [0, 0, 256]);
+        assert_eq!(sizes(held(&[0.1, 0.4])), [4096, 0, 256]);
+        assert_eq!(held(&[0.1, 0.4]), held(&[0.1, 0.4]));
+        let swayed = [0.21, 0.19, 0.21, 0.19].map(|k| held(&[k])[..2].to_vec());
+        assert!(swayed.iter().all(|l| *l == swayed[0]));
+        held(&[0.1]);
+        held(&[0.1]);
+        assert_eq!(sizes(held(&[0.1])), [0, 0, 256]);
+    }
+
+    // a layer growing from nothing or shrinking to nothing reads its picture three times or so for all its copies
+    #[test]
+    fn growing_layers_read_their_picture_a_few_times() {
+        let (w, h) = (70, 90);
+        let px: Px = Arc::new(vec![255; w * h * 4]);
+        let grown: Vec<f64> = (0..=60).map(|i| (i as f64 / 60.).powi(4)).collect();
+        for ks in [grown.clone(), grown.into_iter().rev().collect()] {
+            let mut small: [Shrunk; 2] = Default::default();
+            READ.set(0);
+            for k in ks {
+                small[1] = std::mem::take(&mut small[0]);
+                shrunk(&mut small, &px, (w, h), k);
+            }
+            let read = READ.get();
+            assert!((w * h..w * h * 7 / 2).contains(&read), "{read} pixels read");
+        }
+    }
+
+    // clips outside the frame are not drawn, flat or in 3D, until they come in; one that casts a shadow still is
+    #[test]
+    fn clips_outside_the_frame_are_not_drawn() {
+        let dir = scratch("outside");
+        let made = |shutter: u32, more: &str| {
+            let around = ["-1, 0.5", "2, 0.5", "0.5, -1", "0.5, 2"].map(|at| {
+                let kinds = ["text('out', { size: 12 })", "rect(20, 9, { radius: 3 })", "star(5, 9, 4)"];
+                kinds.map(|c| format!("{c}.centered().pos({at}).rotate(20){more}")).join(", ")
+            });
+            let tl = script(
+                &dir,
+                &format!(
+                    "settings({{ size: [160, 90], shutter: {shutter} }})\nstack(color('#203040'), {}).for(1)",
+                    around.join(", ")
+                ),
+            );
+            let mut pv = Preview::default();
+            pv.frame(&tl, 0.5, (160, 90));
+            pv.stills.keys().filter(|k| !k.starts_with("#203040")).count()
+        };
+        assert_eq!(
+            [made(0, ""), made(0, ".depth(0.1)"), made(180, ".depth(0.1)"), made(0, ".blur(2)")],
+            [0; 4]
+        );
+        assert_eq!(made(0, ".depth(0.1).casts()"), 3);
+        let tl = script(
+            &dir,
+            "settings({ size: [160, 90] })\nstack(text('in', { size: 30 }).pos(t => 1.5 - t, 0.4), text('in', { size: 31 }).pos(t => t * 2 - 1, 0.1).depth(0)).for(1)",
+        );
+        let mut pv = Preview::default();
+        let lit = [0., 0.9].map(|t| pv.frame(&tl, t, (160, 90)).chunks_exact(4).any(|p| p[0] > 200));
+        assert_eq!(lit, [false, true]);
+    }
+
+    // what stays still in a merged group shown small does not shimmer when another member moves the group's edge
+    #[test]
+    fn small_groups_hold_still() {
+        let dir = scratch("holdstill");
+        let tl = script(
+            &dir,
+            "settings({ size: [320, 180] })\nstack(stack(text('small words\\nthat stay', { size: 30 }).pos(0.6, 0.4), rect(30, 20).pos(t => 0.5 - Math.floor(t * 30 + 0.01) / 320, t => 0.3 - Math.floor(t * 30 + 0.01) / 180)).merge().scale(t => t < 0.01 ? 1 : 0.3)).for(0.7)",
+        );
+        let (mut pv, words) = (Preview::default(), [172, 84, 210, 108]);
+        let shown: Vec<_> = (1..20)
+            .map(|i| lift(&pv.frame(&tl, i as f64 / 30., (320, 180)), [0, 0, 320, 180], words))
+            .collect();
+        assert!(shown[0].iter().any(|v| *v > 90) && shown.iter().all(|px| *px == shown[0]));
     }
 
     // while playing, a blurred clip shown small is blurred at that small size, close to the exact still picture
@@ -4983,14 +4971,10 @@ stack(stack(rect(60, 40, { color: '#ff8800' })).merge().depth(1).opacity(t => Ma
             film(f, "testsrc=s=64x36:r=30:d=1", &[]);
         }
         let layer = |i: usize| Clip {
-            src: files[i].to_string_lossy().into(),
-            w: 64,
-            h: 36,
-            end: 2.,
             speed: 0.5,
             opacity: Val::Fixed([1., 0.5, 1.][i]),
             scale: Val::Fixed([1., 1., 0.5][i]),
-            ..clip("video", "")
+            ..footage(&files[i], (64, 36), 2.)
         };
         let tl = |n: usize| timeline(30, (64, 36), 2., (0..n).map(layer).collect());
         assert_eq!(hold(&tl(1), (64, 36), 1.), 2 * 64 * 36 * 4);
@@ -5021,8 +5005,7 @@ stack(stack(rect(60, 40, { color: '#ff8800' })).merge().depth(1).opacity(t => Ma
             "text('H', { size: 30 }).each('char', () => ({})).look('look.cube')",
         ] {
             cube(1.);
-            std::fs::write(dir.join("edit.js"), format!("settings({{ size: [64, 36] }})\n{src}")).unwrap();
-            let tl = origami_lang::eval(&dir.join("edit.js"), false, crate::footprint).unwrap();
+            let tl = script(&dir, &format!("settings({{ size: [64, 36] }})\n{src}"));
             let mut pv = Preview::default();
             let was = pv.frame(&tl, 0., (64, 36));
             cube(0.5);

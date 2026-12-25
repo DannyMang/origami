@@ -73,7 +73,7 @@ mod tests {
     // searching a line of four hundred thousand letters finds every match quickly
     #[gpui::test]
     fn long_lines_search_quickly(cx: &mut gpui::TestAppContext) {
-        let (view, cx) = cx.add_window_view(|_, cx| crate::fresh(cx.focus_handle(), vec![]));
+        let (view, cx) = crate::tests::shown(cx, false, |_, _| {});
         view.update(cx, |o, _| {
             (o.lines, o.finding) = (vec!["\u{e9}a".repeat(200_000)], Some("a".into()));
             o.aim();

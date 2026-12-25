@@ -420,6 +420,7 @@ impl Lamp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::{eye, sheet};
     use crate::{cast::Mips, space::plane};
 
     fn map(px: Vec<u8>, lens: Lens, span: [usize; 4]) -> Map {
@@ -442,26 +443,13 @@ mod tests {
             (160., 90.),
             Mips::new(Arc::new(vec![255; 40 * 30 * 4]), (40, 30), [0, 0, 40, 30], [0; 4], true),
         );
-        let e = Eye {
-            view: [[1., 0., 0., -160.], [0., 1., 0., -90.], [0., 0., 1., 400.]],
-            zoom: 400.,
-            focus: 400.,
-            iris: 0.,
-            lens: 0.,
-        };
+        let e = eye(0.);
         let sheet = |world: Mat, casts: bool| {
             let (back, span) = plane(&world, &e, (320, 180), (40., 30.)).unwrap();
             Sheet {
-                mips: &mips,
-                depth: None,
                 casts,
                 takes: 1,
-                back,
-                span,
-                alpha: 1.,
-                mul: false,
-                cut: None,
-                nth: 0,
+                ..sheet(&mips, back, span)
             }
         };
         let turned = |deg: f64, at: [f64; 3]| {
@@ -546,24 +534,11 @@ mod tests {
             (160., 90.),
             Mips::new(Arc::new(vec![255; 40 * 30 * 4]), (40, 30), [0, 0, 40, 30], [0; 4], true),
         );
-        let e = Eye {
-            view: [[1., 0., 0., -160.], [0., 1., 0., -90.], [0., 0., 1., 400.]],
-            zoom: 400.,
-            focus: 400.,
-            iris: 0.,
-            lens: 0.,
-        };
+        let e = eye(0.);
         let sheet = |world: Mat, casts: bool| Sheet {
-            mips: &mips,
-            depth: None,
             casts,
             takes: 1,
-            back: plane(&world, &e, (320, 180), (40., 30.)).unwrap().0,
-            span: [0, 320, 0, 180],
-            alpha: 1.,
-            mul: false,
-            cut: None,
-            nth: 0,
+            ..sheet(&mips, plane(&world, &e, (320, 180), (40., 30.)).unwrap().0, [0, 320, 0, 180])
         };
         let sheets = [
             sheet([[1., 0., 0., 60.], [0., 1., 0., 40.], [0., 0., 1., 0.]], true),
@@ -596,24 +571,11 @@ mod tests {
             (160., 90.),
             Mips::new(Arc::new(vec![255; 40 * 30 * 4]), (40, 30), [0, 0, 40, 30], [0; 4], true),
         );
-        let e = Eye {
-            view: [[1., 0., 0., -160.], [0., 1., 0., -90.], [0., 0., 1., 400.]],
-            zoom: 400.,
-            focus: 400.,
-            iris: 0.,
-            lens: 0.,
-        };
+        let e = eye(0.);
         let sheet = |world: Mat| Sheet {
-            mips: &mips,
-            depth: None,
             casts: true,
             takes: 1,
-            back: plane(&world, &e, (320, 180), (40., 30.)).unwrap().0,
-            span: [0, 320, 0, 180],
-            alpha: 1.,
-            mul: false,
-            cut: None,
-            nth: 0,
+            ..sheet(&mips, plane(&world, &e, (320, 180), (40., 30.)).unwrap().0, [0, 320, 0, 180])
         };
         let sheets = [
             sheet([[1., 0., 0., 140.], [0., 1., 0., 120.], [0., 0., 1., 0.]]),
@@ -649,24 +611,11 @@ mod tests {
             (160., 90.),
             Mips::new(Arc::new(vec![255; 40 * 30 * 4]), (40, 30), [0, 0, 40, 30], [0; 4], true),
         );
-        let sharp = Eye {
-            view: [[1., 0., 0., -160.], [0., 1., 0., -90.], [0., 0., 1., 400.]],
-            zoom: 400.,
-            focus: 400.,
-            iris: 0.,
-            lens: 50.,
-        };
+        let sharp = eye(0.);
         let sheet = |world: Mat, casts: bool| Sheet {
-            mips: &mips,
-            depth: None,
             casts,
             takes: 1,
-            back: plane(&world, &sharp, (320, 180), (40., 30.)).unwrap().0,
-            span: [0, 320, 0, 180],
-            alpha: 1.,
-            mul: false,
-            cut: None,
-            nth: 0,
+            ..sheet(&mips, plane(&world, &sharp, (320, 180), (40., 30.)).unwrap().0, [0, 320, 0, 180])
         };
         let sheets = [
             sheet([[1., 0., 0., 60.], [0., 1., 0., 40.], [0., 0., 1., 0.]], true),

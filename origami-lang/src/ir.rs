@@ -117,6 +117,10 @@ impl Val {
         }
     }
 
+    pub fn fixed(&self) -> bool {
+        matches!(self, Self::Fixed(_))
+    }
+
     pub fn max(&self) -> f64 {
         match self {
             Self::Fixed(v) => *v,
@@ -158,6 +162,12 @@ pub struct Joint {
     pub rotate: Val,
     pub pitch: Val,
     pub yaw: Val,
+}
+
+impl Joint {
+    pub fn vals(&self) -> [&Val; 7] {
+        [&self.x, &self.y, &self.z, &self.scale, &self.rotate, &self.pitch, &self.yaw]
+    }
 }
 
 fn zero() -> Val {
