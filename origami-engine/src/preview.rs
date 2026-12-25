@@ -1090,9 +1090,14 @@ impl Preview {
         };
         let drawn = |c: &&'a Clip| c.kind == Kind::Image && c.into == 0 && c.video && c.scale.max() > 0. && !over(c);
         let mut new: Vec<_> = tl.clips.iter().filter(drawn).filter(|c| live(c, t)).map(sized).collect();
-        new.retain(|(src, tw, th, _)| !self.stills.keys().any(|k| k.starts_with(&key(src, *tw, *th))));
         new.sort();
         new.dedup();
+        let mut names: Vec<&String> = self.stills.keys().collect();
+        names.sort_unstable();
+        new.retain(|(src, tw, th, _)| {
+            let key = key(src, *tw, *th);
+            !names.get(names.partition_point(|n| **n < key)).is_some_and(|n| n.starts_with(&key))
+        });
         let mut new: Vec<_> = new
             .into_iter()
             .map(|(src, tw, th, native)| (src, tw, th, native, self.soon.remove(&key(src, tw, th)), None))
