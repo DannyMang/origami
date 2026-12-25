@@ -1,6 +1,6 @@
 use crate::{
     lut::spread,
-    pixels::shows,
+    pixels::{shown, shows},
     shade::{Lamp, Sheds, near, onto, seen},
     space::{Eye, Flat},
 };
@@ -528,7 +528,7 @@ impl Sheet<'_> {
         match self.cut {
             None => 1.,
             Some((px, [x0, y0, x1, y1], how)) => match (x0..x1).contains(&x) && (y0..y1).contains(&y) {
-                true => shows(&px[((y - y0) * (x1 - x0) + x - x0) * 4..][..4], how),
+                true => shown(px, (y - y0) * (x1 - x0) + x - x0, how),
                 false => shows(&[0; 4], how),
             },
         }

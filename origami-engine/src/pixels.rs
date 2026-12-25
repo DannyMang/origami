@@ -611,6 +611,25 @@ pub fn shows(m: &[u8], (luma, flip): (bool, bool)) -> f64 {
     (if flip { 255. - key } else { key }) / 255.
 }
 
+pub fn keyed(px: &[u8], w: usize, area: [usize; 4], luma: bool) -> Vec<u8> {
+    if luma {
+        return lift(px, [0, 0, w, px.len() / 4 / w], area);
+    }
+    let [x0, y0, x1, y1] = area;
+    let mut out = Vec::with_capacity((x1 - x0) * (y1 - y0));
+    for y in y0..y1 {
+        out.extend(px[(y * w + x0) * 4..(y * w + x1) * 4].as_chunks::<4>().0.iter().map(|p| p[3]));
+    }
+    out
+}
+
+pub fn shown(px: &[u8], i: usize, how: (bool, bool)) -> f64 {
+    match how.0 {
+        true => shows(&px[i * 4..][..4], how),
+        false => shows(&[0, 0, 0, px[i]], how),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
