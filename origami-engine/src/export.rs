@@ -1,5 +1,5 @@
 use crate::place::{bent, place, plain};
-use crate::preview::{Preview, exact, flat, head, last, lead, learn, mark, probe, rate, recheck, sealed, torn, track, warm, zero};
+use crate::preview::{Preview, exact, flat, head, last, lead, learn, mark, probe, rate, recheck, sealed, torn, track, voice, warm, zero};
 use crate::{
     grade,
     lut::{Lut, bands},
@@ -465,7 +465,8 @@ fn graph(
                 false => (format!("aresample={FILL},{},", tempo(c.speed)), "48000".into()),
             };
             let mut s = format!(
-                "[{n}:a]{trim}{},{pace}volume='{}*if(eq(nb_channels,1),sqrt(2),1)',aresample={rate},aformat=channel_layouts=stereo",
+                "[{n}:{}]{trim}{},{pace}volume='{}*if(eq(nb_channels,1),sqrt(2),1)',aresample={rate},aformat=channel_layouts=stereo",
+                voice(&c.src),
                 synced(late, c.speed),
                 c.gain
             );
@@ -1911,6 +1912,49 @@ file tone.mov
         let drawn = crate::peaks(&path.to_string_lossy());
         let drawn = edges(drawn.iter().enumerate().filter(|p| *p.1 > 0.3).map(|p| p.0 as f64 / 20.).collect());
         assert!(near(&drawn, &[0.3, 1.25, 1.9, 2.85]), "{drawn:?}");
+    }
+
+    // a file with several sound tracks is heard on the one marked as the default, or the first if none is, in
+    // the export, in playback and in the drawn waveform
+    #[test]
+    fn files_sound_their_default_track() {
+        let _tidy = TIDY.read();
+        let dir = scratch("two-sounds");
+        let path = |name: &str| dir.join(name).to_string_lossy().to_string();
+        film(&dir.join("quiet.m4a"), "anullsrc=r=48000:cl=stereo", &["-t", "1", "-c:a", "aac"]);
+        film(&dir.join("loud.m4a"), "sine=r=48000:d=1", &["-c:a", "aac"]);
+        for (name, first, second, loud) in [
+            ("second.mp4", "0", "default", true),
+            ("second.mkv", "0", "default", true),
+            ("first.mp4", "default", "0", false),
+            ("both.mkv", "default", "default", false),
+            ("none.mkv", "0", "0", false),
+        ] {
+            let args = own(&[
+                "-v",
+                "error",
+                "-i",
+                &path("quiet.m4a"),
+                "-i",
+                &path("loud.m4a"),
+                "-map",
+                "0:a",
+                "-map",
+                "1:a",
+            ]);
+            let marks = ["-c", "copy", "-disposition:a:0", first, "-disposition:a:1", second, &path(name)];
+            assert!(origami_lang::status(ffmpeg().args(args).args(marks)).unwrap().success());
+            let tl = script(&dir, &format!("settings({{ size: [64, 36] }})\nsound('{name}')"));
+            let out = path("out.mp4");
+            render(&tl, &out, &Opts::default(), |_| {}).unwrap();
+            let heard = |args: Vec<String>| {
+                let pcm = origami_lang::output(ffmpeg().args(["-v", "error"]).args(args)).unwrap().stdout;
+                pcm.chunks_exact(4).any(|s| f32::from_le_bytes(s.try_into().unwrap()).abs() > 0.03)
+            };
+            let made = heard(own(&["-i", &out, "-f", "f32le", "-"]));
+            let drawn = crate::peaks(&path(name)).iter().any(|p| *p > 0.3);
+            assert_eq!([made, heard(audio_args(&tl, 0., 48000, 1.)), drawn], [loud; 3], "{name}");
+        }
     }
 
     // a very short piece of sound at a high speed exports and plays, also when its first block of sound is one sample

@@ -166,6 +166,27 @@ fn ask(path: &str, stream: &str, show: &str) -> String {
     told(asking(path, stream, show), path)
 }
 
+const STREAMS: &str = "stream=codec_name,codec_type,has_b_frames,pix_fmt,r_frame_rate,avg_frame_rate,time_base,start_time,duration:stream_disposition=default:format=format_name,start_time";
+
+fn main<'a>(text: &'a str, kind: &str) -> (usize, Vec<&'a str>) {
+    let mark = if kind == "video" { 9 } else { 7 };
+    let all = text.lines().map(|l| l.split(',').collect::<Vec<_>>());
+    let mut all: Vec<_> = all
+        .filter(|s| s.get(1) == Some(&kind) && s.get(mark).is_some_and(|m| !m.is_empty()))
+        .collect();
+    let track = all.iter().position(|s| s[mark] == "1").unwrap_or(0);
+    (track, if all.is_empty() { vec![] } else { all.swap_remove(track) })
+}
+
+pub fn voice(src: &str) -> String {
+    let told = if Path::new(src).is_file() {
+        ask(src, "", STREAMS)
+    } else {
+        String::new()
+    };
+    format!("a:{}", main(&told, "audio").0)
+}
+
 pub fn track(src: &str) -> String {
     format!("v:{}", if Path::new(src).is_file() { probe(src).10 } else { 0 })
 }
@@ -266,14 +287,11 @@ pub fn sealed(src: &str, from: f64, to: f64) -> bool {
 
 pub fn probe(path: &str) -> Info {
     let make = || {
-        let show = "stream=codec_name,has_b_frames,pix_fmt,r_frame_rate,avg_frame_rate,time_base,start_time,duration:stream_disposition=default:format=format_name,start_time";
-        let text = ask(path, "v", show);
-        let marked = |l: &&str| l.split(',').nth(8).is_some_and(|d| !d.is_empty());
-        let streams: Vec<&str> = text.lines().filter(marked).collect();
-        let track = streams.iter().position(|l| l.split(',').nth(8) == Some("1")).unwrap_or(0);
-        let mut cols = streams.get(track).copied().unwrap_or_default().split(',');
+        let text = ask(path, "", STREAMS);
+        let (track, cols) = main(&text, "video");
+        let mut cols = cols.into_iter();
         let mut col = || cols.next().unwrap_or_default();
-        let (codec, late, pix, real, rate) = (col(), col(), col(), col(), col());
+        let (codec, _, late, pix, real, rate) = (col(), col(), col(), col(), col(), col());
         let (tb, first, dur) = (col().strip_prefix("1/"), col(), col());
         let (format, zero) = text.lines().last().unwrap_or_default().rsplit_once(',').unwrap_or_default();
         let (n, d) = rate.split_once('/').unwrap_or_default();
@@ -532,6 +550,8 @@ pub fn peaks(path: &str) -> Vec<f32> {
         "error",
         "-i",
         path,
+        "-map",
+        &format!("0:{}", voice(path)),
         "-t",
         DAY,
         "-af",
