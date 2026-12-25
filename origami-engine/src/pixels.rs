@@ -239,11 +239,11 @@ fn lay(d: &mut [u8], sum: [f64; 4], a: f64, mul: bool) {
     d[3] = (d[3] as f64 + back * sum[3] * a) as u8;
 }
 
-pub fn wider(top: &mut Vec<(usize, usize)>, more: Vec<(usize, usize)>) {
+pub fn wider(top: &mut Vec<(usize, usize)>, more: &[(usize, usize)]) {
     if top.is_empty() {
-        return *top = more;
+        return *top = more.to_vec();
     }
-    for (a, b) in top.iter_mut().zip(more) {
+    for (a, &b) in top.iter_mut().zip(more) {
         *a = match (a.1 > a.0, b.1 > b.0) {
             (false, _) => b,
             (_, false) => *a,
@@ -344,7 +344,7 @@ pub fn blit(
     mul: bool,
     part: [usize; 4],
 ) -> [usize; 4] {
-    under(out, size, src, from, k, deg, at, a, mul, part, &[], None)
+    under(out, size, src, from, k, deg, at, a, mul, part, &[], &[], None)
 }
 
 pub fn under(
@@ -359,6 +359,7 @@ pub fn under(
     mul: bool,
     part: [usize; 4],
     skip: &[(usize, usize)],
+    own: &[(usize, usize)],
     small: Option<Small>,
 ) -> [usize; 4] {
     if !(k > 0. && a > 0.) || out.is_empty() {
@@ -417,6 +418,26 @@ pub fn under(
     };
     let first = cols.first().filter(|_| k == 1. && cols.iter().all(|u| u.fract() == 0.));
     let lay = |d: &mut [u8], sum: [f64; 4]| lay(d, sum, a, mul);
+    let dots = |row: &mut [u8], lo: usize, hi: usize, dy: f64, flat: f64| {
+        let (mut x, mut gap) = (lo, 0);
+        while x < hi {
+            let (u, v) = match cols.get(x - x0) {
+                Some(&u) => (u, flat),
+                None => uv(x as f64 + 0.5 - cx, dy),
+            };
+            let (sum, d) = (fx::taps(src, part, u, v), &mut row[x * 4..x * 4 + 4]);
+            x += 1;
+            if sum[3] == 0. {
+                gap += 1;
+                if gap > 3 {
+                    x += clear(x, u, v);
+                }
+                continue;
+            }
+            gap = 0;
+            lay(d, sum);
+        }
+    };
     let paint = |from: usize, rows: &mut [u8]| {
         for (y, row) in (y0 + from / (pw * 4)..).zip(rows.chunks_exact_mut(pw * 4)) {
             let dy = y as f64 + 0.5 - cy;
@@ -427,6 +448,7 @@ pub fn under(
                 inked(flat).unwrap_or((x0, x0))
             };
             let ((s0, s1), left) = (skip.get(y).copied().unwrap_or_default(), lo);
+            let (o0, o1) = own.get(y).copied().filter(|_| !cols.is_empty()).unwrap_or_default();
             for (lo, hi) in [(lo, hi.min(s0)), (lo.max(s1), hi)] {
                 if let Some(s) = &small {
                     let v = uv(left as f64 + 0.5 - cx, dy);
@@ -455,24 +477,17 @@ pub fn under(
                     }
                     continue;
                 }
-                let (mut x, mut gap) = (lo, 0);
-                while x < hi {
-                    let (u, v) = match cols.get(x - x0) {
-                        Some(&u) => (u, flat),
-                        None => uv(x as f64 + 0.5 - cx, dy),
-                    };
-                    let (sum, d) = (fx::taps(src, part, u, v), &mut row[x * 4..x * 4 + 4]);
-                    x += 1;
-                    if sum[3] == 0. {
-                        gap += 1;
-                        if gap > 3 {
-                            x += clear(x, u, v);
-                        }
-                        continue;
-                    }
-                    gap = 0;
-                    lay(d, sum);
+                let from = lo.max(o0).min(hi);
+                let (mut x, to) = (from, hi.min(o1).max(from));
+                dots(row, lo, from, dy, flat);
+                while x < to {
+                    dots(row, x, x + 1, dy, flat);
+                    let (ink, f) = (*row[x * 4..].first_chunk::<4>().unwrap(), cols[x - x0] - cols[x - x0].floor());
+                    let n = cols[x + 1 - x0..to - x0].iter().take_while(|c| **c - c.floor() == f).count();
+                    row[x * 4 + 4..(x + 1 + n) * 4].as_chunks_mut().0.fill(ink);
+                    x += n + 1;
                 }
+                dots(row, to, hi, dy, flat);
             }
         }
     };
@@ -635,7 +650,8 @@ pub fn shown(px: &[u8], i: usize, how: (bool, bool)) -> f64 {
 mod tests {
     use super::*;
 
-    // what lies under a solid shape is left out where that shape covers it, and no byte changes
+    // what lies under a solid shape is left out where that shape covers it, the shape itself is filled there
+    // without being resampled, and no byte changes
     #[test]
     fn covered_pixels_are_left_out() {
         let disc = |n: usize, ink: [u8; 3]| -> Vec<u8> {
@@ -670,9 +686,24 @@ mod tests {
                     n % 7 == 0,
                     [0, 0, 90, 90],
                     skip,
+                    &[],
                     Small::new(&low, (90, 90), &mut levels, k),
                 );
-                blit(&mut out, (128, 128), src, (60, 60), 1., 0., at(11), 1., false, part);
+                under(
+                    &mut out,
+                    (128, 128),
+                    src,
+                    (60, 60),
+                    1.,
+                    0.,
+                    at(11),
+                    1.,
+                    false,
+                    part,
+                    &[],
+                    skip,
+                    None,
+                );
                 out
             };
             assert_eq!(draw(&cover), draw(&[]), "{n}");
@@ -787,6 +818,7 @@ mod tests {
                 1.,
                 false,
                 [0, 0, w, h],
+                &[],
                 &[],
                 small,
             );

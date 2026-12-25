@@ -893,6 +893,7 @@ pub struct Preview {
     ups: [HashMap<usize, (Px, Arc<Up>)>; 2],
     spare: Vec<Vec<u8>>,
     skip: Vec<(usize, usize)>,
+    own: Vec<(usize, usize)>,
     blank: Vec<Vec<u8>>,
     stamps: HashMap<String, (Option<(u64, SystemTime)>, Option<bool>)>,
     at: f64,
@@ -940,6 +941,7 @@ impl Default for Preview {
             ups: Default::default(),
             spare: vec![],
             skip: vec![],
+            own: vec![],
             blank: vec![],
             stamps: HashMap::new(),
             at: -1.,
@@ -1801,7 +1803,7 @@ impl Preview {
     ) -> [usize; 4] {
         let ((w, h), q, turn) = ((pw as f64, ph as f64), grown(c, i as f64), c.rotate.at(i));
         let (mul, sized) = (c.blend == "multiply", !matches!(c.scale, Val::Fixed(_)));
-        let skip = std::mem::take(&mut self.skip);
+        let (skip, own) = (std::mem::take(&mut self.skip), std::mem::take(&mut self.own));
         let mid = |tw, th| match snap {
             true => {
                 let (.., x, y) = place(c, (w, h), k);
@@ -1873,7 +1875,7 @@ impl Preview {
             }
             let q = q * tw as f64 / sw as f64;
             let small = shrunk(&mut self.small, &px, (cut[2], cut[3]), if sized { q } else { 1. });
-            return under(out, (pw, ph), &px, (sw, sh), q, turn, at, a, mul, cut, &skip, small);
+            return under(out, (pw, ph), &px, (sw, sh), q, turn, at, a, mul, cut, &skip, &own, small);
         }
         if !c.fx.is_empty() {
             let mut own = vec![0; out.len()];
@@ -1934,7 +1936,7 @@ impl Preview {
                 [0, 0, *tw, *th],
                 shrunk(&mut self.small, &plate, (*tw, *th), if sized { q } else { 1. }),
             );
-            used = under(out, (pw, ph), &plate, (*tw, *th), q, turn, mid, a, mul, cut, &[], small);
+            used = under(out, (pw, ph), &plate, (*tw, *th), q, turn, mid, a, mul, cut, &[], &[], small);
         }
         for g in glyphs.iter().filter(|g| g.i < n && g.w > 0) {
             let mut at = (g.x as f64 + g.w as f64 / 2., g.y as f64 + g.h as f64 / 2.);
@@ -1961,6 +1963,7 @@ impl Preview {
                 (a * pa).min(1.),
                 mul,
                 [0, 0, g.w, g.h],
+                &[],
                 &[],
                 small,
             );
@@ -2529,12 +2532,11 @@ impl Preview {
             self.carry(&b.3);
             (deep, self.backdrop) = (still, Some(b));
         }
-        let (mut over, mut top, mut room) = (vec![vec![]; all.len()], vec![], 1 << 27);
+        let (mut over, mut runs, mut top, mut room) = (vec![vec![]; all.len()], vec![vec![]; all.len()], vec![], 1 << 27);
         for j in (if self.look.is_none() { still } else { all.len() }..all.len()).rev() {
             over[j].clone_from(&top);
-            if j > still {
-                wider(&mut top, self.cover(all[j], tl, t, (pw, ph), k, &mut room));
-            }
+            runs[j] = self.cover(all[j], tl, t, (pw, ph), k, &mut room);
+            wider(&mut top, &runs[j]);
         }
         for (j, c) in all.iter().enumerate() {
             if j < deep || self.look.is_some() && c.depth.is_none() {
@@ -2549,8 +2551,10 @@ impl Preview {
                 if !over[j].is_empty() && !plain(c) {
                     self.skip = std::mem::take(&mut over[j]);
                 }
+                self.own = std::mem::take(&mut runs[j]);
                 used = join(used, self.one(out, c, tl, t, (pw, ph), k));
                 self.skip.clear();
+                self.own.clear();
                 if j + 1 == still {
                     let names = self.stills.keys().chain(self.texts.keys()).cloned().collect();
                     let (cast, spots) = (
