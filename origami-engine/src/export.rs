@@ -397,7 +397,7 @@ fn graph(
             });
             let paint = solid && mask.is_none();
             if fills == b0 && fills > 0 && !paint {
-                f.push(format!("[b{b0}]scale={w}:{h}:flags=neighbor:reset_sar=1[b{}]", b0 + 1));
+                f.push(format!("[b{b0}]scale={w}:{h}:flags=neighbor[b{}]", b0 + 1));
                 b0 += 1;
             }
             fills += usize::from(fills == b0 && paint);
@@ -513,7 +513,7 @@ fn graph(
     if video {
         let cut = part.map_or(String::new(), |(a, b)| format!(",trim=start_frame={a}:end_frame={b}"));
         let base = match fills > 0 && b0 > fills {
-            true => format!("2x2:r={}:d={}{cut},format=yuv420p", tl.fps, tl.duration),
+            true => format!("2x2:sar={w}/{h}:r={}:d={}{cut},format=yuv420p", tl.fps, tl.duration),
             false => format!("{w}x{h}:r={}:d={}{cut}", tl.fps, tl.duration),
         };
         f.insert(0, format!("color=black:s={base}[b0]"));
