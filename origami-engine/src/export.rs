@@ -411,11 +411,8 @@ fn graph(
                                 false => "",
                             };
                             let (fps, (fr, fd, tb)) = (tl.fps as f64, rate(&c.src, tl.fps as f64));
-                            let early = match timing::slack(fps, (fr, fd, tb), !probe(&c.src).8.is_empty()) {
-                                0 => "",
-                                _ => "setpts=PTS-1,",
-                            };
-                            let grid = format!(",{early}fps={}:round=up", tl.fps);
+                            let early = timing::slack(fps, (fr, fd, tb), !probe(&c.src).8.is_empty());
+                            let grid = format!(",setpts=PTS-{early},fps={}:round=up", tl.fps);
                             let pad = format!("tpad=stop=-1:stop_mode=clone,{held}");
                             (flat(&c.src), pad, c.speed, fine, grid, fr / fd * c.speed / fps)
                         }

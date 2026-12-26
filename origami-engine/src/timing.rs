@@ -11,7 +11,10 @@ fn ticks(s: f64, tb: f64) -> f64 {
 }
 
 pub fn slack(fps: f64, (n, d, tb): (f64, f64, f64), uneven: bool) -> i64 {
-    (tb >= 2. * fps && (uneven || (tb * d / n).fract() != 0.)) as i64
+    match tb >= 2. * fps && (uneven || (tb * d / n).fract() != 0.) {
+        true => (tb / fps / 5.).floor().max(1.) as i64,
+        false => 0,
+    }
 }
 
 fn frame(pts: f64, slack: i64, fps: f64, tb: f64) -> i64 {
@@ -334,7 +337,7 @@ mod tests {
             shown(uneven, (0., 2.7, 0.5, 1.), 30., &[0, 1, 2, 3, 4, 5, 6, 7]),
             [10, 11, 11, 12, 13, 13, 14, 15]
         );
-        assert_eq!(shown(uneven, (0., 1.334, 1., 1.5), 24., &[0, 1, 2, 3, 31]), [20, 21, 22, 23, 59]);
+        assert_eq!(shown(uneven, (0., 1.334, 1., 1.5), 24., &[0, 1, 2, 3, 31]), [20, 21, 23, 24, 59]);
         assert_eq!(shown(uneven, (0., 0.466667, 8.5, 1.), 30., &[0, 1, 2, 13]), [170, 171, 171, 179]);
         assert_eq!(
             shown(sixty, (0., 3., 0., 1.), 30., &[0, 1, 2, 3, 4, 5, 6, 7]),
