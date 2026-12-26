@@ -3883,8 +3883,10 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
     }
 
     // reverse marks a video or a sound to play backwards without moving or trimming it, wherever it is written
-    // in the chain, a second reverse cancels the first and every repeat of a loop is marked; a stack, a cat or
-    // a merged group refuses it on its line, and so does more than 10 minutes of sound
+    // in the chain, a second reverse cancels the first and every repeat of a loop is marked; a reversed clip cut
+    // short by for, by its group or as the last repeat keeps the start of what it would have played, so the later
+    // part of its source; a stack, a cat or a merged group refuses it on its line, and so does more than 10
+    // minutes of sound
     #[test]
     fn reverse_marks_one_clip() {
         let dir = media("reverse");
@@ -3897,6 +3899,16 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
         assert_eq!(marks("video('v.mp4').trim(0.5, 1.5).reverse().reverse()"), [(false, 0., 1., 0.5)]);
         assert_eq!(marks("sound('a.wav').reverse().loop(2)"), [(true, 0., 2., 0.), (true, 2., 4., 0.)]);
         assert_eq!(marks("stack(video('v.mp4'), text('x').reverse())")[1], (true, 0., 2., 0.));
+        assert_eq!(marks("video('v.mp4').reverse().for(0.5)"), [(true, 0., 0.5, 1.5)]);
+        assert_eq!(marks("stack(video('v.mp4').reverse()).for(1)"), [(true, 0., 1., 1.)]);
+        assert_eq!(
+            marks("video('v.mp4').trim(0, 2).reverse().loop(3).for(5)"),
+            [(true, 0., 2., 0.), (true, 2., 4., 0.), (true, 4., 5., 1.)]
+        );
+        assert_eq!(
+            marks("video('v.mp4').trim(0, 1).reverse().speed(2).for(0.25)"),
+            [(true, 0., 0.25, 0.5)]
+        );
         let long = [
             "-f",
             "lavfi",
@@ -3921,12 +3933,12 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
                 "line 2: reverse plays one clip backwards, not a stack or cat: reverse the clips inside",
             ),
             (
-                "stack(video('v.mp4')).merge().reverse()",
-                "line 1: reverse plays one clip backwards, not a stack or cat",
-            ),
-            (
                 "text('x').for(1)\nsound('long.m4a')\n  .reverse()",
                 "line 3: reverse plays up to 10 minutes of sound backwards, and long plays 60",
+            ),
+            (
+                "stack(video('v.mp4')).merge().reverse()",
+                "line 1: reverse plays one clip backwards, not a stack or cat",
             ),
         ] {
             assert!(fails(&dir, src).starts_with(says), "{src}: {}", fails(&dir, src));

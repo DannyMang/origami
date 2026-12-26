@@ -74,7 +74,8 @@ video("clips/waterfall.mp4").trim(0, 6).speed(2)
 
 Plays the clip backwards: the same part of the video or sound, last frame first. The clip keeps its place and its length. A video's sound plays backwards with it; add `mute()` to drop it.
 
-- `trim`, `for` and `speed` choose the part and its pace as before, wherever `reverse` is written in the chain: `clip.trim(2, 5).reverse()` and `clip.reverse().trim(2, 5)` both play from 5 seconds back to 2.
+- `trim` and `speed` choose the part and its pace as before, wherever `reverse` is written in the chain: `clip.trim(2, 5).reverse()` and `clip.reverse().trim(2, 5)` both play from 5 seconds back to 2.
+- A reversed clip that is cut short loses the end of what it plays, as a forward clip does. `clip.trim(0, 10).reverse().for(4)` plays from 10 seconds back to 6, and so does the clip when its `stack` or `cat` ends after 4 seconds, or when a `for` after `loop` cuts its last repeat.
 - Only the footage turns round. Keys, fades and effects still run forwards, and with [`fps`](#fps) the steps still count from the clip's start.
 - With [`loop`](#loop), every repeat plays backwards.
 - Text, shapes and images look the same either way.

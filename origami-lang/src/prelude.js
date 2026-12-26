@@ -728,8 +728,8 @@
       stop = ends(d, t, stop)
       veils = veil(veils, d.whole, t, upto(t + d.loop * n, stop), true)
       for (let i = 0; i < d.loop && t + i * n < stop - 1e-9; i++) {
-        const s = t + i * n
-        out.push({ __proto__: base, ...d, start: s, end: upto(t + (i + 1) * n, stop), into, veils, matte: cut(d, s, upto(n, stop - s), out) })
+        const s = t + i * n, end = upto(t + (i + 1) * n, stop), lost = d.back ? (d.out == null ? n : (d.out - d.in) / d.speed) - (end - s) : 0
+        out.push({ __proto__: base, ...d, in: lost > 1e-9 ? d.in + lost * d.speed : d.in, start: s, end, into, veils, matte: cut(d, s, upto(n, stop - s), out) })
       }
       return
     }
