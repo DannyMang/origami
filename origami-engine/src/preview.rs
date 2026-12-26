@@ -387,7 +387,7 @@ fn aim<'a>(clips: impl Iterator<Item = &'a Clip>) {
     let mut seeks: Vec<(String, f64, f64)> = clips
         .filter(|c| c.kind == Kind::Video && Path::new(&c.src).is_file())
         .filter_map(|c| match probe(&c.src) {
-            (.., late, start, _, false, _) if late > 0 => Some((c.src.clone(), c.src_in, start)),
+            (.., late, start, _, false, _) if late > 0 => Some((c.src.clone(), c.src_in + shift(&c.src), start)),
             _ => None,
         })
         .filter(|(src, at, _)| !LANDS.lock().unwrap().contains_key(&(src.clone(), at.to_bits())))
@@ -427,6 +427,13 @@ pub fn head(src: &str) -> f64 {
     }
 }
 
+pub fn shift(src: &str) -> f64 {
+    match Path::new(src).is_file().then(|| probe(src)) {
+        Some((.., start, _, _, _)) if start > 0.025 => start,
+        _ => 0.,
+    }
+}
+
 fn seek(src: &str, at: f64) -> (Vec<String>, String) {
     match at < head(src) {
         true => (vec![], format!("trim=start={at},setpts=PTS-{at}/TB,")),
@@ -453,7 +460,7 @@ pub fn zero(src: &str) -> String {
 pub fn last(src: &str) -> Option<(f64, f64)> {
     match Path::new(src).is_file().then(|| probe(src)) {
         Some((_, _, n, d, dur, _, _, start, ..)) if n > 0. && d > 0. && dur > 0. => {
-            Some((start + ((dur * n / d + 1e-3).round().max(1.) - 1.) * d / n, d / n))
+            Some((start - shift(src) + ((dur * n / d + 1e-3).round().max(1.) - 1.) * d / n, d / n))
         }
         _ => None,
     }
@@ -536,7 +543,7 @@ pub fn thumb(path: &str, t: f64, w: usize, h: usize, native: bool) -> Option<Vec
         if t == 0. && png(path) {
             return still(path, w, h, false);
         }
-        let ((lead, down, ..), (seek, cut), stream) = (probe(path), seek(path, t), format!("0:{}", track(path)));
+        let ((lead, down, ..), (seek, cut), stream) = (probe(path), seek(path, t + shift(path)), format!("0:{}", track(path)));
         let (vf, seek): (_, Vec<&str>) = (cut + &sized(path, down, w, h), seek.iter().map(String::as_str).collect());
         let grab = |seek: &[&str]| {
             raw(
@@ -559,9 +566,9 @@ pub fn thumb(path: &str, t: f64, w: usize, h: usize, native: bool) -> Option<Vec
 const DAY: &str = if cfg!(test) { "60" } else { "86400" };
 
 pub fn peaks(path: &str) -> Vec<f32> {
+    let from = shift(path).to_string();
+    let skip: &[&str] = if from == "0" { &[] } else { &["-ss", &from] };
     let args = [
-        "-v",
-        "error",
         "-i",
         path,
         "-map",
@@ -583,6 +590,8 @@ pub fn peaks(path: &str) -> Vec<f32> {
     ];
     let made = start(
         ffmpeg()
+            .args(["-v", "error"])
+            .args(skip)
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -1015,16 +1024,26 @@ impl Preview {
             c.src.clone()
         };
         let ((n, d, tb), (.., late, start, stamps, ts, _)) = (rate(&src, fps), probe(&src));
+        let off = shift(&src);
         let src_in = match (late > 0 && !ts, stamps.is_empty()) {
-            (true, true) => ((lands(&src, c.src_in, start) - start) * n / d).round() * d / n,
-            (true, false) => lands(&src, c.src_in, start) - start,
-            _ if start == 0. => c.src_in,
+            (true, true) => ((lands(&src, c.src_in + off, start) - start) * n / d).round() * d / n,
+            (true, false) => lands(&src, c.src_in + off, start) - start,
+            _ if start == off => c.src_in,
             _ => (us(c.src_in) - start * 1e6).round().max(0.) / 1e6,
         };
         let i = match stamps.is_empty() {
             true if src_in == c.src_in => index(c, t, fps, (n, d, tb), probe(&c.src).4),
             true => index(&Clip { src_in, ..c.clone() }, t, fps, (n, d, tb), probe(&c.src).4),
-            false => stamp(&Clip { src_in, ..c.clone() }, t, fps, (n, d, tb), &stamps),
+            false => stamp(
+                &Clip {
+                    src_in: src_in + off,
+                    ..c.clone()
+                },
+                t,
+                fps,
+                (n, d, tb),
+                &stamps,
+            ),
         };
         ((src, tw, th, cut), i, (n, d))
     }
@@ -3717,30 +3736,44 @@ mod tests {
         assert!(shown(&mut pv) == shown(&mut Preview::default()));
     }
 
-    // a cut in a file whose video starts after its sound shows the same frame in the preview as in the export
+    // a cut in a file whose video starts after its sound shows the same frame in the preview as in the export,
+    // also when its frames are unevenly spaced
     #[test]
     fn late_videos_match_export() {
         let _tidy = TIDY.read();
         let dir = scratch("late-video");
-        let [base, late] = ["base.mp4", "late.mp4"].map(|f| dir.join(f).to_string_lossy().to_string());
-        let src = "color=black:s=64x36:r=30:d=5,format=yuv420p,geq=lum='16+8*mod(N,25)':cb=128:cr=128";
-        film(Path::new(&base), src, &["-c:v", "mpeg4", "-q:v", "2", "-g", "12"]);
-        let args = ["-v", "error", "-itsoffset", "0.7", "-i", &base, "-f", "lavfi", "-i", "sine=d=6"];
-        let args = [&args[..], &["-c:v", "copy", &late]].concat();
-        assert!(origami_lang::status(ffmpeg().args(args)).unwrap().success());
-        let out = dir.join("out.mp4").to_string_lossy().to_string();
-        let frame = |lum: u8| (lum as f64 * 219. / 255. / 8.).round() as i64;
-        for (from, to, speed, first) in [(4.1667, 4.9, 3., vec![5]), (5.2, 5.6, 1., vec![10, 11, 12, 13])] {
-            let tl = script(
-                &dir,
-                &format!("settings({{ size: [64, 36] }})\nvideo('late.mp4').trim({from}, {to}).speed({speed})"),
+        let uneven = (",setpts='(N+floor(N/3))/30/TB'", &["-fps_mode", "passthrough", "-bf", "2"][..]);
+        let ends = [
+            (3.4667, 4.2, 3., vec![5]),
+            (4.5, 4.9, 1., vec![10, 11, 12, 13]),
+            (5.1, 5.3, 1., vec![24; 6]),
+        ];
+        for (name, (pace, more), cuts) in [
+            ("even", ("", &[][..]), &ends[..]),
+            ("uneven", uneven, &[(3.4667, 4.2, 3., vec![4])]),
+        ] {
+            let [base, late] = ["base", "late"].map(|f| dir.join(format!("{f}-{name}.mp4")).to_string_lossy().to_string());
+            let src = format!("color=black:s=64x36:r=30:d=5,format=yuv420p,geq=lum='16+8*mod(N,25)':cb=128:cr=128{pace}");
+            film(
+                Path::new(&base),
+                &src,
+                &[&["-c:v", "mpeg4", "-q:v", "2", "-g", "12"], more].concat(),
             );
-            crate::render(&tl, &out, &Default::default(), |_| {}).unwrap();
-            let px = grays(&out);
-            let made: Vec<i64> = px.chunks(64 * 36).map(|f| frame(f[18 * 64 + 32])).collect();
-            let shown = |k| frame(Preview::default().frame(&tl, k as f64 / 30., (64, 36))[(18 * 64 + 32) * 4]);
-            assert_eq!(made[..first.len()], first, "{from} {speed}");
-            assert_eq!(made, (0..made.len()).map(shown).collect::<Vec<_>>(), "{from} {speed}");
+            let args = ["-v", "error", "-itsoffset", "0.7", "-i", &base, "-f", "lavfi", "-i", "sine=d=6"];
+            let args = [&args[..], &["-c:v", "copy", &late]].concat();
+            assert!(origami_lang::status(ffmpeg().args(args)).unwrap().success());
+            let out = dir.join("out.mp4").to_string_lossy().to_string();
+            let frame = |lum: u8| (lum as f64 * 219. / 255. / 8.).round() as i64;
+            for (from, to, speed, first) in cuts {
+                let cut = format!("settings({{ size: [64, 36] }})\nvideo('late-{name}.mp4').trim({from}, {to}).speed({speed})");
+                let tl = script(&dir, &cut);
+                crate::render(&tl, &out, &Default::default(), |_| {}).unwrap();
+                let px = grays(&out);
+                let made: Vec<i64> = px.chunks(64 * 36).map(|f| frame(f[18 * 64 + 32])).collect();
+                let shown = |k| frame(Preview::default().frame(&tl, k as f64 / 30., (64, 36))[(18 * 64 + 32) * 4]);
+                assert_eq!(made[..first.len()], first[..], "{name} {from}");
+                assert_eq!(made, (0..made.len()).map(shown).collect::<Vec<_>>(), "{name} {from}");
+            }
         }
     }
 

@@ -14,6 +14,8 @@ video("clips/surf.mp4")
 
 Origami reads H.264, HEVC, AV1, ProRes, VP9, GIF and more: [Supported formats](supported-formats.html) has the whole list. Playlist files (`.m3u8`, `.m3u` and ffmpeg concat lists) are not supported, in `video`, `sound` or `image`: use a video or sound file.
 
+A file whose picture starts more than 25 ms after its sound begins at its first picture, as in Premiere Pro. The sound before that picture is not played, the clip is as long as the rest of the file, and [trim](methods.html#trim) times count from that picture. `sound` of such a file is cut the same way.
+
 ## sound
 
 Loads a sound file: AAC, MP3, Opus, Vorbis, FLAC, ALAC, WAV or AIFF. A video file works too, and gives only its sound.

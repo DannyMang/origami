@@ -64,6 +64,8 @@ struct Media {
     video: bool,
     audio: bool,
     native: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    late: Option<f64>,
 }
 
 type Lock = BTreeMap<String, Media>;
@@ -186,7 +188,7 @@ fn scan(path: &Path, prev: Option<&Media>, relock: bool, rel: &str) -> Result<Me
             &output(
                 ffprobe()
                     .args(["-v", "error", "-of", "json", "-show_entries"])
-                    .arg("format=duration:stream=codec_type,codec_name,width,height:stream_side_data=rotation:stream_disposition=default")
+                    .arg("format=duration,start_time:stream=codec_type,codec_name,width,height,start_time:stream_side_data=rotation:stream_disposition=default")
                     .args(named)
                     .arg(path),
             )?
@@ -202,7 +204,11 @@ fn scan(path: &Path, prev: Option<&Media>, relock: bool, rel: &str) -> Result<Me
     let dim = |k| main.and_then(|s| s[k].as_u64()).unwrap_or(0) as u32;
     let sides = main.iter().flat_map(|s| s["side_data_list"].as_array().into_iter().flatten());
     let turn = sides.filter_map(|d| d["rotation"].as_f64()).any(|r| r.abs() % 180. == 90.);
-    let dur = v["format"]["duration"].as_str().and_then(|d| d.parse().ok()).unwrap_or(0.);
+    let secs = |v: &serde_json::Value| v.as_str().and_then(|d| d.parse::<f64>().ok()).unwrap_or(0.);
+    let late = main
+        .filter(|_| kind == "video")
+        .map_or(0., |s| secs(&s["start_time"]) - secs(&v["format"]["start_time"]));
+    let dur = (secs(&v["format"]["duration"]) - if late > 0.025 { late } else { 0. }).max(0.);
     if let Some(s) = main {
         let (map, frames) = (format!("0:{}:{track}", &kind[..1]), format!("-frames:{}", &kind[..1]));
         let tail = ["-map", &map, &frames, "1", "-f", "null", "-"];
@@ -230,6 +236,7 @@ fn scan(path: &Path, prev: Option<&Media>, relock: bool, rel: &str) -> Result<Me
         video: has("video"),
         audio: has("audio"),
         native: false,
+        late: Some(late),
     })
 }
 
@@ -249,8 +256,9 @@ fn media(path: &Path, old: &Lock, new: &mut Lock, relock: bool, rel: &str) -> Re
     }
     let (size, mtime) = stat(path)?;
     let same = |m: &Media| m.size == size && m.mtime == mtime;
+    let timed = |m: &Media| m.late.is_some() || !m.video || m.dur <= 0.04;
     let m = match old.get(rel) {
-        Some(m) if same(m) => m.clone(),
+        Some(m) if same(m) && timed(m) => m.clone(),
         prev => {
             let known = COLD.with_borrow_mut(|(first, missed, probed)| match first {
                 true => {
@@ -3752,6 +3760,56 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
         assert_eq!((locked(&lock).len(), from.elapsed().as_secs() < 5), (3001, true));
     }
 
+    // a film that does not state its length and whose picture starts after its sound still has no known length,
+    // so a trim of it is taken as written
+    #[test]
+    fn late_films_of_unknown_length_stay_unknown() {
+        let dir = scratch("no-length");
+        let film = ["-itsoffset", "0.2", "-f", "lavfi", "-i", "testsrc=s=64x36:r=30:d=3"];
+        let rest = [
+            "-f", "lavfi", "-i", "sine=d=3", "-c:v", "mpeg4", "-c:a", "aac", "-f", "matroska", "-",
+        ];
+        let piped = output(ffmpeg().args(["-v", "error"]).args(film).args(rest)).unwrap().stdout;
+        fs::write(dir.join("piped.mkv"), piped).unwrap();
+        assert_eq!(run(&dir, "video('piped.mkv').trim(1, 2)").unwrap().duration, 1.);
+    }
+
+    // a film listed in a lock from before films began at their first picture is read once more: its length
+    // loses the time before that picture without --relock, and the next load reads nothing again
+    #[test]
+    fn old_locks_learn_where_films_begin() {
+        let dir = media("old-lock");
+        let (script, lock) = (dir.join("a.js"), dir.join("origami.lock"));
+        let args = [
+            "-v",
+            "error",
+            "-itsoffset",
+            "1",
+            "-i",
+            "v.mp4",
+            "-i",
+            "a.wav",
+            "-c:v",
+            "copy",
+            "late.mp4",
+        ];
+        assert!(status(ffmpeg().args(args).current_dir(&dir)).unwrap().success());
+        fs::write(&script, "stack(video('late.mp4'), video('v.mp4'))").unwrap();
+        let long = |at: &Path| eval(at, false, size).unwrap().duration.round();
+        assert_eq!(long(&script), 2.);
+        let mut old: serde_json::Value = serde_json::from_str(&fs::read_to_string(&lock).unwrap()).unwrap();
+        for (name, dur) in [("late.mp4", 3.), ("v.mp4", 2.)] {
+            old[name].as_object_mut().unwrap().remove("late");
+            old[name]["dur"] = dur.into();
+        }
+        fs::write(&lock, old.to_string()).unwrap();
+        assert_eq!((long(&script), locked(&lock)["late.mp4"].late), (2., Some(1.)));
+        let mut kept = locked(&lock);
+        kept.get_mut("late.mp4").unwrap().dur = 9.;
+        fs::write(&lock, serde_json::to_string(&kept).unwrap()).unwrap();
+        assert_eq!(long(&script), 9.);
+    }
+
     // while another program holds the folder, a script still loads and records its media, so a file that changes later
     // is refused
     #[test]
@@ -3785,6 +3843,7 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
             video: true,
             audio: false,
             native: false,
+            late: None,
         };
         let all = |list: &[(&str, &str, u64)]| list.iter().map(|(k, s, t)| (k.to_string(), media(s, *t))).collect::<Lock>();
         ["a", "b", "c", "d"].iter().for_each(|f| fs::write(dir.join(f), "").unwrap());
