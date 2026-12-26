@@ -492,7 +492,7 @@ pub fn turned(src: &str) -> &'static str {
         String::new()
     };
     let said: Vec<&str> = told.lines().next().unwrap_or_default().split(',').collect();
-    let [wide, high, pix, space] = said[..] else {
+    let [wide, high, pix, space, ..] = said[..] else {
         return "";
     };
     let over = |n: &str, most: u32| n.parse::<u32>().is_ok_and(|n| n > most);
