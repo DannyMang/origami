@@ -2090,6 +2090,28 @@ stack(color('#000'), p, rect(40, 40).parent(p)).for(1)");
         assert!(matches!(&t.clips[2].rig[0].x, Val::Frames(_, s, j) if s.len() == 30 && j.is_empty()));
     }
 
+    // what a clip takes from a parent or from a clip it follows holds at an end where that clip is at rest just
+    // beyond it: past its own frames when its own value holds there, inside them when its next value is the same;
+    // so the two stay together, and where the other clip moves on, the taken value carries
+    #[test]
+    fn taken_values_hold_where_their_source_holds() {
+        let t = tl("settings({ fps: 30, shutter: 180 })
+const k = keys([0, 0.2], [4 / 30, 0.8])
+const p = rect(60, 60).centered().pos(k, 0.5).depth(0), q = rect(60, 60).pos(k, t => 0.2 + t).depth(0).for(1)
+cat(stack(p, rect(10, 10).parent(p), rect(10, 10).pos(p.pos.x, 0.2).depth(0)).for(5 / 30), stack(q, rect(10, 10).parent(q).for(5 / 30)))");
+        let marks = |v: &Val| match v {
+            Val::Frames(_, _, j) => j.clone(),
+            Val::Fixed(_) => vec![],
+        };
+        let own = marks(t.clips[0].pos.0.as_ref().unwrap());
+        assert_eq!(own, [-2., 6.]);
+        assert_eq!(
+            [marks(&t.clips[1].rig[0].x), marks(t.clips[2].pos.0.as_ref().unwrap())],
+            [own.clone(), own]
+        );
+        assert_eq!([marks(&t.clips[4].rig[0].x), marks(&t.clips[4].rig[0].y)], [vec![-2., 6.], vec![]]);
+    }
+
     // keys hold before the clip only when the first key is not before it, and after it only when the last key is not
     // after its last frame, so a keyed move that the clip cuts short carries on; a wait or an offset moves with them
     #[test]

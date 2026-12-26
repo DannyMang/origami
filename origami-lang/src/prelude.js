@@ -891,15 +891,16 @@
       within--
     }
     const kept = s && __keep(s)
-    if (deep && (v[between] || !v[run]) && !rolled && typeof kept === 'number') s[jump] = leaps(c, v[between] ?? v, d, kept, s)
+    let marks = s?.[jump]
+    if (deep && (v[between] || !v[run]) && !rolled && typeof kept === 'number') marks = [...marks?.filter(x => x < 0) ?? [], ...leaps(c, v[between] ?? v, d, kept, s), ...marks?.filter(x => x > n - 1) ?? []]
     if (own && !rolled) {
-      const e = [kept, s?.[0], s?.[n >> 1], s?.[n - 1], c.start, c.end, deep ? s?.[jump] : undefined]
+      const e = [kept, s?.[0], s?.[n >> 1], s?.[n - 1], c.start, c.end, deep ? marks : undefined]
       if (!had) seen.set(own, e)
       else (had.get ? had : seen.set(own, new Map([[`${had[4]} ${had[5]}`, had]])).get(own)).set(`${c.start} ${c.end}`, e)
     }
     if (!s) return 0
     if (kept === undefined) throw new Error(lined('a function of time must return a number', v.line))
-    const marks = deep ? s[jump] : s[jump]?.filter(x => x >= 0 && x <= n - 1)
+    if (!deep) marks = marks?.filter(x => x >= 0 && x <= n - 1)
     return kept === false ? v.held?.(s[0]) ?? s[0] : marks?.length ? [v.line, kept, marks] : [v.line, kept]
   }
   const drawn = (c, v) => typeof v === 'function' ? sample(c, v) : Array.isArray(v) ? v.map(x => drawn(c, x)) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, drawn(c, x)])) : v
@@ -1014,10 +1015,15 @@
       const early = Math.min(Math.max(-first, 0), count - 1)
       return Array(early).fill(seen[a]).concat(seen.slice(a, b + 1), Array(count - early - (b - a + 1)).fill(seen[b]))
     }
-    const walk = (n, from, lag) => {
-      if (!lag.length) return slice(n, nearest(from) - nearest(s.start))
-      const F = nearest(from) - lag.reduce((a, b) => a + b, 0) * S.fps
-      return Array.from({ length: n }, (_, i) => shown(Math.round(F + i + 1e-6)))
+    const rests = () => {
+      const m = typeof v === 'function' && v[run] ? (all ??= v[run](frames(n), n, s.start))[jump] ?? [] : []
+      return [m[0] < 0, m.at(-1) > frames(n) - 1]
+    }
+    const walk = (count, from, lag) => {
+      const F = nearest(from) - lag.reduce((a, b) => a + b, 0) * S.fps, first = F - nearest(s.start), at = i => shown(Math.round(F + i + 1e-6))
+      const got = lag.length ? Array.from({ length: count }, (_, i) => at(i)) : slice(count, first)
+      const before = first < 1e-6 ? rests()[0] : at(-1) === at(0), after = first + count > frames(n) - 1e-6 ? rests()[1] : at(count) === at(count - 1)
+      return Object.assign(got, { [jump]: [...before ? [-aside] : [], ...after ? [count - 1 + aside] : []] })
     }
     const fine = T => {
       const j = Math.min(Math.max(T * S.fps - nearest(s.start), 0), frames(n) - 1)
