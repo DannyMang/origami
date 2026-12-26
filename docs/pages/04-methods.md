@@ -80,8 +80,10 @@ Plays the clip backwards: the same part of the video or sound, last frame first.
 - With [`loop`](#loop), every repeat plays backwards.
 - Text, shapes and images look the same either way.
 - A `stack`, a `cat`, a merged group and a `model` stop the script with an error on the line. Reverse the clips inside, and write the clips of a `cat` in the opposite order.
-- The first time a reversed sound plays or exports, Origami turns it round into a file in its cache, about 23 MB for each minute, and uses that file from then on. Once these files pass 4 GB, Origami removes the ones it has not used for an hour, oldest first, and clearing the media cache in Settings removes them all.
-- A reversed video takes about two to three times as long to export as the same clip forwards when its file has a keyframe every second or two, as camera footage does, and up to 1 GB more memory at 4K. A file with keyframes many seconds apart, such as a screen recording, takes far longer, because every step back is decoded again from the keyframe before it: a 4K file with a keyframe every 250 frames took twelve times as long as forwards.
+- The first time a reversed sound plays or exports, Origami turns it round into a file in its cache, about 23 MB for each minute, and uses that file from then on.
+- A video can only be read from a keyframe on, so stepping back through one whose keyframes are far apart is slow. When they are more than 224 frames apart, or more than about 110 at 4K, as in many screen recordings, Origami first copies the part that plays into its cache with every frame a keyframe. That takes from 0.5 GB for each minute of clean 1080p to 9 GB for grainy 4K. The preview reads the file itself until the copy is ready, and an export waits for it. A copy that would pass 16 GB or a quarter of the free space is not made: the clip looks the same and only takes longer.
+- Once these files together pass 16 GB, or a quarter of the space there would be without them, Origami removes the ones it has not used for an hour, oldest first. Clearing the media cache in Settings removes them all.
+- A reversed video takes about two to four times as long to export as the same clip forwards, and up to 1 GB more memory at 4K. With far-apart keyframes the first export also makes the copy, and later ones are quicker.
 
 On the timeline a reversed clip shows its pictures and its waveform in the order they play, and dragging an edge trims the part of the source that plays there.
 
