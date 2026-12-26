@@ -266,8 +266,9 @@ fn flags(codec: &str, pix: &str, av1: bool) -> (&'static [&'static str], &'stati
 }
 
 pub fn exact(src: &str, w: usize, h: usize) -> &'static str {
-    let told = ask(src, &track(src), "stream=width,height,pix_fmt");
-    let (size, pix) = told.trim().rsplit_once(',').unwrap_or_default();
+    let told = ask(src, &track(src), SHAPE);
+    let (told, _) = told.trim().rsplit_once(',').unwrap_or_default();
+    let (size, pix) = told.rsplit_once(',').unwrap_or_default();
     let halved = pix.starts_with("yuv") && !pix.starts_with("yuva") && !pix.contains("444");
     if halved && size != format!("{w},{h}") {
         ",format=yuv444p"
@@ -489,11 +490,12 @@ pub fn flat(src: &str) -> String {
     }
 }
 
+const SHAPE: &str = "stream=width,height,pix_fmt,color_space";
 const REC709: &str = ":in_color_matrix=bt709:out_color_matrix=bt709";
 
 pub fn turned(src: &str) -> &'static str {
     let told = if Path::new(src).is_file() {
-        ask(src, &track(src), "stream=width,height,pix_fmt,color_space")
+        ask(src, &track(src), SHAPE)
     } else {
         String::new()
     };
