@@ -529,9 +529,9 @@ mod tests {
             (chain.replacen("for(1))", "for(1).shift(0.5000))", 1), vec![(0, 0.5, 0.5)])
         );
         let (view, cx) = window(cx, "helper", chain);
-        view.update(cx, |o, _| {
+        view.update(cx, |o, cx| {
             o.sel = Some(0);
-            o.delete();
+            o.delete(cx);
             assert_eq!(
                 (o.lines.join("\n").as_str(), o.note.as_str()),
                 (chain, "line 3 holds more than rect, edit the script to remove it")

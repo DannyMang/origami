@@ -422,17 +422,29 @@ impl Origami {
         }
     }
 
-    pub fn remove(&mut self, c: &Clip, spot: Spot) {
-        let mut lines = self.lines.clone();
+    pub fn remove(&mut self, c: &Clip, spot: Spot, cx: &mut Context<Self>) {
+        let (was, mut lines, name) = (self.lines.clone(), self.lines.clone(), c.name());
         for spot in if c.video { joined(&lines, spot) } else { vec![spot] } {
             put(&mut lines, &spot, vec![]);
         }
-        let mixed = self.tl.clips.iter().any(|c| !c.dissolves.is_empty());
-        let stops = mixed.then(|| origami_lang::peek(&self.script, &lines.join("\n"), footprint).err());
-        match stops.flatten().map(|e| e.to_string()).filter(|e| e.contains("dissolve")) {
-            Some(why) => self.note = format!("{} stays, the script would stop without it: {why}", c.name()),
-            None => self.change(|this| this.lines = lines),
+        if self.tl.clips.iter().all(|c| c.dissolves.is_empty()) {
+            return self.change(|this| this.lines = lines);
         }
+        let (script, src) = (self.script.clone(), lines.join("\n"));
+        cx.spawn(async move |this, cx| {
+            let stops = async move { origami_lang::peek(&script, &src, footprint).err() };
+            let stops = cx.background_executor().spawn(stops).await;
+            this.update(cx, |this, cx| {
+                match stops.map(|e| e.to_string()).filter(|e| e.contains("dissolve")) {
+                    _ if this.lines == lines => {}
+                    _ if this.lines != was => this.note = format!("{name} stays, the script changed meanwhile"),
+                    Some(why) => this.note = format!("{name} stays, the script would stop without it: {why}"),
+                    None => this.change(|this| this.lines = lines),
+                }
+                cx.notify();
+            })
+        })
+        .detach();
     }
 
     pub fn copy(&mut self, cut: bool, cx: &mut Context<Self>) {
@@ -444,7 +456,7 @@ impl Origami {
         cx.write_to_clipboard(ClipboardItem::new_string_with_json_metadata(item.clone(), (&self.script, packed)));
         (self.note, self.copied) = (format!("copied {item}"), item);
         if cut {
-            self.remove(&c, spot);
+            self.remove(&c, spot, cx);
         }
     }
 
@@ -492,7 +504,7 @@ impl Origami {
             row("Paste at playhead", "\u{2318}V", cx, |t, cx| t.lay(cx)),
             row("Duplicate", "\u{2318}D", cx, |t, _| t.twin()),
             div().h(px(1.)).my_1().bg(rgb(BORDER)),
-            row("Delete", "\u{232b}", cx, |t, _| t.delete()).text_color(rgb(RED)),
+            row("Delete", "\u{232b}", cx, |t, cx| t.delete(cx)).text_color(rgb(RED)),
         ];
         let (w, h) = (f32::from(window.viewport_size().width), f32::from(window.viewport_size().height));
         let (x, y) = (f32::from(self.pin.x).min(w - 228.), f32::from(self.pin.y));
@@ -551,7 +563,7 @@ mod tests {
             "copy" => o.copy(false, cx),
             "cut" => o.copy(true, cx),
             "lay" => o.lay(cx),
-            _ => o.delete(),
+            _ => o.delete(cx),
         }
     }
 
@@ -684,7 +696,8 @@ mod tests {
 
     // split, duplicate, copy, cut, paste and delete change the script the way you would by hand and keep clip times,
     // a clip that cannot be changed safely is left alone with a reason, and a removed clip takes the dissolves beside it
-    // along, past comments, blank lines and sounds, while a removed sound leaves the dissolve beside it
+    // along, past comments, blank lines and sounds, while a removed sound leaves the dissolve beside it; the check runs
+    // off the main thread, and a line typed while it runs is kept and the clip stays
     #[gpui::test]
     fn shapes(cx: &mut TestAppContext) {
         let (view, cx) = open(cx, "shapes");
@@ -703,6 +716,7 @@ mod tests {
                     (o.sel, o.t) = (Some(*z), *t);
                     act(o, verb, cx);
                 });
+                cx.run_until_parked();
             }
             let spans = sync(&view, cx);
             view.update(cx, |o, _| (o.lines[2..].join("\n"), spans, o.past.len(), o.note.clone()))
@@ -870,6 +884,17 @@ mod tests {
             let got = run(cx, &src, &[("delete", z, 1.)]);
             assert_eq!((got.0.as_str(), got.2, got.3.as_str()), (want, 1, ""), "{src}");
         }
+        run(cx, three, &[]);
+        view.update(cx, |o, cx| {
+            o.sel = Some(1);
+            act(o, "delete", cx);
+            o.lines.push("// typed".into());
+        });
+        cx.run_until_parked();
+        view.update(cx, |o, _| {
+            assert_eq!(o.lines[2..].join("\n"), format!("{three}\n// typed"));
+            assert_eq!(o.note, "v stays, the script changed meanwhile");
+        });
         let short = "cat(\n  v.trim(0, 2),\n  dissolve(),\n  cat(\n    v.trim(2, 2.3),\n    v.trim(3, 3.6),\n    v.trim(4, 4.3),\n  ),\n  dissolve(),\n  v.trim(4, 6),\n)";
         for verb in ["delete", "cut"] {
             let got = run(cx, short, &[(verb, 2, 2.5)]);

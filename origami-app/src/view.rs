@@ -513,7 +513,7 @@ impl Origami {
                 .text_size(px(20.))
                 .child(self.tool("\u{21a9}", cx, |t, _, _| t.undo()))
                 .child(self.tool("\u{21aa}", cx, |t, _, _| t.redo()))
-                .child(self.tool("\u{2715}", cx, |t, _, _| t.delete()))
+                .child(self.tool("\u{2715}", cx, |t, _, cx| t.delete(cx)))
                 .child(self.mic(cx))
         });
         let makers = (wide >= 540.).then(|| {

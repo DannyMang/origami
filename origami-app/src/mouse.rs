@@ -1125,7 +1125,7 @@ mod tests {
     fn edits_wait_for_moved_lines(cx: &mut gpui::TestAppContext) {
         let src = "stack(\n  text(\"a\").for(2),\n  text(\"b\").for(2).at(1),\n)";
         let (view, cx) = window(cx, "moved-lines", src);
-        view.update(cx, |o, _| {
+        view.update(cx, |o, cx| {
             o.agreed = o.lines.clone();
             o.draft(|o| o.lines.insert(1, "  text(\"new\").for(1),".into()));
             let (typed, c) = (o.lines.clone(), o.tl.clips[1].clone());
@@ -1133,7 +1133,7 @@ mod tests {
             o.reshape(&Grab::Move, &c, 0.5);
             o.sel = Some(c.z);
             o.shift(0.5);
-            o.delete();
+            o.delete(cx);
             assert_eq!(o.lines, typed);
             assert!(o.note.starts_with("the code has unsaved lines"), "{}", o.note);
             assert_eq!(o.offset(&c), None);
