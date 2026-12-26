@@ -64,6 +64,16 @@ pub fn cut(c: &Clip) -> (f64, f64) {
     (c.start + c.handles.0, c.end - c.start - c.handles.0 - c.handles.1)
 }
 
+pub fn takes(c: &Clip) -> (f64, f64) {
+    let side = |into: bool| {
+        let all = c.dissolves.iter().filter(|v| (v.2 > 0.) == into);
+        all.map(|v| if into { v.2 - c.handles.0 } else { v.3 - c.handles.1 })
+            .sum::<f64>()
+            .max(0.)
+    };
+    (side(true), side(false))
+}
+
 pub fn between(c: &Clip) -> Clip {
     let (footage, (start, len)) = (if c.total > 0. { c.handles.0 * c.speed } else { 0. }, cut(c));
     Clip {
@@ -106,6 +116,43 @@ fn gap(line: &str, item: Range<usize>) -> Range<usize> {
         true => head - 1..item.end,
         false => item.start..line.len() - line[item.end..].trim_start_matches([',', ' ']).len(),
     }
+}
+
+fn mixer(item: &str) -> bool {
+    let item = plain(item);
+    item.starts_with("dissolve(") && item.ends_with(')') && item.matches('(').count() == 1
+}
+
+pub fn joined(lines: &[String], (rows, span): Spot) -> Spot {
+    let pick = |before: bool, after: bool, opens: bool, closes: bool| (before && (opens || closes), after && (before || opens || closes));
+    let Some(s) = span else {
+        let before = rows.start.checked_sub(1).filter(|i| mixer(&lines[*i]));
+        let after = Some(rows.end).filter(|i| lines.get(*i).is_some_and(|l| mixer(l)));
+        let opens = before
+            .unwrap_or(rows.start)
+            .checked_sub(1)
+            .is_none_or(|i| lines[i].trim_end().ends_with('('));
+        let closes = lines
+            .get(after.map_or(rows.end, |i| i + 1))
+            .is_none_or(|l| l.trim_start().starts_with(')'));
+        let (first, last) = pick(before.is_some(), after.is_some(), opens, closes);
+        return (rows.start - first as usize..rows.end + last as usize, None);
+    };
+    let line = &lines[rows.start];
+    let head = line[..s.start].trim_end().strip_suffix(',').map_or("", str::trim_end);
+    let before = head
+        .rfind("dissolve(")
+        .filter(|i| mixer(&head[*i..]) && head[..*i].trim_end().ends_with([',', '(']));
+    let tail = line[s.end..].trim_start().strip_prefix(',').map_or("", str::trim_start);
+    let after = tail
+        .find(')')
+        .filter(|i| mixer(&tail[..=*i]))
+        .map(|i| line.len() - tail.len() + i + 1);
+    let opens = line[..before.unwrap_or(s.start)].trim_end().ends_with('(');
+    let closes = line[after.unwrap_or(s.end)..].trim_start_matches([',', ' ']).starts_with(')');
+    let (first, last) = pick(before.is_some(), after.is_some(), opens, closes);
+    let ends = (before.filter(|_| first).unwrap_or(s.start), after.filter(|_| last).unwrap_or(s.end));
+    (rows, Some(ends.0..ends.1))
 }
 
 pub fn put(lines: &mut Vec<String>, (rows, span): &Spot, items: Vec<Vec<String>>) {
@@ -333,12 +380,18 @@ impl Origami {
     }
 
     pub fn split(&mut self) {
+        let (lead, tail) = self.focused().map_or((0., 0.), takes);
         let Some((c, spot, _)) = self.usage("split") else { return };
         let item = self.lift(&spot);
         let n = item.len() as u32;
         let seq = c.video && link(&item, n, "at").is_none() && nest(&self.before(&spot)) == Some(true);
         let len = c.end - c.start;
+        let mixed = |by: f64| by < lead - 1e-9 || len - by < tail - 1e-9;
+        let held = format!("a dissolve uses that part of {}: split it outside the dissolve", c.label);
         if let Some(by) = self.part(&c) {
+            if mixed(by) {
+                return self.note = held;
+            }
             return self.echo(&c, spot, by, "split", |first, next| {
                 set(first, n, "for", |_| short(by));
                 set(next, n, "for", |_| short(len - by));
@@ -349,6 +402,9 @@ impl Origami {
         };
         if link(&item, n, "for").is_some() {
             return self.note = format!("{} is held with .for( ), edit the script to split it", c.label);
+        }
+        if mixed(by) {
+            return self.note = held;
         }
         let open = places(end) > 3 && (end - c.total).abs() < 1e-9;
         let tail = if open { exact(s) } else { format!("{}, {}", exact(s), exact(end)) };
@@ -377,6 +433,7 @@ impl Origami {
         cx.write_to_clipboard(ClipboardItem::new_string_with_json_metadata(item.clone(), (&self.script, packed)));
         (self.note, self.copied) = (format!("copied {item}"), item);
         if cut {
+            let spot = joined(&self.lines, spot);
             self.change(|this| put(&mut this.lines, &spot, vec![]));
         }
     }
@@ -731,8 +788,43 @@ mod tests {
         assert_eq!((got.0.as_str(), got.3.as_str()), (want, ""));
         assert_eq!(got.1, [(0., 4.), (4., 8.5), (7.5, 10.)]);
         let got = run(cx, mixed, &[("delete", 0, 1.)]);
-        assert_eq!((got.0.as_str(), got.3.as_str()), ("cat(\n  dissolve(),\n  v.trim(4, 6),\n)", ""));
+        assert_eq!((got.0.as_str(), got.3.as_str()), ("cat(\n  v.trim(4, 6),\n)", ""));
         assert_eq!(got.1, [(0., 2.)]);
+        let three = "cat(\n  v.trim(0, 2),\n  dissolve(),\n  v.trim(2, 4),\n  dissolve(0.5),\n  v.trim(4, 6),\n)";
+        for verb in ["delete", "cut"] {
+            let got = run(cx, three, &[(verb, 1, 3.)]);
+            assert_eq!(got.0, "cat(\n  v.trim(0, 2),\n  dissolve(),\n  v.trim(4, 6),\n)", "{verb}");
+            assert_eq!(got.1, [(0., 2.5), (1.5, 4.)], "{verb}");
+            let got = run(cx, three, &[(verb, 2, 5.)]);
+            assert_eq!(got.0, "cat(\n  v.trim(0, 2),\n  dissolve(),\n  v.trim(2, 4),\n)", "{verb}");
+            let flat = "cat(v.trim(0, 2), dissolve(), v.trim(2, 4), dissolve(0.5), v.trim(4, 6))";
+            let got = run(cx, flat, &[(verb, 1, 3.)]);
+            assert_eq!(got.0, "cat(v.trim(0, 2), dissolve(), v.trim(4, 6))", "{verb}");
+            let got = run(cx, flat, &[(verb, 0, 1.)]);
+            assert_eq!(got.0, "cat(v.trim(2, 4), dissolve(0.5), v.trim(4, 6))", "{verb}");
+            let got = run(cx, flat, &[(verb, 2, 5.)]);
+            assert_eq!(got.0, "cat(v.trim(0, 2), dissolve(), v.trim(2, 4))", "{verb}");
+        }
+        let stills = "cat(\n  v.trim(0, 2),\n  dissolve(),\n  text(\"b\").for(2),\n  dissolve(),\n  v.trim(4, 6),\n)";
+        for at in [2.3, 3.7] {
+            let got = run(cx, stills, &[("split", 1, at)]);
+            assert_eq!(
+                (got.0.as_str(), got.3.as_str()),
+                (stills, "a dissolve uses that part of b: split it outside the dissolve")
+            );
+        }
+        let got = run(cx, stills, &[("split", 1, 3.)]);
+        assert!(
+            got.0.contains("  text(\"b\").for(1),\n  text(\"b\").for(1),\n") && got.3.is_empty(),
+            "{} {}",
+            got.0,
+            got.3
+        );
+        let got = run(cx, mixed, &[("split", 1, 4.25)]);
+        assert_eq!(
+            (got.0.as_str(), got.3.as_str()),
+            (mixed, "a dissolve uses that part of v: split it outside the dissolve")
+        );
         let got = run(
             cx,
             "cat(\n  v.trim(0, 2).speed(0.5),\n  v.trim(5, 6),\n)",
