@@ -400,7 +400,7 @@
     for (let o = Object(v); o; o = Object.getPrototypeOf(o)) for (const k of Object.getOwnPropertyNames(o)) if (typeof Object.getOwnPropertyDescriptor(o, k).value === 'function') all.add(k)
     return [...all]
   }
-  const spread = (kids, k, a) => kids.map(c => c.$.mix == null ? work(c.$, k, 0, a) : c)
+  const spread = (kids, k, a) => kids.map(c => c.$.mix == null ? work(c.$, k, 0, a) : k === 'speed' ? clip({ ...c.$, mix: c.$.mix / a[0] }) : c)
   const work = (d, k, n, a) => {
     must(d.mix == null, `${k} does not go on a dissolve: it sits between two clips of a cat as it is, like cat(a, dissolve(), b)`)
     if (nums.has(k) && !Number.isFinite(a[0])) throw new Error(lined(`${k} takes a number`))

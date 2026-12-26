@@ -1388,6 +1388,48 @@ stack(color('#000000'), video('w.mp4').scale(0.8).pos(-0.5, 0), video('w.mp4').s
         assert!(jumps(&faded) < 20. && faded[74] < 8., "{faded:?}");
     }
 
+    // a dissolve of half a frame's worth, a sped-up cat and loops beside a dissolve keep every frame outside the
+    // dissolve as it is without one
+    #[test]
+    fn dissolves_leave_other_frames_alone() {
+        let _tidy = TIDY.read();
+        let dir = scratch("dissolve-frames");
+        let hashed = "color=black:s=64x36:r=30:d=4,geq=lum='16+mod(N*37,110)*2':cb=128:cr=128";
+        film(
+            &dir.join("h.mp4"),
+            hashed,
+            &["-c:v", "mpeg4", "-q:v", "1", "-g", "1", "-pix_fmt", "yuv420p"],
+        );
+        let tl = |src: &str| script(&dir, &format!("settings({{ size: [64, 36] }})\nconst v = video('h.mp4')\n{src}"));
+        let mut pv = Preview::default();
+        let mut run = |tl: &Timeline| -> Vec<u8> {
+            let n = (tl.duration * 30.).round() as usize;
+            (0..n).map(|k| pv.frame(tl, k as f64 / 30., (64, 36))[(18 * 64 + 32) * 4]).collect()
+        };
+        for (a, b, mixed) in [
+            ("v.trim(1, 2)", "v.trim(2.5, 3.5)", 22..38),
+            ("v.trim(0, 2).speed(2)", "v.trim(1, 3).speed(2)", 22..38),
+            ("v.trim(1, 1.5).loop(2)", "v.trim(2, 2.5).loop(2)", 22..38),
+        ] {
+            let (plain, soft) = (
+                run(&tl(&format!("cat({a}, {b})"))),
+                run(&tl(&format!("cat({a}, dissolve(0.5), {b})"))),
+            );
+            let same = |k: usize| mixed.contains(&k) || plain[k] == soft[k];
+            assert!(
+                plain.len() == 60 && soft.len() == 60 && (0..60).all(same),
+                "{a}: {plain:?} {soft:?}"
+            );
+            assert!(mixed.clone().any(|k| plain[k] != soft[k]), "{a}");
+        }
+        let fast = tl("cat(v.trim(0, 2), dissolve(), v.trim(2, 4)).speed(2)");
+        let spans: Vec<_> = fast.clips.iter().map(|c| (c.start, c.end, c.src_in)).collect();
+        assert_eq!(spans, [(0., 1.25, 0.), (0.75, 2., 1.5)]);
+        let looped = tl("cat(text('a').for(1).loop(3), dissolve(), v.trim(1, 2).loop(2))");
+        let spans: Vec<_> = looped.clips.iter().map(|c| (c.start, c.end, c.src_in)).collect();
+        assert_eq!(spans, [(0., 1., 0.), (1., 2., 0.), (2., 3.5, 0.), (2.5, 4., 0.5), (4., 5., 1.)]);
+    }
+
     // a dissolve beside a clip leaves the clip's own clock alone: its keys, "100%" and functions of time count from
     // the cut as they do without the dissolve, a clip that follows it reads the same values, and the parts played
     // before the cut and after the end hold the first and the last value
