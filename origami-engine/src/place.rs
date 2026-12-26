@@ -199,11 +199,10 @@ pub fn leaps(c: &Clip, i: f64, open: f64) -> Vec<f64> {
         .chain(c.aim.iter().flatten())
         .chain(c.rig.iter().flat_map(Joint::vals));
     all.flat_map(|v| match v {
-        Val::Frames(_, _, j) => &j[..],
+        Val::Frames(_, _, j) => &j[j.partition_point(|x| *x < i - open / 2.)..j.partition_point(|x| *x <= i + open / 2.)],
         Val::Fixed(_) => &[],
     })
     .map(|x| x - i)
-    .filter(|x| x.abs() <= open / 2.)
     .collect()
 }
 
