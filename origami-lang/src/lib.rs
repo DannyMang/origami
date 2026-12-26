@@ -205,7 +205,7 @@ fn scan(path: &Path, prev: Option<&Media>, relock: bool, rel: &str) -> Result<Me
     let turn = sides.filter_map(|d| d["rotation"].as_f64()).any(|r| r.abs() % 180. == 90.);
     let secs = |v: &serde_json::Value| v.as_str().and_then(|d| d.parse::<f64>().ok()).unwrap_or(0.);
     let late = film.map_or(0., |s| secs(&s["start_time"]) - secs(&v["format"]["start_time"]));
-    let dur = secs(&v["format"]["duration"]) - if late > 0.025 { late } else { 0. };
+    let dur = (secs(&v["format"]["duration"]) - if late > 0.025 { late } else { 0. }).max(0.);
     let kind = if has("video") { "video" } else { "audio" };
     if let Some(s) = film.or(streams.iter().find(|s| s["codec_type"] == kind)) {
         let (map, frames) = (format!("0:{}:{track}", &kind[..1]), format!("-frames:{}", &kind[..1]));
@@ -3631,6 +3631,20 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
         let from = Instant::now();
         eval(&script, false, size).unwrap();
         assert_eq!((locked(&lock).len(), from.elapsed().as_secs() < 5), (3001, true));
+    }
+
+    // a film that does not state its length and whose picture starts after its sound still has no known length,
+    // so a trim of it is taken as written
+    #[test]
+    fn late_films_of_unknown_length_stay_unknown() {
+        let dir = scratch("no-length");
+        let film = ["-itsoffset", "0.2", "-f", "lavfi", "-i", "testsrc=s=64x36:r=30:d=3"];
+        let rest = [
+            "-f", "lavfi", "-i", "sine=d=3", "-c:v", "mpeg4", "-c:a", "aac", "-f", "matroska", "-",
+        ];
+        let piped = output(ffmpeg().args(["-v", "error"]).args(film).args(rest)).unwrap().stdout;
+        fs::write(dir.join("piped.mkv"), piped).unwrap();
+        assert_eq!(run(&dir, "video('piped.mkv').trim(1, 2)").unwrap().duration, 1.);
     }
 
     // a film listed in a lock from before films began at their first picture is read once more: its length
