@@ -191,7 +191,7 @@ pub fn seam(c: &Clip, t: f64, fps: f64, (n, d, tb): (f64, f64, f64), dur: f64, s
                 };
                 let stop = read(x + (end - s) / v);
                 let cuts = first(s - 5e-6) == f && tail.is_none_or(|j| reads(s, end, j));
-                if m - a < 0.04 || end - s < 0.04 || (stop == c.end) != whole || !cuts {
+                if m - a < 0.04 - 1e-9 || end - s < 0.04 - 1e-9 || (stop == c.end) != whole || !cuts {
                     continue;
                 }
                 let by = match (c.reverse, seq) {
@@ -417,8 +417,18 @@ mod tests {
             early.push(held);
         }
         assert_eq!((changed, early), (vec![0; 20], vec![0; 20]));
-        assert_eq!(longer, [11, 42, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 30, 0, 1, 0, 0, 0, 0]);
+        assert_eq!(longer, [11, 42, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 30, 0, 1, 0, 0, 0, 0]);
         assert_eq!(refused.iter().sum::<usize>(), 0);
+        for (speed, src_in, start, k, at) in [(1.5, 0.2, 0., 1., 0.24), (2., 0.063, 0.15, 10., 0.103)] {
+            let c = Clip {
+                start,
+                end: start + 2.5,
+                src_in,
+                speed,
+                ..clip("video", "")
+            };
+            assert_eq!(seam(&c, k / 60., 60., (25., 1., 12800.), 0., true).unwrap().0, at);
+        }
     }
 
     // splitting a reversed clip leaves every frame as it was: the first half takes the later part of the source.

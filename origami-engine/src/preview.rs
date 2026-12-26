@@ -281,12 +281,15 @@ pub fn probe(path: &str) -> Info {
         let num = |s: &str| s.parse::<f64>().ok().filter(|n| n.is_finite()).unwrap_or(0.);
         let (n, d, tb, zero) = (num(n), num(d), tb.map_or(0., num), num(zero));
         let odd = [1., 1.001].iter().all(|ntsc| (n / d * ntsc - (n / d * ntsc).round()).abs() > 1e-3);
-        let (ts, vfr, flv) = (
-            matches!(format, "mpegts" | "mpeg"),
-            (real != rate || odd) && tb > 0. && n > 0.,
-            format == "flv",
-        );
         let stream = format!("v:{track}");
+        let steady = || {
+            let mut head = scan(path, &stream, "%+#512");
+            head.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let on = |(i, p): (usize, &(f64, bool))| (p.0 - head[0].0 - i as f64 * tb * d / n).abs() <= 1.;
+            head.len() == 512 && head[..496].iter().enumerate().all(on)
+        };
+        let (ts, flv) = (matches!(format, "mpegts" | "mpeg"), format == "flv");
+        let vfr = tb > 0. && n > 0. && (real != rate || odd && (ts || flv || !steady()));
         let packets: Vec<Option<(f64, bool)>> = match ts || vfr || flv {
             true => ask(path, &stream, "packet=pts,flags")
                 .lines()
@@ -3723,24 +3726,24 @@ mod tests {
         assert!(grays(&out)[0] < 4);
     }
 
-    // a video is read frame by frame when its rate is neither whole nor a TV rate, however that rate is written
+    // a video whose rate is neither whole nor a TV rate is read frame by frame when its first 512 frames stray from
+    // that rate or it has fewer, and is taken as steady when they keep it, with B-frames or without
     #[test]
     fn odd_rates_are_read_frame_by_frame() {
         let _tidy = TIDY.read();
         let dir = scratch("odd-rates");
-        for (rate, scale, read) in [
-            ("30", "15360", false),
-            ("30000/1001", "30000", false),
-            ("2997/100", "2997", false),
-            ("25/2", "12800", true),
+        let rough = "setts=pts='PTS+if(eq(mod(N,3),1),20,0)':dts=PTS";
+        for (name, rate, len, more, read) in [
+            ("30.mp4", "30", 2, &["-video_track_timescale", "15360"][..], false),
+            ("2997.mp4", "2997/100", 2, &["-video_track_timescale", "2997"], false),
+            ("short.mp4", "25/2", 2, &["-video_track_timescale", "12800"], true),
+            ("long.mp4", "25/2", 60, &["-video_track_timescale", "12800"], false),
+            ("deep.mp4", "2398/100", 30, &["-video_track_timescale", "2398", "-bf", "3"], false),
+            ("rough.mkv", "25/2", 60, &["-bf", "0", "-bsf:v", rough], true),
         ] {
-            let file = dir.join(format!("{scale}.mp4"));
-            film(
-                &file,
-                &format!("color=black:s=64x36:r={rate}:d=2"),
-                &["-video_track_timescale", scale],
-            );
-            assert_eq!(!probe(&file.to_string_lossy()).8.0.is_empty(), read, "{rate}");
+            let file = dir.join(name);
+            film(&file, &format!("color=black:s=64x36:r={rate}:d={len}"), more);
+            assert_eq!(!probe(&file.to_string_lossy()).8.0.is_empty(), read, "{name}");
         }
     }
 
