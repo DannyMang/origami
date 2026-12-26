@@ -1436,6 +1436,33 @@ stack(color('#000000'), video('w.mp4').scale(0.8).pos(-0.5, 0), video('w.mp4').s
         assert!(plain == soft && plain.chunks(4).any(|px| px[0] > 200));
     }
 
+    // 3D clips around a dissolve keep their order in depth while it runs: a nearer clip listed before the cat stays in
+    // front, a farther one listed after it stays behind, and a clip inside one side comes in with that side
+    #[test]
+    fn dissolves_keep_depth_order() {
+        let _tidy = TIDY.read();
+        let dir = scratch("dissolve-depth");
+        let near = "rect(10, 10, { color: '#0f0' }).depth(0.3).pos(0.25, 0.5).for(4)";
+        let next = "stack(color('#fff').depth(0.5).for(2), rect(10, 10, { color: '#ff0' }).depth(0.4).pos(0.75, 0.5))";
+        let cat = format!("cat(color('#f00').depth(0.5).for(2), dissolve(), {next})");
+        let src = format!("settings({{ size: [64, 36] }})\nstack(camera(), {near}, {cat}, color('#00f').depth(2).for(4))");
+        let (tl, mut pv) = (script(&dir, &src), Preview::default());
+        let mut greens = vec![];
+        for k in 42..=78 {
+            let px = pv.frame(&tl, k as f64 / 30., (64, 36));
+            let at = |x: usize| [2, 1, 0].map(|i| px[(18 * 64 + x) * 4 + i]);
+            let ([front, mid, side], g) = ([22, 32, 48].map(at), at(32)[1]);
+            assert!(front[0] <= 20 && front[1] >= 235 && front[2] <= 20, "{k}: {front:?}");
+            assert!(mid[0] >= 254 && mid[1].abs_diff(mid[2]) <= 2, "{k}: {mid:?}");
+            assert!(side[0] >= 254 && side[1].abs_diff(g) <= 2 && side[2] <= 20, "{k}: {side:?}");
+            greens.push(g);
+        }
+        assert!(
+            greens.is_sorted() && greens[3] <= 1 && greens[18].abs_diff(128) <= 3 && greens[33] >= 254,
+            "{greens:?}"
+        );
+    }
+
     // a dissolve beside a clip leaves the clip's own clock alone: its keys, "100%" and functions of time count from
     // the cut as they do without the dissolve, a clip that follows it reads the same values, and the parts played
     // before the cut and after the end hold the first and the last value

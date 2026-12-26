@@ -55,7 +55,7 @@ type Spot = (u32, (usize, usize), u64, Option<(u64, bool, bool, u32)>);
 type Trail = (Vec<[Option<Stamp>; 4]>, bool, HashSet<String>, HashSet<Spot>);
 type Flat3<'a> = (&'a Clip, f64, f64, bool, Arc<Mips>, (f64, f64), (f64, f64), Option<Arc<Depth>>);
 type Mask<'a> = (Vec<&'a Clip>, Vec<u8>, [usize; 4]);
-type Set<'a> = (u32, &'a [(u32, bool)]);
+type Set<'a> = (u32, &'a [(u32, bool)], &'a [&'a Clip]);
 type Side = (Vec<u8>, [usize; 4], f64, bool);
 type Cut = (Px, [usize; 4], (bool, bool), Option<Arc<Mips>>);
 
@@ -1477,7 +1477,7 @@ impl Preview {
                 let (mut px, calm) = (reuse(&mut self.blank, size.0 * size.1 * 4), std::mem::take(&mut self.rough));
                 let names = |pv: &Self| pv.stills.keys().chain(pv.texts.keys()).cloned().collect::<HashSet<_>>();
                 let (had, spots) = (names(self), self.groups[0].keys().copied().collect::<HashSet<_>>());
-                let drawn = match meet(self.draw(&mut px, tl, t, size, k, (c.id, &[])), whole) {
+                let drawn = match meet(self.draw(&mut px, tl, t, size, k, (c.id, &[], &[])), whole) {
                     [x0, y0, x1, y1] if most(x1.saturating_sub(x0), y1.saturating_sub(y0)) => whole,
                     part => part,
                 };
@@ -2440,9 +2440,10 @@ impl Preview {
         Some((px, far, shades.collect::<Option<_>>()?))
     }
 
-    fn draw(&mut self, out: &mut [u8], tl: &Timeline, t: f64, (pw, ph): (usize, usize), k: f64, (into, sides): Set) -> [usize; 4] {
-        let side = |c: &Clip, n: usize| mixes(c, t).nth(n);
-        let sided = |c: &&Clip| mixes(c, t).map(|m| (m.0, m.1)).take(sides.len()).eq(sides.iter().copied());
+    fn draw(&mut self, out: &mut [u8], tl: &Timeline, t: f64, (pw, ph): (usize, usize), k: f64, (into, sides, ride): Set) -> [usize; 4] {
+        let rides = |c: &Clip| ride.iter().any(|r| ptr::eq(*r, c));
+        let side = |c: &Clip, n: usize| mixes(c, t).nth(n).filter(|_| !rides(c));
+        let sided = |c: &&Clip| rides(c) || mixes(c, t).map(|m| (m.0, m.1)).take(sides.len()).eq(sides.iter().copied());
         let drawn = |c: &&Clip| c.into == into && c.scale.max() > 0. && (c.kind != Kind::Text || c.size > 0.);
         let on = tl.clips.iter().filter(|c| c.video && live(c, t));
         let (all, mut deep): (Vec<&Clip>, _) = (on.filter(drawn).filter(sided).collect(), 0);
@@ -2489,12 +2490,22 @@ impl Preview {
             if j < deep || self.look.is_some() && c.depth.is_none() {
                 continue;
             }
-            if let Some((id, ..)) = side(c, sides.len()) {
-                let both = |m: &&&Clip| side(m, sides.len()).is_some_and(|m| m.0 == id);
-                deep = j + all[j..].iter().take_while(both).count();
-                let weigh = |incoming: bool| all[j..deep].iter().filter_map(|m| side(m, sides.len())).find(|m| m.1 == incoming);
+            let run = j + all[j..].iter().take_while(|c| c.depth.is_some()).count();
+            if let Some((id, ..)) = all[j..run.max(j + 1)].iter().find_map(|c| side(c, sides.len())) {
+                let space = |i: usize| all[i].depth.is_some() && all[i - 1].depth.is_some();
+                let joins = |i: &usize| side(all[*i], sides.len()).map_or(space(*i), |m| m.0 == id);
+                deep = j + 1 + (j + 1..all.len()).take_while(joins).count();
+                let along: Vec<&Clip> = all[j..deep].iter().filter(|m| side(m, sides.len()).is_none()).copied().collect();
+                let weigh = |incoming: bool| {
+                    all[j..deep]
+                        .iter()
+                        .filter_map(|m| side(m, sides.len()))
+                        .find(|m| m.1 == incoming)
+                        .map(|m| m.2)
+                };
                 let parts = [false, true].map(|incoming| {
-                    weigh(incoming).map(|m| {
+                    let other = || weigh(!incoming).filter(|_| !along.is_empty()).map(|k| 1. - k);
+                    weigh(incoming).or_else(other).map(|weight| {
                         let whole = all[j..deep]
                             .iter()
                             .any(|c| c.blend == "multiply" && side(c, sides.len()).is_some_and(|m| m.1 == incoming));
@@ -2502,8 +2513,8 @@ impl Preview {
                         if whole {
                             px.copy_from_slice(out);
                         }
-                        let dirty = self.draw(&mut px, tl, t, (pw, ph), k, (into, &set));
-                        (px, dirty, m.2, whole)
+                        let dirty = self.draw(&mut px, tl, t, (pw, ph), k, (into, &set, &along));
+                        (px, dirty, weight, whole)
                     })
                 });
                 used = join(used, blend(out, pw, &parts));
@@ -2514,7 +2525,7 @@ impl Preview {
                 continue;
             }
             if c.depth.is_some() {
-                deep = j + all[j..].iter().take_while(|c| c.depth.is_some()).count();
+                deep = run;
                 used = join(used, self.scene(out, &all[j..deep], tl, t, (pw, ph), k));
                 continue;
             }
@@ -2603,7 +2614,7 @@ impl Preview {
             true => mask.1 = reuse(&mut self.blank, pw * ph * 4),
             false => wipe(&mut mask.1, pw, mask.2),
         }
-        mask.2 = self.draw(&mut mask.1, tl, t, (pw, ph), k, (id, &[]));
+        mask.2 = self.draw(&mut mask.1, tl, t, (pw, ph), k, (id, &[], &[]));
         mask.0 = cast;
         true
     }
@@ -2725,7 +2736,7 @@ impl Preview {
             .extend(was.0.into_values().flatten().filter_map(|px| Arc::try_unwrap(px).ok()));
         self.seen = None;
         self.filmed.clear();
-        self.draw(&mut out, tl, t, (pw, ph), k, (0, &[]));
+        self.draw(&mut out, tl, t, (pw, ph), k, (0, &[], &[]));
         let reels = films();
         self.decoders
             .retain(|(k, _)| !Path::new(&k.0).starts_with(&reels) || self.filmed.contains(&k.0));
