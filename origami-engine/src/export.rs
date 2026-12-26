@@ -397,7 +397,7 @@ fn graph(
             });
             let paint = solid && mask.is_none();
             if fills == b0 && fills > 0 && !paint {
-                f.push(format!("[b{b0}]scale={w}:{h}:flags=neighbor[b{}]", b0 + 1));
+                f.push(format!("[b{b0}]scale={w}:{h}:flags=neighbor:reset_sar=1[b{}]", b0 + 1));
                 b0 += 1;
             }
             fills += usize::from(fills == b0 && paint);
@@ -864,6 +864,23 @@ mod tests {
     };
     use origami_lang::status;
 
+    fn told(out: &str, what: &str) -> String {
+        let show = format!("stream={what}");
+        let args = [
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            &show,
+            "-of",
+            "csv=p=0",
+            out,
+        ];
+        let said = origami_lang::output(origami_lang::ffprobe().args(args)).unwrap().stdout;
+        String::from_utf8_lossy(&said).trim().to_string()
+    }
+
     // extreme speeds, overlong fades and invisible layers export fine, two exports at once do not clash,
     // and a failed export names the script line and keeps the old file
     #[test]
@@ -1095,6 +1112,25 @@ stack(color('#000000'), video('w.mp4').scale(0.8).pos(-0.5, 0), video('w.mp4').s
         };
         let (whole, late) = (loud(0., 48000), loud(1., 0));
         assert!((late / whole - 1.).abs() < 0.1, "{whole} {late}");
+    }
+
+    // a solid colour under text exports with square pixels, whatever the shape of the frame and the codec
+    #[test]
+    fn solid_grounds_keep_square_pixels() {
+        let _tidy = TIDY.read();
+        let dir = scratch("square");
+        for (size, codec, name) in [
+            ("64, 36", Codec::H264, "wide.mp4"),
+            ("36, 64", Codec::Hevc, "tall.mp4"),
+            ("48, 48", Codec::H264, "even.mp4"),
+            ("64, 36", Codec::ProRes, "wide.mov"),
+        ] {
+            let src = format!("settings({{ size: [{size}] }})\nstack(color('#203040').for(1), text('hi', {{ size: 12 }}).for(1))");
+            let (tl, out) = (script(&dir, &src), dir.join(name).to_string_lossy().to_string());
+            let opts = Opts { codec, ..Opts::default() };
+            render(&tl, &out, &opts, |_| {}).unwrap();
+            assert_eq!(told(&out, "sample_aspect_ratio"), "1:1", "{name}");
+        }
     }
 
     // a picture or a shape that ends between two frames is still there on its last frame, as in the preview
