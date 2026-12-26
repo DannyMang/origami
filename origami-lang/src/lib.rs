@@ -2075,7 +2075,34 @@ stack(
         let v = Val::Frames(1, vec![1., 2., 4.], vec![1.5]);
         assert_eq!([v.mid(-0.25), v.mid(2.25)], [0.75, 4.]);
         let v = Val::Frames(1, vec![1., 2., 4.], vec![-2.]);
-        assert_eq!([v.mid(-0.25), v.mid(0.5), v.mid(2.25)], [1., 1.5, 4.]);
+        assert_eq!([v.mid(-0.25), v.mid(0.5), v.mid(2.25)], [1., 1.5, 4.5]);
+        let v = Val::Frames(1, vec![1., 2., 4.], vec![4.]);
+        assert_eq!([v.mid(-0.25), v.mid(1.5), v.mid(2.25)], [0.75, 3., 4.]);
+    }
+
+    // keys hold before the clip only when the first key is not before it, and after it only when the last key is not
+    // after its last frame, so a keyed move that the clip cuts short carries on; a wait or an offset moves with them
+    #[test]
+    fn keys_say_at_which_ends_they_hold() {
+        let t = tl("settings({ fps: 30, shutter: 180 })
+const ends = keys([0, 0.2], [4 / 30, 0.8]), cut = keys([0, 0.2], [1, 0.8]), late = keys([0.05, 0.2], [-0.05, 0.8])
+stack(
+  rect(8, 8).pos(ends, cut).rotate(delay(ends, -1 / 30)).scale(late).depth(add(ends, 1)),
+  rect(8, 8).pos(ends, t => ends(t)).depth(0),
+  rect(8, 8).pos(ends, cut),
+).for(5 / 30)");
+        let marks = |v: &Val| match v {
+            Val::Frames(_, _, j) => j.clone(),
+            Val::Fixed(_) => vec![],
+        };
+        let (a, b, c) = (&t.clips[0], &t.clips[1], &t.clips[2]);
+        let pos = |c: &Clip| [c.pos.0.as_ref().unwrap(), c.pos.1.as_ref().unwrap()].map(marks);
+        assert_eq!(pos(a), [vec![-2., 6.], vec![-2.]]);
+        assert_eq!(
+            [marks(&a.rotate), marks(&a.scale), marks(a.depth.as_ref().unwrap())],
+            [vec![6.], vec![-2., 6.], vec![-2., 6.]]
+        );
+        assert_eq!([pos(b), pos(c)], [[vec![-2., 6.], vec![]], [vec![], vec![]]]);
         assert_eq!(Val::Frames(1, vec![3.], vec![]).mid(0.25), 3.);
     }
 

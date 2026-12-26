@@ -119,8 +119,13 @@ impl Val {
             None => a + (b - a) * g.fract(),
         };
         let (end, next) = if f < 0. { (0, last.min(1)) } else { (last, last.saturating_sub(1)) };
+        let stays = if f < 0. {
+            j.first().is_some_and(|x| *x < 0.)
+        } else {
+            j.last().is_some_and(|x| *x > last as f64 + 1.)
+        };
         match jump(end.min(next)) {
-            None if j.first().is_none_or(|x| *x >= 0.) => held + (self.at(end) - self.at(next)) * (f - g).abs().min(1.),
+            None if !stays => held + (self.at(end) - self.at(next)) * (f - g).abs().min(1.),
             _ => held,
         }
     }

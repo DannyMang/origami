@@ -5005,7 +5005,8 @@ cat(color('#000').for(0.3), stack(color('#000'), rect(20, 20, { color: '#fff' })
     }
 
     // a keyed move that ends on its clip's last frame holds there, so that frame blurs on one side only and is
-    // the frame of the same keys on a longer clip; the same move written as a function carries on and blurs further
+    // the frame of the same keys on a longer clip; the same move written as a function carries on and blurs further,
+    // and so do keys that are still moving where the clip ends
     #[test]
     fn keyed_moves_hold_past_a_clips_ends() {
         let dir = scratch("keyends");
@@ -5027,6 +5028,8 @@ stack(color('#000'), rect(20, 20, {{ color: '#fff' }}).centered().pos({pos}, 0.5
             );
             assert!(short == long && lit(&free) > lit(&short), "{f} {} {}", lit(&free), lit(&short));
         }
+        let (cut, whole) = (shot("keys([0, 0.2], [8 / 30, 1.4])", 5. / 30., 4.), shot(keyed, 5. / 30., 4.));
+        assert!(lit(&cut) > lit(&whole) + 60, "{} {}", lit(&cut), lit(&whole));
     }
 
     // what stays still in a merged group shown small does not shimmer when another member moves the group's edge
