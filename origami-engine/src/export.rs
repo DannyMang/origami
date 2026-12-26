@@ -427,7 +427,12 @@ fn graph(
                         _ => format!("[{n}:v]"),
                     };
                     let soon = if per > 1. { &grid } else { "" };
-                    let mut s = format!("{input}{flat}{pick}{pad}setpts=(PTS-STARTPTS)/{pace}+{at}/TB+1e-6{soon},scale={tw}:{th}{fine}");
+                    let to = format!("(PTS-STARTPTS)/{pace}+{at}/TB");
+                    let to = match c.kind == Kind::Video && timing::coarse(tl.fps as f64, rate(&c.src, tl.fps as f64).2) {
+                        true => format!("ceil({to}-1e-6)"),
+                        false => format!("{to}+1e-6"),
+                    };
+                    let mut s = format!("{input}{flat}{pick}{pad}setpts={to}{soon},scale={tw}:{th}{fine}");
                     if [left, top, wide, high] != [0, 0, tw as usize, th as usize] {
                         s += &format!(",crop={wide}:{high}:{left}:{top}:exact=1");
                     }

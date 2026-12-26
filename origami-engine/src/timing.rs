@@ -10,15 +10,24 @@ fn ticks(s: f64, tb: f64) -> f64 {
     (us(s) * tb / 1e6).round()
 }
 
+pub fn coarse(fps: f64, tb: f64) -> bool {
+    tb < 2. * fps
+}
+
 pub fn slack(fps: f64, (n, d, tb): (f64, f64, f64), uneven: bool) -> i64 {
-    match tb >= 2. * fps && (uneven || (tb * d / n).fract() != 0.) {
+    match !coarse(fps, tb) && (uneven || (tb * d / n).fract() != 0.) {
         true => (tb / fps / 5.).floor().max(1.) as i64,
         false => 0,
     }
 }
 
 fn frame(pts: f64, slack: i64, fps: f64, tb: f64) -> i64 {
-    (((pts + 1e-6) as i64 - slack) * fps as i64 + tb as i64 - 1).div_euclid(tb as i64)
+    let pts = if coarse(fps, tb) {
+        (pts - 1e-6).ceil()
+    } else {
+        (pts + 1e-6).floor()
+    };
+    ((pts as i64 - slack) * fps as i64 + tb as i64 - 1).div_euclid(tb as i64)
 }
 
 fn first(s: f64, (n, d, tb): (f64, f64, f64)) -> f64 {
