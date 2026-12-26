@@ -1,7 +1,7 @@
 use crate::{
     export::CEASED,
     memo::{self, films, home},
-    place::{held, leaps, live, nth, opens},
+    place::{held, leaps, live, nth, opens, passed},
     preview::{known, probe},
     space::{Eye, Mat, eye, inverse, mul, pose},
     text::rgba,
@@ -207,7 +207,7 @@ fn world(c: &Clip, f: f64, (w, h): (f64, f64)) -> Mat {
 
 pub fn view(tl: &Timeline, c: &Clip, (f, ahead): (f64, f64), size: (f64, f64), seen: Option<Eye>) -> (Mat, f64) {
     let e = seen.unwrap_or_else(|| eye(tl, when(tl, c, f), ahead, size, None));
-    (mul(&e.view, &world(c, f + ahead, size)), e.zoom)
+    (mul(&e.view, &world(c, nth(c, when(tl, c, f), tl.fps as f64) + ahead, size)), e.zoom)
 }
 
 fn job(tl: &Timeline, c: &Clip) -> Value {
@@ -217,7 +217,11 @@ fn job(tl: &Timeline, c: &Clip) -> Value {
         let at = |k| {
             let t = when(tl, c, k as f64);
             let cam = tl.clips.iter().rev().find(|c| c.kind == Kind::Camera && live(c, t));
-            let hops = [leaps(c, k as f64, open), cam.map_or(vec![], |m| leaps(m, nth(m, t, fps), open))].concat();
+            let hops = [
+                leaps(c, nth(c, t, fps), open),
+                cam.map_or(vec![], |m| leaps(m, nth(m, t, fps), open)),
+            ]
+            .concat();
             let ahead = hops.iter().fold(ahead, |a, h| match (ahead < 0., *h <= 0.) {
                 (true, true) => a.max(h + 1e-6),
                 (false, false) => a.min(h - 1e-6),
@@ -443,7 +447,7 @@ fn render(tool: Option<PathBuf>, key: u64, run: u64, mut job: Value, all: &[Path
 }
 
 fn still(tl: &Timeline, c: &Clip, at: f64) -> (u64, usize) {
-    let k = (nth(c, held(c, at), tl.fps as f64).max(0.) as usize).min(frames(tl, c) - 1);
+    let k = (passed(c, held(c, at), tl.fps as f64).max(0.) as usize).min(frames(tl, c) - 1);
     let mut h = DefaultHasher::new();
     (key(tl, c), k).hash(&mut h);
     (h.finish(), k)
@@ -661,6 +665,22 @@ mod tests {
         let tl = timeline(30, (64, 36), 86400., vec![long]);
         let said = "a model is drawn for up to 250000 frames and this one lasts 2592001: shorten it or lower the fps";
         assert_eq!(film(&tl, &tl.clips[0]), Film::Failed(said.into()));
+    }
+
+    // a model's film has one frame more than its clip has values: that frame is shown on the clip's last frame
+    // after a clip that is not a whole number of frames long, and is seen from where the last value puts the model
+    #[test]
+    fn the_film_runs_a_frame_past_the_values() {
+        let model = Clip {
+            start: 0.3,
+            end: 1.3,
+            pos: (Some(Val::Frames(0, (0..24).map(|i| i as f32 / 24.).collect(), vec![])), None),
+            ..clip("model", r#","depth":0"#)
+        };
+        let tl = timeline(24, (1920, 1080), 1.3, vec![]);
+        assert_eq!([30., 31.].map(|f| still(&tl, &model, f / 24.).1), [23, 24]);
+        let at = |f| view(&tl, &model, (f, 0.), (1920., 1080.), None).0;
+        assert!(at(24.) == at(23.) && at(23.) != at(22.));
     }
 
     // a model() one metre wide fills the frame width, the right way up and not mirrored,
