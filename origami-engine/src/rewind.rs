@@ -223,12 +223,12 @@ pub fn make(c: &Clip, mut seen: impl FnMut(f64) -> bool) -> Option<Via> {
     via
 }
 
-pub fn copy(c: &Clip) -> Option<Via> {
+pub fn copy(c: &Clip, begin: bool) -> Option<Via> {
     let known = COPIES.lock().unwrap().get(&name(c)?).cloned();
     if let Some(via) = known.filter(|via| via.as_ref().is_none_or(|v| v.0.is_file())) {
         return via;
     }
-    if !BUSY.swap(true, Relaxed) {
+    if begin && !BUSY.swap(true, Relaxed) {
         let c = c.clone();
         thread::spawn(move || {
             make(&c, |_| true);

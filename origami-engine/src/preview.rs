@@ -1338,23 +1338,23 @@ impl Preview {
         self.drain();
         let (hit, lap) = (self.frames.get(&(key.clone(), k)).cloned(), self.lap(&key, k));
         let missed = hit.is_none();
-        let px = hit.or_else(|| self.read(&key, k, lap, rate));
+        let px = hit.or_else(|| self.read(&key, k, lap, rate, via));
         if back || missed && lap > 0 {
             self.ahead(&key, k, rate, back, via);
         }
         px
     }
 
-    fn read(&mut self, key: &Key, k: i64, lap: i64, rate: (f64, f64)) -> Option<Px> {
+    fn read(&mut self, key: &Key, k: i64, lap: i64, rate: (f64, f64), via: Option<&Via>) -> Option<Px> {
         let len = bytes(key);
-        let skip = match self.onward(key, k) {
+        let skip = match self.onward(key, k).filter(|_| via.is_none()) {
             Some(i) => {
                 let found = self.decoders.remove(i);
                 self.decoders.push(found);
                 k
             }
             None => {
-                self.decoder(key, k, (k - lap).max(0), rate, None)?;
+                self.decoder(key, k, (k - lap).max(0), rate, via)?;
                 0
             }
         };
@@ -1374,7 +1374,7 @@ impl Preview {
                 if died && soft(&key.0) {
                     self.decoders.retain(|(o, _)| o.0 != key.0);
                 }
-                if (ended || died && again) && self.decoder(key, k, d.next, rate, None).is_some() {
+                if (ended || (died || via.is_some()) && again) && self.decoder(key, k, d.next, rate, None).is_some() {
                     (again, d) = (again && ended, self.decoders.pop()?.1);
                     continue;
                 }
@@ -1536,7 +1536,9 @@ impl Preview {
                     let (key, i, rate) = Self::cell(c, t, fps, (tw, th, cut), *fast);
                     self.renew(&key.0);
                     let back = if c.reverse { self.fore } else { self.back };
-                    let via = (c.reverse && back && !self.once && key.0 == c.src).then(|| copy(c)).flatten();
+                    let via = (c.reverse && !self.once && key.0 == c.src)
+                        .then(|| copy(c, back || self.live))
+                        .flatten();
                     Some(((key.clone(), i), self.video(key, i, rate, back, via.as_ref())?))
                 })?;
                 let base = format!("{key:?}|{i}");
@@ -2927,7 +2929,8 @@ mod tests {
     // and shows byte for byte the pictures of the plain clip in the opposite order, at the file's size and at
     // half of it: with B-frames and full-range colour, starting late in its file, with uneven frame times,
     // see-through, and decoded by the Mac's own decoder in 8 and 10 bits; footage with close keyframes and a
-    // copy that is refused halfway get none, and a copy that turns out empty changes no picture
+    // copy that is refused halfway get none, and a copy that turns out empty
+    // or cut short changes no picture, whether the clip plays or is jumped about in
     #[test]
     fn reversed_videos_far_between_keyframes_read_a_copy() {
         let _tidy = TIDY.read();
@@ -2969,10 +2972,16 @@ mod tests {
             for size in [(64, 36), (32, 18)] {
                 let fore = frames(&plain, size);
                 assert!(frames(&back, size).iter().rev().eq(&fore), "{file} {size:?}");
+                let mut pv = Preview::default();
+                let mut same = |k: usize| pv.frame(&back, k as f64 / 24., size) == fore[47 - k];
+                assert!([5, 40, 1, 23, 6, 30].into_iter().all(&mut same), "{file} {size:?}");
             }
             if let Some(copy) = copy.filter(|_| file == "far.mp4") {
-                fs::write(&copy.0, "").unwrap();
-                assert!(frames(&back, (64, 36)).iter().rev().eq(&frames(&plain, (64, 36))));
+                let data = fs::read(&copy.0).unwrap();
+                for left in [data.len() / 2, 0] {
+                    fs::write(&copy.0, &data[..left]).unwrap();
+                    assert!(frames(&back, (64, 36)).iter().rev().eq(&frames(&plain, (64, 36))), "{left}");
+                }
             }
         }
     }
