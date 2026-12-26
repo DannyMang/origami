@@ -3498,26 +3498,35 @@ mod tests {
         assert!(shown(&mut pv) == shown(&mut Preview::default()));
     }
 
-    // a cut in a file whose video starts after its sound shows the same frame in the preview as in the export
+    // a cut in a file whose video starts after its sound shows the same frame in the preview as in the export,
+    // also when its frames are unevenly spaced
     #[test]
     fn late_videos_match_export() {
         let _tidy = TIDY.read();
         let dir = scratch("late-video");
-        let [base, late] = ["base.mp4", "late.mp4"].map(|f| dir.join(f).to_string_lossy().to_string());
-        let src = "color=black:s=64x36:r=30:d=5,format=yuv420p,geq=lum='16+8*mod(N,25)':cb=128:cr=128";
-        film(Path::new(&base), src, &["-c:v", "mpeg4", "-q:v", "2", "-g", "12"]);
-        let args = ["-v", "error", "-itsoffset", "0.7", "-i", &base, "-f", "lavfi", "-i", "sine=d=6"];
-        let args = [&args[..], &["-c:v", "copy", &late]].concat();
-        assert!(origami_lang::status(ffmpeg().args(args)).unwrap().success());
-        let tl = script(&dir, "settings({ size: [64, 36] })\nvideo('late.mp4').trim(3.4667, 4.2).speed(3)");
-        let out = dir.join("out.mp4").to_string_lossy().to_string();
-        crate::render(&tl, &out, &Default::default(), |_| {}).unwrap();
-        let px = grays(&out);
-        let frame = |lum: u8| (lum as f64 * 219. / 255. / 8.).round() as i64;
-        let made: Vec<i64> = px.chunks(64 * 36).map(|f| frame(f[18 * 64 + 32])).collect();
-        let shown = |k| frame(Preview::default().frame(&tl, k as f64 / 30., (64, 36))[(18 * 64 + 32) * 4]);
-        assert_eq!(made[0], 5);
-        assert_eq!(made, (0..made.len()).map(shown).collect::<Vec<_>>());
+        let uneven = (",setpts='(N+floor(N/3))/30/TB'", &["-fps_mode", "passthrough", "-bf", "2"][..]);
+        for (name, (pace, more), first) in [("even", ("", &[][..]), 5), ("uneven", uneven, 4)] {
+            let [base, late] = ["base", "late"].map(|f| dir.join(format!("{f}-{name}.mp4")).to_string_lossy().to_string());
+            let src = format!("color=black:s=64x36:r=30:d=5,format=yuv420p,geq=lum='16+8*mod(N,25)':cb=128:cr=128{pace}");
+            film(
+                Path::new(&base),
+                &src,
+                &[&["-c:v", "mpeg4", "-q:v", "2", "-g", "12"], more].concat(),
+            );
+            let args = ["-v", "error", "-itsoffset", "0.7", "-i", &base, "-f", "lavfi", "-i", "sine=d=6"];
+            let args = [&args[..], &["-c:v", "copy", &late]].concat();
+            assert!(origami_lang::status(ffmpeg().args(args)).unwrap().success());
+            let cut = format!("settings({{ size: [64, 36] }})\nvideo('late-{name}.mp4').trim(3.4667, 4.2).speed(3)");
+            let tl = script(&dir, &cut);
+            let out = dir.join("out.mp4").to_string_lossy().to_string();
+            crate::render(&tl, &out, &Default::default(), |_| {}).unwrap();
+            let px = grays(&out);
+            let frame = |lum: u8| (lum as f64 * 219. / 255. / 8.).round() as i64;
+            let made: Vec<i64> = px.chunks(64 * 36).map(|f| frame(f[18 * 64 + 32])).collect();
+            let shown = |k| frame(Preview::default().frame(&tl, k as f64 / 30., (64, 36))[(18 * 64 + 32) * 4]);
+            assert_eq!(made[0], first, "{name}");
+            assert_eq!(made, (0..made.len()).map(shown).collect::<Vec<_>>(), "{name}");
+        }
     }
 
     // a film with two pictures in it shows the one marked as the default, at its size, in the preview, in
