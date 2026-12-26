@@ -724,7 +724,6 @@
     if (!d.kids) {
       if (d.pace) throw new Error(d.pace)
       const n = each(d, own(d), fill)
-      if (d.back && d.audio && d.gain > 0 && n * d.speed > 600) throw new Error(lined(`reverse plays up to 10 minutes of sound backwards, and ${d.label} plays ${secs(n * d.speed)}: mute it, or reverse a shorter trim`, d.line))
       stop = ends(d, t, stop)
       veils = veil(veils, d.whole, t, upto(t + d.loop * n, stop), true)
       for (let i = 0; i < d.loop && t + i * n < stop - 1e-9; i++) {

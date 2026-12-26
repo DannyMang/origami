@@ -4,6 +4,7 @@ use crate::{
     grade,
     lut::Lut,
     model::{self, wait},
+    rewind::reversed,
     shape, text, timing,
 };
 use anyhow::{Result, anyhow, bail};
@@ -149,6 +150,41 @@ pub(crate) fn synced(late: f64, speed: f64) -> String {
 
 fn backward(c: &Clip) -> bool {
     c.reverse && c.kind == Kind::Video && c.video
+}
+
+fn heard(c: &Clip) -> bool {
+    c.reverse && c.audio && c.gain > 0.
+}
+
+fn sound(c: &Clip) -> Vec<String> {
+    let (len, slack, whole) = ((c.end - c.start) * c.speed, lead(&c.src), c.src_in < head(&c.src));
+    let lead = if whole { c.src_in } else { slack.min(c.src_in) };
+    let (seek, trim) = match slack > 0. || whole {
+        true => (c.src_in - lead, format!("atrim=start={}:duration={len},", lead - 2e-5)),
+        false => (c.src_in, String::new()),
+    };
+    let chain = format!(
+        "{trim}{},aresample={FILL},apad=whole_dur={len},atrim=duration={len},volume='if(eq(nb_channels,1),sqrt(2),1)',aresample=48000,aformat=channel_layouts=stereo",
+        synced(if trim.is_empty() { 0. } else { lead }, c.speed)
+    );
+    let seek = if whole { vec![] } else { own(&["-ss", &seek.to_string()]) };
+    let read = (len + lead + slack).to_string();
+    let rest = [
+        "-t",
+        &read,
+        "-protocol_whitelist",
+        "file",
+        "-i",
+        &c.src,
+        "-vn",
+        "-af",
+        &chain,
+        "-ar",
+        "48000",
+        "-ac",
+        "2",
+    ];
+    [seek, own(&rest)].concat()
 }
 
 fn piped(tl: &Timeline, o: &Opts) -> bool {
@@ -326,11 +362,17 @@ fn graph(
                 ins.extend(raw(&format!("{tw}x{th}"), &["-framerate", &tl.fps.to_string(), "-i", &file]));
             }
             (None, Kind::Image) if video => ins.extend(own(&[&["-protocol_whitelist", "file"], literal(&c.src), &["-i", &c.src]].concat())),
+            (None, Kind::Video | Kind::Sound) if part.is_none() && heard(c) => {
+                let file = reversed(&c.src, &sound(c)).unwrap_or_default();
+                let (at, span) = ((skip * c.speed).to_string(), (len * c.speed).to_string());
+                let raw = ["-ss", &at, "-t", &span, "-f", "f32le", "-ar", "48000", "-ac", "2", "-i"];
+                ins.extend(own(&[&raw[..], &[&file.to_string_lossy()]].concat()));
+            }
             (None, Kind::Video | Kind::Sound) if video && c.video || part.is_none() && c.audio && c.gain > 0. => {
                 if video && c.video && run.is_none_or(|r| r.0[0] == i) {
                     films.push((ins.len(), c.start, run.map_or(c.end, |r| tl.clips[r.0[r.0.len() - 1]].end)));
                 }
-                let from = c.src_in + if c.reverse { 0. } else { skip * c.speed };
+                let from = c.src_in + skip * c.speed;
                 let at = match last(&c.src) {
                     Some((top, step)) if video && c.video && from > top + 1e-6 => top - step / 2.,
                     _ => from,
@@ -472,15 +514,8 @@ fn graph(
                 true => (String::new(), format!("48000:{FILL}")),
                 false => (format!("aresample={FILL},{},", tempo(c.speed)), "48000".into()),
             };
-            let back = match c.reverse {
-                true => format!(
-                    "aresample={FILL},apad=whole_dur={0},atrim=duration={0},areverse,asetpts=N/SR/TB,",
-                    len * c.speed
-                ),
-                false => String::new(),
-            };
             let mut s = format!(
-                "[{n}:a]{trim}{},{back}{pace}volume='{}*if(eq(nb_channels,1),sqrt(2),1)',aresample={rate},aformat=channel_layouts=stereo",
+                "[{n}:a]{trim}{},{pace}volume='{}*if(eq(nb_channels,1),sqrt(2),1)',aresample={rate},aformat=channel_layouts=stereo",
                 synced(late, c.speed),
                 c.gain
             );
@@ -717,6 +752,10 @@ pub fn render(tl: &Timeline, out: &str, o: &Opts, mut progress: impl FnMut(f64))
         );
     }
     guard(tl, out)?;
+    for c in tl.clips.iter().filter(|c| o.audio && heard(c)) {
+        let why = |e| anyhow!("line {}: the sound of {} could not be reversed: {e}", c.line, c.name());
+        reversed(&c.src, &sound(c)).map_err(why)?;
+    }
     CEASED.set(false);
     let mut films = 0.;
     wait(tl, (from, to), |k, n| {
@@ -2153,13 +2192,20 @@ file tone.mov
     }
 
     // a reversed sound, and the sound of a reversed video, is heard backwards in the export and in playback, also
-    // when playback starts inside the clip: a click 0.2 seconds into a 2 second clip lands 0.2 seconds before its end
+    // when playback starts inside the clip: a click 0.2 seconds into a 2 second clip lands 0.2 seconds before its
+    // end, at half that with speed 2, and a clip cut short keeps the start of the backwards play; a muted
+    // reversed sound is never turned round, and the others are turned round once however often they play
     #[test]
     fn reversed_sound_plays_backwards() {
         let _tidy = TIDY.read();
         let dir = scratch("reverse-sound");
         let click = "aevalsrc='if(between(t,0.2,0.203),0.9,0)':s=48000:d=2";
         film(&dir.join("c.wav"), click, &[]);
+        film(
+            &dir.join("b.wav"),
+            "aevalsrc='if(between(t,0.2,0.22),0.9*sin(6283*t),0)':s=48000:d=2",
+            &[],
+        );
         let sound = ["-f", "lavfi", "-i", click, "-c:a", "pcm_s16le"];
         film(&dir.join("av.mov"), "color=gray:s=64x36:r=30:d=2", &sound);
         let clicks = |args: Vec<String>| {
@@ -2170,11 +2216,16 @@ file tone.mov
             starts.map(|(_, i)| (*i as f64 / 48.).round() as i64).collect::<Vec<_>>()
         };
         let out = dir.join("out.mp4").to_string_lossy().to_string();
-        for (clip, at) in [
-            ("sound('c.wav').reverse()", 1797),
-            ("video('av.mov').reverse()", 1797),
-            ("sound('c.wav').trim(0.1, 1.1).reverse().at(0.5)", 1397),
-            ("sound('c.wav').reverse().reverse()", 200),
+        let muted = "sound('c.wav').trim(0.5, 2).reverse().loop(2).volume(0), sound('c.wav').reverse()";
+        for (clip, at, slack) in [
+            ("sound('c.wav').reverse()", 1797, 1),
+            ("video('av.mov').reverse()", 1797, 1),
+            ("sound('c.wav').trim(0.1, 1.1).reverse().at(0.5)", 1397, 1),
+            ("sound('c.wav').reverse().reverse()", 200, 1),
+            ("sound('b.wav').speed(2).reverse()", 890, 10),
+            ("sound('c.wav').reverse().for(1.9)", 1797, 1),
+            ("stack(sound('c.wav').reverse()).for(1.9)", 1797, 1),
+            (muted, 1797, 1),
         ] {
             let tl = script(
                 &dir,
@@ -2184,12 +2235,19 @@ file tone.mov
             let made = clicks(own(&["-i", &out, "-f", "f32le", "-ar", "48000", "-ac", "2", "-"]));
             let played = clicks(audio_args(&tl, 0., 48000, 1.));
             let late = clicks(audio_args(&tl, 1., 48000, 1.));
-            let near = |heard: &[i64], want: i64| heard.len() == 1 && (heard[0] - want).abs() <= 1;
+            let near = |heard: &[i64], want: i64| heard.len() == 1 && (heard[0] - want).abs() <= slack;
             assert!(
                 near(&made, at) && near(&played, at) && (at < 1000 || near(&late, at - 1000)),
                 "{clip}: {made:?} {played:?} {late:?}"
             );
         }
+        let kept = || fs::read_dir(crate::memo::sounds()).unwrap().count();
+        assert_eq!(kept(), 5);
+        let both = "sound('c.wav').trim(0, 1).reverse().loop(2), sound('c.wav').reverse().at(0.15)";
+        let tl = script(&dir, &format!("stack(color('#000').for(2.1), {both})"));
+        assert_eq!(clicks(audio_args(&tl, 0., 48000, 1.)), [797, 1797, 1947]);
+        assert_eq!(clicks(audio_args(&tl, 0., 48000, 1.)), [797, 1797, 1947]);
+        assert_eq!(kept(), 6);
     }
 
     // an image named like a%d.png shows that very file in the export, the preview and the thumbnail

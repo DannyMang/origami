@@ -3885,8 +3885,7 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
     // reverse marks a video or a sound to play backwards without moving or trimming it, wherever it is written
     // in the chain, a second reverse cancels the first and every repeat of a loop is marked; a reversed clip cut
     // short by for, by its group or as the last repeat keeps the start of what it would have played, so the later
-    // part of its source; a stack, a cat or a merged group refuses it on its line, and so does more than 10
-    // minutes of sound
+    // part of its source; a stack, a cat or a merged group refuses it on its line
     #[test]
     fn reverse_marks_one_clip() {
         let dir = media("reverse");
@@ -3909,32 +3908,10 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
             marks("video('v.mp4').trim(0, 1).reverse().speed(2).for(0.25)"),
             [(true, 0., 0.25, 0.5)]
         );
-        let long = [
-            "-f",
-            "lavfi",
-            "-i",
-            "anullsrc=r=8000:cl=mono",
-            "-t",
-            "602",
-            "-c:a",
-            "aac",
-            "long.m4a",
-        ];
-        assert!(
-            status(ffmpeg().args(["-v", "error", "-y"]).args(long).current_dir(&dir))
-                .unwrap()
-                .success()
-        );
-        assert_eq!(marks("sound('long.m4a').trim(0, 600).reverse()").len(), 1);
-        assert_eq!(marks("stack(text('x').for(1), sound('long.m4a').reverse().mute())").len(), 1);
         for (src, says) in [
             (
                 "cat(video('v.mp4'), video('v.mp4'))\n  .reverse()",
                 "line 2: reverse plays one clip backwards, not a stack or cat: reverse the clips inside",
-            ),
-            (
-                "text('x').for(1)\nsound('long.m4a')\n  .reverse()",
-                "line 3: reverse plays up to 10 minutes of sound backwards, and long plays 60",
             ),
             (
                 "stack(video('v.mp4')).merge().reverse()",
