@@ -2412,8 +2412,9 @@ impl Preview {
         }
         let dim = |j: usize| poses.iter().all(|s| s.0[j].is_none_or(|f| f.1 == [0; 4]));
         let lurks = (0..flats.len()).any(|j| dim(j) && poses.iter().any(|s| s.0[j].is_some()));
+        let rest = !stirred && poses.iter().all(|s| s.0 == poses[0].0);
         let mut reach = vec![false; flats.len()];
-        for (found, e, lamps) in poses.iter().filter(|_| lurks) {
+        for (found, e, lamps) in poses.iter().filter(|_| lurks && !rest) {
             let sheets: Vec<Sheet> = found
                 .iter()
                 .enumerate()
@@ -2430,6 +2431,9 @@ impl Preview {
         }
         let asks: Vec<(f64, bool, usize)> = (0..flats.len())
             .map(|j| {
+                if rest {
+                    return (least, false, 0);
+                }
                 let hops = [leaps(flats[j].0, flats[j].1, open), roam.clone()].concat();
                 let at = |a: f64| (a, sheet(a, &see(a), (&flats[j], &cuts[j])).map(|f| f.0));
                 let mut path: Vec<_> = ahead.iter().zip(&poses).map(|(a, s)| (*a, s.0[j].map(|f| f.0))).collect();
@@ -2458,7 +2462,7 @@ impl Preview {
             && flats.iter().all(|f| f.0.casts.is_empty() || rests(f.0, f.1, f.5, f.3))
             && tl.clips.iter().filter(shining).all(|l| rests(l, nth(l, t, fps), (0., 0.), false));
         let needs = asks.iter().fold(least, |n, a| n.max(a.0));
-        let shots = match (!stirred && poses.iter().all(|s| s.0 == poses[0].0), apart) {
+        let shots = match (rest, apart) {
             (true, _) => 1,
             (false, true) => asks.iter().filter(|a| !a.1).fold(least, |n, a| n.max(a.0)) as usize,
             (false, false) => needs as usize,
