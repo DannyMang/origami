@@ -317,7 +317,15 @@ fn graph(
                 let _ = fs::write(&file, px);
                 ins.extend(raw(&format!("{tw}x{th}"), &["-framerate", &tl.fps.to_string(), "-i", &file]));
             }
-            (None, Kind::Image) if video => ins.extend(own(&[&["-protocol_whitelist", "file"], literal(&c.src), &["-i", &c.src]].concat())),
+            (None, Kind::Image) if video => {
+                let rate = tl.fps.to_string();
+                ins.extend(own(&[
+                    &["-r", &rate, "-protocol_whitelist", "file"],
+                    literal(&c.src),
+                    &["-i", &c.src],
+                ]
+                .concat()))
+            }
             (None, Kind::Video | Kind::Sound) if video && c.video || part.is_none() && c.audio && c.gain > 0. => {
                 if video && c.video && run.is_none_or(|r| r.0[0] == i) {
                     films.push((ins.len(), c.start, run.map_or(c.end, |r| tl.clips[r.0[r.0.len() - 1]].end)));
@@ -1087,6 +1095,41 @@ stack(color('#000000'), video('w.mp4').scale(0.8).pos(-0.5, 0), video('w.mp4').s
         };
         let (whole, late) = (loud(0., 48000), loud(1., 0));
         assert!((late / whole - 1.).abs() < 0.1, "{whole} {late}");
+    }
+
+    // a still picture fades on the project's own frames in an export, level for level with the preview: alone, late in a
+    // cat, on every repeat of a loop, with opacity keys, and in a project that does not run at 25 frames a second
+    #[test]
+    fn stills_fade_on_the_frame() {
+        let _tidy = TIDY.read();
+        let dir = scratch("still-fade");
+        for name in ["w.png", "w.jpg"] {
+            film(&dir.join(name), "color=white:s=64x36", &["-frames:v", "1"]);
+        }
+        let out = dir.join("out.mp4").to_string_lossy().to_string();
+        for (fps, clip) in [
+            (30, "image('w.png').for(1).fade(0, 1)"),
+            (30, "image('w.jpg').for(1).fade(1, 0)"),
+            (30, "cat(image('w.png').for(0.3), image('w.png').for(0.7).fade(0.5, 0.2))"),
+            (30, "image('w.png').for(0.5).fade(0.3, 0.2).loop(2)"),
+            (30, "image('w.png').for(1).opacity(keys([0, 1], [1, 0]))"),
+            (60, "image('w.png').for(1).fade(0, 1)"),
+        ] {
+            let tl = script(
+                &dir,
+                &format!("settings({{ size: [64, 36], fps: {fps} }})\nstack(color('#000').for(1), {clip})"),
+            );
+            let mut pv = Preview::default();
+            let shown: Vec<u8> = (0..fps)
+                .map(|k| pv.frame(&tl, k as f64 / fps as f64, (64, 36))[(18 * 64 + 32) * 4])
+                .collect();
+            render(&tl, &out, &Opts::default(), |_| {}).unwrap();
+            let made: Vec<u8> = grays(&out).chunks(64 * 36).map(|f| f[18 * 64 + 32]).collect();
+            assert!(
+                made.len() == shown.len() && shown.iter().zip(&made).all(|(a, b)| a.abs_diff(*b) < 4),
+                "{fps} {clip}: {shown:?} {made:?}"
+            );
+        }
     }
 
     // an export told to stop ends early, leaves the older file as it was and nothing half-made beside it, and the next
