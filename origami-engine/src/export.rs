@@ -413,32 +413,30 @@ fn graph(
                                 false => "",
                             };
                             let (fr, fd, tb) = rate(&c.src, fps);
-                            let stamps = Path::new(&c.src).is_file().then(|| probe(&c.src).8).unwrap_or_default();
-                            let near = !stamps.is_empty() && timing::near(&stamps, tb * c.speed / fps);
-                            let fit = timing::lattice(&stamps, (fr, fd, tb)).filter(|_| !near);
-                            let lean = fit.map_or(0., |fit| timing::lean(&stamps, c.src_in + skip * c.speed, tb, fit));
-                            let (fr, fd) = fit.map_or((fr, fd), |(len, _)| (tb, len));
-                            let (uneven, per) = (!stamps.is_empty() && fit.is_none(), fr / fd * c.speed / fps);
+                            let (stamps, fit) = Path::new(&c.src).is_file().then(|| probe(&c.src).8).unwrap_or_default();
+                            let near = timing::near(&stamps, fit.0, tb * c.speed / fps);
+                            let per = fr / fd * c.speed / fps;
                             let even = per == 1. && on_grid;
                             let once = near || stamps.is_empty() && even && c.speed == 1.;
-                            let ticks = match (uneven, once) {
-                                (true, _) => timing::clock(tb),
-                                (_, true) => tb,
-                                _ => timing::beat(fps, (fr, fd, tb)),
+                            let up = !once && tb < fps;
+                            let to = match (once, stamps.is_empty()) {
+                                (true, _) => {
+                                    let at = if near { timing::onset(at, fps) } else { at };
+                                    format!("(PTS-STARTPTS)/{}+{at}/TB+1e-6", c.speed)
+                                }
+                                (_, still) => {
+                                    let (step, lean) = match still {
+                                        true => (fd / fr, 0.),
+                                        false => (fit.0 / tb, timing::lean(&stamps, c.src_in + skip * c.speed, tb, fit)),
+                                    };
+                                    let past = format!("round((PTS-STARTPTS)*TB/{step}+{lean})*{step}/{}", c.speed);
+                                    format!("ceil(({past}+{at}-1e-6)*{fps})/{fps}/TB+1e-6")
+                                }
                             };
-                            let (up, step) = (ticks != tb, ticks * fd / fr);
-                            let from = match (once, uneven, up || fit.is_some() || step.fract() != 0.) {
-                                (true, ..) => "(PTS-STARTPTS)".into(),
-                                (_, true, _) => format!("'max(PTS-STARTPTS-{},0)'", timing::slack((fr, fd, tb)) * ticks / tb),
-                                (.., true) => format!("round((PTS-STARTPTS+{})/{step})*{step}", lean * ticks / tb.max(1.)),
-                                _ => "(PTS-STARTPTS)".into(),
+                            let lift = match up {
+                                true => format!("fps={},", fps * (8. * tb.max(fr / fd) / fps).ceil()),
+                                false => String::new(),
                             };
-                            let at = if near { timing::onset(at, fps) } else { at };
-                            let to = match uneven || once {
-                                true => format!("{from}/{}+{at}/TB+1e-6", c.speed),
-                                false => format!("ceil({from}/{}+{at}/TB-1e-6)", c.speed),
-                            };
-                            let lift = if up { format!("fps={ticks},") } else { String::new() };
                             let pad = format!("tpad=stop=-1:stop_mode=clone,{held}{lift}");
                             let grid = format!(",fps={}:round={}", tl.fps, if once { "near" } else { "up" });
                             (flat(&c.src), pad, fine, to, grid, per > 1. || up, even)

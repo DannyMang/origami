@@ -1,5 +1,6 @@
 use crate::place::live;
 use origami_lang::Clip;
+use std::f64::consts::TAU;
 
 pub fn us(s: f64) -> f64 {
     let us = (s * 1e6).round();
@@ -10,65 +11,65 @@ fn ticks(s: f64, tb: f64) -> f64 {
     (us(s) * tb / 1e6).round()
 }
 
-pub fn beat(fps: f64, (n, d, tb): (f64, f64, f64)) -> f64 {
-    match tb > 0. && tb % fps == 0. {
-        true => tb,
-        false => fps * (8. * n / d / fps).ceil(),
-    }
-}
-
-pub fn clock(tb: f64) -> f64 {
-    tb.max(1.) * (1000. / tb.max(1.)).ceil()
-}
-
-pub fn near(stamps: &[(f64, bool)], frame: f64) -> bool {
-    let gaps = stamps.windows(2).map(|w| (w[1].0 - w[0].0) / frame);
-    let (sum, each, whole) = gaps.fold((0., 0., 0.), |(sum, each, whole), g| (sum + g, each + 1., whole + g.round()));
-    [each, whole].iter().any(|count| (sum / count - 1.).abs() <= 0.01)
-}
-
 pub fn onset(start: f64, fps: f64) -> f64 {
     ((start - 1e-6) * fps).ceil() / fps
 }
 
-pub fn lattice(stamps: &[(f64, bool)], (n, d, tb): (f64, f64, f64)) -> Option<(f64, f64)> {
-    let (first, count) = (stamps.first()?.0, stamps.len() as f64);
-    let steps = stamps.windows(2).map(|w| ((w[1].0 - w[0].0) * n / d / tb).round());
-    let places = steps.scan(0., |at, step| Some(std::mem::replace(at, *at + step) + step));
-    let sums = places.zip(&stamps[1..]).fold([0.; 4], |[i, p, ii, ip], (at, stamp)| {
-        [i + at, p + stamp.0 - first, ii + at * at, ip + at * (stamp.0 - first)]
-    });
-    let [i, p, ii, ip] = sums;
-    let (whole, mean) = (i * 2. / count, (count * ip - i * p) / (count * ii - i * i));
-    let round = [1., 1.001].map(|ntsc| tb * ntsc / (tb * ntsc / mean).round());
-    let fits = round.into_iter().filter(|len| (len - mean).abs() * whole * 4. <= mean);
-    let len = fits.min_by(|a, b| (a - mean).abs().total_cmp(&(b - mean).abs())).unwrap_or(mean);
-    let turn = |p: &(f64, bool)| std::f64::consts::TAU * (p.0 - first) / len;
-    let (sin, cos) = stamps
-        .iter()
-        .map(turn)
-        .fold((0., 0.), |(sin, cos), a| (sin + a.sin(), cos + a.cos()));
-    let origin = first + sin.atan2(cos) / std::f64::consts::TAU * len;
-    let off = |p: &(f64, bool)| ((p.0 - origin) / len - ((p.0 - origin) / len).round()).abs();
-    let far = stamps.iter().filter(|p| off(p) * 3. > 1.).count();
-    (mean.is_finite() && far * 4 <= stamps.len()).then_some((len, origin))
+pub fn near(stamps: &[(f64, bool)], len: f64, frame: f64) -> bool {
+    let mean = stamps
+        .first()
+        .zip(stamps.last())
+        .map(|(a, b)| (b.0 - a.0) / (stamps.len() - 1) as f64);
+    mean.is_some_and(|mean| [mean, len].iter().any(|gap| (gap / frame - 1.).abs() <= 0.01))
+}
+
+pub fn lattice(stamps: &[(f64, bool)], tb: f64) -> (f64, f64) {
+    let [first, .., last] = stamps else {
+        return (1., 0.);
+    };
+    let (first, count, span) = (first.0, stamps.len() as f64, last.0 - first.0);
+    let mut gaps: Vec<f64> = stamps.windows(2).map(|w| w[1].0 - w[0].0).collect();
+    let mid = gaps.len() / 2;
+    let median = *gaps.select_nth_unstable_by(mid, f64::total_cmp).1;
+    let whole: f64 = gaps.iter().map(|gap| (gap / median).round()).sum();
+    let walk = |unit: f64, _| {
+        let (mut grid, mut at, [mut i, mut p, mut ii, mut ip]) = (0., 0., [0.; 4]);
+        for past in stamps[1..].iter().map(|p| p.0 - first) {
+            let step = ((past - grid) / unit).round();
+            (grid, at) = (grid + step * unit, at + step);
+            grid += (past - grid) / 4.;
+            (i, p, ii, ip) = (i + at, p + past, ii + at * at, ip + at * past);
+        }
+        (count * ip - i * p) / (count * ii - i * i)
+    };
+    let fit = |unit: f64| {
+        let unit = (0..3).fold(unit, walk);
+        let round = [1., 1.001].map(|ntsc| tb * ntsc / (tb * ntsc / unit).round());
+        let len = round
+            .into_iter()
+            .find(|len| (len - unit).abs() * span * 4. <= unit * unit)
+            .unwrap_or(unit);
+        let turn = |p: &(f64, bool)| (TAU * (p.0 - first) / len).sin_cos();
+        let (sin, cos) = stamps.iter().map(turn).fold((0., 0.), |(sin, cos), a| (sin + a.0, cos + a.1));
+        let origin = first + sin.atan2(cos) / TAU * len;
+        let place = |p: &(f64, bool)| (p.0 - origin) / len;
+        let off = |w: &&[(f64, bool)]| {
+            let [a, b] = [place(&w[0]), place(&w[1])];
+            a.round() == b.round() || (b - b.round()).abs() * 3. > 1.
+        };
+        (len > 0. && stamps.windows(2).filter(off).count() * 4 <= stamps.len()).then_some((len, origin))
+    };
+    [span / (count - 1.), span / whole].into_iter().find_map(fit).unwrap_or((1., 0.))
 }
 
 pub fn lean(stamps: &[(f64, bool)], src_in: f64, tb: f64, (len, origin): (f64, f64)) -> f64 {
-    let first = stamps[stamps.partition_point(|p| p.0 < ticks(src_in, tb)).min(stamps.len() - 1)].0;
-    first - origin - ((first - origin) / len).round() * len
+    let first = stamps.partition_point(|p| p.0 < ticks(src_in, tb)).min(stamps.len() - 1);
+    let place = (stamps[first].0 - origin) / len;
+    place - place.round()
 }
 
-pub fn slack((n, d, tb): (f64, f64, f64)) -> f64 {
-    (tb * d / n / 8.).floor().min(2.)
-}
-
-fn frame(pts: f64, fps: f64, tb: f64, near: bool) -> i64 {
-    let (pts, fps, tb) = ((pts + 1e-6).floor() as i64, fps as i64, tb as i64);
-    match near {
-        true => (2 * pts * fps + tb).div_euclid(2 * tb),
-        false => (pts * fps + tb - 1).div_euclid(tb),
-    }
+fn due(past: f64, c: &Clip, fps: f64) -> i64 {
+    ((past / c.speed + c.start - 1e-6) * fps).ceil() as i64
 }
 
 fn first(s: f64, (n, d, tb): (f64, f64, f64)) -> f64 {
@@ -92,13 +93,8 @@ pub fn index(c: &Clip, t: f64, fps: f64, (n, d, tb): (f64, f64, f64), dur: f64) 
         false => (len * rate - 1e-6).ceil(),
     };
     let last = last.min(frames - first) - 1.;
-    let (beat, k, mut i) = (beat(fps, (n, d, tb)), (t * fps).round() as i64, (at / step - 3.).floor().max(0.));
-    let due = |i: f64| (i * (beat * d / n) / c.speed + c.start / (1. / beat) - 1e-6).ceil() as i64;
-    let tick = |i: f64| (due(i) * fps as i64 + beat as i64 - 1).div_euclid(beat as i64);
-    while i > 0. && tick(i) > k {
-        i -= 1.;
-    }
-    while tick(i + 1.) <= k {
+    let (k, mut i) = ((t * fps).round() as i64, (at / step - 3.).floor().max(0.));
+    while due((i + 1.) * (d / n), c, fps) <= k {
         i += 1.;
     }
     (first + i.min(last).max(0.)) as i64
@@ -182,28 +178,18 @@ pub fn seam(c: &Clip, t: f64, fps: f64, (n, d, tb): (f64, f64, f64), dur: f64, s
     None
 }
 
-pub fn stamp(c: &Clip, t: f64, fps: f64, (n, d, tb): (f64, f64, f64), stamps: &[(f64, bool)]) -> i64 {
+pub fn stamp(c: &Clip, t: f64, fps: f64, tb: f64, stamps: &[(f64, bool)], (len, origin): (f64, f64)) -> i64 {
     let at = |s: f64| stamps.partition_point(|p| p.0 < s);
     let first = at(ticks(c.src_in, tb)).min(stamps.len() - 1);
     let end = at(stamps[first].0 + ticks((c.end - c.start) * c.speed, tb)).max(first + 1);
-    let (fine, near) = (clock(tb), near(stamps, tb * c.speed / fps));
-    let (start, slack) = match near {
-        true => (onset(c.start, fps), 0.),
-        false => (c.start, slack((n, d, tb))),
+    let (near, start) = (near(stamps, len, tb * c.speed / fps), onset(c.start, fps));
+    let place = |p: f64| ((p - origin) / len).round();
+    let tick = |p: &(f64, bool)| match near {
+        true => (((p.0 - stamps[first].0) / c.speed + start / (1. / tb) + 1e-6).floor() * fps / tb).round() as i64,
+        false => due((place(p.0) - place(stamps[first].0)) * (len / tb), c, fps),
     };
-    let held = |p: &(f64, bool)| (p.0 - stamps[first].0 - slack).max(0.) * (fine / tb);
-    let tick = |p: &(f64, bool)| frame(held(p) / c.speed + start / (1. / fine), fps, fine, near);
-    let (k, kept) = ((t * fps).round() as i64, &stamps[first..end]);
-    let shown = match lattice(stamps, (n, d, tb)).filter(|_| !near) {
-        Some((len, origin)) => {
-            let (beat, turn) = (beat(fps, (tb, len, tb)), |p: f64| ((p - origin) / len).round());
-            let due = |i: f64| (i * (beat * len / tb) / c.speed + c.start / (1. / beat) - 1e-6).ceil() as i64;
-            let tick = |p: &(f64, bool)| (due(turn(p.0) - turn(stamps[first].0)) * fps as i64 + beat as i64 - 1).div_euclid(beat as i64);
-            kept.partition_point(|p| tick(p) <= k)
-        }
-        None => kept.partition_point(|p| tick(p) <= k),
-    };
-    (first + shown.max(1) - 1) as i64
+    let k = (t * fps).round() as i64;
+    (first + stamps[first..end].partition_point(|p| tick(p) <= k).max(1) - 1) as i64
 }
 
 #[cfg(test)]
@@ -377,7 +363,7 @@ mod tests {
             early.push(held);
         }
         assert_eq!((changed, early), (vec![0; 20], vec![0; 20]));
-        assert_eq!(longer, [11, 42, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 30, 0, 1, 0, 0, 0, 0]);
+        assert_eq!(longer, [11, 42, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 30, 0, 1, 0, 0, 0, 0]);
         assert_eq!(refused.iter().sum::<usize>(), 0);
     }
 
@@ -385,7 +371,7 @@ mod tests {
     // are about one to a project frame each is shown once, however early or late it comes
     #[test]
     fn stamps_match_export() {
-        let shown = |(stamps, n): (&[(f64, bool)], f64), (start, end, src_in, speed): (f64, f64, f64, f64), fps: f64, frames: &[i64]| {
+        let shown = |stamps: &[(f64, bool)], (start, end, src_in, speed): (f64, f64, f64, f64), fps: f64, frames: &[i64]| {
             let c = Clip {
                 start,
                 end,
@@ -395,27 +381,39 @@ mod tests {
             };
             frames
                 .iter()
-                .map(|k| stamp(&c, *k as f64 / fps, fps, (n, 1., 15360.), stamps))
+                .map(|k| stamp(&c, *k as f64 / fps, fps, 15360., stamps, lattice(stamps, 15360.)))
                 .collect::<Vec<_>>()
         };
         let uneven: Vec<_> = (0..180).map(|n| ((n + n / 2) as f64 * 512., n % 24 == 0)).collect();
         let sixty: Vec<_> = (0..480).map(|n| ((n + n / 3 * 2) as f64 * 256., n % 30 == 0)).collect();
-        let (uneven, sixty) = ((&uneven[..], 20.), (&sixty[..], 36.));
+        let (uneven, sixty) = (&uneven[..], &sixty[..]);
         assert_eq!(
             shown(uneven, (0., 2.7, 0.5, 1.), 30., &[0, 1, 2, 3, 4, 5, 6, 7]),
-            [10, 11, 11, 12, 13, 13, 14, 15]
+            [10, 10, 11, 12, 12, 13, 14, 14]
         );
         assert_eq!(shown(uneven, (0., 1.334, 1., 1.5), 24., &[0, 1, 2, 3, 31]), [20, 21, 22, 23, 58]);
-        assert_eq!(shown(uneven, (0., 0.466667, 8.5, 1.), 30., &[0, 1, 2, 13]), [170, 171, 171, 179]);
+        assert_eq!(shown(uneven, (0., 0.466667, 8.5, 1.), 30., &[0, 1, 2, 13]), [170, 170, 171, 178]);
         assert_eq!(
             shown(sixty, (0., 3., 0., 1.), 30., &[0, 1, 2, 3, 4, 5, 6, 7]),
-            [0, 1, 2, 3, 5, 6, 7, 8]
+            [0, 2, 2, 4, 5, 6, 8, 8]
         );
         assert_eq!(shown(sixty, (0., 1.98, 1.01, 0.5), 30., &[0, 1, 2, 3, 4]), [37, 38, 38, 38, 39]);
         let late: Vec<_> = (0..90).map(|n| ((n * 512 + n % 3 * 120) as f64, n % 30 == 0)).collect();
-        let late = (&late[..], 30.);
+        let late = &late[..];
         assert_eq!(shown(late, (0., 2., 0., 1.), 30., &[0, 1, 2, 3, 4, 5]), [0, 1, 2, 3, 4, 5]);
         assert_eq!(shown(late, (0.05, 2.05, 0., 1.), 30., &[2, 3, 4, 5]), [0, 1, 2, 3]);
         assert_eq!(shown(late, (0., 1., 0., 2.), 30., &[0, 1, 2, 3]), [0, 2, 4, 6]);
+        let rough = |step: i64, odd: i64| -> Vec<_> {
+            let off = |n: i64| 15 * ((n * 7919 + odd / 2) % odd - odd / 2);
+            (0..150).map(|n| ((n * step + off(n)) as f64, n % 30 == 0)).collect()
+        };
+        assert_eq!(shown(&rough(512, 25), (0., 2., 0., 2.), 30., &[0, 1, 2, 3, 50]), [0, 2, 4, 6, 100]);
+        assert_eq!(shown(&rough(256, 7), (0., 2., 0., 1.), 30., &[0, 1, 2, 3, 50]), [0, 2, 4, 6, 100]);
+        let held = |n: i64| n * 512 + (n % 3 % 2) * 120 + n / 60 * 30720;
+        let paused: Vec<_> = (0..120).map(|n| (held(n) as f64, n % 30 == 0)).collect();
+        assert_eq!(
+            shown(&paused, (0., 6., 0., 1.), 24., &[0, 1, 2, 3, 4, 47, 95, 96]),
+            [0, 1, 2, 3, 5, 58, 59, 60]
+        );
     }
 }

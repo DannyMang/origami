@@ -13,7 +13,7 @@ use crate::{
     shape,
     space::{Eye, Flat, Look, ahead, drift, eye, flip, framed, frustum, inverse, mul, plane, pose, sharp, window},
     text::{self, Glyph, rgba},
-    timing::{index, seam, stamp, us},
+    timing::{index, lattice, seam, stamp, us},
 };
 use lru::LruCache;
 use origami_lang::{Clip, Fx, Kind, Timeline, Val, ffmpeg, ffprobe, literal, output, picture, start, watch};
@@ -65,7 +65,7 @@ type Info = (
     f64,
     i64,
     f64,
-    Arc<[(f64, bool)]>,
+    (Arc<[(f64, bool)]>, (f64, f64)),
     bool,
     usize,
 );
@@ -279,10 +279,10 @@ pub fn probe(path: &str) -> Info {
         let (n, d) = rate.split_once('/').unwrap_or_default();
         let num = |s: &str| s.parse::<f64>().ok().filter(|n| n.is_finite()).unwrap_or(0.);
         let (n, d, tb, zero) = (num(n), num(d), tb.map_or(0., num), num(zero));
-        let odd = d > 1. && d != 1001.;
+        let odd = [1., 1.001].iter().all(|ntsc| (n / d * ntsc - (n / d * ntsc).round()).abs() > 1e-3);
         let (ts, vfr, flv) = (
             matches!(format, "mpegts" | "mpeg"),
-            (real != rate || odd) && tb > 0.,
+            (real != rate || odd) && tb > 0. && n > 0.,
             format == "flv",
         );
         let stream = format!("v:{track}");
@@ -313,7 +313,8 @@ pub fn probe(path: &str) -> Info {
             (true, Some(a), Some(b)) if tb > 0. && n > 0. => (b - a) / tb + d / n,
             _ => num(dur),
         };
-        let info = (lead, down, n, d, dur, tb, late, start, stamps.into(), early, track);
+        let fit = lattice(&stamps, tb);
+        let info = (lead, down, n, d, dur, tb, late, start, (stamps.into(), fit), early, track);
         (info, if text.is_empty() { AGAIN } else { u32::MAX })
     };
     once(&KNOWN, path.into(), || path.into(), make)
@@ -960,7 +961,7 @@ impl Preview {
         } else {
             c.src.clone()
         };
-        let ((n, d, tb), (.., late, start, stamps, ts, _)) = (rate(&src, fps), probe(&src));
+        let ((n, d, tb), (.., late, start, (stamps, fit), ts, _)) = (rate(&src, fps), probe(&src));
         let src_in = match (late > 0 && !ts, stamps.is_empty()) {
             (true, true) => ((lands(&src, c.src_in, start) - start) * n / d).round() * d / n,
             (true, false) => lands(&src, c.src_in, start) - start,
@@ -970,7 +971,7 @@ impl Preview {
         let i = match stamps.is_empty() {
             true if src_in == c.src_in => index(c, t, fps, (n, d, tb), probe(&c.src).4),
             true => index(&Clip { src_in, ..c.clone() }, t, fps, (n, d, tb), probe(&c.src).4),
-            false => stamp(&Clip { src_in, ..c.clone() }, t, fps, (n, d, tb), &stamps),
+            false => stamp(&Clip { src_in, ..c.clone() }, t, fps, tb, &stamps, fit),
         };
         ((src, tw, th, cut), i, (n, d))
     }
@@ -1176,7 +1177,7 @@ impl Preview {
         let found = match self.near(key, k) {
             Some(i) => self.decoders.remove(i),
             None => {
-                let (lead, down, .., tb, _, start, stamps, _, track) = probe(&key.0);
+                let (lead, down, .., tb, _, start, (stamps, _), _, track) = probe(&key.0);
                 let (at, pick) = match stamps.is_empty() {
                     false => {
                         let k = stamps.iter().take(from as usize + 1).rposition(|s| s.1).unwrap_or(0);
@@ -3525,7 +3526,8 @@ mod tests {
 
     // a recording at about the project's frame rate whose frames come a few milliseconds early or late, or with one
     // missing now and then, shows each of its frames once and in order, in the preview and in the export, and at
-    // another rate or speed it steps as evenly as footage with steady frame times would
+    // another rate or speed it steps as evenly as footage with steady frame times would, however rough its times
+    // are and after a pause in the recording
     #[test]
     fn uneven_recordings_show_every_frame() {
         let _tidy = TIDY.read();
@@ -3535,7 +3537,17 @@ mod tests {
         let late = "N*3000+720*eq(mod(N,3),1)";
         let lost = "N*3000+3000*floor(N/20)+90*(mod(N*7919+3,7)-3)";
         let gap = "N*3600+3600*gte(N,10)";
-        for (name, times) in [("late.mp4", late), ("lost.mp4", lost), ("gap.mp4", gap)] {
+        let fast = "trunc(N*1500+300+270*sin(N*2.4))";
+        let rough = "N*3000+90*(mod(N*7919+12,25)-12)";
+        let paused = "N*3000+720*eq(mod(N,3),1)+180000*gte(N,12)";
+        for (name, times) in [
+            ("late.mp4", late),
+            ("lost.mp4", lost),
+            ("gap.mp4", gap),
+            ("fast.mp4", fast),
+            ("rough.mp4", rough),
+            ("paused.mp4", paused),
+        ] {
             let src = format!("color=black:s=64x36:r=90000:d=1,format=yuv420p,{code},setpts='{times}'");
             let clock = ["-fps_mode", "passthrough", "-frames:v", "60", "-video_track_timescale", "90000"];
             film(
@@ -3569,7 +3581,14 @@ mod tests {
             (30, "video('late.mp4').speed(2)", &[0, 2, 4, 6, 8, 10, 12, 14][..]),
             (30, "video('gap.mp4')", &[0, 0, 1, 2, 3, 4, 5, 5, 6, 7, 8, 9, 9, 9, 10]),
             (24, "video('web.mkv')", &[0, 1, 2, 3, 5, 6, 7, 8, 10]),
-            (24, "video('lost.mp4')", &[]),
+            (
+                24,
+                "video('lost.mp4')",
+                &[0, 1, 2, 3, 5, 6, 7, 8, 10, 11, 12, 13, 15, 16, 17, 18, 19, 20],
+            ),
+            (30, "video('fast.mp4')", &[0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20]),
+            (30, "video('rough.mp4').speed(2)", &[0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20]),
+            (24, "video('paused.mp4')", &[0, 1, 2, 3, 5, 6, 7, 8, 10, 11, 11, 11]),
         ] {
             let tl = script(&dir, &format!("settings({{ size: [64, 36], fps: {fps} }})\n{clip}"));
             crate::render(&tl, &out, &Default::default(), |_| {}).unwrap();
@@ -3652,6 +3671,16 @@ mod tests {
             (
                 &format!("{white}video('n24.avi').trim(0, 1.5).speed(5).at(0.12))"),
                 &[373, 373, 373, 373, 1, 5, 9, 13, 17],
+                &[],
+            ),
+            (
+                &format!("{white}video('n30.mp4').speed(2).at(0.066667))"),
+                &[373, 373, 0, 2, 4, 6, 8, 10],
+                &[],
+            ),
+            (
+                &format!("{white}video('n24.mp4').at(0.066667))"),
+                &[373, 373, 0, 0, 1, 2, 3, 4, 4, 5],
                 &[],
             ),
             (join, &[], &[]),
