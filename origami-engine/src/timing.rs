@@ -31,6 +31,34 @@ pub fn onset(start: f64, fps: f64) -> f64 {
     ((start - 1e-6) * fps).ceil() / fps
 }
 
+pub fn lattice(stamps: &[(f64, bool)], (n, d, tb): (f64, f64, f64)) -> Option<(f64, f64)> {
+    let (first, count) = (stamps.first()?.0, stamps.len() as f64);
+    let steps = stamps.windows(2).map(|w| ((w[1].0 - w[0].0) * n / d / tb).round());
+    let places = steps.scan(0., |at, step| Some(std::mem::replace(at, *at + step) + step));
+    let sums = places.zip(&stamps[1..]).fold([0.; 4], |[i, p, ii, ip], (at, stamp)| {
+        [i + at, p + stamp.0 - first, ii + at * at, ip + at * (stamp.0 - first)]
+    });
+    let [i, p, ii, ip] = sums;
+    let (whole, mean) = (i * 2. / count, (count * ip - i * p) / (count * ii - i * i));
+    let round = [1., 1.001].map(|ntsc| tb * ntsc / (tb * ntsc / mean).round());
+    let fits = round.into_iter().filter(|len| (len - mean).abs() * whole * 4. <= mean);
+    let len = fits.min_by(|a, b| (a - mean).abs().total_cmp(&(b - mean).abs())).unwrap_or(mean);
+    let turn = |p: &(f64, bool)| std::f64::consts::TAU * (p.0 - first) / len;
+    let (sin, cos) = stamps
+        .iter()
+        .map(turn)
+        .fold((0., 0.), |(sin, cos), a| (sin + a.sin(), cos + a.cos()));
+    let origin = first + sin.atan2(cos) / std::f64::consts::TAU * len;
+    let off = |p: &(f64, bool)| ((p.0 - origin) / len - ((p.0 - origin) / len).round()).abs();
+    let far = stamps.iter().filter(|p| off(p) * 3. > 1.).count();
+    (mean.is_finite() && far * 4 <= stamps.len()).then_some((len, origin))
+}
+
+pub fn lean(stamps: &[(f64, bool)], src_in: f64, tb: f64, (len, origin): (f64, f64)) -> f64 {
+    let first = stamps[stamps.partition_point(|p| p.0 < ticks(src_in, tb)).min(stamps.len() - 1)].0;
+    first - origin - ((first - origin) / len).round() * len
+}
+
 pub fn slack((n, d, tb): (f64, f64, f64)) -> f64 {
     (tb * d / n / 8.).floor().min(2.)
 }
@@ -166,7 +194,16 @@ pub fn stamp(c: &Clip, t: f64, fps: f64, (n, d, tb): (f64, f64, f64), stamps: &[
     let held = |p: &(f64, bool)| (p.0 - stamps[first].0 - slack).max(0.) * (fine / tb);
     let tick = |p: &(f64, bool)| frame(held(p) / c.speed + start / (1. / fine), fps, fine, near);
     let (k, kept) = ((t * fps).round() as i64, &stamps[first..end]);
-    (first + kept.partition_point(|p| tick(p) <= k).max(1) - 1) as i64
+    let shown = match lattice(stamps, (n, d, tb)).filter(|_| !near) {
+        Some((len, origin)) => {
+            let (beat, turn) = (beat(fps, (tb, len, tb)), |p: f64| ((p - origin) / len).round());
+            let due = |i: f64| (i * (beat * len / tb) / c.speed + c.start / (1. / beat) - 1e-6).ceil() as i64;
+            let tick = |p: &(f64, bool)| (due(turn(p.0) - turn(stamps[first].0)) * fps as i64 + beat as i64 - 1).div_euclid(beat as i64);
+            kept.partition_point(|p| tick(p) <= k)
+        }
+        None => kept.partition_point(|p| tick(p) <= k),
+    };
+    (first + shown.max(1) - 1) as i64
 }
 
 #[cfg(test)]
@@ -368,17 +405,17 @@ mod tests {
             shown(uneven, (0., 2.7, 0.5, 1.), 30., &[0, 1, 2, 3, 4, 5, 6, 7]),
             [10, 11, 11, 12, 13, 13, 14, 15]
         );
-        assert_eq!(shown(uneven, (0., 1.334, 1., 1.5), 24., &[0, 1, 2, 3, 31]), [20, 21, 22, 23, 59]);
+        assert_eq!(shown(uneven, (0., 1.334, 1., 1.5), 24., &[0, 1, 2, 3, 31]), [20, 21, 22, 23, 58]);
         assert_eq!(shown(uneven, (0., 0.466667, 8.5, 1.), 30., &[0, 1, 2, 13]), [170, 171, 171, 179]);
         assert_eq!(
             shown(sixty, (0., 3., 0., 1.), 30., &[0, 1, 2, 3, 4, 5, 6, 7]),
-            [0, 2, 2, 4, 5, 6, 8, 8]
+            [0, 1, 2, 3, 5, 6, 7, 8]
         );
         assert_eq!(shown(sixty, (0., 1.98, 1.01, 0.5), 30., &[0, 1, 2, 3, 4]), [37, 38, 38, 38, 39]);
         let late: Vec<_> = (0..90).map(|n| ((n * 512 + n % 3 * 120) as f64, n % 30 == 0)).collect();
         let late = (&late[..], 30.);
         assert_eq!(shown(late, (0., 2., 0., 1.), 30., &[0, 1, 2, 3, 4, 5]), [0, 1, 2, 3, 4, 5]);
         assert_eq!(shown(late, (0.05, 2.05, 0., 1.), 30., &[2, 3, 4, 5]), [0, 1, 2, 3]);
-        assert_eq!(shown(late, (0., 1., 0., 2.), 30., &[0, 1, 2, 3]), [0, 1, 3, 6]);
+        assert_eq!(shown(late, (0., 1., 0., 2.), 30., &[0, 1, 2, 3]), [0, 2, 4, 6]);
     }
 }

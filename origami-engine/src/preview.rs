@@ -3524,7 +3524,8 @@ mod tests {
     }
 
     // a recording at about the project's frame rate whose frames come a few milliseconds early or late, or with one
-    // missing now and then, shows each of its frames once and in order, in the preview and in the export
+    // missing now and then, shows each of its frames once and in order, in the preview and in the export, and at
+    // another rate or speed it steps as evenly as footage with steady frame times would
     #[test]
     fn uneven_recordings_show_every_frame() {
         let _tidy = TIDY.read();
@@ -3533,7 +3534,8 @@ mod tests {
         let code = "geq=lum='16+10*if(lt(X,32),mod(N+1,16),floor((N+1)/16))':cb=128:cr=128";
         let late = "N*3000+720*eq(mod(N,3),1)";
         let lost = "N*3000+3000*floor(N/20)+90*(mod(N*7919+3,7)-3)";
-        for (name, times) in [("late.mp4", late), ("lost.mp4", lost)] {
+        let gap = "N*3600+3600*gte(N,10)";
+        for (name, times) in [("late.mp4", late), ("lost.mp4", lost), ("gap.mp4", gap)] {
             let src = format!("color=black:s=64x36:r=90000:d=1,format=yuv420p,{code},setpts='{times}'");
             let clock = ["-fps_mode", "passthrough", "-frames:v", "60", "-video_track_timescale", "90000"];
             film(
@@ -3561,6 +3563,19 @@ mod tests {
             let steps: Vec<i64> = made[from..from + 56].windows(2).map(|w| w[1] - w[0]).collect();
             assert!(steps.iter().all(|s| *s == 0 || *s == 1), "{clip} {made:?}");
             assert_eq!(steps.iter().filter(|s| **s == 0).count(), held, "{clip} {made:?}");
+            assert_eq!(made, (0..made.len()).map(shown).collect::<Vec<_>>(), "{clip}");
+        }
+        for (fps, clip, first) in [
+            (30, "video('late.mp4').speed(2)", &[0, 2, 4, 6, 8, 10, 12, 14][..]),
+            (30, "video('gap.mp4')", &[0, 0, 1, 2, 3, 4, 5, 5, 6, 7, 8, 9, 9, 9, 10]),
+            (24, "video('web.mkv')", &[0, 1, 2, 3, 5, 6, 7, 8, 10]),
+            (24, "video('lost.mp4')", &[]),
+        ] {
+            let tl = script(&dir, &format!("settings({{ size: [64, 36], fps: {fps} }})\n{clip}"));
+            crate::render(&tl, &out, &Default::default(), |_| {}).unwrap();
+            let made: Vec<i64> = grays(&out).chunks(64 * 36).map(|f| read(f, 1)).collect();
+            let shown = |k| read(&Preview::default().frame(&tl, k as f64 / fps as f64, (64, 36)), 4);
+            assert_eq!(&made[..first.len()], first, "{clip}");
             assert_eq!(made, (0..made.len()).map(shown).collect::<Vec<_>>(), "{clip}");
         }
     }

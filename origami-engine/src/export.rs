@@ -414,20 +414,23 @@ fn graph(
                             };
                             let (fr, fd, tb) = rate(&c.src, fps);
                             let stamps = Path::new(&c.src).is_file().then(|| probe(&c.src).8).unwrap_or_default();
-                            let (uneven, per) = (!stamps.is_empty(), fr / fd * c.speed / fps);
+                            let near = !stamps.is_empty() && timing::near(&stamps, tb * c.speed / fps);
+                            let fit = timing::lattice(&stamps, (fr, fd, tb)).filter(|_| !near);
+                            let lean = fit.map_or(0., |fit| timing::lean(&stamps, c.src_in + skip * c.speed, tb, fit));
+                            let (fr, fd) = fit.map_or((fr, fd), |(len, _)| (tb, len));
+                            let (uneven, per) = (!stamps.is_empty() && fit.is_none(), fr / fd * c.speed / fps);
                             let even = per == 1. && on_grid;
-                            let near = uneven && timing::near(&stamps, tb * c.speed / fps);
-                            let once = near || !uneven && even && c.speed == 1.;
+                            let once = near || stamps.is_empty() && even && c.speed == 1.;
                             let ticks = match (uneven, once) {
                                 (true, _) => timing::clock(tb),
                                 (_, true) => tb,
                                 _ => timing::beat(fps, (fr, fd, tb)),
                             };
                             let (up, step) = (ticks != tb, ticks * fd / fr);
-                            let from = match (once, uneven, up || step.fract() != 0.) {
+                            let from = match (once, uneven, up || fit.is_some() || step.fract() != 0.) {
                                 (true, ..) => "(PTS-STARTPTS)".into(),
                                 (_, true, _) => format!("'max(PTS-STARTPTS-{},0)'", timing::slack((fr, fd, tb)) * ticks / tb),
-                                (.., true) => format!("round((PTS-STARTPTS)/{step})*{step}"),
+                                (.., true) => format!("round((PTS-STARTPTS+{})/{step})*{step}", lean * ticks / tb.max(1.)),
                                 _ => "(PTS-STARTPTS)".into(),
                             };
                             let at = if near { timing::onset(at, fps) } else { at };
