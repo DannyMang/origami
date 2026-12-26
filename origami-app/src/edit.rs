@@ -1,8 +1,4 @@
-use crate::{
-    Origami,
-    clip::{joined, put},
-    menu::place,
-};
+use crate::{Origami, menu::place};
 use gpui::{App, Context, Pixels, Point, Window};
 use std::{mem, time::Instant};
 
@@ -432,9 +428,8 @@ impl Origami {
         if self.cull() {
             return;
         }
-        if let Some((_, spot, _)) = self.usage("remove").filter(|(c, ..)| !self.alone(c, "remove")) {
-            let spot = joined(&self.lines, spot);
-            self.change(|this| put(&mut this.lines, &spot, vec![]));
+        if let Some((c, spot, _)) = self.usage("remove").filter(|(c, ..)| !self.alone(c, "remove")) {
+            self.remove(&c, spot);
         }
     }
 }

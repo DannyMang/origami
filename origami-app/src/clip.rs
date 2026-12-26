@@ -9,7 +9,7 @@ use crate::{
     voice::{defined, placed},
 };
 use gpui::{AnyElement, ClipboardItem, Context, Window, div, prelude::*, px, rgb};
-use origami_engine::{Preview, opens};
+use origami_engine::{Preview, footprint, opens};
 use origami_lang::{Clip, Kind};
 use std::{
     ops::Range,
@@ -123,20 +123,22 @@ fn mixer(item: &str) -> bool {
     item.starts_with("dissolve(") && item.ends_with(')') && item.matches('(').count() == 1
 }
 
-pub fn joined(lines: &[String], (rows, span): Spot) -> Spot {
-    let pick = |before: bool, after: bool, opens: bool, closes: bool| (before && (opens || closes), after && (before || opens || closes));
+fn meant<'a>(lines: &'a [String], line: &'a str) -> &'a str {
+    let item = plain(line.split("//").next().unwrap_or_default());
+    let body = lines.iter().find(|l| named(l) == Some(item)).and_then(|l| l.split_once('='));
+    body.map_or(item, |b| plain(b.1))
+}
+
+pub fn joined(lines: &[String], (rows, span): Spot) -> Vec<Spot> {
     let Some(s) = span else {
-        let before = rows.start.checked_sub(1).filter(|i| mixer(&lines[*i]));
-        let after = Some(rows.end).filter(|i| lines.get(*i).is_some_and(|l| mixer(l)));
-        let opens = before
-            .unwrap_or(rows.start)
-            .checked_sub(1)
-            .is_none_or(|i| lines[i].trim_end().ends_with('('));
-        let closes = lines
-            .get(after.map_or(rows.end, |i| i + 1))
-            .is_none_or(|l| l.trim_start().starts_with(')'));
-        let (first, last) = pick(before.is_some(), after.is_some(), opens, closes);
-        return (rows.start - first as usize..rows.end + last as usize, None);
+        let item = |i: &usize| {
+            let item = meant(lines, &lines[*i]);
+            !item.is_empty() && !item.starts_with("sound(")
+        };
+        let mixes = |i: usize| mixer(meant(lines, &lines[i])).then_some((i..i + 1, None));
+        let before = (0..rows.start).rev().find(item).and_then(mixes);
+        let after = (rows.end..lines.len()).find(item).and_then(mixes);
+        return after.into_iter().chain([(rows, None)]).chain(before).collect();
     };
     let line = &lines[rows.start];
     let head = line[..s.start].trim_end().strip_suffix(',').map_or("", str::trim_end);
@@ -148,11 +150,7 @@ pub fn joined(lines: &[String], (rows, span): Spot) -> Spot {
         .find(')')
         .filter(|i| mixer(&tail[..=*i]))
         .map(|i| line.len() - tail.len() + i + 1);
-    let opens = line[..before.unwrap_or(s.start)].trim_end().ends_with('(');
-    let closes = line[after.unwrap_or(s.end)..].trim_start_matches([',', ' ']).starts_with(')');
-    let (first, last) = pick(before.is_some(), after.is_some(), opens, closes);
-    let ends = (before.filter(|_| first).unwrap_or(s.start), after.filter(|_| last).unwrap_or(s.end));
-    (rows, Some(ends.0..ends.1))
+    vec![(rows, Some(before.unwrap_or(s.start)..after.unwrap_or(s.end)))]
 }
 
 pub fn put(lines: &mut Vec<String>, (rows, span): &Spot, items: Vec<Vec<String>>) {
@@ -424,17 +422,29 @@ impl Origami {
         }
     }
 
+    pub fn remove(&mut self, c: &Clip, spot: Spot) {
+        let mut lines = self.lines.clone();
+        for spot in joined(&lines, spot) {
+            put(&mut lines, &spot, vec![]);
+        }
+        let mixed = self.tl.clips.iter().any(|c| !c.dissolves.is_empty());
+        let stops = mixed.then(|| origami_lang::peek(&self.script, &lines.join("\n"), footprint).err());
+        match stops.flatten().map(|e| e.to_string()).filter(|e| e.contains("dissolve")) {
+            Some(why) => self.note = format!("{} stays, the script would stop without it: {why}", c.name()),
+            None => self.change(|this| this.lines = lines),
+        }
+    }
+
     pub fn copy(&mut self, cut: bool, cx: &mut Context<Self>) {
         let verb = if cut { "cut" } else { "copy" };
-        let Some((_, spot, item)) = self.usage(verb).filter(|(c, ..)| !(cut && self.alone(c, verb))) else {
+        let Some((c, spot, item)) = self.usage(verb).filter(|(c, ..)| !(cut && self.alone(c, verb))) else {
             return;
         };
         let packed = packed(&self.lines, &item, self.script.parent().unwrap_or(Path::new("")));
         cx.write_to_clipboard(ClipboardItem::new_string_with_json_metadata(item.clone(), (&self.script, packed)));
         (self.note, self.copied) = (format!("copied {item}"), item);
         if cut {
-            let spot = joined(&self.lines, spot);
-            self.change(|this| put(&mut this.lines, &spot, vec![]));
+            self.remove(&c, spot);
         }
     }
 
@@ -673,7 +683,8 @@ mod tests {
     }
 
     // split, duplicate, copy, cut, paste and delete change the script the way you would by hand and keep clip times,
-    // and a clip that cannot be changed safely is left alone with a reason
+    // a clip that cannot be changed safely is left alone with a reason, and a removed clip takes the dissolves beside it
+    // along, past comments, blank lines and sounds
     #[gpui::test]
     fn shapes(cx: &mut TestAppContext) {
         let (view, cx) = open(cx, "shapes");
@@ -793,17 +804,69 @@ mod tests {
         let three = "cat(\n  v.trim(0, 2),\n  dissolve(),\n  v.trim(2, 4),\n  dissolve(0.5),\n  v.trim(4, 6),\n)";
         for verb in ["delete", "cut"] {
             let got = run(cx, three, &[(verb, 1, 3.)]);
-            assert_eq!(got.0, "cat(\n  v.trim(0, 2),\n  dissolve(),\n  v.trim(4, 6),\n)", "{verb}");
-            assert_eq!(got.1, [(0., 2.5), (1.5, 4.)], "{verb}");
+            assert_eq!(got.0, "cat(\n  v.trim(0, 2),\n  v.trim(4, 6),\n)", "{verb}");
+            assert_eq!(got.1, [(0., 2.), (2., 4.)], "{verb}");
             let got = run(cx, three, &[(verb, 2, 5.)]);
             assert_eq!(got.0, "cat(\n  v.trim(0, 2),\n  dissolve(),\n  v.trim(2, 4),\n)", "{verb}");
             let flat = "cat(v.trim(0, 2), dissolve(), v.trim(2, 4), dissolve(0.5), v.trim(4, 6))";
             let got = run(cx, flat, &[(verb, 1, 3.)]);
-            assert_eq!(got.0, "cat(v.trim(0, 2), dissolve(), v.trim(4, 6))", "{verb}");
+            assert_eq!(got.0, "cat(v.trim(0, 2), v.trim(4, 6))", "{verb}");
             let got = run(cx, flat, &[(verb, 0, 1.)]);
             assert_eq!(got.0, "cat(v.trim(2, 4), dissolve(0.5), v.trim(4, 6))", "{verb}");
             let got = run(cx, flat, &[(verb, 2, 5.)]);
             assert_eq!(got.0, "cat(v.trim(0, 2), dissolve(), v.trim(2, 4))", "{verb}");
+        }
+        let gone = "cat(\n  v.trim(0, 2),\n  v.trim(4, 6),\n)";
+        for (src, z, want) in [
+            (
+                three.replace("  v.trim(2, 4)", "  // b-roll\n  v.trim(2, 4)"),
+                1,
+                gone.replace("  v.trim(4", "  // b-roll\n  v.trim(4"),
+            ),
+            (
+                three.replace("  v.trim(2, 4)", "\n  v.trim(2, 4)"),
+                1,
+                gone.replace("  v.trim(4", "\n  v.trim(4"),
+            ),
+            (
+                three
+                    .replace("dissolve(),", "dissolve(), // soft")
+                    .replace("(0.5),", "(0.5), // softer"),
+                1,
+                gone.into(),
+            ),
+            (
+                three.replace("  v.trim(2, 4)", "  a,\n  v.trim(2, 4)"),
+                2,
+                gone.replace("  v.trim(4", "  a,\n  v.trim(4"),
+            ),
+            (
+                three.replace("  dissolve(0.5),\n  v.trim(4, 6)", "  a"),
+                1,
+                "cat(\n  v.trim(0, 2),\n  a,\n)".into(),
+            ),
+            (
+                three
+                    .replace("dissolve(0.5)", "d")
+                    .replace("dissolve()", "d")
+                    .replace("cat(", "const v = video(\"v.mp4\")\nconst d = dissolve()\ncat("),
+                1,
+                gone.into(),
+            ),
+        ] {
+            let got = run(cx, &src, &[("delete", z, 3.)]);
+            assert_eq!((got.0, got.2, got.3.as_str()), (want, 1, ""), "{src}");
+        }
+        let short = "cat(\n  v.trim(0, 2),\n  dissolve(),\n  cat(\n    v.trim(2, 2.3),\n    v.trim(3, 3.6),\n    v.trim(4, 4.3),\n  ),\n  dissolve(),\n  v.trim(4, 6),\n)";
+        for verb in ["delete", "cut"] {
+            let got = run(cx, short, &[(verb, 2, 2.5)]);
+            assert_eq!((got.0.as_str(), got.2), (short, 0), "{verb}");
+            assert!(
+                got.3
+                    .contains(" stays, the script would stop without it: line 10: dissolve(1) takes 0.5 seconds of a group"),
+                "{}",
+                got.3
+            );
         }
         let stills = "cat(\n  v.trim(0, 2),\n  dissolve(),\n  text(\"b\").for(2),\n  dissolve(),\n  v.trim(4, 6),\n)";
         for at in [2.3, 3.7] {
