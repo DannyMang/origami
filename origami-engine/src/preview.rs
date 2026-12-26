@@ -3503,16 +3503,28 @@ mod tests {
         assert_eq!(made, (0..made.len()).map(shown).collect::<Vec<_>>());
     }
 
-    // footage at another frame rate than the project's, sped up or slowed, shows the source frame that is on screen at
-    // each output frame's time, in the preview and in the export
+    // footage at another frame rate than the project's, sped up or slowed, in a file whose clock ticks once a frame
+    // or in a GIF, shows the source frame that is on screen at each output frame's time, in the preview and in the export
     #[test]
     fn frames_follow_the_clock() {
         let _tidy = TIDY.read();
         let dir = scratch("clock");
-        for rate in [24, 30, 60] {
+        for (name, rate, clock) in [
+            ("n24.mp4", "24", &[][..]),
+            ("n30.mp4", "30", &[]),
+            ("n60.mp4", "60", &[]),
+            ("n24.avi", "24", &[]),
+            ("n30.avi", "30", &[]),
+            ("n2997.avi", "30000/1001", &[]),
+            ("n30.mov", "30", &["-video_track_timescale", "30"]),
+        ] {
             let src =
                 format!("color=black:s=64x36:r={rate}:d=2,format=yuv420p,geq=lum='16+10*if(lt(X,32),mod(N,16),floor(N/16))':cb=128:cr=128");
-            film(&dir.join(format!("n{rate}.mp4")), &src, &["-c:v", "mpeg4", "-q:v", "2", "-g", "12"]);
+            film(
+                &dir.join(name),
+                &src,
+                &[&["-c:v", "mpeg4", "-q:v", "2", "-g", "12"], clock].concat(),
+            );
         }
         let digit = |lum: u8| (lum as f64 * 219. / 255. / 10.).round() as i64;
         let read = |px: &[u8], step: usize| digit(px[(18 * 64 + 16) * step]) + 16 * digit(px[(18 * 64 + 48) * step]);
@@ -3532,6 +3544,10 @@ mod tests {
             ),
             ("video('n24.mp4').speed(2)", [0, 1, 3, 4, 6, 8, 9, 11], [38, 40, 41, 43, 44, 46]),
             ("video('n24.mp4').speed(0.5)", [0, 0, 0, 1, 1, 2, 2, 2], [45, 46, 46, 46, 47, 47]),
+            ("video('n24.avi')", [0, 0, 1, 2, 3, 4, 4, 5], [43, 44, 44, 45, 46, 47]),
+            ("video('n30.avi')", [0, 1, 2, 3, 4, 5, 6, 7], [54, 55, 56, 57, 58, 59]),
+            ("video('n30.mov')", [0, 1, 2, 3, 4, 5, 6, 7], [54, 55, 56, 57, 58, 59]),
+            ("video('n2997.avi')", [0, 0, 1, 2, 3, 4, 5, 6], [53, 54, 55, 56, 57, 58]),
         ] {
             let tl = script(&dir, &format!("settings({{ size: [64, 36], fps: 30 }})\n{clip}"));
             crate::render(&tl, &out, &Default::default(), |_| {}).unwrap();
@@ -3540,6 +3556,18 @@ mod tests {
             assert_eq!((&made[..8], &made[made.len() - 6..]), (&first[..], &last[..]), "{clip}");
             assert_eq!(made, (0..made.len()).map(shown).collect::<Vec<_>>(), "{clip}");
         }
+        film(
+            &dir.join("g25.gif"),
+            "color=black:s=64x36:r=25:d=2,format=gray,geq=lum='255*eq(X,N)'",
+            &[],
+        );
+        let tl = script(&dir, "settings({ size: [64, 36], fps: 30 })\nvideo('g25.gif')");
+        crate::render(&tl, &out, &Default::default(), |_| {}).unwrap();
+        let lit = |px: &[u8], step: usize| (0..64).max_by_key(|x| px[(18 * 64 + x) * step]).unwrap();
+        let made: Vec<usize> = grays(&out).chunks(64 * 36).map(|f| lit(f, 1)).collect();
+        let shown = |k| lit(&Preview::default().frame(&tl, k as f64 / 30., (64, 36)), 4);
+        assert_eq!(made[..8], [0, 0, 1, 2, 3, 4, 5, 5]);
+        assert_eq!(made, (0..made.len()).map(shown).collect::<Vec<_>>());
     }
 
     // a film with two pictures in it shows the one marked as the default, at its size, in the preview, in

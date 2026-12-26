@@ -4,7 +4,7 @@ use crate::{
     grade,
     lut::Lut,
     model::{self, wait},
-    shape, text,
+    shape, text, timing,
 };
 use anyhow::{Result, anyhow, bail};
 use origami_lang::{Clip, Kind, Timeline, Val, ffmpeg, literal, lost, picture, start, stop};
@@ -450,7 +450,11 @@ fn graph(
                         s += &format!(",fade=out:st={}:d={}:alpha=1", c.end - c.fade.1, c.fade.1);
                     }
                     if c.kind == Kind::Video {
-                        s += &format!(",setpts=PTS-1,fps={}:round=up", tl.fps);
+                        let fps = tl.fps as f64;
+                        if timing::slack(fps, rate(&c.src, fps), !probe(&c.src).8.is_empty()) > 0 {
+                            s += ",setpts=PTS-1";
+                        }
+                        s += &format!(",fps={}:round=up", tl.fps);
                     }
                     let (x, y) = (x - ox + left as f64, y - oy + top as f64);
                     format!("{s}[c{i}];[b{b0}][c{i}]overlay={x}:{y}:eof_action=pass:{on}[b{}]", b0 + 1)

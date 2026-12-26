@@ -10,8 +10,12 @@ fn ticks(s: f64, tb: f64) -> f64 {
     (us(s) * tb / 1e6).round()
 }
 
-fn frame(pts: f64, fps: f64, tb: f64) -> i64 {
-    (((pts + 1e-6) as i64 - 1) * fps as i64 + tb as i64 - 1).div_euclid(tb as i64)
+pub fn slack(fps: f64, (n, d, tb): (f64, f64, f64), uneven: bool) -> i64 {
+    (tb >= 2. * fps && (uneven || (tb * d / n).fract() != 0.)) as i64
+}
+
+fn frame(pts: f64, slack: i64, fps: f64, tb: f64) -> i64 {
+    (((pts + 1e-6) as i64 - slack) * fps as i64 + tb as i64 - 1).div_euclid(tb as i64)
 }
 
 fn first(s: f64, (n, d, tb): (f64, f64, f64)) -> f64 {
@@ -22,7 +26,7 @@ fn first(s: f64, (n, d, tb): (f64, f64, f64)) -> f64 {
 }
 
 pub fn index(c: &Clip, t: f64, fps: f64, (n, d, tb): (f64, f64, f64), dur: f64) -> i64 {
-    let (rate, per) = (n / d, tb * d / n);
+    let (rate, per, slack) = (n / d, tb * d / n, slack(fps, (n, d, tb), false));
     let frames = if dur > 0. { (dur * rate + 1e-3).round().max(1.) } else { f64::MAX };
     let (step, at, first) = (
         fps / rate / c.speed,
@@ -38,7 +42,7 @@ pub fn index(c: &Clip, t: f64, fps: f64, (n, d, tb): (f64, f64, f64), dur: f64) 
     let i = match tb > 0. {
         true => {
             let pts = |i: f64| ((first + i) * per).round() - (first * per).round();
-            let tick = |i: f64| frame(pts(i) / c.speed + c.start / (1. / tb), fps, tb);
+            let tick = |i: f64| frame(pts(i) / c.speed + c.start / (1. / tb), slack, fps, tb);
             let (k, mut i) = ((t * fps).round() as i64, (at / step - 3.).floor().max(0.));
             while tick(i + 1.) <= k {
                 i += 1.;
@@ -128,11 +132,11 @@ pub fn seam(c: &Clip, t: f64, fps: f64, (n, d, tb): (f64, f64, f64), dur: f64, s
     None
 }
 
-pub fn stamp(c: &Clip, t: f64, fps: f64, (.., tb): (f64, f64, f64), stamps: &[(f64, bool)]) -> i64 {
-    let at = |s: f64| stamps.partition_point(|p| p.0 < s);
+pub fn stamp(c: &Clip, t: f64, fps: f64, (n, d, tb): (f64, f64, f64), stamps: &[(f64, bool)]) -> i64 {
+    let (at, slack) = (|s: f64| stamps.partition_point(|p| p.0 < s), slack(fps, (n, d, tb), true));
     let first = at(ticks(c.src_in, tb)).min(stamps.len() - 1);
     let end = at(stamps[first].0 + ticks((c.end - c.start) * c.speed, tb)).max(first + 1);
-    let tick = |p: &(f64, bool)| frame((p.0 - stamps[first].0) / c.speed + c.start / (1. / tb), fps, tb);
+    let tick = |p: &(f64, bool)| frame((p.0 - stamps[first].0) / c.speed + c.start / (1. / tb), slack, fps, tb);
     let (k, kept) = ((t * fps).round() as i64, &stamps[first..end]);
     (first + kept.partition_point(|p| tick(p) <= k).max(1) - 1) as i64
 }
@@ -164,9 +168,9 @@ mod tests {
         let (film, thirty, day) = ((30000., 1001., 30000.), (30., 1., 15360.), (24., 1., 12288.));
         assert_eq!(
             see((0., 40., 0., 1.), 30., film, &[0, 1, 499, 500, 501, 1199]),
-            [0, 1, 498, 499, 500, 1197]
+            [0, 0, 498, 499, 500, 1197]
         );
-        assert_eq!(see((2., 3.666, 4.334, 1.), 30., film, &[60, 61, 109]), [130, 131, 178]);
+        assert_eq!(see((2., 3.666, 4.334, 1.), 30., film, &[60, 61, 109]), [130, 130, 178]);
         assert_eq!(see((3.666, 4.166, 1.5, 2.), 30., film, &[110, 111, 124]), [45, 47, 73]);
         assert_eq!(
             see((4.166, 6.166, 3., 0.5), 30., film, &[125, 126, 127, 183, 184]),
@@ -303,7 +307,7 @@ mod tests {
             early.push(held);
         }
         assert_eq!((changed, early), (vec![0; 20], vec![0; 20]));
-        assert_eq!(longer, [10, 44, 0, 6, 0, 0, 0, 0, 4, 4, 8, 28, 0, 30, 0, 1, 0, 0, 0, 0]);
+        assert_eq!(longer, [11, 44, 0, 0, 0, 0, 0, 0, 4, 0, 8, 28, 0, 30, 0, 1, 0, 0, 0, 0]);
         assert_eq!(refused.iter().sum::<usize>(), 0);
     }
 
