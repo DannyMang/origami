@@ -4,6 +4,10 @@ What changed in each version of Origami. The launch screen shows the version you
 
 ## Next (not yet released)
 
+### Dec 26
+
+- A video file whose picture starts after its sound begins at its first picture, as in Premiere Pro: the sound before it is not played and the clip is shorter by that time. Before, the picture started at once and its sound came late by the gap, and the last picture was held at the end. Trims on such a file now count from the first picture, so existing ones start later in the file by the gap.
+
 ### Dec 19
 
 - The project's name at the top left of a window opens a list of this project, the projects opened recently and Open…. Another project opens in a window of its own, and one that is already open comes to the front.
