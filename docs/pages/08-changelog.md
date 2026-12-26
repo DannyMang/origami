@@ -6,7 +6,8 @@ What changed in each version of Origami. The launch screen shows the version you
 
 ### Dec 26
 
-- A video file whose picture starts after its sound begins at its first picture, as in Premiere Pro: the sound before it is not played and the clip is shorter by that time. Before, the picture started at once and its sound came late by the gap, and the last picture was held at the end. Trims on such a file now count from the first picture, so existing ones start later in the file by the gap.
+- A video file whose picture starts more than 25 ms after its sound begins at its first picture, as in Premiere Pro: the sound before it is not played and the clip is shorter by that time, in `video` and in `sound`. Before, the picture started at once, its sound came late by the gap, and the last picture was held at the end.
+- A trim on such a file now counts from the first picture, so an existing trim starts later in the file by the gap. One that reached into the last part of the old length can now be past the end and stop the script, as in "trim starts 3.2 seconds in, but late is only 3 seconds long": move the trim earlier by the gap.
 
 ### Dec 19
 
