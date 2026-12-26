@@ -1177,6 +1177,7 @@ stack(color('#000000'), video('w.mp4').scale(0.8).pos(-0.5, 0), video('w.mp4').s
         film(&dir.join("small.mp4"), "color=0xc02040:s=64x36:r=30:d=1", &[]);
         film(&dir.join("red.jpg"), "color=0xc02040:s=64x36", &["-frames:v", "1"]);
         film(&dir.join("large.mp4"), "color=0xc02040:s=1280x720:r=30:d=1", &[]);
+        film(&dir.join("wide.mp4"), "color=0xc02040:s=1280x544:r=30:d=1", &[]);
         let (red, dot) = ("color('#c02040').for(1)", "rect(2, 2).pos(0, 0).for(1)");
         for (clips, want) in [
             (red.to_string(), [75u8, 126, 197]),
@@ -1193,6 +1194,7 @@ stack(color('#000000'), video('w.mp4').scale(0.8).pos(-0.5, 0), video('w.mp4').s
             ("video('small.mp4')".to_string(), [75, 126, 197]),
             ("image('red.jpg').for(1)".to_string(), [75, 126, 197]),
             ("video('large.mp4')".to_string(), [88, 118, 196]),
+            ("video('wide.mp4')".to_string(), [88, 118, 196]),
         ] {
             let tl = script(&dir, &format!("settings({{ size: [64, 36] }})\nstack({clips})"));
             render(&tl, &out, &Opts::default(), |_| {}).unwrap();
