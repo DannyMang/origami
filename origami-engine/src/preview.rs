@@ -2386,7 +2386,11 @@ impl Preview {
         let plain = !self.live && poses.iter().all(|(_, e, lamps)| e.iris == 0. && lamps.is_empty());
         let cam = tl.clips.iter().rev().find(|c| c.kind == Kind::Camera && live(c, t));
         let roam = cam.filter(|_| seen.is_none()).map_or(vec![], |c| leaps(c, nth(c, t, fps), open));
-        let laid = |(j, s, part): (usize, Option<(Flat, [usize; 4], f64, bool)>, Option<(usize, usize, [f64; 3])>)| {
+        fn laid<'a>(
+            flats: &'a [Flat3],
+            cuts: &'a [Option<Cut>],
+            (j, s, part): (usize, Option<(Flat, [usize; 4], f64, bool)>, Option<(usize, usize, [f64; 3])>),
+        ) -> Option<Sheet<'a>> {
             let ((back, span, alpha, mul), f) = (s?, &flats[j]);
             Some(Sheet {
                 mips: &f.4,
@@ -2405,12 +2409,16 @@ impl Preview {
                 nth: j,
                 part,
             })
-        };
+        }
         let dim = |j: usize| poses.iter().all(|s| s.0[j].is_none_or(|f| f.1 == [0; 4]));
         let lurks = (0..flats.len()).any(|j| dim(j) && poses.iter().any(|s| s.0[j].is_some()));
         let mut reach = vec![false; flats.len()];
         for (found, e, lamps) in poses.iter().filter(|_| lurks) {
-            let sheets: Vec<Sheet> = found.iter().enumerate().filter_map(|(j, s)| laid((j, *s, None))).collect();
+            let sheets: Vec<Sheet> = found
+                .iter()
+                .enumerate()
+                .filter_map(|(j, s)| laid(&flats, &cuts, (j, *s, None)))
+                .collect();
             for (_, _, falls, _) in lamps.iter().map(|l| l.sheds(&sheets, e, (size.0 / 2., size.1 / 2.))) {
                 for (_, kept) in falls.iter().enumerate().filter(|f| sheets[f.0].span != [0; 4]) {
                     match kept {
@@ -2507,7 +2515,7 @@ impl Preview {
         };
         let quiet: Vec<Sheet> = (all[0].0.iter().enumerate())
             .filter(|f| still[f.0])
-            .filter_map(|(j, s)| laid((j, *s, None)))
+            .filter_map(|(j, s)| laid(&flats, &cuts, (j, *s, None)))
             .collect();
         let spans = all
             .iter()
@@ -2524,12 +2532,12 @@ impl Preview {
                             true => ((!dark && !flats[j].0.casts.is_empty()) as usize, s.map(|s| (s.0, [0; 4], s.2, s.3))),
                             false => (if asks[j].1 { finer } else { 1 }, *s),
                         };
-                        let (f, eyes, laid, sheet, between) = ((&flats[j], &cuts[j]), &eyes, &laid, &sheet, &between);
+                        let (f, eyes, flats, cuts, sheet, between) = ((&flats[j], &cuts[j]), &eyes, &flats, &cuts, &sheet, &between);
                         (0..n).filter_map(move |i| match n {
-                            1 => laid((j, whole, None)),
+                            1 => laid(flats, cuts, (j, whole, None)),
                             _ => {
                                 let sub = sheet(between(k * n + i), &eyes[k * n + i], f)?;
-                                laid((j, Some(sub), Some((i, n, whole.map_or(sub.0, |w| w.0)[2]))))
+                                laid(flats, cuts, (j, Some(sub), Some((i, n, whole.map_or(sub.0, |w| w.0)[2]))))
                             }
                         })
                     });
