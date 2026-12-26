@@ -1389,7 +1389,7 @@ stack(color('#000000'), video('w.mp4').scale(0.8).pos(-0.5, 0), video('w.mp4').s
     }
 
     // a dissolve of half a frame's worth, a sped-up cat and loops beside a dissolve keep every frame outside the
-    // dissolve as it is without one
+    // dissolve as it is without one, and text beside a dissolve is drawn as sharp as without one
     #[test]
     fn dissolves_leave_other_frames_alone() {
         let _tidy = TIDY.read();
@@ -1428,6 +1428,12 @@ stack(color('#000000'), video('w.mp4').scale(0.8).pos(-0.5, 0), video('w.mp4').s
         let looped = tl("cat(text('a').for(1).loop(3), dissolve(), v.trim(1, 2).loop(2))");
         let spans: Vec<_> = looped.clips.iter().map(|c| (c.start, c.end, c.src_in)).collect();
         assert_eq!(spans, [(0., 1., 0.), (1., 2., 0.), (2., 3.5, 0.), (2.5, 4., 0.5), (4., 5., 1.)]);
+        let words = |mix: &str| tl(&format!("cat(color('#333').for(1), {mix}text('x', {{ size: 24 }}).for(1))"));
+        let (plain, soft) = (
+            pv.frame(&words(""), 1.5, (64, 36)),
+            pv.frame(&words("dissolve(0.5), "), 1.5, (64, 36)),
+        );
+        assert!(plain == soft && plain.chunks(4).any(|px| px[0] > 200));
     }
 
     // a dissolve beside a clip leaves the clip's own clock alone: its keys, "100%" and functions of time count from

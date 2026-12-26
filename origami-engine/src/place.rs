@@ -114,12 +114,11 @@ pub fn unseen(c: &Clip, frame: (f64, f64), (tw, th): (f64, f64), f: f64) -> bool
 }
 
 pub fn plain(c: &Clip) -> bool {
-    c.parts.is_empty() && c.shown == Val::Fixed(1.) && steady(c)
+    c.parts.is_empty() && c.shown == Val::Fixed(1.) && c.dissolves.iter().all(|v| !v.4) && steady(c)
 }
 
 fn still(c: &Clip, free: &[&str]) -> bool {
     c.veils.iter().all(|v| !v.4)
-        && c.dissolves.iter().all(|v| !v.4)
         && (c.bend.0, c.bend.1) == (0.5, 0.5)
         && c.points.iter().all(|(x, y)| x.fixed() && y.fixed())
         && c.dash.iter().all(Val::fixed)
