@@ -6,7 +6,7 @@ What changed in each version of Origami. The launch screen shows the version you
 
 ### Dec 26
 
-- `dissolve()` between two clips of a `cat` mixes one into the next, like a cross dissolve in Premiere: 1 second unless given a length, centred on the cut, easing in and out, with sound at constant power. The `cat` keeps its length; a trimmed video plays the footage outside its trim and holds its end frame where the file has none. See [dissolve](arranging.html#dissolve).
+- `dissolve()` between two clips of a `cat` mixes one into the next, like a cross dissolve in Premiere: 1 second unless given a length, centred on the cut, easing in and out, with sound at constant power. The `cat` keeps its length, and each clip keeps its animation where it was; a trimmed video plays the footage outside its trim and holds its end frame where the file has none. The two clips are mixed as whole pictures, so text, shapes, see-through media and groups dissolve without a dip. See [dissolve](arranging.html#dissolve).
 
 ### Dec 19
 

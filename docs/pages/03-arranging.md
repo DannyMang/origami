@@ -28,13 +28,16 @@ cat(intro, dissolve(), middle, dissolve(0.5), outro)
 ```
 
 - `dissolve()` lasts 1 second and `dissolve(0.5)` half a second. It is centred on the cut and the `cat` stays as long as it was: the first clip plays on for half the dissolve after the cut, and the second starts half the dissolve before it.
-- A trimmed `video` or `sound` plays the part of its file just outside the trim there. Where the file has nothing more, the picture holds its last or its first frame and the sound is silent.
-- Any other clip, such as text, an image or a `stack`, is simply that much longer. Its keys and functions of time still count from the cut, so adding a dissolve never shifts an animation: before the cut the clip holds the values it starts with, and after its end the values it ends with.
-- The picture eases in and out, slow at both ends. Sound fades at constant power, so two sounds stay as loud across the dissolve as on either side of it.
-- The second clip is mixed in over the first. When the second does not fill the frame, as text, a shape or a picture of another shape does not, the first fades out while the second fades in.
+- Each clip beside the dissolve is drawn as one whole picture, with everything inside it, and the two pictures are mixed. Text, shapes, see-through pictures, a `stack`, a merged group, 3D clips and clips smaller than the frame all mix without a dip in brightness, and nothing cuts off when the dissolve ends.
+- The picture eases in and out, slow at both ends.
+- A trimmed `video` or `sound` plays the part of its file just outside the trim there. Where the file has nothing more, the picture holds its last or its first frame.
+- Sound fades at constant power, so two sounds that both have something to play stay as loud across the dissolve as on either side of it. Where a file has no sound outside its trim, its sound fades only over the part it has: out before the cut, or in after it.
+- Any other clip, such as text, an image or a `stack`, is simply that much longer. Its keys, functions of time and `fade` still count from the cut, so adding a dissolve never shifts an animation: before the cut the clip holds the values it starts with, and after its end the values it ends with.
+- A clip moved with `at` or `shift` still fades in over its own start, and the clip before it fades out over its own end. With a gap between them the picture passes through whatever lies below.
 - First in a `cat`, a dissolve fades the first clip in from nothing; last, it fades the last clip out. Both happen inside the clip, which keeps its length.
-- A dissolve takes half its length from each clip beside it. One that is longer than a clip has to give, two in a row, or one outside a `cat` stops the script with an error on its line.
-- In the timeline the two clips overlap for the length of the dissolve, each with its curve drawn on it. Trimming, splitting and moving them works from the cuts written in the script.
+- `.for()` on the `cat` still ends everything inside it, and `.speed()` on the `cat` shortens the dissolve with the clips.
+- A dissolve takes half its length from each clip beside it. One that is longer than a clip has to give, two in a row, one outside a `cat` or one in a `cat` with no picture stops the script with an error on its line.
+- In the timeline the two clips overlap for the length of the dissolve, each with its curve drawn on it. Trimming, splitting and moving them works from the cuts written in the script. A trim stops where the dissolve would no longer fit, a split inside the dissolve is refused, and deleting a clip also removes a dissolve that would be left without a clip on both sides.
 
 ## stack
 
