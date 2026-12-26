@@ -424,7 +424,7 @@ impl Origami {
 
     pub fn remove(&mut self, c: &Clip, spot: Spot) {
         let mut lines = self.lines.clone();
-        for spot in joined(&lines, spot) {
+        for spot in if c.video { joined(&lines, spot) } else { vec![spot] } {
             put(&mut lines, &spot, vec![]);
         }
         let mixed = self.tl.clips.iter().any(|c| !c.dissolves.is_empty());
@@ -684,7 +684,7 @@ mod tests {
 
     // split, duplicate, copy, cut, paste and delete change the script the way you would by hand and keep clip times,
     // a clip that cannot be changed safely is left alone with a reason, and a removed clip takes the dissolves beside it
-    // along, past comments, blank lines and sounds
+    // along, past comments, blank lines and sounds, while a removed sound leaves the dissolve beside it
     #[gpui::test]
     fn shapes(cx: &mut TestAppContext) {
         let (view, cx) = open(cx, "shapes");
@@ -856,6 +856,19 @@ mod tests {
         ] {
             let got = run(cx, &src, &[("delete", z, 3.)]);
             assert_eq!((got.0, got.2, got.3.as_str()), (want, 1, ""), "{src}");
+        }
+        for (src, want) in [
+            (three.replace("  v.trim(2, 4)", "  a,\n  v.trim(2, 4)"), three),
+            (three.replace("  v.trim(4, 6)", "  a,\n  v.trim(4, 6)"), three),
+            (
+                "cat(v.trim(0, 2), dissolve(), a, v.trim(2, 4))".into(),
+                "cat(v.trim(0, 2), dissolve(), v.trim(2, 4))",
+            ),
+        ] {
+            run(cx, &src, &[]);
+            let z = view.update(cx, |o, _| o.tl.clips.iter().find(|c| !c.video).unwrap().z);
+            let got = run(cx, &src, &[("delete", z, 1.)]);
+            assert_eq!((got.0.as_str(), got.2, got.3.as_str()), (want, 1, ""), "{src}");
         }
         let short = "cat(\n  v.trim(0, 2),\n  dissolve(),\n  cat(\n    v.trim(2, 2.3),\n    v.trim(3, 3.6),\n    v.trim(4, 4.3),\n  ),\n  dissolve(),\n  v.trim(4, 6),\n)";
         for verb in ["delete", "cut"] {
