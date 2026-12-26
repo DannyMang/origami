@@ -1,8 +1,8 @@
 use crate::place::{bent, place, plain};
-use crate::preview::{Preview, exact, flat, head, last, lead, learn, mark, probe, rate, recheck, sealed, torn, track, warm, zero};
+use crate::preview::{Preview, exact, flat, head, last, lead, learn, mark, probe, rate, recheck, sealed, torn, track, voice, warm, zero};
 use crate::{
     grade,
-    lut::Lut,
+    lut::{Lut, bands},
     model::{self, wait},
     shape, text, timing,
 };
@@ -80,6 +80,7 @@ static LIVE: Mutex<Vec<(u32, String, PathBuf)>> = Mutex::new(vec![]);
 thread_local! {
     pub(crate) static CEASED: Cell<bool> = const { Cell::new(false) };
 }
+const LANES: usize = 16;
 const CHECK: Duration = Duration::from_secs(10);
 const STALL: Duration = Duration::from_secs(if cfg!(test) { 5 } else { 30 });
 
@@ -258,6 +259,13 @@ fn hushed(opens: bool, from: f64, len: f64, mid: f64) -> String {
     (0..16).map(part).collect()
 }
 
+fn blend(sounds: &mut [(u64, usize, String)], from: u64, tier: usize) -> (String, String) {
+    sounds.sort_by_key(|s| s.1);
+    let late = |(at, i, s): &(u64, usize, String)| format!("{s},adelay={}S:all=1,asetpts=N/SR/TB[s{tier}-{i}];", at - from);
+    let names = sounds.iter().map(|s| format!("[s{tier}-{}]", s.1));
+    (sounds.iter().map(late).collect(), names.collect())
+}
+
 fn graph(
     tl: &Timeline,
     video: bool,
@@ -267,7 +275,7 @@ fn graph(
     (k, (w, h)): (f64, (usize, usize)),
 ) -> (Vec<String>, String) {
     let size = (w as f64, h as f64);
-    let (mut ins, mut f, mut mix, mut b0, mut fills, mut films) = (vec![], vec![], String::new(), 0, 0, vec![]);
+    let (mut ins, mut f, mut sounds, mut b0, mut fills, mut films) = (vec![], vec![], vec![], 0, 0, vec![]);
     learn(tl, from);
     let seen = |c: &Clip| {
         part.is_none_or(|(a, b)| {
@@ -465,7 +473,8 @@ fn graph(
                 false => (format!("aresample={FILL},{},", tempo(c.speed)), "48000".into()),
             };
             let mut s = format!(
-                "[{n}:a]{trim}{},{pace}volume='{}*if(eq(nb_channels,1),sqrt(2),1)',aresample={rate},aformat=channel_layouts=stereo",
+                "[{n}:{}]{trim}{},{pace}volume='{}*if(eq(nb_channels,1),sqrt(2),1)',aresample={rate},aformat=channel_layouts=stereo",
+                voice(&c.src),
                 synced(late, c.speed),
                 c.gain
             );
@@ -480,11 +489,8 @@ fn graph(
                 }
                 s += ",asetpts=PTS-STARTPTS";
             }
-            f.push(format!(
-                "{s},adelay={}:all=1,asetpts=N/SR/TB[a{i}]",
-                ((c.start - from).max(0.) * 1000.).round()
-            ));
-            mix += &format!("[a{i}]");
+            let at = ((c.start - from).max(0.) * 1000.).round() as f32 * 48000. / 1000.;
+            sounds.push((at as u64, i, s));
         }
     }
     for &(at, on, off) in films.iter().rev() {
@@ -492,15 +498,26 @@ fn graph(
             ins.splice(at..at, own(&["-threads", "2"]));
         }
     }
-    let n = mix.matches('[').count();
     if part.is_none() {
-        f.push(match n {
-            0 => format!("anullsrc=r=48000:cl=stereo,atrim=0:{}[a]", tl.duration - from),
-            _ => format!(
-                "{mix}amix=inputs={n}:normalize=0:duration=longest,apad=whole_dur={0},atrim=0:{0}[a]",
-                tl.duration - from
-            ),
-        });
+        let mut tier = 0;
+        while sounds.len() > LANES {
+            sounds.sort_by_key(|s| s.0);
+            sounds = sounds
+                .chunks_mut(LANES)
+                .map(|s| {
+                    let (heard, names) = blend(s, s[0].0, tier);
+                    let mix = format!("{heard}{names}amix=inputs={}:normalize=0:duration=longest", s.len());
+                    (s.iter().map(|s| s.0).min().unwrap(), s[0].1, mix)
+                })
+                .collect();
+            tier += 1;
+        }
+        let (heard, names) = blend(&mut sounds, 0, tier);
+        f.push(format!(
+            "{heard}anullsrc=r=48000:cl=stereo,atrim=0:{}[all];[all]{names}amix=inputs={}:normalize=0:duration=first[a]",
+            tl.duration - from,
+            sounds.len() + 1
+        ));
     }
     if video {
         let cut = part.map_or(String::new(), |(a, b)| format!(",trim=start_frame={a}:end_frame={b}"));
@@ -657,15 +674,19 @@ type Used = BTreeMap<String, (u32, f64, Option<String>)>;
 
 fn stops(used: Used) -> Vec<String> {
     let until = Instant::now() + CHECK;
-    let notes = used.iter().filter_map(|(src, (line, end, was))| {
+    let note = |(src, (line, end, was)): &(String, (u32, f64, Option<String>))| {
         let read = |cmd: &mut Command| Some(until).filter(|u| *u > Instant::now()).and_then(|u| brief(cmd, u));
         let (stop, whole) = torn(src, was.as_deref()?, read).filter(|t| *end > t.0 + 0.1)?;
         let name = Path::new(src).file_name()?.to_string_lossy();
         Some(format!(
             "line {line}: {name} stops at {stop:.1} s of {whole:.1} s: its picture stands still from there, so the file may be damaged or only partly copied"
         ))
+    };
+    let mut all: Vec<_> = used.into_iter().map(|u| (u, None)).collect();
+    bands(&mut all, 1, 4, |_, part| {
+        part.iter_mut().for_each(|(film, told)| *told = note(film))
     });
-    notes.collect()
+    all.into_iter().filter_map(|(_, told)| told).collect()
 }
 
 pub fn render(tl: &Timeline, out: &str, o: &Opts, mut progress: impl FnMut(f64)) -> Result<Vec<String>> {
@@ -844,7 +865,7 @@ pub fn render(tl: &Timeline, out: &str, o: &Opts, mut progress: impl FnMut(f64))
     })?;
     let (tell, told) = mpsc::channel();
     thread::spawn(move || tell.send(stops(used)));
-    Ok(told.recv_timeout(CHECK).unwrap_or_default())
+    Ok(told.recv_timeout(CHECK + Duration::from_secs(1)).unwrap_or_default())
 }
 
 #[cfg(test)]
@@ -1319,24 +1340,10 @@ stack(color('#000000'), video('w.mp4').scale(0.8).pos(-0.5, 0), video('w.mp4').s
     fn resized_video_keeps_its_brightness() {
         let _tidy = TIDY.read();
         let dir = scratch("bright");
-        let grey = |deep: usize| {
-            let (fmt, luma) = (["yuv420p", "yuv420p10le"][deep], [42, 125, 208].map(|y| y << (2 * deep)));
-            let patches = format!("if(lt(X,107),{},if(lt(X,214),{},{}))", luma[0], luma[1], luma[2]);
-            format!(
-                "color=gray:s=320x180:r=30:d=0.5,format={fmt},geq=lum='{patches}':cb={0}:cr={0}",
-                128 << (2 * deep)
-            )
-        };
-        film(
-            &dir.join("8.mp4"),
-            &grey(0),
-            &["-c:v", "libx264", "-qp", "0", "-pix_fmt", "yuv420p"],
-        );
-        let deep = ["-c:v", "libx265", "-x265-params", "lossless=1:log-level=error", "-tag:v", "hvc1"];
-        film(&dir.join("10.mp4"), &grey(1), &[&deep[..], &["-pix_fmt", "yuv420p10le"]].concat());
         let want = [42., 125., 208.].map(|y: f64| ((y - 16.) * 255. / 219.).round() as u8);
         let out = dir.join("out.mp4").to_string_lossy().to_string();
         for name in ["8.mp4", "10.mp4"] {
+            fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/grey").join(name), dir.join(name)).unwrap();
             for (size, more, x0) in [((160, 90), "", 0), ((320, 180), ".scale(0.5)", 80)] {
                 let tl = script(
                     &dir,
@@ -1923,6 +1930,87 @@ file tone.mov
         assert!(near(&drawn, &[0.3, 1.25, 1.9, 2.85]), "{drawn:?}");
     }
 
+    // a file with several sound tracks is heard on the one marked as the default, or the first if none is, in
+    // the export, in playback and in the drawn waveform
+    #[test]
+    fn files_sound_their_default_track() {
+        let _tidy = TIDY.read();
+        let dir = scratch("two-sounds");
+        let path = |name: &str| dir.join(name).to_string_lossy().to_string();
+        film(&dir.join("quiet.m4a"), "anullsrc=r=48000:cl=stereo", &["-t", "1", "-c:a", "aac"]);
+        film(&dir.join("loud.m4a"), "sine=r=48000:d=1", &["-c:a", "aac"]);
+        for (name, first, second, loud) in [
+            ("second.mp4", "0", "default", true),
+            ("second.mkv", "0", "default", true),
+            ("first.mp4", "default", "0", false),
+            ("both.mkv", "default", "default", false),
+            ("none.mkv", "0", "0", false),
+        ] {
+            let args = own(&[
+                "-v",
+                "error",
+                "-i",
+                &path("quiet.m4a"),
+                "-i",
+                &path("loud.m4a"),
+                "-map",
+                "0:a",
+                "-map",
+                "1:a",
+            ]);
+            let marks = ["-c", "copy", "-disposition:a:0", first, "-disposition:a:1", second, &path(name)];
+            assert!(origami_lang::status(ffmpeg().args(args).args(marks)).unwrap().success());
+            let tl = script(&dir, &format!("settings({{ size: [64, 36] }})\nsound('{name}')"));
+            let out = path("out.mp4");
+            render(&tl, &out, &Opts::default(), |_| {}).unwrap();
+            let heard = |args: Vec<String>| {
+                let pcm = origami_lang::output(ffmpeg().args(["-v", "error"]).args(args)).unwrap().stdout;
+                pcm.chunks_exact(4).any(|s| f32::from_le_bytes(s.try_into().unwrap()).abs() > 0.03)
+            };
+            let made = heard(own(&["-i", &out, "-f", "f32le", "-"]));
+            let drawn = crate::peaks(&path(name)).iter().any(|p| *p > 0.3);
+            assert_eq!([made, heard(audio_args(&tl, 0., 48000, 1.)), drawn], [loud; 3], "{name}");
+        }
+    }
+
+    // sound pieces that end before the last picture leave the export's sound as long as its picture every time
+    #[test]
+    fn sound_lasts_as_long_as_the_picture_every_time() {
+        let _tidy = TIDY.read();
+        let dir = scratch("steady-sound");
+        let sine = ["-f", "lavfi", "-i", "sine=r=48000:d=4", "-c:a", "aac"];
+        film(&dir.join("a.mov"), "testsrc=s=320x180:r=60:d=4", &sine);
+        let cut = |i| {
+            format!(
+                "video('a.mov').trim({}, {}).speed(0.5).at({})",
+                i as f64 / 9.,
+                i as f64 / 9. + 0.1217,
+                i as f64 / 7.
+            )
+        };
+        let tl = script(
+            &dir,
+            &format!(
+                "settings({{ size: [320, 180], fps: 50 }})\nstack({})",
+                (0..27).map(cut).collect::<Vec<_>>().join(", ")
+            ),
+        );
+        let long = &|k: usize| {
+            let out = dir.join(format!("{k}.mp4")).to_string_lossy().to_string();
+            let line = command(&tl, &out, &Opts::default());
+            assert!(origami_lang::status(ffmpeg().args(["-v", "error"]).args(line)).unwrap().success());
+            let args = ["-v", "error", "-i", &out, "-map", "0:a", "-f", "f32le", "-"];
+            origami_lang::output(ffmpeg().args(args)).unwrap().stdout.len()
+        };
+        let all: Vec<usize> = thread::scope(|s| {
+            let jobs: Vec<_> = (0..6)
+                .map(|j| s.spawn(move || (0..4).map(|i| long(j * 4 + i)).collect::<Vec<_>>()))
+                .collect();
+            jobs.into_iter().flat_map(|j| j.join().unwrap()).collect()
+        });
+        assert!(all.iter().all(|n| *n == all[0]), "{all:?}");
+    }
+
     // a very short piece of sound at a high speed exports and plays, also when its first block of sound is one sample
     #[test]
     fn short_fast_sounds_export() {
@@ -1940,6 +2028,51 @@ file tone.mov
             render(&tl, &dir.join("out.mp4").to_string_lossy(), &Opts::default(), |_| {}).unwrap();
             let played = origami_lang::output(ffmpeg().args(["-v", "error"]).args(audio_args(&tl, 0., 48000, 4.))).unwrap();
             assert!(played.status.success(), "{speed} {by}");
+        }
+    }
+
+    // forty sounds that start out of order and overlap are heard at the same samples as when a quarter of them play at
+    // a time, from the start and from the middle, and no mix waits on more than sixteen
+    #[test]
+    fn many_sounds_add_up() {
+        let _tidy = TIDY.read();
+        let dir = scratch("many-sounds");
+        film(&dir.join("s.wav"), "sine=r=48000:d=2,aformat=channel_layouts=stereo", &[]);
+        let sound = |i: usize| {
+            let (from, at) = (i as f64 / 50., (i * 17 % 40) as f64 / 7.);
+            format!("sound('s.wav').trim({from}, {}).at({at:.4})", from + 0.1 + (i % 9) as f64 / 7.)
+        };
+        let args = |of: &[usize], from: f64| {
+            let all: Vec<_> = of.iter().map(|&i| sound(i)).collect();
+            audio_args(
+                &script(&dir, &format!("stack(color('#000').for(8), {})", all.join(", "))),
+                from,
+                48000,
+                1.,
+            )
+        };
+        let heard = |args: Vec<String>| {
+            let pcm = origami_lang::output(ffmpeg().args(["-v", "error"]).args(args)).unwrap().stdout;
+            pcm.chunks_exact(4)
+                .map(|s| f32::from_le_bytes(s.try_into().unwrap()))
+                .collect::<Vec<_>>()
+        };
+        let every: Vec<usize> = (0..40).collect();
+        for from in [0., 2.9] {
+            let whole = args(&every, from);
+            let widest = whole
+                .join("")
+                .split("amix=inputs=")
+                .skip(1)
+                .map(|s| s[..s.find(':').unwrap()].parse().unwrap())
+                .max();
+            assert!(widest <= Some(16), "{widest:?}");
+            let parts: Vec<_> = every.chunks(10).map(|of| heard(args(of, from))).collect();
+            let whole = heard(whole);
+            let at = |p: &Vec<f32>, j: usize| p.get(j).copied().unwrap_or(0.);
+            let sums = (0..8 * 96000).map(|j| parts.iter().map(|p| at(p, j)).sum::<f32>());
+            assert!(whole.iter().any(|v| v.abs() > 0.3), "{from}");
+            assert!(sums.enumerate().all(|(j, sum)| at(&whole, j) == sum), "{from}");
         }
     }
 

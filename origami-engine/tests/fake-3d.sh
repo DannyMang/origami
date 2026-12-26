@@ -18,10 +18,10 @@ case "$src" in
     exec perl -e '$x = "x" x (192 << 20); sleep 30'
     ;;
 *slow*)
-    echo $$ >> "$src.pids"
     mkdir "$out.frames"
     touch "$out.part" "$out.frames/1.png"
     sleep 30 &
+    echo $$ >> "$src.pids"
     wait
     ;;
 esac

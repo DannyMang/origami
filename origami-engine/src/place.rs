@@ -41,7 +41,7 @@ pub fn place(c: &Clip, (w, h): (f64, f64), k: f64) -> (f64, f64, f64, f64) {
     let r = (bw / c.w as f64).min(bh / c.h as f64);
     match c.kind {
         Kind::Text => {
-            let (_, tw, th) = text::glyphs(c, k, false);
+            let (tw, th) = text::size(c, k);
             spot(c, (w, h), (tw as f64, th as f64))
         }
         Kind::Color | Kind::Rect | Kind::Line | Kind::Path | Kind::Star => {
@@ -136,15 +136,17 @@ pub fn steady(c: &Clip) -> bool {
         && c.depth.is_none()
 }
 
+pub fn tame(c: &Clip) -> bool {
+    let kind = match c.kind {
+        Kind::Text | Kind::Color | Kind::Rect | Kind::Line | Kind::Path | Kind::Star | Kind::Image => true,
+        Kind::Group => c.step == 0.,
+        _ => false,
+    };
+    kind && c.parts.is_empty() && c.depth.is_none() && c.grade.as_ref().is_none_or(|g| g.input_lut.is_none() && g.look.is_none())
+}
+
 pub fn stays(c: &Clip) -> bool {
-    matches!(
-        c.kind,
-        Kind::Text | Kind::Color | Kind::Rect | Kind::Line | Kind::Path | Kind::Star | Kind::Image
-    ) && c.parts.is_empty()
-        && c.matte.is_none()
-        && c.fx.is_empty()
-        && c.depth.is_none()
-        && c.grade.as_ref().is_none_or(|g| g.input_lut.is_none() && g.look.is_none())
+    c.kind != Kind::Group && tame(c) && c.matte.is_none() && c.fx.is_empty()
 }
 
 pub fn frozen(c: &Clip) -> bool {

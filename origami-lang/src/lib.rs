@@ -195,15 +195,15 @@ fn scan(path: &Path, prev: Option<&Media>, relock: bool, rel: &str) -> Result<Me
     };
     let streams = v["streams"].as_array().cloned().unwrap_or_default();
     let has = |t| streams.iter().any(|s| s["codec_type"] == t);
-    let films: Vec<_> = streams.iter().filter(|s| s["codec_type"] == "video").collect();
-    let track = films.iter().position(|s| s["disposition"]["default"] == 1).unwrap_or(0);
-    let film = films.get(track).copied();
-    let dim = |k| film.and_then(|s| s[k].as_u64()).unwrap_or(0) as u32;
-    let sides = film.iter().flat_map(|s| s["side_data_list"].as_array().into_iter().flatten());
+    let kind = if has("video") { "video" } else { "audio" };
+    let same: Vec<_> = streams.iter().filter(|s| s["codec_type"] == kind).collect();
+    let track = same.iter().position(|s| s["disposition"]["default"] == 1).unwrap_or(0);
+    let main = same.get(track).copied();
+    let dim = |k| main.and_then(|s| s[k].as_u64()).unwrap_or(0) as u32;
+    let sides = main.iter().flat_map(|s| s["side_data_list"].as_array().into_iter().flatten());
     let turn = sides.filter_map(|d| d["rotation"].as_f64()).any(|r| r.abs() % 180. == 90.);
     let dur = v["format"]["duration"].as_str().and_then(|d| d.parse().ok()).unwrap_or(0.);
-    let kind = if has("video") { "video" } else { "audio" };
-    if let Some(s) = film.or(streams.iter().find(|s| s["codec_type"] == kind)) {
+    if let Some(s) = main {
         let (map, frames) = (format!("0:{}:{track}", &kind[..1]), format!("-frames:{}", &kind[..1]));
         let tail = ["-map", &map, &frames, "1", "-f", "null", "-"];
         let seen = output(ffmpeg().args(["-v", "error"]).args(named).arg("-i").arg(path).args(tail))?;
@@ -3508,7 +3508,7 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
         make(&["-frames:v", "1", "-pix_fmt", "gray", "grey.png"]);
         make(&["-frames:v", "1", "-pix_fmt", "pal8", "palette.png"]);
         make(&["-plays", "0", "-f", "apng", "moving.png"]);
-        make(&["-frames:v", "1", "-f", "mjpeg", "photo.png"]);
+        make(&["-frames:v", "1", "-c:v", "mjpeg", "photo.png"]);
         let deep = fs::read(dir.join("deep.png")).unwrap();
         fs::write(dir.join("short.png"), &deep[..40]).unwrap();
         fs::write(dir.join("frame%d.png"), &deep).unwrap();
