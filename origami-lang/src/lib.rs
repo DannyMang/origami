@@ -2060,8 +2060,9 @@ stack(
     }
 
     // a value read up to a frame past either end carries on at the speed it has there, so a clip's first
-    // and last frames blur like the rest; with a jump at that end it holds, and a value that has limits,
-    // like a scale growing from nothing, stays within what the script gave it
+    // and last frames blur like the rest; with a jump at that end it holds, as does a value made of keys,
+    // which says so with a mark before its first frame; a value that has limits, like a scale growing
+    // from nothing, stays within what the script gave it
     #[test]
     fn values_carry_on_a_frame_past_their_ends() {
         let v = Val::Frames(1, vec![1., 2., 4.], vec![]);
@@ -2073,6 +2074,8 @@ stack(
         assert_eq!(Val::Fixed(2.).kept(-0.75), 2.);
         let v = Val::Frames(1, vec![1., 2., 4.], vec![1.5]);
         assert_eq!([v.mid(-0.25), v.mid(2.25)], [0.75, 4.]);
+        let v = Val::Frames(1, vec![1., 2., 4.], vec![-2.]);
+        assert_eq!([v.mid(-0.25), v.mid(0.5), v.mid(2.25)], [1., 1.5, 4.]);
         assert_eq!(Val::Frames(1, vec![3.], vec![]).mid(0.25), 3.);
     }
 

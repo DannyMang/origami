@@ -4,7 +4,7 @@
   let L = {}, F = new Map(), code = '', at = 0, N = 0, P = [], Q = new Map(), D = 0, W = [1, 1], note, nested = [0, 0]
   const M = new Map(), R = new Map(), V = new Map(), U = new Map(), reads = ['x', 'y', 'scale', 'rotate', 'opacity', 'depth', 'rotateX', 'rotateY'], even = n => Math.round(n / 2) * 2
   const digits = /^\d+$/, hue = /^#?([\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/i, share = /^[\d.]+%$/, written = 'keys are written keys([0, 0], ["50%", 1], [-0.5, 0])', named = /(?:const|let|var)\s+(\w+)\s*=/, made = 'video sound image model text captions caption color', bare = 'keys rect line path star camera light empty add mul cat stack settings delay bezier'
-  const DAY = 86400, run = Symbol(), calm = Symbol(), late = Symbol(), curved = Symbol(), wait = Symbol(), same = Symbol(), jump = Symbol(), between = Symbol(), rides = Symbol(), stands = Symbol(), owned = Symbol()
+  const DAY = 86400, stays = -2, run = Symbol(), calm = Symbol(), late = Symbol(), curved = Symbol(), wait = Symbol(), same = Symbol(), jump = Symbol(), between = Symbol(), rides = Symbol(), stands = Symbol(), owned = Symbol()
   const lined = (say, n = at) => n ? `line ${n}: ${say}` : say
   const here = () => +(new Error().stack?.match(/script:(\d+):/)?.[1] ?? 0)
   const must = (ok, say) => { if (!ok) throw new Error(lined(say)) }
@@ -585,7 +585,7 @@
           while (when(f) < t) f++
           return Math.min(f, Math.max((t + by) * S.fps, f - 1 + 1e-6))
         }
-        s[jump] = up ? T.flatMap((t, i) => sudden(t, i) ? [mark(t)] : []) : []
+        s[jump] = [stays, ...up ? T.flatMap((t, i) => sudden(t, i) ? [mark(t)] : []) : []]
         return s
       }
       return Object.assign(one, { [run]: all, [calm]: calmed, [late]: true })
@@ -898,7 +898,8 @@
     }
     if (!s) return 0
     if (kept === undefined) throw new Error(lined('a function of time must return a number', v.line))
-    return kept === false ? v.held?.(s[0]) ?? s[0] : s[jump]?.length ? [v.line, kept, s[jump]] : [v.line, kept]
+    const marks = deep ? s[jump] : s[jump]?.filter(x => x >= 0)
+    return kept === false ? v.held?.(s[0]) ?? s[0] : marks?.length ? [v.line, kept, marks] : [v.line, kept]
   }
   const drawn = (c, v) => typeof v === 'function' ? sample(c, v) : Array.isArray(v) ? v.map(x => drawn(c, x)) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, drawn(c, x)])) : v
   const unless = (v, d) => v === d ? undefined : v, zeros = a => a.every(v => v === 0) ? undefined : a

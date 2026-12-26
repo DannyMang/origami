@@ -120,8 +120,8 @@ impl Val {
         };
         let (end, next) = if f < 0. { (0, last.min(1)) } else { (last, last.saturating_sub(1)) };
         match jump(end.min(next)) {
-            None => held + (self.at(end) - self.at(next)) * (f - g).abs().min(1.),
-            Some(_) => held,
+            None if j.first().is_none_or(|x| *x >= 0.) => held + (self.at(end) - self.at(next)) * (f - g).abs().min(1.),
+            _ => held,
         }
     }
 

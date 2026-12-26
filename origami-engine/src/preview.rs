@@ -4989,6 +4989,31 @@ stack(color('#f7b79a'), rect(175, 175, {{ color: '#ffd9b8' }}).depth(0),
         }
     }
 
+    // a keyed move that ends on its clip's last frame holds there, so that frame blurs on one side only and is
+    // the frame of the same keys on a longer clip; the same move written as a function carries on and blurs further
+    #[test]
+    fn keyed_moves_hold_past_a_clips_ends() {
+        let dir = scratch("keyends");
+        let shot = |pos: &str, long: f64, f: f64| {
+            let src = format!(
+                "settings({{ size: [160, 90], fps: 30, shutter: 180 }})
+stack(color('#000'), rect(20, 20, {{ color: '#fff' }}).centered().pos({pos}, 0.5).depth(0)).for({long})"
+            );
+            Preview::default().frame(&crate::tests::script(&dir, &src), f / 30. + 1e-4, (160, 90))
+        };
+        let (keyed, lit) = ("keys([0, 0.2], [4 / 30, 0.8])", |px: &[u8]| {
+            px.chunks_exact(4).filter(|p| p[0] > 0).count()
+        });
+        for f in [0., 4.] {
+            let (short, long, free) = (
+                shot(keyed, 5. / 30., f),
+                shot(keyed, 1., f),
+                shot("t => 0.2 + 4.5 * t", 5. / 30., f),
+            );
+            assert!(short == long && lit(&free) > lit(&short), "{f} {} {}", lit(&free), lit(&short));
+        }
+    }
+
     // what stays still in a merged group shown small does not shimmer when another member moves the group's edge
     #[test]
     fn small_groups_hold_still() {
