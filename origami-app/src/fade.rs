@@ -24,7 +24,8 @@ struct Side {
 }
 
 pub fn curve(c: &Clip, dark: bool) -> Div {
-    let faded = c.fade != (0., 0.) || !c.veils.is_empty() || !c.dissolves.is_empty();
+    let mixed = !c.dissolves.is_empty() && !matches!(c.kind, Kind::Camera | Kind::Light);
+    let faded = c.fade != (0., 0.) || !c.veils.is_empty() || mixed;
     let c = faded.then(|| c.clone());
     div().absolute().inset_0().children(c.map(|c| {
         let draw = move |b: Bounds<Pixels>, _, window: &mut Window, _: &mut gpui::App| {
