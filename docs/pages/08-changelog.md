@@ -4,6 +4,10 @@ What changed in each version of Origami. The launch screen shows the version you
 
 ## Next (not yet released)
 
+### Dec 26
+
+- `dissolve()` between two clips of a `cat` mixes one into the next, like a cross dissolve in Premiere: 1 second unless given a length, centred on the cut, easing in and out, with sound at constant power. The `cat` keeps its length; a trimmed video plays the footage outside its trim and holds its end frame where the file has none. See [dissolve](arranging.html#dissolve).
+
 ### Dec 19
 
 - The project's name at the top left of a window opens a list of this project, the projects opened recently and Open…. Another project opens in a window of its own, and one that is already open comes to the front.

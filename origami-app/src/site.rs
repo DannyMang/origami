@@ -124,7 +124,7 @@ fn items(text: &str, code: &[u8], row: &Range<usize>) -> Vec<(usize, usize)> {
                         .last()
                         .map(|l| l.1)
                         .or(code[a..b].iter().position(|c| *c == b'(').map(|n| a + n));
-                    if end == b && call.is_some_and(|n| row.contains(&n)) && whole(&text[a..b]) {
+                    if end == b && call.is_some_and(|n| row.contains(&n)) && whole(&text[a..b]) && !text[a..b].starts_with("dissolve(") {
                         out.push((a, root(code, a)));
                     }
                     from = i + 1;
@@ -340,6 +340,71 @@ mod tests {
                 let (out, _, note) = drag(cx, "far", &src, grab, 0, dt);
                 assert!(note.is_empty(), "{out}: {note}");
             }
+        }
+    }
+
+    // clips beside a dissolve trim, lengthen and move from the cuts the script names, not from the frames the dissolve
+    // borrows, written one to a line or all on one
+    #[gpui::test]
+    fn dissolved_clips_edit_from_their_cuts(cx: &mut TestAppContext) {
+        film(
+            &env::temp_dir().join("origami-dissolve-test.mp4"),
+            "color=black:s=64x36:r=30:d=4",
+            &[],
+        );
+        let def = "const v = video(\"origami-dissolve-test.mp4\")\n";
+        let rows = format!("{def}cat(\n  v.trim(1, 2),\n  dissolve(),\n  text(\"b\").for(2),\n  dissolve(0.5),\n  v.trim(2, 3),\n)");
+        let flat = format!("{def}cat(v.trim(1, 2), dissolve(), v.trim(2, 3))");
+        for (src, grab, z, dt, old, new, moved) in [
+            (
+                &rows,
+                Grab::Right,
+                0,
+                0.5,
+                "v.trim(1, 2)",
+                "v.trim(1.000, 2.500)",
+                vec![(0, 0., 0.5), (1, 0.5, 0.5), (2, 0.5, 0.5)],
+            ),
+            (
+                &rows,
+                Grab::Right,
+                1,
+                -0.5,
+                "for(2)",
+                "for(1.50)",
+                vec![(1, 0., -0.5), (2, -0.5, -0.5)],
+            ),
+            (
+                &rows,
+                Grab::Left,
+                2,
+                0.25,
+                "v.trim(2, 3)",
+                "v.trim(2.250, 3.000)",
+                vec![(2, 0., -0.25)],
+            ),
+            (
+                &flat,
+                Grab::Right,
+                0,
+                0.5,
+                "v.trim(1, 2)",
+                "v.trim(1.000, 2.500)",
+                vec![(0, 0., 0.5), (1, 0.5, 0.5)],
+            ),
+            (
+                &flat,
+                Grab::Move,
+                1,
+                0.5,
+                "v.trim(2, 3)",
+                "v.trim(2, 3).shift(0.5000)",
+                vec![(1, 0.5, 0.5)],
+            ),
+        ] {
+            let out = drag(cx, "dissolve", src, grab, z, dt);
+            assert_eq!((out.0, out.2.as_str()), (src.replacen(old, new, 1), ""));
+            assert_eq!(out.1, moved, "{new}");
         }
     }
 

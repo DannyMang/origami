@@ -16,6 +16,26 @@ cat(intro, middle, outro)
 - A clip with no length of its own, such as text, a colour or an image without `for`, lasts 5 seconds.
 - A `sound` does not take a turn. It starts with the `cat` and plays under the other clips, unless `at` moves it.
 
+## dissolve
+
+Goes between two clips of a `cat` and mixes the first into the second, as a cross dissolve does in other editors.
+
+```origami
+const intro = video("clips/surf.mp4").trim(1, 3)
+const middle = video("clips/waterfall.mp4").trim(1, 3)
+const outro = text("the end").for(2)
+cat(intro, dissolve(), middle, dissolve(0.5), outro)
+```
+
+- `dissolve()` lasts 1 second and `dissolve(0.5)` half a second. It is centred on the cut and the `cat` stays as long as it was: the first clip plays on for half the dissolve after the cut, and the second starts half the dissolve before it.
+- A trimmed `video` or `sound` plays the part of its file just outside the trim there. Where the file has nothing more, the picture holds its last or its first frame and the sound is silent.
+- Any other clip, such as text, an image or a `stack`, is simply that much longer, and its keys and functions of time count from when it appears.
+- The picture eases in and out, slow at both ends. Sound fades at constant power, so two sounds stay as loud across the dissolve as on either side of it.
+- The second clip is mixed in over the first. When the second does not fill the frame, as text, a shape or a picture of another shape does not, the first fades out while the second fades in.
+- First in a `cat`, a dissolve fades the first clip in from nothing; last, it fades the last clip out. Both happen inside the clip, which keeps its length.
+- A dissolve takes half its length from each clip beside it. One that is longer than a clip has to give, two in a row, or one outside a `cat` stops the script with an error on its line.
+- In the timeline the two clips overlap for the length of the dissolve, each with its curve drawn on it. Trimming, splitting and moving them works from the cuts written in the script.
+
 ## stack
 
 Plays clips at the same time. Later clips draw on top.

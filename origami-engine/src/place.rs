@@ -1,5 +1,6 @@
 use crate::{pixels::reach, shape, text};
 use origami_lang::{Bend, Clip, Fx, Joint, Kind, Val};
+use std::f64::consts::FRAC_PI_2;
 
 fn spot(c: &Clip, (w, h): (f64, f64), (tw, th): (f64, f64)) -> (f64, f64, f64, f64) {
     let (at, m) = (
@@ -118,6 +119,7 @@ pub fn plain(c: &Clip) -> bool {
 
 fn still(c: &Clip, free: &[&str]) -> bool {
     c.veils.iter().all(|v| !v.4)
+        && c.dissolves.iter().all(|v| !v.4)
         && (c.bend.0, c.bend.1) == (0.5, 0.5)
         && c.points.iter().all(|(x, y)| x.fixed() && y.fixed())
         && c.dash.iter().all(Val::fixed)
@@ -224,12 +226,22 @@ fn ramp(since: f64, left: f64, (a, b): (f64, f64), bend: Bend) -> f64 {
     side(since, a, bend.0).min(side(left, b, bend.1))
 }
 
+fn eased(x: f64, heard: bool) -> f64 {
+    let x = x.clamp(0., 1.);
+    if heard { (x * FRAC_PI_2).sin() } else { x * x * (3. - 2. * x) }
+}
+
 pub fn level(c: &Clip, t: f64, heard: bool) -> f64 {
     let own = ramp(t - c.start, c.end - t, c.fade, c.bend);
     let veils = c.veils.iter().filter(|v| v.4 || heard);
+    let side = |d: f64, f: f64| if f > 0. { eased(d / f, heard) } else { 1. };
+    let dissolves = c.dissolves.iter().filter(|v| v.4 || heard);
     own * veils
         .map(|v| ramp(t - c.start - v.0, v.1 - (t - c.start), (v.2, v.3), v.5))
         .product::<f64>()
+        * dissolves
+            .map(|v| side(t - c.start - v.0, v.2).min(side(v.1 - (t - c.start), v.3)))
+            .product::<f64>()
 }
 
 pub fn alpha(c: &Clip, t: f64) -> f64 {

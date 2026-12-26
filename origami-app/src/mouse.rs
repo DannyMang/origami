@@ -1,5 +1,7 @@
 use crate::{
-    Origami, comment, crash,
+    Origami,
+    clip::between,
+    comment, crash,
     scene::{FOOT, LEAD, sink},
     shelf::Shelf,
     view::{HEAD, RULER},
@@ -200,7 +202,7 @@ impl Origami {
     }
 
     pub fn reshape(&mut self, grab: &Grab, c: &Clip, dt: f64) {
-        let dt = self.halt(grab, c, dt);
+        let (dt, c) = (self.halt(grab, c, dt), &between(c));
         let (a, b, d, len) = (c.src_in, c.src_in + (c.end - c.start) * c.speed, dt * c.speed, c.end - c.start);
         let top = if c.total > 0. { c.total.max(0.04) } else { f64::MAX };
         let trim = |a: f64, b: f64| {

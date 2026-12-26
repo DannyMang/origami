@@ -357,7 +357,7 @@ fn aim<'a>(clips: impl Iterator<Item = &'a Clip>) {
     let mut seeks: Vec<(String, f64, f64)> = clips
         .filter(|c| c.kind == Kind::Video && Path::new(&c.src).is_file())
         .filter_map(|c| match probe(&c.src) {
-            (.., late, start, _, false, _) if late > 0 => Some((c.src.clone(), c.src_in, start)),
+            (.., late, start, _, false, _) if late > 0 => Some((c.src.clone(), c.src_in.max(0.), start)),
             _ => None,
         })
         .filter(|(src, at, _)| !LANDS.lock().unwrap().contains_key(&(src.clone(), at.to_bits())))
@@ -949,6 +949,15 @@ impl Preview {
     }
 
     fn cell(c: &Clip, t: f64, fps: u32, (tw, th, cut): (usize, usize, [usize; 4]), fast: bool) -> (Key, i64, (f64, f64)) {
+        if c.src_in < 0. {
+            let start = c.start - c.src_in / c.speed;
+            let played = Clip {
+                start,
+                src_in: 0.,
+                ..c.clone()
+            };
+            return Self::cell(&played, t.max(start), fps, (tw, th, cut), fast);
+        }
         let (lrf, fps) = (Path::new(&c.src).with_extension("LRF"), fps as f64);
         let src = if fast && lrf.is_file() {
             lrf.to_string_lossy().into()

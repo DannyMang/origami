@@ -243,8 +243,11 @@ fn parts(tl: &Timeline) -> Vec<(i64, i64)> {
     cuts
 }
 
-fn hushed(opens: bool, from: f64, len: f64, mid: f64) -> String {
+fn hushed(opens: bool, from: f64, len: f64, mid: Option<f64>) -> String {
     let way = if opens { "in" } else { "out" };
+    let Some(mid) = mid else {
+        return format!(",afade=t={way}:st={from}:d={len}:curve=qsin");
+    };
     if mid == 0.5 || len < 0.02 {
         return format!(",afade=t={way}:st={from}:d={len}");
     }
@@ -294,8 +297,9 @@ fn graph(
     );
     for (i, c) in tl.clips.iter().enumerate().filter(|(_, c)| c.end > from && seen(c)) {
         let (skip, run) = (skip(c), runs.iter().find(|r| r.0.contains(&i)));
+        let quiet = (-c.src_in / c.speed - skip).max(0.);
         let (len, on) = (
-            c.end - c.start - skip,
+            c.end - c.start - skip - quiet,
             format!("enable='gte(t+1e-6,{})*lt(t+1e-6,{})'", c.start, c.end),
         );
         let n = inputs(&ins);
@@ -322,7 +326,7 @@ fn graph(
                 if video && c.video && run.is_none_or(|r| r.0[0] == i) {
                     films.push((ins.len(), c.start, run.map_or(c.end, |r| tl.clips[r.0[r.0.len() - 1]].end)));
                 }
-                let from = c.src_in + skip * c.speed;
+                let from = (c.src_in + skip * c.speed).max(0.);
                 let at = match last(&c.src) {
                     Some((top, step)) if video && c.video && from > top + 1e-6 => top - step / 2.,
                     _ => from,
@@ -469,14 +473,19 @@ fn graph(
                 synced(late, c.speed),
                 c.gain
             );
+            if quiet > 0. {
+                s += &format!(",adelay={}S:all=1", (quiet * 48000.).round());
+            }
             let own = (0., c.end - c.start, c.fade.0, c.fade.1, true, c.bend);
-            for v in iter::once(&own).chain(&c.veils).filter(|v| v.2 + v.3 > 0.) {
+            let bent = iter::once(&own).chain(&c.veils).map(|v| (v.0, v.1, v.2, v.3, Some((v.5.0, v.5.1))));
+            let soft = c.dissolves.iter().map(|v| (v.0, v.1, v.2, v.3, None));
+            for v in bent.chain(soft).filter(|v| v.2 + v.3 > 0.) {
                 s += &format!(",asetpts=PTS+{}/TB", skip - v.0);
                 if v.2 > 0. {
-                    s += &hushed(true, 0., v.2, v.5.0);
+                    s += &hushed(true, 0., v.2, v.4.map(|m| m.0));
                 }
                 if v.3 > 0. {
-                    s += &hushed(false, (v.1 - v.0 - v.3).max(0.), v.3, v.5.1);
+                    s += &hushed(false, (v.1 - v.0 - v.3).max(0.), v.3, v.4.map(|m| m.1));
                 }
                 s += ",asetpts=PTS-STARTPTS";
             }
@@ -1219,6 +1228,104 @@ stack(color('#000000'), video('w.mp4').scale(0.8).pos(-0.5, 0), video('w.mp4').s
                     "{chain} {merged} {t}: {want} {shown} {kept} {whole} {late}"
                 );
             }
+        }
+    }
+
+    // a dissolve keeps the cat as long as it was and mixes the next clip in on the curve measured in Premiere, plays
+    // footage past a trim where the file has some and holds the end frames where it has none, fades sound with
+    // constant power from any start, and exports as the preview shows it
+    #[test]
+    fn dissolves_mix_like_premiere() {
+        let _tidy = TIDY.read();
+        let dir = scratch("dissolve");
+        let ramp = "color=black:s=64x36:r=30:d=4,geq=lum='16+floor(N*1.84)':cb=128:cr=128";
+        film(
+            &dir.join("n.mp4"),
+            ramp,
+            &["-c:v", "mpeg4", "-q:v", "1", "-g", "1", "-pix_fmt", "yuv420p"],
+        );
+        film(&dir.join("s.wav"), "sine=r=48000:d=4", &[]);
+        let tl = |src: &str| script(&dir, &format!("settings({{ size: [64, 36] }})\n{src}"));
+        let mid = (18 * 64 + 32) * 4;
+        let mut pv = Preview::default();
+        let both = tl("cat(color('#0e1620').for(4), dissolve(), color('#ffffff').for(4))");
+        assert_eq!((both.duration, both.clips[0].end, both.clips[1].start), (8., 4.5, 3.5));
+        let eased = |x: f64| x * x * (3. - 2. * x);
+        for (k, premiere) in [(0, [32, 22, 14]), (7, [64, 56, 48]), (15, [144, 139, 135]), (30, [255, 255, 255])] {
+            let px = pv.frame(&both, 3.5 + k as f64 / 30., (64, 36));
+            let near = |i: usize| {
+                let from = [32., 22., 14.][i];
+                (px[mid + i] as f64 - from - (255. - from) * eased(k as f64 / 30.)).abs() <= 1. && px[mid + i].abs_diff(premiere[i]) <= 2
+            };
+            assert!((0..3).all(near), "{k}: {:?}", &px[mid..mid + 3]);
+        }
+        let ends = tl("cat(dissolve(), color('#ffffff').for(2), dissolve(0.5))");
+        let shown: Vec<u8> = [0., 0.5, 1., 1.75].iter().map(|t| pv.frame(&ends, *t, (64, 36))[mid]).collect();
+        assert!(
+            ends.duration == 2. && shown.iter().zip([0, 128, 255, 128]).all(|(a, b)| a.abs_diff(b) <= 1),
+            "{shown:?}"
+        );
+        let plain = tl("video('n.mp4')");
+        let frames: Vec<f64> = (0..120).map(|k| pv.frame(&plain, k as f64 / 30., (64, 36))[mid] as f64).collect();
+        let spare = tl("const v = video('n.mp4')\ncat(v.trim(1, 2), dissolve(), v.trim(3, 4))");
+        let held = tl("const v = video('n.mp4')\ncat(v.trim(3), dissolve(), v.trim(0, 1))");
+        assert_eq!((spare.duration, spare.clips[1].src_in, held.clips[1].src_in), (2., 2.5, -0.5));
+        for f in 15..45usize {
+            let (s, t) = (eased((f - 15) as f64 / 30.), f as f64 / 30.);
+            for (tl, a, b) in [(&spare, 30 + f, 60 + f), (&held, (90 + f).min(119), f.saturating_sub(30))] {
+                let (got, want) = (pv.frame(tl, t, (64, 36))[mid] as f64, frames[a] * (1. - s) + frames[b] * s);
+                assert!((got - want).abs() <= 1.5, "{f} {a} {b}: {got} {want}");
+            }
+        }
+        let level = |tl: &Timeline, from: f64, at: f64| {
+            let heard = origami_lang::output(ffmpeg().args(["-v", "error"]).args(audio_args(tl, from, 48000, 1.)));
+            let pcm = heard.unwrap().stdout;
+            let all: Vec<f32> = pcm
+                .chunks_exact(8)
+                .map(|b| f32::from_le_bytes(b[..4].try_into().unwrap()))
+                .collect();
+            let i = ((at - from) * 48000.) as usize;
+            all[i..i + 480].iter().fold(0f32, |a, b| a.max(b.abs())) as f64
+        };
+        let full = level(&tl("sound('s.wav')"), 0., 0.5);
+        let sound = |trim: &str| format!("stack(color('#fff').for(2), sound('s.wav'){trim})");
+        for (src, gains) in [
+            (
+                format!("cat(color('#000').for(2), dissolve(), {})", sound(".trim(1, 3)")),
+                [0.383, 0.707, 0.924],
+            ),
+            (
+                format!("cat({}, dissolve(), color('#000').for(2))", sound(".trim(0, 2)")),
+                [0.924, 0.707, 0.383],
+            ),
+            (
+                format!("cat(color('#000').for(2), dissolve(), {})", sound(".for(2)")),
+                [0., 0.707, 0.924],
+            ),
+        ] {
+            let tl = tl(&src);
+            for (t, want) in [1.75, 2., 2.25].into_iter().zip(gains) {
+                let (whole, late) = (level(&tl, 0., t + 0.001) / full, level(&tl, t, t + 0.001) / full);
+                assert!(
+                    [whole, late].iter().all(|v| (v - want).abs() < 0.03),
+                    "{src} {t}: {want} {whole} {late}"
+                );
+            }
+        }
+        let out = dir.join("out.mp4").to_string_lossy().to_string();
+        for src in [
+            "cat(color('#202020').for(2), dissolve(), color('#ffffff').for(2))",
+            "const v = video('n.mp4')\ncat(v.trim(3), dissolve(), v.trim(0, 1))",
+        ] {
+            let tl = tl(src);
+            let n = (tl.duration * 30.).round() as usize;
+            let shown: Vec<u8> = (0..n).map(|k| pv.frame(&tl, k as f64 / 30., (64, 36))[mid]).collect();
+            render(&tl, &out, &Opts::default(), |_| {}).unwrap();
+            let made: Vec<u8> = grays(&out).chunks(64 * 36).map(|f| f[18 * 64 + 32]).collect();
+            assert_eq!(made.len(), n, "{src}");
+            let per = (made[n - 1] as f64 - made[0] as f64) / (shown[n - 1] as f64 - shown[0] as f64);
+            let fits = |(a, b): (&u8, &u8)| (made[0] as f64 + (*a as f64 - shown[0] as f64) * per - *b as f64).abs() < 4.;
+            assert!(shown.iter().zip(&made).all(fits), "{src}: {shown:?} {made:?}");
         }
     }
 

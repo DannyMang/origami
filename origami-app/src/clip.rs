@@ -60,6 +60,16 @@ pub fn whole(item: &str) -> bool {
 
 pub type Spot = (Range<usize>, Option<Range<usize>>);
 
+pub fn between(c: &Clip) -> Clip {
+    let footage = if c.total > 0. { c.handles.0 * c.speed } else { 0. };
+    Clip {
+        start: c.start + c.handles.0,
+        end: c.end - c.handles.1,
+        src_in: c.src_in + footage,
+        ..c.clone()
+    }
+}
+
 fn passed<'a>(line: &'a str, name: &'a str) -> impl Iterator<Item = Range<usize>> + 'a {
     let word = |c: char| c.is_alphanumeric() || "_$".contains(c);
     let starts = line
@@ -153,7 +163,7 @@ pub fn set(lines: &mut [String], line: u32, op: &str, arg: impl Fn(&str) -> Stri
 impl Origami {
     pub fn usage(&mut self, verb: &str) -> Option<(Clip, Spot, String)> {
         self.note.clear();
-        let c = self.focused()?.clone();
+        let c = between(self.focused()?);
         self.used(c, verb)
     }
 
@@ -706,6 +716,18 @@ mod tests {
         let want = "  v.trim(0.000, 1.266),\n  v.trim(1.266, 3.000),\n  v.trim(5, 6),";
         assert!(got.0.contains(want), "{}", got.0);
         assert_eq!(got.1, [(0., 1.266), (1.266, 3.), (3., 4.)]);
+        let mixed = "cat(\n  v.trim(0, 4),\n  dissolve(),\n  v.trim(4, 6),\n)";
+        let got = run(cx, mixed, &[("split", 1, 5.)]);
+        let want = "cat(\n  v.trim(0, 4),\n  dissolve(),\n  v.trim(4.000, 5.000),\n  v.trim(5.000, 6.000),\n)";
+        assert_eq!((got.0.as_str(), got.3.as_str()), (want, ""));
+        assert_eq!(got.1, [(0., 4.5), (3.5, 5.), (5., 6.)]);
+        let got = run(cx, mixed, &[("twin", 0, 1.)]);
+        let want = "cat(\n  v.trim(0, 4),\n  v.trim(0, 4),\n  dissolve(),\n  v.trim(4, 6),\n)";
+        assert_eq!((got.0.as_str(), got.3.as_str()), (want, ""));
+        assert_eq!(got.1, [(0., 4.), (4., 8.5), (7.5, 10.)]);
+        let got = run(cx, mixed, &[("delete", 0, 1.)]);
+        assert_eq!((got.0.as_str(), got.3.as_str()), ("cat(\n  dissolve(),\n  v.trim(4, 6),\n)", ""));
+        assert_eq!(got.1, [(0., 2.)]);
         let got = run(
             cx,
             "cat(\n  v.trim(0, 2).speed(0.5),\n  v.trim(5, 6),\n)",
