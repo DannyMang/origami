@@ -1167,14 +1167,15 @@ stack(color('#000000'), video('w.mp4').scale(0.8).pos(-0.5, 0), video('w.mp4').s
     }
 
     // an export is Rec. 709 and says so, whether ffmpeg or the engine draws it: a solid colour alone, under a clip and
-    // above one, a rect, and the same rect in a script the engine draws; a small video without colour tags is taken
-    // as BT.601 and converted, a large one is taken as Rec. 709, as players do, and keeps its values
+    // above one, a rect, a JPEG, and the same rect in a script the engine draws, in H.264, HEVC and ProRes; a small video
+    // without colour tags is taken as BT.601 and converted, a large one as Rec. 709, as players do, and keeps its values
     #[test]
     fn exports_are_rec709_on_both_paths() {
         let _tidy = TIDY.read();
         let dir = scratch("rec709");
         let out = dir.join("out.mp4").to_string_lossy().to_string();
         film(&dir.join("small.mp4"), "color=0xc02040:s=64x36:r=30:d=1", &[]);
+        film(&dir.join("red.jpg"), "color=0xc02040:s=64x36", &["-frames:v", "1"]);
         film(&dir.join("large.mp4"), "color=0xc02040:s=1280x720:r=30:d=1", &[]);
         let (red, dot) = ("color('#c02040').for(1)", "rect(2, 2).pos(0, 0).for(1)");
         for (clips, want) in [
@@ -1190,6 +1191,7 @@ stack(color('#000000'), video('w.mp4').scale(0.8).pos(-0.5, 0), video('w.mp4').s
                 [75, 126, 197],
             ),
             ("video('small.mp4')".to_string(), [75, 126, 197]),
+            ("image('red.jpg').for(1)".to_string(), [75, 126, 197]),
             ("video('large.mp4')".to_string(), [88, 118, 196]),
         ] {
             let tl = script(&dir, &format!("settings({{ size: [64, 36] }})\nstack({clips})"));
@@ -1211,6 +1213,13 @@ stack(color('#000000'), video('w.mp4').scale(0.8).pos(-0.5, 0), video('w.mp4').s
             let made = [px[18 * 64 + 32], px[64 * 36 + 9 * 32 + 16], px[64 * 36 + 32 * 18 + 9 * 32 + 16]];
             assert!(made.iter().zip(want).all(|(a, b)| a.abs_diff(b) < 3), "{clips}: {made:?}");
             assert_eq!(told(&out, "color_range,color_space"), "tv,bt709", "{clips}");
+        }
+        let tl = script(&dir, &format!("settings({{ size: [64, 36] }})\nstack({red}, {dot})"));
+        for (codec, name) in [(Codec::Hevc, "out.mp4"), (Codec::ProRes, "out.mov")] {
+            let out = dir.join(name).to_string_lossy().to_string();
+            let opts = Opts { codec, ..Opts::default() };
+            render(&tl, &out, &opts, |_| {}).unwrap();
+            assert_eq!(told(&out, "color_range,color_space"), "tv,bt709", "{name}");
         }
     }
 
@@ -2419,6 +2428,10 @@ stack(color('#000000'), video('w.mp4').scale(0.8).pos(-0.5, 0), video('w.mp4').s
                 .stdout
         };
         let (pieces, whole) = (read("pieces.mp4"), read("whole.mp4"));
+        assert_eq!(
+            told(&dir.join("pieces.mp4").to_string_lossy(), "color_range,color_space"),
+            "tv,bt709"
+        );
         assert!(pieces.len() == 64 * 36 * 3 / 2 * 72 && pieces == whole, "{}", pieces.len());
         let together = script(&dir, "stack(image('0.jpg'), image('1.jpg'), image('2.jpg'))");
         let pile = script(
