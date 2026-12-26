@@ -332,7 +332,12 @@ impl Origami {
             });
         }
         let Some((m, s, by, end)) = self.cuts(&c, seq) else {
-            return self.note = "put the playhead inside the clip to split it".into();
+            let turned = c.reverse && c.start < self.t && self.t < c.end;
+            return self.note = match turned {
+                true => "a reversed clip can't be split on this frame, move the playhead a frame and split again",
+                false => "put the playhead inside the clip to split it",
+            }
+            .into();
         };
         if link(&item, n, "for").is_some() {
             return self.note = format!("{} is held with .for( ), edit the script to split it", c.label);
@@ -724,6 +729,9 @@ mod tests {
         let got = run(cx, "stack(\n  a.trim(0, 6).reverse().at(1),\n  v\n)", &[("split", 0, 3.)]);
         let want = "  a.trim(4.000, 6.000).reverse().at(1),\n  a.trim(0.000, 4.000).reverse().at(3),";
         assert!(got.0.contains(want), "{}", got.0);
+        let back = "stack(\n  a.trim(0, 6).reverse().at(1),\n  v\n)";
+        let moved = "a reversed clip can't be split on this frame, move the playhead a frame and split again";
+        same(run(cx, back, &[("split", 0, 1.02)]), back, moved);
         let bare = "cat(\n  v.trim(0, 2),\n  v\n)";
         let got = run(cx, bare, &[("split", 1, 6.)]);
         assert_eq!(
