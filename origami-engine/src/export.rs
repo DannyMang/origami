@@ -329,7 +329,15 @@ fn graph(
                 let _ = fs::write(&file, px);
                 ins.extend(raw(&format!("{tw}x{th}"), &["-framerate", &tl.fps.to_string(), "-i", &file]));
             }
-            (None, Kind::Image) if video => ins.extend(own(&[&["-protocol_whitelist", "file"], literal(&c.src), &["-i", &c.src]].concat())),
+            (None, Kind::Image) if video => {
+                let rate = tl.fps.to_string();
+                ins.extend(own(&[
+                    &["-r", &rate, "-protocol_whitelist", "file"],
+                    literal(&c.src),
+                    &["-i", &c.src],
+                ]
+                .concat()))
+            }
             (None, Kind::Video | Kind::Sound) if video && c.video || part.is_none() && c.audio && c.gain > 0. => {
                 if video && c.video && run.is_none_or(|r| r.0[0] == i) {
                     films.push((ins.len(), c.start, run.map_or(c.end, |r| tl.clips[r.0[r.0.len() - 1]].end)));
@@ -455,7 +463,7 @@ fn graph(
                     }
                     s += ",format=yuva420p";
                     if c.kind != Kind::Video {
-                        s += &format!(",tpad=stop=-1:stop_mode=clone,trim=duration={len}");
+                        s += &format!(",tpad=stop=-1:stop_mode=clone,trim=duration={}", len + 2. / tl.fps as f64);
                     }
                     if c.fade.0 > 0. {
                         s += &format!(",fade=in:st={}:d={}:alpha=1", c.start, c.fade.0);
@@ -527,7 +535,7 @@ fn graph(
     if video {
         let cut = part.map_or(String::new(), |(a, b)| format!(",trim=start_frame={a}:end_frame={b}"));
         let base = match fills > 0 && b0 > fills {
-            true => format!("2x2:r={}:d={}{cut},format=yuv420p", tl.fps, tl.duration),
+            true => format!("2x2:sar={w}/{h}:r={}:d={}{cut},format=yuv420p", tl.fps, tl.duration),
             false => format!("{w}x{h}:r={}:d={}{cut}", tl.fps, tl.duration),
         };
         f.insert(0, format!("color=black:s={base}[b0]"));
@@ -882,6 +890,23 @@ mod tests {
     };
     use origami_lang::status;
 
+    fn told(out: &str, what: &str) -> String {
+        let show = format!("stream={what}");
+        let args = [
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            &show,
+            "-of",
+            "csv=p=0",
+            out,
+        ];
+        let said = origami_lang::output(origami_lang::ffprobe().args(args)).unwrap().stdout;
+        String::from_utf8_lossy(&said).trim().to_string()
+    }
+
     // extreme speeds, overlong fades and invisible layers export fine, two exports at once do not clash,
     // and a failed export names the script line and keeps the old file
     #[test]
@@ -1113,6 +1138,79 @@ stack(color('#000000'), video('w.mp4').scale(0.8).pos(-0.5, 0), video('w.mp4').s
         };
         let (whole, late) = (loud(0., 48000), loud(1., 0));
         assert!((late / whole - 1.).abs() < 0.1, "{whole} {late}");
+    }
+
+    // a solid colour under text exports with square pixels, whatever the shape of the frame and the codec
+    #[test]
+    fn solid_grounds_keep_square_pixels() {
+        let _tidy = TIDY.read();
+        let dir = scratch("square");
+        for (size, codec, name) in [
+            ("64, 36", Codec::H264, "wide.mp4"),
+            ("36, 64", Codec::Hevc, "tall.mp4"),
+            ("48, 48", Codec::H264, "even.mp4"),
+            ("64, 36", Codec::ProRes, "wide.mov"),
+        ] {
+            let src = format!("settings({{ size: [{size}] }})\nstack(color('#203040').for(1), text('hi', {{ size: 12 }}).for(1))");
+            let (tl, out) = (script(&dir, &src), dir.join(name).to_string_lossy().to_string());
+            let opts = Opts { codec, ..Opts::default() };
+            render(&tl, &out, &opts, |_| {}).unwrap();
+            assert_eq!(told(&out, "sample_aspect_ratio"), "1:1", "{name}");
+        }
+    }
+
+    // a picture or a shape that ends between two frames is still there on its last frame, as in the preview
+    #[test]
+    fn stills_last_to_their_final_frame() {
+        let _tidy = TIDY.read();
+        let dir = scratch("still-end");
+        film(&dir.join("w.png"), "color=white:s=64x36", &["-frames:v", "1"]);
+        let out = dir.join("out.mp4").to_string_lossy().to_string();
+        for clip in ["image('w.png')", "rect(64, 36)"] {
+            let src = format!("settings({{ size: [64, 36] }})\nstack(color('#000').for(1), {clip}.at(0.3).for(0.37))");
+            let (tl, mut pv) = (script(&dir, &src), Preview::default());
+            let shown: Vec<bool> = (0..30)
+                .map(|k| pv.frame(&tl, k as f64 / 30., (64, 36))[(18 * 64 + 32) * 4] > 128)
+                .collect();
+            render(&tl, &out, &Opts::default(), |_| {}).unwrap();
+            let made: Vec<bool> = grays(&out).chunks(64 * 36).map(|f| f[18 * 64 + 32] > 128).collect();
+            assert!(shown[20] && !shown[21] && made == shown, "{clip}: {made:?}");
+        }
+    }
+
+    // a still picture fades on the project's own frames in an export, level for level with the preview: alone, late in a
+    // cat, on every repeat of a loop, and in projects at 24, 30 and 60 frames a second
+    #[test]
+    fn stills_fade_on_the_frame() {
+        let _tidy = TIDY.read();
+        let dir = scratch("still-fade");
+        for name in ["w.png", "w.jpg"] {
+            film(&dir.join(name), "color=white:s=64x36", &["-frames:v", "1"]);
+        }
+        let out = dir.join("out.mp4").to_string_lossy().to_string();
+        for (fps, clip) in [
+            (30, "image('w.png').for(1).fade(0, 1)"),
+            (30, "image('w.jpg').for(1).fade(1, 0)"),
+            (30, "cat(image('w.png').for(0.3), image('w.png').for(0.7).fade(0.5, 0.2))"),
+            (30, "image('w.png').for(0.5).fade(0.3, 0.2).loop(2)"),
+            (24, "image('w.png').for(1).fade(0.5, 0.5)"),
+            (60, "image('w.png').for(1).fade(0, 1)"),
+        ] {
+            let tl = script(
+                &dir,
+                &format!("settings({{ size: [64, 36], fps: {fps} }})\nstack(color('#000').for(1), {clip})"),
+            );
+            let mut pv = Preview::default();
+            let shown: Vec<u8> = (0..fps)
+                .map(|k| pv.frame(&tl, k as f64 / fps as f64, (64, 36))[(18 * 64 + 32) * 4])
+                .collect();
+            render(&tl, &out, &Opts::default(), |_| {}).unwrap();
+            let made: Vec<u8> = grays(&out).chunks(64 * 36).map(|f| f[18 * 64 + 32]).collect();
+            assert!(
+                made.len() == shown.len() && shown.iter().zip(&made).all(|(a, b)| a.abs_diff(*b) < 4),
+                "{fps} {clip}: {shown:?} {made:?}"
+            );
+        }
     }
 
     // an export told to stop ends early, leaves the older file as it was and nothing half-made beside it, and the next
