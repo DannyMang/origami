@@ -927,7 +927,7 @@
     if (kid && !within) return
     return {
       line: c.line, kind: c.kind, src: unless(c.src, ''), w: unless(c.kind === 'group' ? W[0] : c.w ?? 0, 0), h: unless(c.kind === 'group' ? W[1] : c.h ?? 0, 0), id: unless(c.id, 0), into: unless(c.into, 0), start: unless(o.start, 0), end: o.end, src_in: unless(c.in, 0), speed: unless(c.speed, 1), z: unless(z, 0),
-      scale: unless(scale, 1), pos, gain: unless(c.gain, 1), fade: zeros(c.fade.slice(0, 2).map(f => Math.min(f, o.end - o.start))), bend: c.fade[2], veils: dims(o, false), dissolves: dims(o, true), handles: c.handles, label: c.label, home: unless(c.home, 0), total: unless(c.total ?? 0, 0),
+      scale: unless(scale, 1), pos, gain: unless(c.gain, 1), fade: zeros(c.fade.slice(0, 2).map(f => Math.min(f, c.end - c.start))), bend: c.fade[2], veils: dims(o, false), dissolves: dims(o, true), handles: c.handles, label: c.label, home: unless(c.home, 0), total: unless(c.total ?? 0, 0),
       video: unless(c.video, true), audio: unless(c.audio, false), size: unless(c.fov ? 18 * W[1] / W[0] / Math.tan(c.fov / 2) : c.size ?? (c.kind === 'text' ? Math.min(...W) * 44 / 1080 : 0), 0), color: unless(c.color ?? '', ''), font: unless(c.font ?? '', ''), face: c.face, grade: c.grade,
       radius: unless(c.radius ?? 0, 0), ends: zeros(c.ends ?? [0, 0, 0, 0]), background: unless(c.background ?? '', ''), align: unless(c.align ?? '', ''), wrap: unless((c.wrap ?? 0) * W[0], 0),
       opacity: unless(opacity, 1), rotate: unless(rotate, 0), shown: unless(shown, 1),

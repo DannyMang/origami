@@ -2517,6 +2517,8 @@ text('a').for(2).pos(t => k(t), (t, d) => half(t, d)).opacity(k(0.5))");
         let cut = tl("cat(color('#f00').for(2), dissolve(), color('#00f').for(2)).for(2.2)");
         let ends: Vec<_> = cut.clips.iter().map(|c| (c.start, c.end)).collect();
         assert_eq!((cut.duration, ends), (2.2, vec![(0., 2.2), (1.5, 2.2)]));
+        let long = tl("cat(text('a').for(2), dissolve(), text('b').for(2).fade(3), dissolve(), text('c').for(2))");
+        assert_eq!(long.clips[1].fade, (2., 2.));
         let dir = scratch("dissolves");
         let between = "dissolve goes between two clips of a cat, like cat(a, dissolve(), b)";
         for (src, want) in [
