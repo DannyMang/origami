@@ -1329,6 +1329,41 @@ stack(color('#000000'), video('w.mp4').scale(0.8).pos(-0.5, 0), video('w.mp4').s
         }
     }
 
+    // a dissolve beside a clip leaves the clip's own clock alone: its keys, "100%" and functions of time count from
+    // the cut as they do without the dissolve, a clip that follows it reads the same values, and the parts played
+    // before the cut and after the end hold the first and the last value
+    #[test]
+    fn dissolves_keep_animation_on_the_cut() {
+        let _tidy = TIDY.read();
+        let dir = scratch("dissolve-keys");
+        let tl = |cat: &str| {
+            let head = "settings({ size: [64, 36] })\nconst dark = color('#000').for(1)";
+            let b = "rect(8, 36, { color: '#fff' }).for(2).pos(keys([0, 0.2], ['100%', 0.8]), 0.5).opacity(t => 1 - t / 4)";
+            let tag = "rect(4, 4).pos(b.pos.x, 0.1).for(4)";
+            script(&dir, &format!("{head}\nconst b = {b}\nstack({cat}, {tag})"))
+        };
+        let (plain, mixed) = (tl("cat(dark, b, dark)"), tl("cat(dark, dissolve(), b, dissolve(), dark)"));
+        assert_eq!(
+            (mixed.clips[1].start, mixed.clips[1].end, mixed.clips[1].handles),
+            (0.5, 3.5, (0.5, 0.5))
+        );
+        for (a, b) in plain.clips.iter().zip(&mixed.clips) {
+            assert_eq!((&a.pos, &a.opacity), (&b.pos, &b.opacity), "{}", a.line);
+        }
+        let mut pv = Preview::default();
+        for t in [1.5, 2., 2.5] {
+            assert!(pv.frame(&plain, t, (64, 36)) == pv.frame(&mixed, t, (64, 36)), "{t}");
+        }
+        let mut lit = |tl: &Timeline, t: f64| -> Vec<bool> {
+            let px = pv.frame(tl, t, (64, 36));
+            (0..64).map(|x| px[(18 * 64 + x) * 4] > 0).collect()
+        };
+        let (first, last) = (lit(&plain, 1.), lit(&plain, 89. / 30.));
+        assert!(first != last && first.contains(&true) && last.contains(&true));
+        assert_eq!([lit(&mixed, 0.6), lit(&mixed, 0.9)], [first.clone(), first]);
+        assert_eq!([lit(&mixed, 3.1), lit(&mixed, 3.4)], [last.clone(), last]);
+    }
+
     // fading a merged group fades its sound with its picture, on every repeat or once over a loop, and leaves the
     // sound of an unfaded group alone
     #[test]

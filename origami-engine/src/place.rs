@@ -196,19 +196,20 @@ pub fn live(c: &Clip, t: f64) -> bool {
 }
 
 pub fn opens(c: &Clip, fps: f64) -> f64 {
-    (c.start * fps + 1e-6).round()
+    ((c.start + c.handles.0) * fps + 1e-6).round()
 }
 
 pub fn nth(c: &Clip, t: f64, fps: f64) -> f64 {
     match c.step > 0. {
-        true => ((t - c.start) * fps).round(),
+        true => ((t - c.start - c.handles.0) * fps).round(),
         false => (t * fps + 1e-6).round() - opens(c, fps),
     }
 }
 
 pub fn held(c: &Clip, t: f64) -> f64 {
+    let cut = c.start + c.handles.0;
     if c.step > 0. {
-        c.start + ((t - c.start) * c.step + 1e-6).floor() / c.step
+        cut + ((t - cut) * c.step + 1e-6).floor() / c.step
     } else {
         t
     }

@@ -29,7 +29,7 @@ cat(intro, dissolve(), middle, dissolve(0.5), outro)
 
 - `dissolve()` lasts 1 second and `dissolve(0.5)` half a second. It is centred on the cut and the `cat` stays as long as it was: the first clip plays on for half the dissolve after the cut, and the second starts half the dissolve before it.
 - A trimmed `video` or `sound` plays the part of its file just outside the trim there. Where the file has nothing more, the picture holds its last or its first frame and the sound is silent.
-- Any other clip, such as text, an image or a `stack`, is simply that much longer, and its keys and functions of time count from when it appears.
+- Any other clip, such as text, an image or a `stack`, is simply that much longer. Its keys and functions of time still count from the cut, so adding a dissolve never shifts an animation: before the cut the clip holds the values it starts with, and after its end the values it ends with.
 - The picture eases in and out, slow at both ends. Sound fades at constant power, so two sounds stay as loud across the dissolve as on either side of it.
 - The second clip is mixed in over the first. When the second does not fill the frame, as text, a shape or a picture of another shape does not, the first fades out while the second fades in.
 - First in a `cat`, a dissolve fades the first clip in from nothing; last, it fades the last clip out. Both happen inside the clip, which keeps its length.

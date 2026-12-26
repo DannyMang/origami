@@ -189,6 +189,10 @@ fn when(tl: &Timeline, c: &Clip, f: f64) -> f64 {
     (opens(c, tl.fps as f64) + f) / tl.fps as f64
 }
 
+fn lead(tl: &Timeline, c: &Clip) -> f64 {
+    (c.handles.0 * tl.fps as f64).round()
+}
+
 fn frames(tl: &Timeline, c: &Clip) -> usize {
     ((c.end - c.start) * tl.fps as f64).round() as usize + 1
 }
@@ -212,16 +216,17 @@ pub fn view(tl: &Timeline, c: &Clip, (f, ahead): (f64, f64), size: (f64, f64), s
 
 fn job(tl: &Timeline, c: &Clip) -> Value {
     let (size, fps, n) = ((tl.size.0 as f64, tl.size.1 as f64), tl.fps as f64, frames(tl, c));
+    let nth = |k: usize| k as f64 - lead(tl, c);
     let (zoom, open) = (view(tl, c, (0., 0.), size, None).1, tl.shutter / 360.);
     let views = |ahead: f64| -> Vec<Vec<f64>> {
         let at = |k| {
-            let (mut m, z) = view(tl, c, (k as f64, ahead), size, None);
+            let (mut m, z) = view(tl, c, (nth(k), ahead), size, None);
             m[..2].as_flattened_mut().iter_mut().for_each(|v| *v *= z / zoom);
             m.as_flattened().to_vec()
         };
         (0..n).map(at).collect()
     };
-    let times: Vec<f64> = (0..n).map(|k| c.src_in + k as f64 / fps * c.speed).collect();
+    let times: Vec<f64> = (0..n).map(|k| (c.src_in + nth(k) / fps * c.speed).max(0.)).collect();
     let mut job = json!({ "src": c.src, "size": tl.size, "fps": tl.fps, "zoom": zoom, "times": times, "views": views(0.) });
     if open > 0. {
         (job["from"], job["to"], job["span"]) = (views(-open / 2.).into(), views(open / 2.).into(), (open / fps * c.speed).into());
@@ -236,13 +241,13 @@ fn job(tl: &Timeline, c: &Clip) -> Value {
         job["fit"] = true.into();
     }
     let lamps = lights(tl, c).map(|(l, casts)| {
-        let (seen, ends) = (|k: usize| lit(tl, c, l, (k as f64, 0.), size), lit(tl, c, l, (0., 0.), size).1);
+        let (seen, ends) = (|k: usize| lit(tl, c, l, (nth(k), 0.), size), lit(tl, c, l, (0., 0.), size).1);
         let views: Vec<Vec<f64>> = (0..n)
-            .map(|k| mul(&seen(k).0, &world(c, k as f64, size)).as_flattened().to_vec())
+            .map(|k| mul(&seen(k).0, &world(c, nth(k), size)).as_flattened().to_vec())
             .collect();
         let color = rgba(&l.color).map(|v| (v as f64 / 255.).powf(2.2));
         let mut lamp = json!({ "kind": l.lamp, "color": color[..3], "power": l.power, "cone": l.size, "views": views });
-        let lit = |k: usize| live(l, when(tl, c, k.min(n.saturating_sub(2)) as f64));
+        let lit = |k: usize| live(l, when(tl, c, nth(k.min(n.saturating_sub(2)))));
         if !(0..n).all(lit) {
             lamp["powers"] = (0..n).map(|k| if lit(k) { l.power } else { 0. }).collect();
         }
@@ -435,7 +440,7 @@ fn render(tool: Option<PathBuf>, key: u64, run: u64, mut job: Value, all: &[Path
 }
 
 fn still(tl: &Timeline, c: &Clip, at: f64) -> (u64, usize) {
-    let k = (nth(c, held(c, at), tl.fps as f64).max(0.) as usize).min(frames(tl, c) - 1);
+    let k = ((nth(c, held(c, at), tl.fps as f64) + lead(tl, c)).max(0.) as usize).min(frames(tl, c) - 1);
     let mut h = DefaultHasher::new();
     (key(tl, c), k).hash(&mut h);
     (h.finish(), k)

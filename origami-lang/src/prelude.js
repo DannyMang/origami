@@ -192,7 +192,7 @@
   const ridden = (d, { poses, bounds: [lo, hi], fps }) => {
     const long = Math.max(...hi.map((v, i) => v - lo[i])) || 1, unit = d.size || 0.5, deg = 180 / Math.PI
     const mid = ['x', 'y', 'depth'].map(k => { let f; return T => (f ??= read(d, k, true))(T) })
-    const born = () => (Q.get(d.id) ?? { start: 0 }).start
+    const born = () => script(Q.get(d.id) ?? { start: 0 }).start
     const now = T => poses[Math.min(Math.max(Math.round(d.in * fps + (nearest(T) - nearest(born())) * d.speed), 0), poses.length - 1)]
     const off = (T, i) => (d.size ? now(T)[i * 4 + 3] : (now(T)[i * 4 + 3] - (lo[i] + hi[i]) / 2) / long) * unit
     const put = f => anim('model', (t, n, T) => f(T))
@@ -728,9 +728,11 @@
     for (const c of out.slice(k)) {
       const [l, r] = [c.start < from + 1e-9 ? lead : 0, c.end > to - 1e-9 ? tail : 0], h = c.handles ?? [0, 0]
       if (c.total && l) c.in = Math.round((c.in - l * c.speed) * 1e9) / 1e9
+      if (l || r) c.cuts ??= [c.start, c.end]
       ;[c.start, c.end, c.handles] = [c.start - l, c.end + r, [h[0] + l, h[1] + r]]
     }
   }
+  const script = c => c.cuts ? { __proto__: c, start: c.cuts[0], end: c.cuts[1] } : c
   const place = (d, t, fill, out, into = 0, stop = Infinity, veils = []) => {
     if (d.mix != null) throw new Error(lined(between, d.line))
     if (out.length > 1e5) throw new Error(lined('the script makes over 100000 clips: loop or repeat less', d.line))
@@ -917,15 +919,16 @@
     const on = all?.filter(([from, to, a, b, seen]) => (seen && c.video || c.audio && c.gain > 0) && (c.start < from + a - 1e-9 || c.end > to - b + 1e-9))
     return on?.length ? on.map(([from, to, ...v]) => [from - c.start, to - c.start, ...mixed ? v.slice(0, 3) : v]) : undefined
   }
-  const ir = (c, z) => {
+  const ir = (o, z) => {
+    const c = script(o)
     const scale = sample(c, c.scale), pos = c.pos?.map(v => v == null ? null : sample(c, v)), opacity = sample(c, c.opacity), rotate = sample(c, c.rotate), shown = sample(c, c.shown)
     const parts = c.parts?.map(p => ({ from: p.from, to: p.to, opacity: sample(c, p.opacity), x: sample(c, p.x), y: sample(c, p.y), scale: sample(c, p.scale), rotate: sample(c, p.rotate) })), points = c.points?.map(q => q.map(v => sample(c, v))), fx = c.fx?.map(f => drawn(c, f))
     const depth = c.depth == null ? undefined : sample(c, c.depth), pitch = sample(c, (c.aim ? c.rotateX : tilt(c)) ?? 0), yaw = sample(c, c.rotateY ?? 0), bones = kid ? undefined : rig(c)
     const dash = c.dash?.map(v => sample(c, v)), focus = c.focus == null ? undefined : sample(c, c.focus), aim = c.aim?.map(v => sample(c, v))
     if (kid && !within) return
     return {
-      line: c.line, kind: c.kind, src: unless(c.src, ''), w: unless(c.kind === 'group' ? W[0] : c.w ?? 0, 0), h: unless(c.kind === 'group' ? W[1] : c.h ?? 0, 0), id: unless(c.id, 0), into: unless(c.into, 0), start: unless(c.start, 0), end: c.end, src_in: unless(c.in, 0), speed: unless(c.speed, 1), z: unless(z, 0),
-      scale: unless(scale, 1), pos, gain: unless(c.gain, 1), fade: zeros(c.fade.slice(0, 2).map(f => Math.min(f, c.end - c.start))), bend: c.fade[2], veils: dims(c, false), dissolves: dims(c, true), handles: c.handles, label: c.label, home: unless(c.home, 0), total: unless(c.total ?? 0, 0),
+      line: c.line, kind: c.kind, src: unless(c.src, ''), w: unless(c.kind === 'group' ? W[0] : c.w ?? 0, 0), h: unless(c.kind === 'group' ? W[1] : c.h ?? 0, 0), id: unless(c.id, 0), into: unless(c.into, 0), start: unless(o.start, 0), end: o.end, src_in: unless(c.in, 0), speed: unless(c.speed, 1), z: unless(z, 0),
+      scale: unless(scale, 1), pos, gain: unless(c.gain, 1), fade: zeros(c.fade.slice(0, 2).map(f => Math.min(f, o.end - o.start))), bend: c.fade[2], veils: dims(o, false), dissolves: dims(o, true), handles: c.handles, label: c.label, home: unless(c.home, 0), total: unless(c.total ?? 0, 0),
       video: unless(c.video, true), audio: unless(c.audio, false), size: unless(c.fov ? 18 * W[1] / W[0] / Math.tan(c.fov / 2) : c.size ?? (c.kind === 'text' ? Math.min(...W) * 44 / 1080 : 0), 0), color: unless(c.color ?? '', ''), font: unless(c.font ?? '', ''), face: c.face, grade: c.grade,
       radius: unless(c.radius ?? 0, 0), ends: zeros(c.ends ?? [0, 0, 0, 0]), background: unless(c.background ?? '', ''), align: unless(c.align ?? '', ''), wrap: unless((c.wrap ?? 0) * W[0], 0),
       opacity: unless(opacity, 1), rotate: unless(rotate, 0), shown: unless(shown, 1),
@@ -947,7 +950,7 @@
         continue
       }
       const seeks = ['x', 'y', 'depth', 'scale', 'rotate', 'rotateX', 'rotateY'].map(k => read(p, k, true)), [x, y, z, scale, rotate, pitch, yaw] = seeks
-      const from = (Q.get(p.id) ?? { start: 0 }).start, held = f => {
+      const from = script(Q.get(p.id) ?? { start: 0 }).start, held = f => {
         within++
         const v = f.steady && f(from)
         within--
@@ -966,7 +969,7 @@
   const extent = (d, n, scale, axis) => {
     within++
     try {
-      return __measure(JSON.stringify(ir({ __proto__: base, ...d, start: 0, end: n, scale, pos: null, opacity: 1, rotate: 0, shown: 1, parts: null, parent: null, depth: null, rotateX: 0, rotateY: 0 }, 0)), ...W, axis)
+      return __measure(JSON.stringify(ir({ __proto__: base, ...d, start: 0, end: n, cuts: null, scale, pos: null, opacity: 1, rotate: 0, shown: 1, parts: null, parent: null, depth: null, rotateX: 0, rotateY: 0 }, 0)), ...W, axis)
     } finally {
       within--
     }
@@ -984,7 +987,7 @@
     }
   }
   const reader = (d, k, mid) => {
-    const s = Q.get(d.id) ?? { start: 0, end: own(d) ?? D }, n = s.end - s.start, seen = [], runs = {}
+    const s = script(Q.get(d.id) ?? { start: 0, end: own(d) ?? D }), n = s.end - s.start, seen = [], runs = {}
     const get = (v, j) => num(v, j / S.fps, n, s.start + j / S.fps)
     const i = ['x', 'y'].indexOf(k), v = i < 0 ? (k === 'rotateX' ? tilt(d) : d[k]) : d.pos?.[i], eager = v?.[calm] === true || v?.[calm] === 'drawn' && (s.video || s.gain > 0)
     const flat = ['empty', 'camera', 'model', 'light'].includes(d.kind), steady = typeof v !== 'function' && (i < 0 || flat || typeof d.scale !== 'function')

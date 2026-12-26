@@ -60,12 +60,17 @@ pub fn whole(item: &str) -> bool {
 
 pub type Spot = (Range<usize>, Option<Range<usize>>);
 
+pub fn cut(c: &Clip) -> (f64, f64) {
+    (c.start + c.handles.0, c.end - c.start - c.handles.0 - c.handles.1)
+}
+
 pub fn between(c: &Clip) -> Clip {
-    let footage = if c.total > 0. { c.handles.0 * c.speed } else { 0. };
+    let (footage, (start, len)) = (if c.total > 0. { c.handles.0 * c.speed } else { 0. }, cut(c));
     Clip {
-        start: c.start + c.handles.0,
-        end: c.end - c.handles.1,
+        start,
+        end: start + len,
         src_in: c.src_in + footage,
+        handles: (0., 0.),
         ..c.clone()
     }
 }
