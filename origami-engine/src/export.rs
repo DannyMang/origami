@@ -1488,6 +1488,48 @@ stack(color('#000000'), video('w.mp4').scale(0.8).pos(-0.5, 0), video('w.mp4').s
         }
     }
 
+    // a dissolve leaves sound where it was: a click keeps its time to the sample with held or spare sound before the
+    // cut, in a whole render and in one started inside the dissolve, and the sound never steps at the cut
+    #[test]
+    fn dissolves_keep_sound_in_sync() {
+        let _tidy = TIDY.read();
+        let dir = scratch("dissolve-sync");
+        for (name, n) in [("c.wav", 28800), ("d.wav", 52800)] {
+            film(&dir.join(name), &format!("aevalsrc='if(eq(n,{n}),1,0)':s=48000:d=4"), &[]);
+        }
+        film(&dir.join("s.wav"), "sine=r=48000:d=4", &[]);
+        let tl = |src: &str| script(&dir, &format!("settings({{ size: [64, 36] }})\n{src}"));
+        let heard = |tl: &Timeline, from: f64| -> Vec<f32> {
+            let made = origami_lang::output(ffmpeg().args(["-v", "error"]).args(audio_args(tl, from, 48000, 1.)));
+            let pcm = made.unwrap().stdout;
+            pcm.chunks_exact(8)
+                .map(|b| f32::from_le_bytes(b[..4].try_into().unwrap()))
+                .collect()
+        };
+        let peak = |all: &[f32]| (0..all.len()).max_by(|a, b| all[*a].abs().total_cmp(&all[*b].abs())).unwrap();
+        let after = |sound: &str| {
+            tl(&format!(
+                "cat(color('#000').for(2), dissolve(), stack(color('#fff').for(2), {sound}))"
+            ))
+        };
+        for (tl, at) in [
+            (after("sound('c.wav').for(2)"), 124800usize),
+            (after("sound('d.wav').trim(1, 3)"), 100800),
+        ] {
+            let (whole, late) = (peak(&heard(&tl, 0.)), peak(&heard(&tl, 1.9)) + 91200);
+            assert!(whole.abs_diff(at) <= 1 && late.abs_diff(at) <= 1, "{at}: {whole} {late}");
+        }
+        let step = |tl: &Timeline| {
+            let all = heard(tl, 0.);
+            all[95760..96240].windows(2).map(|w| (w[1] - w[0]).abs()).fold(0f32, f32::max)
+        };
+        let tone = step(&tl("sound('s.wav')"));
+        let before = "cat(stack(color('#fff').for(2), sound('s.wav').trim(2, 4)), dissolve(), color('#000').for(2))";
+        for tl in [after("sound('s.wav').for(2)"), after("sound('s.wav').trim(1, 3)"), tl(before)] {
+            assert!(tone > 0. && step(&tl) <= tone * 1.01, "{} {tone}", step(&tl));
+        }
+    }
+
     // a dissolve beside a clip leaves the clip's own clock alone: its keys, "100%" and functions of time count from
     // the cut as they do without the dissolve, a clip that follows it reads the same values, and the parts played
     // before the cut and after the end hold the first and the last value
