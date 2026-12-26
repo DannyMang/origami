@@ -81,7 +81,7 @@ Plays the clip backwards: the same part of the video or sound, last frame first.
 - Text, shapes and images look the same either way.
 - A `stack`, a `cat`, a merged group and a `model` stop the script with an error on the line. Reverse the clips inside, and write the clips of a `cat` in the opposite order.
 - The first time a reversed sound plays or exports, Origami turns it round into a file in its cache, about 23 MB for each minute, and uses that file from then on. Once these files pass 4 GB, Origami removes the ones it has not used for an hour, oldest first, and clearing the media cache in Settings removes them all.
-- A reversed video takes about two to three times as long to export as the same clip forwards, and up to 1 GB more memory at 4K.
+- A reversed video takes about two to three times as long to export as the same clip forwards when its file has a keyframe every second or two, as camera footage does, and up to 1 GB more memory at 4K. A file with keyframes many seconds apart, such as a screen recording, takes far longer, because every step back is decoded again from the keyframe before it: a 4K file with a keyframe every 250 frames took twelve times as long as forwards.
 
 On the timeline a reversed clip shows its pictures and its waveform in the order they play, and dragging an edge trims the part of the source that plays there.
 
