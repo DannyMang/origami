@@ -357,7 +357,7 @@ fn aim<'a>(clips: impl Iterator<Item = &'a Clip>) {
     let mut seeks: Vec<(String, f64, f64)> = clips
         .filter(|c| c.kind == Kind::Video && Path::new(&c.src).is_file())
         .filter_map(|c| match probe(&c.src) {
-            (.., late, start, _, false, _) if late > 0 => Some((c.src.clone(), c.src_in, start)),
+            (.., late, start, _, false, _) if late > 0 => Some((c.src.clone(), c.src_in + shift(&c.src), start)),
             _ => None,
         })
         .filter(|(src, at, _)| !LANDS.lock().unwrap().contains_key(&(src.clone(), at.to_bits())))
@@ -394,6 +394,13 @@ pub fn head(src: &str) -> f64 {
     match Path::new(src).is_file() && ask(src, "v:0", "format=format_name").trim() == "flv" {
         true => probe(src).7 + 0.14,
         false => 0.,
+    }
+}
+
+pub fn shift(src: &str) -> f64 {
+    match Path::new(src).is_file().then(|| probe(src)) {
+        Some((.., start, _, _, _)) if start > 0.025 => start,
+        _ => 0.,
     }
 }
 
@@ -504,7 +511,7 @@ pub fn thumb(path: &str, t: f64, w: usize, h: usize, native: bool) -> Option<Vec
         if t == 0. && png(path) {
             return still(path, w, h, false);
         }
-        let ((lead, down, ..), (seek, cut), stream) = (probe(path), seek(path, t), format!("0:{}", track(path)));
+        let ((lead, down, ..), (seek, cut), stream) = (probe(path), seek(path, t + shift(path)), format!("0:{}", track(path)));
         let (vf, seek): (_, Vec<&str>) = (cut + &sized(path, down, w, h), seek.iter().map(String::as_str).collect());
         let grab = |seek: &[&str]| {
             raw(
@@ -956,16 +963,26 @@ impl Preview {
             c.src.clone()
         };
         let ((n, d, tb), (.., late, start, stamps, ts, _)) = (rate(&src, fps), probe(&src));
+        let off = shift(&src);
         let src_in = match (late > 0 && !ts, stamps.is_empty()) {
-            (true, true) => ((lands(&src, c.src_in, start) - start) * n / d).round() * d / n,
-            (true, false) => lands(&src, c.src_in, start) - start,
-            _ if start == 0. => c.src_in,
+            (true, true) => ((lands(&src, c.src_in + off, start) - start) * n / d).round() * d / n,
+            (true, false) => lands(&src, c.src_in + off, start) - start,
+            _ if start == off => c.src_in,
             _ => (us(c.src_in) - start * 1e6).round().max(0.) / 1e6,
         };
         let i = match stamps.is_empty() {
             true if src_in == c.src_in => index(c, t, fps, (n, d, tb), probe(&c.src).4),
             true => index(&Clip { src_in, ..c.clone() }, t, fps, (n, d, tb), probe(&c.src).4),
-            false => stamp(&Clip { src_in, ..c.clone() }, t, fps, (n, d, tb), &stamps),
+            false => stamp(
+                &Clip {
+                    src_in: src_in + off,
+                    ..c.clone()
+                },
+                t,
+                fps,
+                (n, d, tb),
+                &stamps,
+            ),
         };
         ((src, tw, th, cut), i, (n, d))
     }
@@ -3492,7 +3509,7 @@ mod tests {
         let args = ["-v", "error", "-itsoffset", "0.7", "-i", &base, "-f", "lavfi", "-i", "sine=d=6"];
         let args = [&args[..], &["-c:v", "copy", &late]].concat();
         assert!(origami_lang::status(ffmpeg().args(args)).unwrap().success());
-        let tl = script(&dir, "settings({ size: [64, 36] })\nvideo('late.mp4').trim(4.1667, 4.9).speed(3)");
+        let tl = script(&dir, "settings({ size: [64, 36] })\nvideo('late.mp4').trim(3.4667, 4.2).speed(3)");
         let out = dir.join("out.mp4").to_string_lossy().to_string();
         crate::render(&tl, &out, &Default::default(), |_| {}).unwrap();
         let px = grays(&out);

@@ -186,7 +186,7 @@ fn scan(path: &Path, prev: Option<&Media>, relock: bool, rel: &str) -> Result<Me
             &output(
                 ffprobe()
                     .args(["-v", "error", "-of", "json", "-show_entries"])
-                    .arg("format=duration:stream=codec_type,codec_name,width,height:stream_side_data=rotation:stream_disposition=default")
+                    .arg("format=duration,start_time:stream=codec_type,codec_name,width,height,start_time:stream_side_data=rotation:stream_disposition=default")
                     .args(named)
                     .arg(path),
             )?
@@ -201,7 +201,9 @@ fn scan(path: &Path, prev: Option<&Media>, relock: bool, rel: &str) -> Result<Me
     let dim = |k| film.and_then(|s| s[k].as_u64()).unwrap_or(0) as u32;
     let sides = film.iter().flat_map(|s| s["side_data_list"].as_array().into_iter().flatten());
     let turn = sides.filter_map(|d| d["rotation"].as_f64()).any(|r| r.abs() % 180. == 90.);
-    let dur = v["format"]["duration"].as_str().and_then(|d| d.parse().ok()).unwrap_or(0.);
+    let secs = |v: &serde_json::Value| v.as_str().and_then(|d| d.parse::<f64>().ok()).unwrap_or(0.);
+    let late = film.map_or(0., |s| secs(&s["start_time"]) - secs(&v["format"]["start_time"]));
+    let dur = secs(&v["format"]["duration"]) - if late > 0.025 { late } else { 0. };
     let kind = if has("video") { "video" } else { "audio" };
     if let Some(s) = film.or(streams.iter().find(|s| s["codec_type"] == kind)) {
         let (map, frames) = (format!("0:{}:{track}", &kind[..1]), format!("-frames:{}", &kind[..1]));

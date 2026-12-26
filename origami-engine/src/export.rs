@@ -1,5 +1,5 @@
 use crate::place::{bent, place, plain};
-use crate::preview::{Preview, exact, flat, head, last, lead, learn, mark, probe, rate, recheck, sealed, torn, track, warm, zero};
+use crate::preview::{Preview, exact, flat, head, last, lead, learn, mark, probe, rate, recheck, sealed, shift, torn, track, warm, zero};
 use crate::{
     grade,
     lut::Lut,
@@ -200,14 +200,16 @@ fn reads(tl: &Timeline, clips: impl Iterator<Item = (usize, f64)>) -> Vec<(Vec<u
     let mut reads: Vec<(Vec<usize>, f64, f64)> = vec![];
     for (i, at) in clips {
         let (c, (n, d, tb)) = (&tl.clips[i], rate(&tl.clips[i].src, tl.fps as f64));
-        if tb <= 0. || last(&c.src).is_some_and(|(top, _)| at > top + 1e-6) || lead(&c.src) > 0. || at < head(&c.src) {
+        let off = shift(&c.src);
+        if tb <= 0. || last(&c.src).is_some_and(|(top, _)| at > top + 1e-6) || lead(&c.src) > 0. || at + off < head(&c.src) {
             continue;
         }
+        let at = at + off;
         let on = reads.iter().rposition(|r| tl.clips[r.0[0]].src == c.src).filter(|&j| {
             let (r, last, first) = &reads[j];
             c.start >= tl.clips[r[r.len() - 1]].end - 1e-6 && (last - 1e-6..=last + 0.5).contains(&at) && (last - first) * n / d <= 16.
         });
-        let end = c.src_in + (c.end - c.start) * c.speed;
+        let end = c.src_in + off + (c.end - c.start) * c.speed;
         match on {
             Some(j) => {
                 reads[j].0.push(i);
@@ -331,6 +333,7 @@ fn graph(
                 if at < from {
                     trim = format!("atrim=start={late},");
                 }
+                let (from, at) = (from + shift(&c.src), at + shift(&c.src));
                 let slack = lead(&c.src);
                 let whole = at < head(&c.src);
                 let lead = if whole { at } else { slack.min(at) };
@@ -1583,6 +1586,54 @@ stack(color('#000000'), video('w.mp4').scale(0.8).pos(-0.5, 0), video('w.mp4').s
         let made = heard(own(&["-i", &out, "-f", "f32le", "-ar", "48000", "-ac", "2", "-"]));
         let played = heard(audio_args(&tl, 0., 48000, 1.));
         assert_eq!((made, played), ((30, true, true), (30, true, true)));
+    }
+
+    // a film whose video starts after its sound begins at its first picture: the sound before that picture is cut off,
+    // a sound at the first picture is heard at the clip's start in the export and in playback, used as a video or as a
+    // sound, and the clip is as long as the picture
+    #[test]
+    fn late_videos_start_at_their_picture() {
+        let _tidy = TIDY.read();
+        let dir = scratch("late-film");
+        let [base, late, out] = ["base.mp4", "late.mp4", "out.mp4"].map(|f| dir.join(f).to_string_lossy().to_string());
+        let src = "color=black:s=64x36:r=30:d=3,format=yuv420p,geq=lum='16+8*mod(N,25)':cb=128:cr=128";
+        film(Path::new(&base), src, &["-c:v", "mpeg4", "-q:v", "2", "-g", "12"]);
+        let beep = "sine=f=880:d=4,volume=volume='between(t,1,1.5)':eval=frame";
+        let args = [
+            "-v",
+            "error",
+            "-itsoffset",
+            "1",
+            "-i",
+            &base,
+            "-f",
+            "lavfi",
+            "-i",
+            beep,
+            "-c:v",
+            "copy",
+            &late,
+        ];
+        assert!(status(ffmpeg().args(args)).unwrap().success());
+        let heard = |args: Vec<String>| {
+            let pcm = origami_lang::output(ffmpeg().args(["-v", "error"]).args(args)).unwrap().stdout;
+            let peak = |from: usize, to: usize| {
+                let part = pcm.get(from * 3840..to * 3840).unwrap_or_default().chunks_exact(4);
+                part.map(|s| f32::from_le_bytes(s.try_into().unwrap()).abs()).fold(0., f32::max)
+            };
+            ((pcm.len() + 19200) / 38400, peak(5, 40) > 0.05, peak(70, 290) < 0.01)
+        };
+        for clip in ["stack(color('#203040').for(3), sound('late.mp4'))", "video('late.mp4')"] {
+            let tl = script(&dir, &format!("settings({{ size: [64, 36] }})\n{clip}"));
+            render(&tl, &out, &Opts::default(), |_| {}).unwrap();
+            let made = heard(own(&["-i", &out, "-f", "f32le", "-ar", "48000", "-ac", "2", "-"]));
+            let played = heard(audio_args(&tl, 0., 48000, 1.));
+            assert!((tl.duration - 3.).abs() < 0.05, "{clip} {}", tl.duration);
+            assert_eq!((made, played), ((30, true, true), (30, true, true)), "{clip}");
+        }
+        let frame = |lum: u8| (lum as f64 * 219. / 255. / 8.).round() as i64;
+        let seen: Vec<i64> = grays(&out).chunks(64 * 36).map(|f| frame(f[18 * 64 + 32])).collect();
+        assert_eq!(((seen.len() + 5) / 10, seen[0], seen[30]), (9, 0, 5));
     }
 
     // a see-through prores 4444 film lets the colour under it show, and a see-through hevc film shows solid,
