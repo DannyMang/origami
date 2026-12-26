@@ -1162,7 +1162,7 @@ impl Preview {
 
     fn block(&self, key: &Key) -> i64 {
         let slots = self.frames.cap().get() / 4 / self.shown.max(1);
-        (self.room / 4 / bytes(key).max(1)).min(45).min(slots) as i64
+        (self.room / 4 / bytes(key).max(1)).min(45).min(slots).max(1) as i64
     }
 
     fn lap(&self, key: &Key, k: i64) -> i64 {
@@ -2885,6 +2885,26 @@ mod tests {
             pv.frame(&tl, k as f64 / 30., (64, 36));
         }
         assert_eq!((first.len(), ids(&pv)), (n, first));
+    }
+
+    // a reversed video played forwards in a cache too small for one of its pictures still shows the pictures of
+    // the plain clip in the opposite order
+    #[test]
+    fn reversed_videos_play_in_a_tiny_cache() {
+        let file = scratch("tinyback").join("a.mp4");
+        film(&file, "testsrc=s=64x36:r=30:d=2", &[]);
+        let tl = |reverse| {
+            let clip = Clip {
+                reverse,
+                ..footage(&file, (64, 36), 2.)
+            };
+            timeline(30, (64, 36), 2., vec![clip])
+        };
+        let (mut small, mut plain) = (Preview::default(), Preview::default());
+        small.limit(64 * 36 * 4);
+        let back: Vec<_> = (0..60).map(|k| small.frame(&tl(true), k as f64 / 30., (64, 36))).collect();
+        let fore: Vec<_> = (0..60).map(|k| plain.frame(&tl(false), k as f64 / 30., (64, 36))).collect();
+        assert!(back.iter().rev().eq(&fore));
     }
 
     // stepping backwards through many videos at once shows the same pictures as playing forwards,
