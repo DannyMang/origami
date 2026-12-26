@@ -147,17 +147,25 @@ pub(crate) fn synced(late: f64, speed: f64) -> String {
     format!("asetpts='st(3,PTS-{start}-{short});{slide};{place};st(1,ld(1)+NB_SAMPLES);ld(3)'")
 }
 
+fn backward(c: &Clip) -> bool {
+    c.reverse && c.kind == Kind::Video && c.video
+}
+
 fn piped(tl: &Timeline, o: &Opts) -> bool {
     let many = tl.clips.iter().filter(|c| c.video).count() > 64;
-    many || span(tl, o) != (0., tl.duration) || !tl.clips.iter().all(|c| plain(c) && c.opacity == Val::Fixed(1.))
+    let plain = |c: &Clip| plain(c) && c.opacity == Val::Fixed(1.) && !backward(c);
+    many || span(tl, o) != (0., tl.duration) || !tl.clips.iter().all(plain)
 }
 
 pub(crate) fn hold(tl: &Timeline, (w, h): (usize, usize), k: f64) -> usize {
-    let mut ends = vec![];
+    let (mut ends, mut back) = (vec![], 0);
     for c in tl.clips.iter().filter(|c| matches!(c.kind, Kind::Video | Kind::Model) && c.video) {
         let (tw, th, ..) = place(c, (w as f64, h as f64), k);
         let len = (tw as usize * th as usize * if c.kind == Kind::Model { 6 } else { 4 }) as i64;
         ends.extend([(c.start, len), (c.end, -len)]);
+        if backward(c) {
+            back = back.max(len as usize * 64);
+        }
     }
     ends.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     let peak = ends.iter().scan(0, |s, e| {
@@ -166,7 +174,7 @@ pub(crate) fn hold(tl: &Timeline, (w, h): (usize, usize), k: f64) -> usize {
     });
     let peak = peak.fold(0, i64::max);
     let most = ends.iter().map(|e| e.1).fold(0, i64::max);
-    ((peak + most) as usize).min((peak as usize).max(1 << 26))
+    ((peak + most) as usize).min((peak as usize).max(1 << 26)) + back.min(1 << 30)
 }
 
 fn us(s: &str) -> i64 {
@@ -322,7 +330,7 @@ fn graph(
                 if video && c.video && run.is_none_or(|r| r.0[0] == i) {
                     films.push((ins.len(), c.start, run.map_or(c.end, |r| tl.clips[r.0[r.0.len() - 1]].end)));
                 }
-                let from = c.src_in + skip * c.speed;
+                let from = c.src_in + if c.reverse { 0. } else { skip * c.speed };
                 let at = match last(&c.src) {
                     Some((top, step)) if video && c.video && from > top + 1e-6 => top - step / 2.,
                     _ => from,
@@ -464,8 +472,15 @@ fn graph(
                 true => (String::new(), format!("48000:{FILL}")),
                 false => (format!("aresample={FILL},{},", tempo(c.speed)), "48000".into()),
             };
+            let back = match c.reverse {
+                true => format!(
+                    "aresample={FILL},apad=whole_dur={0},atrim=duration={0},areverse,asetpts=N/SR/TB,",
+                    len * c.speed
+                ),
+                false => String::new(),
+            };
             let mut s = format!(
-                "[{n}:a]{trim}{},{pace}volume='{}*if(eq(nb_channels,1),sqrt(2),1)',aresample={rate},aformat=channel_layouts=stereo",
+                "[{n}:a]{trim}{},{back}{pace}volume='{}*if(eq(nb_channels,1),sqrt(2),1)',aresample={rate},aformat=channel_layouts=stereo",
                 synced(late, c.speed),
                 c.gain
             );
@@ -716,7 +731,8 @@ pub fn render(tl: &Timeline, out: &str, o: &Opts, mut progress: impl FnMut(f64))
         .filter(|c| c.kind == Kind::Video && c.video && c.start < to && c.end > from)
     {
         let (_, end, _) = used.entry(c.src.clone()).or_insert_with(|| (c.line, 0., mark(&c.src)));
-        *end = end.max(c.src_in + (c.end.min(to) - c.start) * c.speed);
+        let till = if c.reverse { c.end } else { c.end.min(to) };
+        *end = end.max(c.src_in + (till - c.start) * c.speed);
     }
     let (dir, mut salt, calm) = (room(), [0; 8], lost());
     fs::File::open("/dev/urandom")?.read_exact(&mut salt)?;
@@ -2089,6 +2105,90 @@ file tone.mov
             assert_eq!((notes.unwrap(), left), (vec![], None));
             fs::copy(&whole, &film_at).unwrap();
             assert_eq!(render(&tl, &out, &Opts::default(), |_| {}).unwrap(), [""; 0]);
+        }
+    }
+
+    // a reversed video shows its frames in the exact opposite order, in the preview and in an export alike: for
+    // 24 and 60 frames a second footage in a 30 frames a second project, trimmed and sped up, and in every repeat
+    // of a loop; with fps its steps still count from the clip's start, and two reverses change nothing
+    #[test]
+    fn reversed_videos_mirror_their_frames() {
+        let _tidy = TIDY.read();
+        let dir = scratch("reverse");
+        for rate in [24, 60] {
+            let lum = "16+8*if(lt(X,32),mod(N,12),floor(N/12))";
+            let src = format!("color=black:s=64x36:r={rate}:d=2,format=yuv420p,geq=lum='{lum}':cb=128:cr=128");
+            film(&dir.join(format!("c{rate}.mp4")), &src, &["-c:v", "mpeg4", "-q:v", "2", "-g", "12"]);
+        }
+        let read = |px: &[u8], by: usize| {
+            let digit = |x: usize| (px[(18 * 64 + x) * by] as f64 * 219. / 255. / 8.).round() as i64;
+            digit(16) + 12 * digit(48)
+        };
+        let out = dir.join("out.mp4").to_string_lossy().to_string();
+        let frames = |clip: &str| {
+            let tl = script(&dir, &format!("settings({{ size: [64, 36], fps: 30 }})\n{clip}"));
+            let (n, mut pv) = ((tl.duration * 30.).round() as usize, Preview::default());
+            let shown: Vec<i64> = (0..n).map(|k| read(&pv.frame(&tl, k as f64 / 30., (64, 36)), 4)).collect();
+            render(&tl, &out, &Opts::default(), |_| {}).unwrap();
+            let made: Vec<i64> = grays(&out).chunks(64 * 36).map(|f| read(f, 1)).collect();
+            assert_eq!(shown, made, "{clip}");
+            shown
+        };
+        let turned = |clip: &str| {
+            let (mut plain, back) = (frames(clip), frames(&format!("{clip}.reverse()")));
+            plain.reverse();
+            assert_eq!(plain, back, "{clip}");
+            back
+        };
+        let slow = turned("video('c24.mp4')");
+        assert_eq!((slow[0], slow[59]), (47, 0));
+        assert_eq!(turned("video('c60.mp4')")[..4], [118, 116, 114, 112]);
+        turned("video('c60.mp4').trim(0.5, 1.5).speed(2)");
+        turned("video('c24.mp4').trim(0.25, 1.75).speed(0.5)");
+        let twice = frames("video('c24.mp4').trim(0, 1).reverse().loop(2)");
+        assert_eq!(twice[..30], twice[30..]);
+        assert_eq!(frames("video('c24.mp4').reverse().reverse()"), frames("video('c24.mp4')"));
+        let stepped = frames("video('c60.mp4').trim(0, 1).fps(10).reverse()");
+        assert_eq!(stepped[..7], [58, 58, 58, 52, 52, 52, 46]);
+    }
+
+    // a reversed sound, and the sound of a reversed video, is heard backwards in the export and in playback, also
+    // when playback starts inside the clip: a click 0.2 seconds into a 2 second clip lands 0.2 seconds before its end
+    #[test]
+    fn reversed_sound_plays_backwards() {
+        let _tidy = TIDY.read();
+        let dir = scratch("reverse-sound");
+        let click = "aevalsrc='if(between(t,0.2,0.203),0.9,0)':s=48000:d=2";
+        film(&dir.join("c.wav"), click, &[]);
+        let sound = ["-f", "lavfi", "-i", click, "-c:a", "pcm_s16le"];
+        film(&dir.join("av.mov"), "color=gray:s=64x36:r=30:d=2", &sound);
+        let clicks = |args: Vec<String>| {
+            let pcm = origami_lang::output(ffmpeg().args(["-v", "error"]).args(args)).unwrap().stdout;
+            let samples = pcm.chunks_exact(8).map(|s| f32::from_le_bytes(s[..4].try_into().unwrap()));
+            let loud: Vec<usize> = samples.enumerate().filter(|s| s.1.abs() > 0.3).map(|s| s.0).collect();
+            let starts = loud.iter().enumerate().filter(|(j, i)| *j == 0 || **i - loud[j - 1] > 4800);
+            starts.map(|(_, i)| (*i as f64 / 48.).round() as i64).collect::<Vec<_>>()
+        };
+        let out = dir.join("out.mp4").to_string_lossy().to_string();
+        for (clip, at) in [
+            ("sound('c.wav').reverse()", 1797),
+            ("video('av.mov').reverse()", 1797),
+            ("sound('c.wav').trim(0.1, 1.1).reverse().at(0.5)", 1397),
+            ("sound('c.wav').reverse().reverse()", 200),
+        ] {
+            let tl = script(
+                &dir,
+                &format!("settings({{ size: [64, 36] }})\nstack(color('#000').for(2), {clip})"),
+            );
+            render(&tl, &out, &Opts::default(), |_| {}).unwrap();
+            let made = clicks(own(&["-i", &out, "-f", "f32le", "-ar", "48000", "-ac", "2", "-"]));
+            let played = clicks(audio_args(&tl, 0., 48000, 1.));
+            let late = clicks(audio_args(&tl, 1., 48000, 1.));
+            let near = |heard: &[i64], want: i64| heard.len() == 1 && (heard[0] - want).abs() <= 1;
+            assert!(
+                near(&made, at) && near(&played, at) && (at < 1000 || near(&late, at - 1000)),
+                "{clip}: {made:?} {played:?} {late:?}"
+            );
         }
     }
 

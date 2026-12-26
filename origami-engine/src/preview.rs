@@ -13,7 +13,7 @@ use crate::{
     shape,
     space::{Eye, Flat, Look, ahead, drift, eye, flip, framed, frustum, inverse, mul, plane, pose, sharp, window},
     text::{self, Glyph, rgba},
-    timing::{index, seam, stamp, us},
+    timing::{index, seam, stamp, turned, us},
 };
 use lru::LruCache;
 use origami_lang::{Clip, Fx, Kind, Timeline, Val, ffmpeg, ffprobe, literal, output, picture, start, watch};
@@ -870,6 +870,7 @@ pub struct Preview {
     stamps: HashMap<String, (Option<(u64, SystemTime)>, Option<bool>)>,
     at: f64,
     back: bool,
+    fore: bool,
     primed: (Vec<u32>, (usize, usize)),
     pub room: usize,
     most: usize,
@@ -916,6 +917,7 @@ impl Default for Preview {
             stamps: HashMap::new(),
             at: -1.,
             back: false,
+            fore: false,
             primed: Default::default(),
             room,
             most,
@@ -950,6 +952,7 @@ impl Preview {
 
     fn cell(c: &Clip, t: f64, fps: u32, (tw, th, cut): (usize, usize, [usize; 4]), fast: bool) -> (Key, i64, (f64, f64)) {
         let (lrf, fps) = (Path::new(&c.src).with_extension("LRF"), fps as f64);
+        let t = turned(c, t, fps);
         let src = if fast && lrf.is_file() {
             lrf.to_string_lossy().into()
         } else {
@@ -1301,7 +1304,7 @@ impl Preview {
         }
     }
 
-    fn ahead(&mut self, key: &Key, k: i64, rate: (f64, f64)) {
+    fn ahead(&mut self, key: &Key, k: i64, rate: (f64, f64), back: bool) {
         let (block, len, mut low) = (self.block(key), bytes(key), k);
         while low > 0 && k - low < block && self.frames.contains(&(key.clone(), low - 1)) {
             low -= 1;
@@ -1311,20 +1314,20 @@ impl Preview {
         }
         let from = (low - reach(&key.0).min(block)).max(0);
         if self.decoder(key, low - 1, from, rate).is_some()
-            && self.back
+            && back
             && let Some((_, d)) = self.decoders.last_mut()
         {
             d.feed(len, low - from, true);
         }
     }
 
-    fn video(&mut self, key: Key, k: i64, rate: (f64, f64)) -> Option<Px> {
+    fn video(&mut self, key: Key, k: i64, rate: (f64, f64), back: bool) -> Option<Px> {
         self.drain();
         let (hit, lap) = (self.frames.get(&(key.clone(), k)).cloned(), self.lap(&key, k));
         let missed = hit.is_none();
         let px = hit.or_else(|| self.read(&key, k, lap, rate));
-        if self.back || missed && lap > 0 {
-            self.ahead(&key, k, rate);
+        if back || missed && lap > 0 {
+            self.ahead(&key, k, rate, back);
         }
         px
     }
@@ -1519,7 +1522,8 @@ impl Preview {
                 let ((key, i), px) = tries[..1 + self.fast as usize].iter().find_map(|fast| {
                     let (key, i, rate) = Self::cell(c, t, fps, (tw, th, cut), *fast);
                     self.renew(&key.0);
-                    Some(((key.clone(), i), self.video(key, i, rate)?))
+                    let back = if c.reverse { self.fore } else { self.back };
+                    Some(((key.clone(), i), self.video(key, i, rate, back)?))
                 })?;
                 let base = format!("{key:?}|{i}");
                 let lean = if key.0 == c.src {
@@ -2392,7 +2396,7 @@ impl Preview {
         flat.src = name(&file);
         let (_, i, rate) = Self::cell(&flat, t, tl.fps, (size.0, size.1, [0, 0, size.0, size.1]), false);
         let px = self.layer(&flat, t, tl, (size.0 as f64, size.1 as f64), k, 1., None)?.0;
-        let mut read = |(src, (w, h)): &(String, (usize, usize))| self.video((src.clone(), *w, *h, [0, 0, *w, *h]), i, rate);
+        let mut read = |(src, (w, h)): &(String, (usize, usize))| self.video((src.clone(), *w, *h, [0, 0, *w, *h]), i, rate, self.back);
         let far = read(&sides[0])?;
         let shades = maps.iter().zip(&sides[1..]).map(|(n, side)| Some((*n, read(side)?)));
         Some((px, far, shades.collect::<Option<_>>()?))
@@ -2638,7 +2642,8 @@ impl Preview {
         self.most_held = pw * ph * 4;
         let ink = if self.look.is_some() { 30 } else { 0 };
         let mut out = [ink, ink, ink, 255].repeat(pw * ph);
-        (self.rough, self.back) = (false, !self.fast && t < self.at && self.at - t < 5. / tl.fps as f64);
+        let close = !self.fast && (t - self.at).abs() < 5. / tl.fps as f64;
+        (self.rough, self.back, self.fore) = (false, close && t < self.at, close && t > self.at);
         (self.shown, self.chunk) = (showing(tl, t), chunk(tl, t, (pw * ph) as u64, *RAM / 3));
         let played = self.live && self.at < t && t < self.at + 0.25;
         self.at = t;
@@ -2687,12 +2692,13 @@ impl Preview {
             self.close(tl, t);
         }
         let (fps, back) = (tl.fps as f64, self.back);
-        let gone = |c: &&Clip| back && c.kind == Kind::Video && c.video && c.scale.max() > 0. && c.end <= t + 1e-6 && t - 1. < c.end;
+        let gone =
+            |c: &&Clip| back && c.kind == Kind::Video && c.video && !c.reverse && c.scale.max() > 0. && c.end <= t + 1e-6 && t - 1. < c.end;
         let last = tl.clips.iter().filter(gone).map(|c| c.end).fold(f64::MIN, f64::max);
         for c in tl.clips.iter().filter(gone).filter(|c| c.end == last) {
             let at = (((c.end - 1e-6) * fps).ceil() - 1.) / fps;
             let (key, end, rate) = Self::cell(c, at, tl.fps, seen(c, (pw, ph), k), false);
-            self.ahead(&key, end + 1, rate);
+            self.ahead(&key, end + 1, rate, true);
         }
         self.spare.clear();
         self.blank.clear();
@@ -3277,7 +3283,7 @@ mod tests {
         let file = scratch("end").join("a.mp4");
         film(&file, "testsrc=s=64x36:r=30:d=1", &[]);
         let (mut pv, key) = (Preview::default(), (file.to_string_lossy().into_owned(), 64, 36, [0, 0, 64, 36]));
-        let mut shown = |ks: std::ops::Range<i64>| ks.filter(|k| pv.video(key.clone(), *k, (30., 1.)).is_some()).count();
+        let mut shown = |ks: std::ops::Range<i64>| ks.filter(|k| pv.video(key.clone(), *k, (30., 1.), false).is_some()).count();
         assert_eq!(shown(20..31), 10);
         film(&file, "testsrc=s=64x36:r=30:d=3", &[]);
         assert_eq!(shown(31..61), 0);
@@ -4104,7 +4110,7 @@ stack(color('#000000'), stack(rect(300, 200, {{ color: '#ff8800' }}).centered().
             .map(|(k, p)| (k.clone(), p.clone()))
             .unwrap();
         let ([x, y, w, h], (tw, th)) = (key.3, (key.1, key.2));
-        let whole = pv.video((key.0.clone(), tw, th, [0, 0, tw, th]), i, (30., 1.)).unwrap();
+        let whole = pv.video((key.0.clone(), tw, th, [0, 0, tw, th]), i, (30., 1.), false).unwrap();
         assert!(shown.iter().any(|&v| v > 0) && w * h * 3 < tw * th, "{:?}", key.3);
         assert!(*part == lift(&whole, [0, 0, tw, th], [x, y, x + w, y + h]));
     }

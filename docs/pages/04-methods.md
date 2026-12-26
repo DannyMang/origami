@@ -6,6 +6,7 @@ Writing the same method twice on one clip:
 
 - `speed`, `volume`, `scale` and `opacity` multiply: `.speed(2).speed(2)` is four times as fast. A muted clip stays silent.
 - `shift` adds up, and each [effect](#effects) is applied again.
+- A second [`reverse`](#reverse) cancels the first.
 - For most others the last call wins. A second [loop](#loop) can repeat the first, and a second [matte](arranging.html#matte) is an error.
 
 The colour methods are on [Color](color.html), and the 3D ones on [3D](space.html).
@@ -67,6 +68,24 @@ Range: 0.001 to 1000. A speed outside it is an error on the clip's line.
 
 ```origami
 video("clips/waterfall.mp4").trim(0, 6).speed(2)
+```
+
+## reverse
+
+Plays the clip backwards: the same part of the video or sound, last frame first. The clip keeps its place and its length. A video's sound plays backwards with it; add `mute()` to drop it.
+
+- `trim`, `for` and `speed` choose the part and its pace as before, wherever `reverse` is written in the chain: `clip.trim(2, 5).reverse()` and `clip.reverse().trim(2, 5)` both play from 5 seconds back to 2.
+- Only the footage turns round. Keys, fades and effects still run forwards, and with [`fps`](#fps) the steps still count from the clip's start.
+- With [`loop`](#loop), every repeat plays backwards.
+- Text, shapes and images look the same either way.
+- A `stack`, a `cat`, a merged group and a `model` stop the script with an error on the line. Reverse the clips inside, and write the clips of a `cat` in the opposite order.
+- Sound played backwards is held in memory while it plays or exports, about 30 MB a minute. A clip takes up to 10 minutes of it; more is an error on its line, so mute it or reverse a shorter trim.
+- A reversed video takes about two to three times as long to export as the same clip forwards, and up to 1 GB more memory at 4K.
+
+On the timeline a reversed clip shows its pictures and its waveform in the order they play, and dragging an edge trims the part of the source that plays there.
+
+```origami
+video("clips/waterfall.mp4").trim(0, 3).reverse()
 ```
 
 ## fps

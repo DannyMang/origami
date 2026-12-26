@@ -21,6 +21,13 @@ fn first(s: f64, (n, d, tb): (f64, f64, f64)) -> f64 {
     }
 }
 
+pub fn turned(c: &Clip, t: f64, fps: f64) -> f64 {
+    match c.reverse {
+        true => (((c.start - 1e-6) * fps).ceil() + ((c.end - 1e-6) * fps).ceil() - 1.) / fps - t,
+        false => t,
+    }
+}
+
 pub fn index(c: &Clip, t: f64, fps: f64, (n, d, tb): (f64, f64, f64), dur: f64) -> i64 {
     let (rate, per, lag) = (n / d, tb * d / n, lag(c.speed, fps, (n, d, tb)));
     let frames = if dur > 0. { (dur * rate + 1e-3).round().max(1.) } else { f64::MAX };
@@ -56,7 +63,48 @@ pub fn index(c: &Clip, t: f64, fps: f64, (n, d, tb): (f64, f64, f64), dur: f64) 
     (first + i.min(last).max(0.)) as i64
 }
 
+fn flipped(c: &Clip, t: f64, fps: f64, rate: (f64, f64, f64), dur: f64, seq: bool) -> Option<(f64, f64, f64, f64)> {
+    let (a, v) = (c.src_in, c.speed);
+    let b = a + (c.end - c.start) * v;
+    let shown = |p: &[&Clip], k: i64| {
+        let at = k as f64 / fps;
+        p.iter().find(|c| live(c, at)).map(|c| index(c, turned(c, at, fps), fps, rate, dur))
+    };
+    let span = (c.start * fps).floor() as i64 - 2..(c.end * fps).ceil() as i64 + 2;
+    let was: Vec<_> = span.clone().map(|k| shown(&[c], k)).collect();
+    let past = (t * fps).round() - ((c.start - 1e-6) * fps).ceil();
+    let order = [0., 1., -1., 2., -2., 3., -3.]
+        .into_iter()
+        .flat_map(|near| (3..7).map(move |p| (near, 10f64.powi(p))));
+    for (near, k) in order {
+        let mid = ((b - (past + near) * v / fps) * k).round() as i64;
+        let mut tries: Vec<i64> = (mid - 3..=mid + 3).collect();
+        tries.sort_by_key(|x| (x - mid).abs());
+        for x in tries.into_iter().map(|x| x as f64 / k) {
+            let by = if seq { (b - x) / v } else { ((b - x) / v * 1e6).round() / 1e6 };
+            let one = Clip {
+                src_in: x,
+                end: c.start + (b - x) / v,
+                ..c.clone()
+            };
+            let two = Clip {
+                start: c.start + by,
+                end: c.start + by + (x - a) / v,
+                ..c.clone()
+            };
+            let kept = || span.clone().zip(&was).all(|(k, w)| shown(&[&one, &two], k) == *w);
+            if x - a >= 0.04 && b - x >= 0.04 && kept() {
+                return Some((x, x, by, b));
+            }
+        }
+    }
+    None
+}
+
 pub fn seam(c: &Clip, t: f64, fps: f64, (n, d, tb): (f64, f64, f64), dur: f64, seq: bool) -> Option<(f64, f64, f64, f64)> {
+    if c.reverse {
+        return flipped(c, t, fps, (n, d, tb), dur, seq);
+    }
     let at = |c: &Clip, t: f64| index(c, t, fps, (n, d, tb), dur);
     let shown = |p: &[&Clip], k: i64| p.iter().rev().find(|c| live(c, k as f64 / fps)).map(|c| at(c, k as f64 / fps));
     let (a, v, i, first) = (c.src_in, c.speed, at(c, t), |s: f64| first(s, (n, d, tb)) as i64);
@@ -310,6 +358,55 @@ mod tests {
         assert_eq!((changed, early), (vec![0; 20], vec![0; 20]));
         assert_eq!(longer, [12, 187, 0, 23, 0, 0, 0, 0, 111, 0, 0, 247, 0, 117, 251, 40, 0, 0, 0, 0]);
         assert_eq!(refused.iter().sum::<usize>(), 76);
+    }
+
+    // splitting a reversed clip leaves every frame as it was: the first half takes the later part of the source,
+    // and the few places where no cut keeps every frame are refused
+    #[test]
+    fn reversed_seams_keep_every_frame() {
+        let rates = [(30000., 1001., 30000.), (30., 1., 15360.), (24., 1., 12288.), (60., 1., 15360.)];
+        let (mut cut, mut refused) = (0, 0);
+        for (rate, fps, seq) in rates
+            .into_iter()
+            .flat_map(|rate| [(rate, 24., true), (rate, 30., true), (rate, 30., false), (rate, 60., true)])
+        {
+            for (speed, src_in, start, len) in [(1., 0., 0., 3.), (1., 0.5, 1., 2.), (2., 0.1, 0., 3.), (0.5, 0., 0.5, 2.)] {
+                let c = Clip {
+                    start,
+                    end: start + len,
+                    src_in,
+                    speed,
+                    reverse: true,
+                    ..clip("video", "")
+                };
+                let shown = |p: &[&Clip], k: usize| {
+                    let at = k as f64 / fps;
+                    p.iter().find(|c| live(c, at)).map(|c| index(c, turned(c, at, fps), fps, rate, 0.))
+                };
+                for k in (start * fps) as usize + 2..(c.end * fps) as usize - 1 {
+                    let Some((m, s, by, end)) = seam(&c, k as f64 / fps, fps, rate, 0., seq) else {
+                        refused += 1;
+                        continue;
+                    };
+                    let one = Clip {
+                        src_in: s,
+                        end: start + (end - s) / speed,
+                        ..c.clone()
+                    };
+                    let two = Clip {
+                        start: start + by,
+                        end: start + by + (m - src_in) / speed,
+                        ..c.clone()
+                    };
+                    cut += 1;
+                    assert!(
+                        (0..(c.end * fps) as usize + 2).all(|j| shown(&[&one, &two], j) == shown(&[&c], j)),
+                        "{rate:?} {fps} {speed} {k}"
+                    );
+                }
+            }
+        }
+        assert!(cut > 5000 && refused * 50 < cut, "{cut} {refused}");
     }
 
     // footage with an uneven frame rate shows the same frame in the preview as in the export

@@ -267,11 +267,13 @@ impl Origami {
 
     fn cuts(&self, c: &Clip, seq: bool) -> Option<(f64, f64, f64, f64)> {
         let (a, b) = (c.src_in, c.src_in + (c.end - c.start) * c.speed);
-        let m = ((a + (self.t - c.start) * c.speed) * 1e3).round() / 1e3;
+        let past = if c.reverse { c.end - self.t } else { self.t - c.start };
+        let m = ((a + past * c.speed) * 1e3).round() / 1e3;
+        let by = if c.reverse { b - m } else { m - a } / c.speed;
         let inside = c.start < self.t && self.t < c.end;
         match c.kind {
             Kind::Video if inside => Preview::seam(c, self.t, self.tl.fps, seq),
-            Kind::Sound if inside => Some((m, m, ((m - a) / c.speed * 1e3).round() / 1e3, b)),
+            Kind::Sound if inside => Some((m, m, (by * 1e3).round() / 1e3, b)),
             _ => None,
         }
         .filter(|(m, s, _, end)| m - a >= 0.04 && end - s >= 0.04)
@@ -337,9 +339,11 @@ impl Origami {
         }
         let open = places(end) > 3 && (end - c.total).abs() < 1e-9;
         let tail = if open { exact(s) } else { format!("{}, {}", exact(s), exact(end)) };
+        let head = format!("{}, {}", exact(c.src_in), exact(m));
+        let (one, two) = if c.reverse { (tail, head) } else { (head, tail) };
         self.echo(&c, spot, by, "split", |first, next| {
-            set(next, n, "trim", |_| tail.clone());
-            set(first, n, "trim", |_| format!("{}, {}", exact(c.src_in), exact(m)));
+            set(next, n, "trim", |_| two.clone());
+            set(first, n, "trim", |_| one.clone());
         });
         let at = c.start + by;
         if self.note.is_empty() && ((at - self.t) * self.tl.fps as f64).abs() >= 1. {
@@ -713,6 +717,13 @@ mod tests {
         );
         assert_eq!(got.1, [(0., 1.), (1., 4.), (4., 5.)]);
         assert_eq!(got.3, "split at 0:01.00, the nearest cut that keeps every frame");
+        let got = run(cx, "cat(\n  v.trim(0, 4).reverse(),\n  v.trim(5, 6),\n)", &[("split", 0, 1.)]);
+        let want = "  v.trim(3.000, 4.000).reverse(),\n  v.trim(0.000, 3.000).reverse(),\n  v.trim(5, 6),";
+        assert!(got.0.contains(want), "{}", got.0);
+        assert_eq!(got.1, [(0., 1.), (1., 4.), (4., 5.)]);
+        let got = run(cx, "stack(\n  a.trim(0, 6).reverse().at(1),\n  v\n)", &[("split", 0, 3.)]);
+        let want = "  a.trim(4.000, 6.000).reverse().at(1),\n  a.trim(0.000, 4.000).reverse().at(3),";
+        assert!(got.0.contains(want), "{}", got.0);
         let bare = "cat(\n  v.trim(0, 2),\n  v\n)";
         let got = run(cx, bare, &[("split", 1, 6.)]);
         assert_eq!(

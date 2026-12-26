@@ -221,6 +221,8 @@ pub struct Clip {
     pub src_in: f64,
     #[serde(default = "unit")]
     pub speed: f64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reverse: bool,
     #[serde(default)]
     pub z: u32,
     #[serde(default = "one")]

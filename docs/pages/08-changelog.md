@@ -4,6 +4,10 @@ What changed in each version of Origami. The launch screen shows the version you
 
 ## Next (not yet released)
 
+### Dec 26
+
+- `reverse()` plays a video or a sound backwards, sound included, like Reverse Speed in Premiere Pro: `video("surf.mp4").trim(2, 5).reverse()`. The clip keeps its place and length, and the preview and the export show its frames in the exact opposite order. On the timeline its pictures and waveform follow, and its edges trim and its splits cut the part of the source that plays there.
+
 ### Dec 19
 
 - The project's name at the top left of a window opens a list of this project, the projects opened recently and Open…. Another project opens in a window of its own, and one that is already open comes to the front.

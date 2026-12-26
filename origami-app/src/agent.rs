@@ -358,6 +358,7 @@ impl Agent {
                 "end": c.end,
                 "src_in": c.src_in,
                 "speed": c.speed,
+                "reverse": c.reverse,
                 "total": c.total,
                 "track": c.z,
             })

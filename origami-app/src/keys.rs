@@ -56,7 +56,8 @@ impl Origami {
         if !matches!(c.kind, Kind::Video | Kind::Sound) {
             return format!("{}.for({})", c.label, ((b - a) * 100.).round() / 100.);
         }
-        let src = |t: f64| stamp(c.src_in + (t - c.start) * c.speed);
+        let src = |t: f64| stamp(c.src_in + if c.reverse { c.end - t } else { t - c.start } * c.speed);
+        let (a, b) = if c.reverse { (b, a) } else { (a, b) };
         format!("{}.trim(\"{}\", \"{}\")", c.label, src(a), src(b))
     }
 

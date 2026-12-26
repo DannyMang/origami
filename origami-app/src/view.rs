@@ -325,6 +325,7 @@ impl Origami {
                 let n = ((b - a) / d * 12.).ceil().clamp(1., 48.) as usize;
                 let grid = 2f64.powf((len * c.speed / n as f64).max(0.1).log2().floor());
                 let at = |i| {
+                    let i = if c.reverse { n - 1 - i } else { i };
                     if c.kind == Kind::Image {
                         0.
                     } else {
@@ -348,13 +349,16 @@ impl Origami {
             Kind::Sound if self.prefs.waves => {
                 let a = (c.src_in * 20.) as usize;
                 let b = (((c.src_in + len * c.speed) * 20.) as usize).max(a);
-                let bars: Vec<f32> = match self.asset(c.src.clone(), &c.src, None) {
+                let mut bars: Vec<f32> = match self.asset(c.src.clone(), &c.src, None) {
                     Some(Asset::Wave(w)) => w[a.min(w.len())..b.min(w.len())]
                         .chunks(((b - a) / 160).max(1))
                         .map(|c| c.iter().fold(0., |m: f32, &p| m.max(p)))
                         .collect(),
                     _ => vec![],
                 };
+                if c.reverse {
+                    bars.reverse();
+                }
                 let k = len / bars.len().max(1) as f64;
                 let loud = |(i, v)| v * level(c, c.start + (i as f64 + 0.5) * k, true) as f32;
                 Some(wave(bars.into_iter().enumerate().map(loud).collect(), GREEN))
