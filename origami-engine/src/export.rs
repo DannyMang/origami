@@ -2266,7 +2266,7 @@ file tone.mov
                 "{clip}: {made:?} {played:?} {late:?}"
             );
         }
-        let kept = || fs::read_dir(crate::memo::sounds()).unwrap().count();
+        let kept = || fs::read_dir(crate::memo::backs()).unwrap().count();
         assert_eq!(kept(), 5);
         let both = "sound('c.wav').trim(0, 1).reverse().loop(2), sound('c.wav').reverse().at(0.15)";
         let tl = script(&dir, &format!("stack(color('#000').for(2.1), {both})"));

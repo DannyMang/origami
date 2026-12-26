@@ -1,18 +1,19 @@
-use crate::memo::{key, sounds};
+use crate::memo::{backs, key};
 use origami_lang::{ffmpeg, status};
 use std::{
+    collections::HashMap,
     fs::{self, DirBuilder, File, FileTimes},
     hash::{DefaultHasher, Hash, Hasher},
     io::{self, BufWriter, Write},
     os::unix::fs::{DirBuilderExt, FileExt},
     path::{Path, PathBuf},
-    process,
-    sync::Mutex,
+    process::{self, Command},
+    sync::{Arc, LazyLock, Mutex},
     time::{Duration, SystemTime},
 };
 
 const ROOM: u64 = 4 << 30;
-static TURN: Mutex<()> = Mutex::new(());
+static TURNS: LazyLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = LazyLock::new(Mutex::default);
 
 fn flip(plain: &Path, part: &Path) -> io::Result<()> {
     let (from, mut to) = (File::open(plain)?, BufWriter::new(File::create(part)?));
@@ -27,9 +28,14 @@ fn flip(plain: &Path, part: &Path) -> io::Result<()> {
 }
 
 fn evict(dir: &Path, kept: &Path) {
+    let day = Duration::from_secs(86400);
     let aged = |p: PathBuf| {
         let m = p.metadata().ok()?;
-        Some((m.accessed().ok()?, m.len(), p))
+        let left = p.file_name()?.to_str()?.starts_with('.') && m.modified().ok()?.elapsed().ok()? > day;
+        if left {
+            let _ = fs::remove_file(&p);
+        }
+        Some((m.accessed().ok()?, m.len(), p)).filter(|_| !left)
     };
     let mut all: Vec<_> = fs::read_dir(dir)
         .into_iter()
@@ -48,28 +54,42 @@ fn evict(dir: &Path, kept: &Path) {
     }
 }
 
-pub fn reversed(src: &str, args: &[String]) -> io::Result<PathBuf> {
-    let mut cmd = ffmpeg();
-    cmd.args(["-v", "error", "-nostdin"]).args(args);
+fn kept(key: Option<String>, kind: &str, make: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<PathBuf> {
     let mut h = DefaultHasher::new();
-    key(&cmd, src).ok_or(io::ErrorKind::NotFound)?.hash(&mut h);
-    let (dir, name) = (sounds(), format!("{:016x}", h.finish()));
-    let out = dir.join(format!("{name}.pcm"));
-    let _turn = TURN.lock().unwrap();
+    key.ok_or(io::ErrorKind::NotFound)?.hash(&mut h);
+    let (dir, name) = (backs(), format!("{:016x}", h.finish()));
+    let out = dir.join(format!("{name}.{kind}"));
+    let turn = TURNS.lock().unwrap().entry(out.clone()).or_default().clone();
+    let _turn = turn.lock().unwrap();
     if let Ok(f) = File::open(&out) {
         let _ = f.set_times(FileTimes::new().set_accessed(SystemTime::now()));
         return Ok(out);
     }
     DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
-    let [plain, part] = ["plain", "part"].map(|e| dir.join(format!(".{name}.{}.{e}", process::id())));
-    let made = status(cmd.args(["-f", "f32le", "-y"]).arg(&plain)).and_then(|s| match s.success() {
-        true => flip(&plain, &part).and_then(|_| fs::rename(&part, &out)),
-        false => Err(io::Error::other("ffmpeg could not read it")),
-    });
-    let _ = (fs::remove_file(&plain), fs::remove_file(&part));
+    let part = dir.join(format!(".{name}.{}.{kind}", process::id()));
+    let made = make(&part).and_then(|_| fs::rename(&part, &out));
+    let _ = fs::remove_file(&part);
     made?;
     evict(&dir, &out);
     Ok(out)
+}
+
+fn run(cmd: &mut Command) -> io::Result<()> {
+    match status(cmd)?.success() {
+        true => Ok(()),
+        false => Err(io::Error::other("ffmpeg could not read it")),
+    }
+}
+
+pub fn reversed(src: &str, args: &[String]) -> io::Result<PathBuf> {
+    let mut cmd = ffmpeg();
+    cmd.args(["-v", "error", "-nostdin"]).args(args);
+    kept(key(&cmd, src), "pcm", |part| {
+        let plain = part.with_extension("plain");
+        let made = run(cmd.args(["-f", "f32le", "-y"]).arg(&plain)).and_then(|_| flip(&plain, part));
+        let _ = fs::remove_file(&plain);
+        made
+    })
 }
 
 #[cfg(test)]
@@ -103,7 +123,7 @@ mod tests {
         let part = reversed(&src, &args("1")).unwrap();
         assert!(part != file && part.metadata().unwrap().len() == 3 * 48000 * 8);
         assert!(
-            fs::read_dir(sounds())
+            fs::read_dir(backs())
                 .unwrap()
                 .flatten()
                 .all(|e| e.path().extension().is_some_and(|x| x == "pcm"))
