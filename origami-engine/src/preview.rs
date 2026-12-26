@@ -4158,6 +4158,7 @@ mod tests {
             ..clip("rect", more)
         };
         let moving = Clip {
+            end: 1.25,
             pos: (Some(Val::Frames(1, vec![0.1, 0.2, 0.3, 0.4, 0.5], vec![])), None),
             ..dot("")
         };
@@ -4987,6 +4988,20 @@ stack(color('#f7b79a'), rect(175, 175, {{ color: '#ffd9b8' }}).depth(0),
             let lit = |cols: std::ops::Range<usize>| px.chunks_exact(4).enumerate().any(|(n, p)| cols.contains(&(n % 160)) && p[0] > 0);
             assert_eq!([lit(0..160), lit(20..140)], [true, false], "{f}");
         }
+    }
+
+    // a clip that follows one whose length is not a whole number of frames is asked for one frame more than it
+    // has values for: without motion blur that frame is drawn where the last value puts it, not a step further
+    #[test]
+    fn a_frame_past_the_last_value_holds() {
+        let dir = scratch("pastend");
+        let tl = script(
+            &dir,
+            "settings({ fps: 24, size: [160, 90] })
+cat(color('#000').for(0.3), stack(color('#000'), rect(20, 20, { color: '#fff' }).centered().pos(t => 0.2 + 0.6 * t, 0.5)).for(1))",
+        );
+        let mut pv = Preview::default();
+        assert!(pv.frame(&tl, 31. / 24., (160, 90)) == pv.frame(&tl, 30. / 24., (160, 90)));
     }
 
     // a keyed move that ends on its clip's last frame holds there, so that frame blurs on one side only and is

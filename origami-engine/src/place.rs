@@ -216,10 +216,11 @@ pub fn opens(c: &Clip, fps: f64) -> f64 {
 }
 
 pub fn nth(c: &Clip, t: f64, fps: f64) -> f64 {
-    match c.step > 0. {
+    let i = match c.step > 0. {
         true => ((t - c.start) * fps).round(),
         false => (t * fps + 1e-6).round() - opens(c, fps),
-    }
+    };
+    i.clamp(0., (((c.end - c.start) * fps - 1e-6).ceil() - 1.).max(0.))
 }
 
 pub fn held(c: &Clip, t: f64) -> f64 {
