@@ -1590,7 +1590,7 @@ stack(color('#000000'), video('w.mp4').scale(0.8).pos(-0.5, 0), video('w.mp4').s
 
     // a film whose video starts after its sound begins at its first picture: the sound before that picture is cut off,
     // a sound at the first picture is heard at the clip's start in the export and in playback, used as a video or as a
-    // sound, and the clip is as long as the picture
+    // sound, the clip is as long as the picture, and the drawn wave starts there too
     #[test]
     fn late_videos_start_at_their_picture() {
         let _tidy = TIDY.read();
@@ -1634,6 +1634,9 @@ stack(color('#000000'), video('w.mp4').scale(0.8).pos(-0.5, 0), video('w.mp4').s
         let frame = |lum: u8| (lum as f64 * 219. / 255. / 8.).round() as i64;
         let seen: Vec<i64> = grays(&out).chunks(64 * 36).map(|f| frame(f[18 * 64 + 32])).collect();
         assert_eq!(((seen.len() + 5) / 10, seen[0], seen[30]), (9, 0, 5));
+        let wave = crate::peaks(&late);
+        let loud = |from: usize, to: usize| wave[from..to].iter().fold(0., |m: f32, p| m.max(*p));
+        assert!(loud(1, 9) > 0.5 && loud(12, 58) < 0.1, "{:?}", &wave[..60]);
     }
 
     // a see-through prores 4444 film lets the colour under it show, and a see-through hevc film shows solid,

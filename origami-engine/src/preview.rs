@@ -534,9 +534,9 @@ pub fn thumb(path: &str, t: f64, w: usize, h: usize, native: bool) -> Option<Vec
 const DAY: &str = if cfg!(test) { "60" } else { "86400" };
 
 pub fn peaks(path: &str) -> Vec<f32> {
+    let from = shift(path).to_string();
+    let skip: &[&str] = if from == "0" { &[] } else { &["-ss", &from] };
     let args = [
-        "-v",
-        "error",
         "-i",
         path,
         "-t",
@@ -556,6 +556,8 @@ pub fn peaks(path: &str) -> Vec<f32> {
     ];
     let made = start(
         ffmpeg()
+            .args(["-v", "error"])
+            .args(skip)
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
