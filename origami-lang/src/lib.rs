@@ -2510,6 +2510,9 @@ text('a').for(2).pos(t => k(t), (t, d) => half(t, d)).opacity(k(0.5))");
         let nested = tl("cat(text('a').for(2), dissolve(), stack(color('#000').for(2), text('b').at(1)), dissolve(), text('c').for(2))");
         let span: Vec<_> = nested.clips.iter().map(|c| (c.start, c.end)).collect();
         assert_eq!(span, [(0., 2.5), (1.5, 4.5), (3., 4.5), (3.5, 6.)]);
+        let cut = tl("cat(color('#f00').for(2), dissolve(), color('#00f').for(2)).for(2.2)");
+        let ends: Vec<_> = cut.clips.iter().map(|c| (c.start, c.end)).collect();
+        assert_eq!((cut.duration, ends), (2.2, vec![(0., 2.2), (1.5, 2.2)]));
         let dir = scratch("dissolves");
         let between = "dissolve goes between two clips of a cat, like cat(a, dissolve(), b)";
         for (src, want) in [

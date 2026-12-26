@@ -726,9 +726,9 @@
     return [id, how]
   }
   const veil = (veils, fade, from, to, seen) => fade?.some(f => f > 0) ? [...veils, [from, to, Math.min(fade[0], to - from), Math.min(fade[1], to - from), seen, fade[2]]] : veils
-  const grow = (out, k, from, to, lead, tail) => {
+  const grow = (out, k, from, to, lead, tail, stop) => {
     for (const c of out.slice(k)) {
-      const [l, r] = [c.start < from + 1e-9 ? lead : 0, c.end > to - 1e-9 ? tail : 0], h = c.handles ?? [0, 0]
+      const l = c.start < from + 1e-9 && c.start < stop - 1e-9 ? lead : 0, r = c.end > to - 1e-9 ? Math.min(tail, Math.max(stop - c.end, 0)) : 0, h = c.handles ?? [0, 0]
       if (c.total && l) c.in = Math.round((c.in - l * c.speed) * 1e9) / 1e9
       if (l || r) c.cuts ??= [c.start, c.end]
       ;[c.start, c.end, c.handles] = [c.start - l, c.end + r, [h[0] + l, h[1] + r]]
@@ -774,7 +774,7 @@
           if (takes > room + 1e-9) throw new Error(lined(`dissolve(${m.mix}) takes ${secs(takes)} of ${c.label ?? 'a group'}, which has ${secs(Math.max(room, 0))} to give: shorten the dissolve or lengthen the clip`, m.line))
         }
         place(c, s + o, n, out, inner, end, [...under, ...a ? [[from, to, a.mix, 0, true, soft]] : [], ...b ? [[from, to, 0, b.mix, next ?? true, soft]] : []])
-        if (l || r) grow(out, k, s + o, s + o + n, l, r)
+        if (l || r) grow(out, k, s + o, s + o + n, l, r, end)
         p += n
         j++
       }
