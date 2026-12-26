@@ -1,5 +1,7 @@
 use crate::{
-    Origami, comment, crash,
+    Origami,
+    clip::{between, takes},
+    comment, crash,
     scene::{FOOT, LEAD, sink},
     shelf::Shelf,
     view::{HEAD, RULER},
@@ -200,8 +202,14 @@ impl Origami {
     }
 
     pub fn reshape(&mut self, grab: &Grab, c: &Clip, dt: f64) {
-        let dt = self.halt(grab, c, dt);
-        let (a, b, d, len) = (c.src_in, c.src_in + (c.end - c.start) * c.speed, dt * c.speed, c.end - c.start);
+        let ((lead, tail), dt, c) = (takes(c), self.halt(grab, c, dt), &between(c));
+        let (len, least) = (c.end - c.start, ((lead + tail + 0.002) * 100.).ceil() / 100.);
+        let dt = match grab {
+            Grab::Right if lead + tail > 0. => dt.max((least - len).min(0.)),
+            Grab::Left if lead + tail > 0. => dt.min((len - least).max(0.)),
+            _ => dt,
+        };
+        let (a, b, d) = (c.src_in, c.src_in + (c.end - c.start) * c.speed, dt * c.speed);
         let top = if c.total > 0. { c.total.max(0.04) } else { f64::MAX };
         let trim = |a: f64, b: f64| {
             let a = a.clamp(0., top - 0.04);
@@ -1117,7 +1125,7 @@ mod tests {
     fn edits_wait_for_moved_lines(cx: &mut gpui::TestAppContext) {
         let src = "stack(\n  text(\"a\").for(2),\n  text(\"b\").for(2).at(1),\n)";
         let (view, cx) = window(cx, "moved-lines", src);
-        view.update(cx, |o, _| {
+        view.update(cx, |o, cx| {
             o.agreed = o.lines.clone();
             o.draft(|o| o.lines.insert(1, "  text(\"new\").for(1),".into()));
             let (typed, c) = (o.lines.clone(), o.tl.clips[1].clone());
@@ -1125,7 +1133,7 @@ mod tests {
             o.reshape(&Grab::Move, &c, 0.5);
             o.sel = Some(c.z);
             o.shift(0.5);
-            o.delete();
+            o.delete(cx);
             assert_eq!(o.lines, typed);
             assert!(o.note.starts_with("the code has unsaved lines"), "{}", o.note);
             assert_eq!(o.offset(&c), None);

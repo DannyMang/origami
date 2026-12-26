@@ -1,4 +1,4 @@
-use crate::{Origami, clip::put, menu::place};
+use crate::{Origami, menu::place};
 use gpui::{App, Context, Pixels, Point, Window};
 use std::{mem, time::Instant};
 
@@ -424,12 +424,12 @@ impl Origami {
         });
     }
 
-    pub fn delete(&mut self) {
+    pub fn delete(&mut self, cx: &mut Context<Self>) {
         if self.cull() {
             return;
         }
-        if let Some((_, spot, _)) = self.usage("remove").filter(|(c, ..)| !self.alone(c, "remove")) {
-            self.change(|this| put(&mut this.lines, &spot, vec![]));
+        if let Some((c, spot, _)) = self.usage("remove").filter(|(c, ..)| !self.alone(c, "remove")) {
+            self.remove(&c, spot, cx);
         }
     }
 }

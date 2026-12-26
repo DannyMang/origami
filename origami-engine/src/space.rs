@@ -1,8 +1,8 @@
 use crate::{
     model::metre,
-    place::{grown, held, live, nth, place, seat},
+    place::{grown, held, nth, place, seat, sees},
 };
-use origami_lang::{Clip, Joint, Kind, Timeline, Val};
+use origami_lang::{Clip, Dissolve, Joint, Kind, Timeline, Val};
 
 pub type Mat = [[f64; 4]; 3];
 pub type Flat = [[f64; 3]; 3];
@@ -171,7 +171,7 @@ fn fit(tl: &Timeline, (w, h): (f64, f64), spin: &Mat) -> ([f64; 3], f64, f64) {
     )
 }
 
-pub fn eye(tl: &Timeline, t: f64, ahead: f64, (w, h): (f64, f64), look: Option<Look>) -> Eye {
+pub fn eye(tl: &Timeline, by: &[Dissolve], t: f64, ahead: f64, (w, h): (f64, f64), look: Option<Look>) -> Eye {
     if let Some(look) = look {
         let spin = match look {
             Look::Free(yaw, pitch) => turn(pitch, yaw, 0., 1.),
@@ -196,7 +196,7 @@ pub fn eye(tl: &Timeline, t: f64, ahead: f64, (w, h): (f64, f64), look: Option<L
             lens: 0.,
         };
     }
-    let cam = tl.clips.iter().rev().find(|c| c.kind == Kind::Camera && live(c, t));
+    let cam = tl.clips.iter().rev().find(|c| c.kind == Kind::Camera && sees(c, by, t));
     let (lens, to) = (cam.map_or(50., |c| c.size), w / 1920.);
     let zoom = w * lens / 36.;
     let Some(c) = cam else {
@@ -225,7 +225,7 @@ fn spot(e: &Eye, world: &Mat, (u, v): (f64, f64), (w, h): (f64, f64)) -> Option<
 }
 
 pub fn corners(tl: &Timeline, c: &Clip, t: f64, size: (f64, f64), k: f64, look: Option<Look>) -> Option<[(f64, f64); 4]> {
-    framed(&eye(tl, t, 0., size, look), tl, c, t, size, k)
+    framed(&eye(tl, &c.dissolves, t, 0., size, look), tl, c, t, size, k)
 }
 
 pub fn framed(e: &Eye, tl: &Timeline, c: &Clip, t: f64, size: (f64, f64), k: f64) -> Option<[(f64, f64); 4]> {
@@ -236,7 +236,7 @@ pub fn framed(e: &Eye, tl: &Timeline, c: &Clip, t: f64, size: (f64, f64), k: f64
 }
 
 pub fn frustum(tl: &Timeline, t: f64, (w, h): (f64, f64), e: &Eye) -> Vec<[(f64, f64); 2]> {
-    let cam = eye(tl, t, 0., (w, h), None);
+    let cam = eye(tl, &[], t, 0., (w, h), None);
     let world = inverse(&cam.view);
     let seen = |(x, y, z): (f64, f64, f64)| spot(e, &mul(&world, &shift(x, y, z)), (0., 0.), (w, h));
     let frame = [(-1., -1.), (1., -1.), (1., 1.), (-1., 1.)].map(|(x, y)| (x * w / 2., y * h / 2., cam.zoom));
@@ -387,7 +387,7 @@ pub fn plane(world: &Mat, e: &Eye, (pw, ph): (usize, usize), (sw, sh): (f64, f64
 mod tests {
     use super::*;
     use crate::{
-        place::leaps,
+        place::{leaps, live},
         tests::{clip, timeline},
     };
 
@@ -408,7 +408,7 @@ mod tests {
     }
 
     fn rest() -> Eye {
-        eye(&timeline(30, (1920, 1080), 1., vec![]), 0., 0., FRAME, None)
+        eye(&timeline(30, (1920, 1080), 1., vec![]), &[], 0., 0., FRAME, None)
     }
 
     // without a camera, a clip at depth 0 sits exactly where it would in 2d, and twice as far away it is half as big
@@ -630,7 +630,7 @@ mod tests {
         for look in [Look::Top, Look::Front, Look::Side] {
             let (q, cone) = (
                 corners(&tl, &tl.clips[0], 0., FRAME, 1., Some(look)).unwrap(),
-                frustum(&tl, 0., FRAME, &eye(&tl, 0., 0., FRAME, Some(look))),
+                frustum(&tl, 0., FRAME, &eye(&tl, &[], 0., 0., FRAME, Some(look))),
             );
             assert!(
                 q.iter().all(inside) && cone.len() == 8 && cone.iter().flatten().all(inside),
@@ -652,7 +652,15 @@ mod tests {
                 pos: fixed(0.5, 0.5),
                 ..clip("rect", r#","depth":0.5"#)
             };
-            eye(&timeline(30, (1920, 1080), 1., vec![flat, cam]), 0., 0., FRAME, Some(Look::Top)).zoom
+            eye(
+                &timeline(30, (1920, 1080), 1., vec![flat, cam]),
+                &[],
+                0.,
+                0.,
+                FRAME,
+                Some(Look::Top),
+            )
+            .zoom
         };
         assert!((top(400.) / top(50.) - 1.).abs() < 1e-9, "{} {}", top(400.), top(50.));
     }
@@ -665,7 +673,7 @@ mod tests {
             pos: fixed(0.5, 0.5),
             ..clip("rect", r#","depth":0"#)
         };
-        let shot = |cam: Clip| eye(&timeline(30, (1920, 1080), 1., vec![cam]), 0., 0., FRAME, None);
+        let shot = |cam: Clip| eye(&timeline(30, (1920, 1080), 1., vec![cam]), &[], 0., 0., FRAME, None);
         let cam = Clip {
             size: 50.,
             ..clip("camera", r#","depth":-1.3888888888888888"#)

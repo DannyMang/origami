@@ -6,6 +6,7 @@ What changed in each version of Origami. The launch screen shows the version you
 
 ### Dec 26
 
+- `dissolve()` between two clips of a `cat` mixes one into the next, like a cross dissolve in Premiere: 1 second unless given a length, centred on the cut, easing in and out, with sound at constant power. The `cat` keeps its length, and each clip keeps its animation where it was; a trimmed video plays the footage outside its trim and holds its end frame where the file has none. The two clips are mixed as whole pictures, so text, shapes, see-through media and groups dissolve without a dip. See [dissolve](arranging.html#dissolve).
 - A video file whose picture starts more than 25 ms after its sound begins at its first picture, as in Premiere Pro: the sound before it is not played and the clip is shorter by that time, in `video` and in `sound`. Before, the picture started at once, its sound came late by the gap, and the last picture was held at the end.
 - A trim on such a file now counts from the first picture, so an existing trim starts later in the file by the gap. One that reached into the last part of the old length can now be past the end and stop the script, as in "trim starts 3.2 seconds in, but late is only 3 seconds long": move the trim earlier by the gap.
 

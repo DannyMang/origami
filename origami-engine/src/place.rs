@@ -1,5 +1,6 @@
 use crate::{pixels::reach, shape, text};
-use origami_lang::{Bend, Clip, Fx, Joint, Kind, Val};
+use origami_lang::{Bend, Clip, Dissolve, Fx, Joint, Kind, Val};
+use std::f64::consts::FRAC_PI_2;
 
 fn spot(c: &Clip, (w, h): (f64, f64), (tw, th): (f64, f64)) -> (f64, f64, f64, f64) {
     let (at, m) = (
@@ -113,7 +114,7 @@ pub fn unseen(c: &Clip, frame: (f64, f64), (tw, th): (f64, f64), f: f64) -> bool
 }
 
 pub fn plain(c: &Clip) -> bool {
-    c.parts.is_empty() && c.shown == Val::Fixed(1.) && steady(c)
+    c.parts.is_empty() && c.shown == Val::Fixed(1.) && c.dissolves.iter().all(|v| !v.4) && steady(c)
 }
 
 fn still(c: &Clip, free: &[&str]) -> bool {
@@ -211,23 +212,26 @@ pub fn live(c: &Clip, t: f64) -> bool {
 }
 
 pub fn opens(c: &Clip, fps: f64) -> f64 {
-    (c.start * fps + 1e-6).round()
+    ((c.start + c.handles.0) * fps + 1e-6).round()
 }
 
 pub fn passed(c: &Clip, t: f64, fps: f64) -> f64 {
     match c.step > 0. {
-        true => ((t - c.start) * fps).round(),
+        true => ((t - c.start - c.handles.0) * fps).round(),
         false => (t * fps + 1e-6).round() - opens(c, fps),
     }
 }
 
 pub fn nth(c: &Clip, t: f64, fps: f64) -> f64 {
-    passed(c, t, fps).clamp(0., (((c.end - c.start) * fps - 1e-6).ceil() - 1.).max(0.))
+    let lead = (c.handles.0 * fps).round();
+    let last = (((c.end - c.start - c.handles.0) * fps - 1e-6).ceil() - 1.).max(0.);
+    passed(c, t, fps).clamp(-lead, last)
 }
 
 pub fn held(c: &Clip, t: f64) -> f64 {
+    let cut = c.start + c.handles.0;
     if c.step > 0. {
-        c.start + ((t - c.start) * c.step + 1e-6).floor() / c.step
+        cut + ((t - cut) * c.step + 1e-6).floor() / c.step
     } else {
         t
     }
@@ -245,14 +249,59 @@ fn ramp(since: f64, left: f64, (a, b): (f64, f64), bend: Bend) -> f64 {
     side(since, a, bend.0).min(side(left, b, bend.1))
 }
 
-pub fn level(c: &Clip, t: f64, heard: bool) -> f64 {
-    let own = ramp(t - c.start, c.end - t, c.fade, c.bend);
-    let veils = c.veils.iter().filter(|v| v.4 || heard);
-    own * veils
-        .map(|v| ramp(t - c.start - v.0, v.1 - (t - c.start), (v.2, v.3), v.5))
-        .product::<f64>()
+fn eased(x: f64, heard: bool) -> f64 {
+    let x = x.clamp(0., 1.);
+    if heard { (x * FRAC_PI_2).sin() } else { x * x * (3. - 2. * x) }
+}
+
+pub fn sounding(c: &Clip) -> impl Iterator<Item = (f64, f64, f64, f64)> {
+    let (first, last) = (
+        (-c.src_in / c.speed).max(0.),
+        if c.total > 0. { (c.total - c.src_in) / c.speed } else { f64::MAX },
+    );
+    c.dissolves.iter().map(move |v| {
+        let (from, to) = (v.0.max(first), v.1.min(last));
+        let (a, b) = (v.0 + v.2 - from, to - (v.1 - v.3));
+        (from, to, a.clamp(0., v.2), b.clamp(0., v.3))
+    })
 }
 
 pub fn alpha(c: &Clip, t: f64) -> f64 {
-    level(c, t, false)
+    let (since, left) = (t - c.start, c.end - t);
+    let own = ramp(since - c.handles.0, left - c.handles.1, c.fade, c.bend);
+    own * c
+        .veils
+        .iter()
+        .filter(|v| v.4)
+        .map(|v| ramp(since - v.0, v.1 - since, (v.2, v.3), v.5))
+        .product::<f64>()
+}
+
+pub fn sees(m: &Clip, by: &[Dissolve], t: f64) -> bool {
+    let cut = m.start + m.handles.0 <= t + 1e-6 && t + 1e-6 < m.end - m.handles.1;
+    let side = |v: &Dissolve| by.iter().find(|b| b.5 == v.5).map(|b| (b.2 > 0.) == (v.2 > 0.));
+    live(m, t) && m.dissolves.iter().all(|v| side(v).unwrap_or(cut))
+}
+
+pub fn mixes(c: &Clip, t: f64) -> impl Iterator<Item = (u32, bool, f64)> {
+    let since = t - c.start;
+    let side = move |v: &Dissolve| match v.2 > 0. {
+        true => (v.5, true, eased((since - v.0) / v.2, false)),
+        false => (v.5, false, eased((v.1 - since) / v.3, false)),
+    };
+    c.dissolves.iter().filter(|v| v.4).map(side).filter(|m| m.2 < 1.)
+}
+
+pub fn level(c: &Clip, t: f64, heard: bool) -> f64 {
+    let since = t - c.start;
+    let side = |d: f64, f: f64| if f > 0. { eased(d / f, heard) } else { 1. };
+    let fades = |(from, to, a, b): (f64, f64, f64, f64)| side(since - from, a).min(side(to - since, b));
+    match heard {
+        true => {
+            let own = ramp(since - c.handles.0, c.end - t - c.handles.1, c.fade, c.bend);
+            let veils = c.veils.iter().map(|v| ramp(since - v.0, v.1 - since, (v.2, v.3), v.5));
+            own * veils.product::<f64>() * sounding(c).map(fades).product::<f64>()
+        }
+        false => alpha(c, t) * mixes(c, t).map(|m| m.2).product::<f64>(),
+    }
 }

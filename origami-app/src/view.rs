@@ -328,7 +328,7 @@ impl Origami {
                     if c.kind == Kind::Image {
                         0.
                     } else {
-                        ((c.src_in + (i as f64 + 0.5) / n as f64 * len * c.speed) / grid).floor() * grid
+                        ((c.src_in + (i as f64 + 0.5) / n as f64 * len * c.speed).max(0.) / grid).floor() * grid
                     }
                 };
                 let thumb = |this: &mut Self, t: f64| match this.asset(format!("{}@{t:.1}", c.src), &c.src, Some(t)) {
@@ -513,7 +513,7 @@ impl Origami {
                 .text_size(px(20.))
                 .child(self.tool("\u{21a9}", cx, |t, _, _| t.undo()))
                 .child(self.tool("\u{21aa}", cx, |t, _, _| t.redo()))
-                .child(self.tool("\u{2715}", cx, |t, _, _| t.delete()))
+                .child(self.tool("\u{2715}", cx, |t, _, cx| t.delete(cx)))
                 .child(self.mic(cx))
         });
         let makers = (wide >= 540.).then(|| {

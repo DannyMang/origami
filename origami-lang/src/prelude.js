@@ -3,8 +3,8 @@
   const S = { fps: 30, size: null, preview: 'auto', proxy: true, shutter: 0 }
   let L = {}, F = new Map(), code = '', at = 0, N = 0, P = [], Q = new Map(), D = 0, W = [1, 1], note, nested = [0, 0]
   const M = new Map(), R = new Map(), V = new Map(), U = new Map(), reads = ['x', 'y', 'scale', 'rotate', 'opacity', 'depth', 'rotateX', 'rotateY'], even = n => Math.round(n / 2) * 2
-  const digits = /^\d+$/, hue = /^#?([\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/i, share = /^[\d.]+%$/, written = 'keys are written keys([0, 0], ["50%", 1], [-0.5, 0])', named = /(?:const|let|var)\s+(\w+)\s*=/, made = 'video sound image model text captions caption color', bare = 'keys rect line path star camera light empty add mul cat stack settings delay bezier'
-  const DAY = 86400, aside = 2, run = Symbol(), calm = Symbol(), late = Symbol(), curved = Symbol(), wait = Symbol(), same = Symbol(), jump = Symbol(), between = Symbol(), rides = Symbol(), stands = Symbol(), owned = Symbol()
+  const digits = /^\d+$/, hue = /^#?([\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/i, share = /^[\d.]+%$/, written = 'keys are written keys([0, 0], ["50%", 1], [-0.5, 0])', named = /(?:const|let|var)\s+(\w+)\s*=/, made = 'video sound image model text captions caption color', bare = 'keys rect line path star camera light empty add mul cat stack dissolve settings delay bezier'
+  const DAY = 86400, aside = 2, run = Symbol(), calm = Symbol(), late = Symbol(), curved = Symbol(), wait = Symbol(), same = Symbol(), jump = Symbol(), between = Symbol(), rides = Symbol(), stands = Symbol(), owned = Symbol(), soft = Symbol()
   const lined = (say, n = at) => n ? `line ${n}: ${say}` : say
   const here = () => +(new Error().stack?.match(/script:(\d+):/)?.[1] ?? 0)
   const must = (ok, say) => { if (!ok) throw new Error(lined(say)) }
@@ -192,7 +192,7 @@
   const ridden = (d, { poses, bounds: [lo, hi], fps }) => {
     const long = Math.max(...hi.map((v, i) => v - lo[i])) || 1, unit = d.size || 0.5, deg = 180 / Math.PI
     const mid = ['x', 'y', 'depth'].map(k => { let f; return T => (f ??= read(d, k, true))(T) })
-    const born = () => (Q.get(d.id) ?? { start: 0 }).start
+    const born = () => script(Q.get(d.id) ?? { start: 0 }).start
     const now = T => poses[Math.min(Math.max(Math.round(d.in * fps + (nearest(T) - nearest(born())) * d.speed), 0), poses.length - 1)]
     const off = (T, i) => (d.size ? now(T)[i * 4 + 3] : (now(T)[i * 4 + 3] - (lo[i] + hi[i]) / 2) / long) * unit
     const put = f => anim('model', (t, n, T) => f(T))
@@ -400,8 +400,9 @@
     for (let o = Object(v); o; o = Object.getPrototypeOf(o)) for (const k of Object.getOwnPropertyNames(o)) if (typeof Object.getOwnPropertyDescriptor(o, k).value === 'function') all.add(k)
     return [...all]
   }
-  const spread = (kids, k, a) => kids.map(c => work(c.$, k, 0, a))
+  const spread = (kids, k, a) => kids.map(c => c.$.mix == null ? work(c.$, k, 0, a) : k === 'speed' ? clip({ ...c.$, mix: c.$.mix / a[0] }) : c)
   const work = (d, k, n, a) => {
+    must(d.mix == null, `${k} does not go on a dissolve: it sits between two clips of a cat as it is, like cat(a, dissolve(), b)`)
     if (nums.has(k) && !Number.isFinite(a[0])) throw new Error(lined(`${k} takes a number`))
     if (n && vets[k]) vets[k](a[0], a[1])
     if (!d.kids && d.kind !== 'text' && (k === 'each' || k === 'shown' && !(d.kind === 'path' && d.size))) throw new Error(lined(k === 'shown' ? 'shown is for text, caption and a path with a width' : 'each is for text and caption'))
@@ -486,15 +487,21 @@
   })
   const group = (cat, k) => line(n => (...kids) => {
     at = n
-    let nest = 1
+    let nest = 1, open, first, shown
     kids.flat().forEach((c, i) => {
       const d = c?.$
       must(d, `${k} takes clips, but item ${i + 1} is not a clip`)
       if (d.nest >= nest) nest = d.nest + 1
+      if (d.mix == null) return [shown, open] = [shown || vid(d), open && !vid(d)]
+      if (!cat || open) throw new Error(lined(cat ? 'two dissolves in a row: a dissolve goes between two clips, like cat(a, dissolve(), b)' : between, d.line))
+      open = true
+      first ??= d.line
     })
+    if (first && !shown) throw new Error(lined('dissolve mixes one picture into the next, and this cat has no clip with a picture: sounds in a cat all start together, so fade each one instead, like .fade(1)', first))
     if (nest > nested[0]) nested = [nest, nested[1] || (nest > 100 ? n : 0)]
     return clip({ cat, kids: kids.flat(), nest })
   })
+  const between = 'dissolve goes between two clips of a cat, like cat(a, dissolve(), b)'
   const pile = group(false, 'stack')
   const out3 = x => 1 - (1 - x) ** 3, tame = f => Object.assign(f, { [calm]: true })
   const eases = {
@@ -679,6 +686,11 @@
     light: leaf((o = {}) => ({ src: '', video: false, audio: false, ...lit(o), label: 'light', depth: -1 })),
     empty: leaf(() => ({ kind: 'empty', src: '', video: false, audio: false, gain: 0, label: 'empty' })),
     cat: group(true, 'cat'),
+    dissolve: line(n => (s = 1) => {
+      at = n
+      must(Number.isFinite(s) && s > 0 && s <= DAY, 'dissolve takes its length in seconds, above 0, like dissolve(0.5)')
+      return clip({ mix: s, line: n })
+    }),
     stack: pile,
   })
   const vid = d => d.kids ? V.get(d) ?? V.set(d, d.kids.some(c => vid(c.$))).get(d) : d.video
@@ -715,7 +727,17 @@
     return [id, how]
   }
   const veil = (veils, fade, from, to, seen) => fade?.some(f => f > 0) ? [...veils, [from, to, Math.min(fade[0], to - from), Math.min(fade[1], to - from), seen, fade[2]]] : veils
+  const grow = (out, k, from, to, lead, tail, stop) => {
+    for (const c of out.slice(k)) {
+      const l = c.start < from + 1e-9 && c.start < stop - 1e-9 ? lead : 0, r = c.end > to - 1e-9 ? Math.min(tail, Math.max(stop - c.end, 0)) : 0, h = c.handles ?? [0, 0]
+      if (c.total && l) c.in = Math.round((c.in - l * c.speed) * 1e9) / 1e9
+      if (l || r) c.cuts ??= [c.start, c.end]
+      ;[c.start, c.end, c.handles] = [c.start - l, c.end + r, [h[0] + l, h[1] + r]]
+    }
+  }
+  const script = c => c.cuts ? { __proto__: c, start: c.cuts[0], end: c.cuts[1] } : c
   const place = (d, t, fill, out, into = 0, stop = Infinity, veils = []) => {
+    if (d.mix != null) throw new Error(lined(between, d.line))
     if (out.length > 1e5) throw new Error(lined('the script makes over 100000 clips: loop or repeat less', d.line))
     if (!d.kids) {
       if (d.pace) throw new Error(d.pace)
@@ -734,13 +756,28 @@
     for (let i = 0; i < d.loop && t + i * D < stop - 1e-9; i++) {
       const s = t + i * D, end = d.dur == null ? stop : upto(s + D, stop)
       if (d.kind) out.push({ __proto__: base, ...d, start: s, end: upto(s + D, stop), into, veils, matte: cut(d, s, upto(D, stop - s), out), id: ++N })
-      const inner = d.kind ? N : into, under = d.kind ? veil(veils.map(v => [...v.slice(0, 4), false, v[5]]), d.fade, s, upto(s + D, stop), false) : veils
-      let p = 0
-      for (const c of d.kids.map(c => c.$)) {
+      const inner = d.kind ? N : into, under = d.kind ? veil(veils.map(v => [...v.slice(0, 4), false, ...v.slice(5)]), d.fade, s, upto(s + D, stop), false) : veils
+      let p = 0, j = 0, joint
+      const kids = d.kids.map(c => c.$), turns = kids.some(c => c.mix != null) && kids.flatMap((c, i) => c.mix == null && vid(c) ? [i] : [])
+      const mix = (a, b) => kids.slice(a + 1, b).find(c => c.mix != null)
+      for (const [i, c] of kids.entries()) {
+        if (c.mix != null) continue
         const seq = d.cat && vid(c), o = (c.at ?? (seq ? p : 0)) + c.shift, n = len(c) ?? Math.max(latest(c), d.cat ? 5 : D - o)
         if (n <= 1e-9 && vid(c)) hint(`${c.label ?? 'a group'} starts at or after the end of its stack, so it is never seen: give it a length, like .for(2)`, c.line)
-        place(c, s + o, n, out, inner, end, under)
-        if (seq) p += n
+        if (!turns || !seq) {
+          place(c, s + o, n, out, inner, end, under)
+          if (seq) p += n
+          continue
+        }
+        const a = mix(turns[j - 1] ?? -1, i), b = mix(i, turns[j + 1] ?? kids.length), next = kids[turns[j + 1]], k = out.length
+        const [lead, tail] = [a ? j ? a.mix / 2 : a.mix : 0, b ? next ? b.mix / 2 : b.mix : 0], [l, r] = [j ? lead : 0, next ? tail : 0], from = s + o - l, to = s + o + n + r
+        for (const [m, takes, room] of [[a, lead, n], [b, tail, n - lead]]) {
+          if (takes > room + 1e-9) throw new Error(lined(`dissolve(${m.mix}) takes ${secs(takes)} of ${c.label ?? 'a group'}, which has ${secs(Math.max(room, 0))} to give: shorten the dissolve or lengthen the clip`, m.line))
+        }
+        place(c, s + o, n, out, inner, end, [...under, ...a ? [[from, to, a.mix, 0, true, soft, j ? joint : ++N]] : [], ...b ? [[from, to, 0, b.mix, true, soft, joint = ++N]] : []])
+        if (l || r) grow(out, k, s + o, s + o + n, l, r, end)
+        p += n
+        j++
       }
     }
   }
@@ -865,6 +902,13 @@
     }
   }
   const sample = (c, v, deep) => {
+    const s = taken(c, v, deep), h = c.handles
+    if (!h || !Array.isArray(s)) return s
+    const lead = h[0], tail = h[1]
+    const n = frames(c.end - c.start), past = x => x + aside + frames(DAY)
+    return [s[0], s[1], [...lead ? [-past(0)] : s[2]?.filter(x => x < 0) ?? [], ...s[2]?.filter(x => x >= 0 && x <= n - 1) ?? [], ...tail ? [past(n - 1)] : s[2]?.filter(x => x > n - 1) ?? []]]
+  }
+  const taken = (c, v, deep) => {
     if (typeof v !== 'function') return v
     const d = c.end - c.start, n = frames(d)
     if (n > 1e7) throw new Error(lined('a value that moves for over 10 million frames is too long: shorten the clip or lower the fps', v.line))
@@ -905,11 +949,12 @@
   }
   const drawn = (c, v) => typeof v === 'function' ? sample(c, v) : Array.isArray(v) ? v.map(x => drawn(c, x)) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, drawn(c, x)])) : v
   const unless = (v, d) => v === d ? undefined : v, zeros = a => a.every(v => v === 0) ? undefined : a
-  const dims = c => {
-    const on = c.veils?.filter(([from, to, a, b, seen]) => (seen && c.video || c.audio && c.gain > 0) && (c.start < from + a - 1e-9 || c.end > to - b + 1e-9))
-    return on?.length ? on.map(([from, to, ...v]) => [from - c.start, to - c.start, ...v]) : undefined
+  const dims = (c, mixed) => {
+    const on = c.veils?.filter(([from, to, a, b, seen, bend]) => (bend === soft) === mixed && (seen && c.video || c.audio && c.gain > 0 || mixed && (c.kind === 'camera' || c.kind === 'light')) && (c.start < from + a - 1e-9 || c.end > to - b + 1e-9))
+    return on?.length ? on.map(([from, to, a, b, seen, bend, id]) => [from - c.start, to - c.start, a, b, seen, mixed ? id : bend]) : undefined
   }
-  const ir = (c, z) => {
+  const ir = (o, z) => {
+    const c = script(o)
     const deep = S.shutter > 0 && (c.depth != null || ['camera', 'model', 'light'].includes(c.kind))
     const scale = sample(c, c.scale, deep), pos = c.pos?.map(v => v == null ? null : sample(c, v, deep)), opacity = sample(c, c.opacity), rotate = sample(c, c.rotate, deep), shown = sample(c, c.shown)
     const parts = c.parts?.map(p => ({ from: p.from, to: p.to, opacity: sample(c, p.opacity), x: sample(c, p.x), y: sample(c, p.y), scale: sample(c, p.scale), rotate: sample(c, p.rotate) })), points = c.points?.map(q => q.map(v => sample(c, v))), fx = c.fx?.map(f => drawn(c, f))
@@ -917,8 +962,8 @@
     const dash = c.dash?.map(v => sample(c, v)), focus = c.focus == null ? undefined : sample(c, c.focus, deep), aim = c.aim?.map(v => sample(c, v, deep))
     if (kid && !within) return
     return {
-      line: c.line, kind: c.kind, src: unless(c.src, ''), w: unless(c.kind === 'group' ? W[0] : c.w ?? 0, 0), h: unless(c.kind === 'group' ? W[1] : c.h ?? 0, 0), id: unless(c.id, 0), into: unless(c.into, 0), start: unless(c.start, 0), end: c.end, src_in: unless(c.in, 0), speed: unless(c.speed, 1), z: unless(z, 0),
-      scale: unless(scale, 1), pos, gain: unless(c.gain, 1), fade: zeros(c.fade.slice(0, 2).map(f => Math.min(f, c.end - c.start))), bend: c.fade[2], veils: dims(c), label: c.label, home: unless(c.home, 0), total: unless(c.total ?? 0, 0),
+      line: c.line, kind: c.kind, src: unless(c.src, ''), w: unless(c.kind === 'group' ? W[0] : c.w ?? 0, 0), h: unless(c.kind === 'group' ? W[1] : c.h ?? 0, 0), id: unless(c.id, 0), into: unless(c.into, 0), start: unless(o.start, 0), end: o.end, src_in: unless(c.in, 0), speed: unless(c.speed, 1), z: unless(z, 0),
+      scale: unless(scale, 1), pos, gain: unless(c.gain, 1), fade: zeros(c.fade.slice(0, 2).map(f => Math.min(f, c.end - c.start))), bend: c.fade[2], veils: dims(o, false), dissolves: dims(o, true), handles: c.handles, label: c.label, home: unless(c.home, 0), total: unless(c.total ?? 0, 0),
       video: unless(c.video, true), audio: unless(c.audio, false), size: unless(c.fov ? 18 * W[1] / W[0] / Math.tan(c.fov / 2) : c.size ?? (c.kind === 'text' ? Math.min(...W) * 44 / 1080 : 0), 0), color: unless(c.color ?? '', ''), font: unless(c.font ?? '', ''), face: c.face, grade: c.grade,
       radius: unless(c.radius ?? 0, 0), ends: zeros(c.ends ?? [0, 0, 0, 0]), background: unless(c.background ?? '', ''), align: unless(c.align ?? '', ''), wrap: unless((c.wrap ?? 0) * W[0], 0),
       opacity: unless(opacity, 1), rotate: unless(rotate, 0), shown: unless(shown, 1),
@@ -931,7 +976,7 @@
   }
   const joints = new Map()
   const rig = c => {
-    const out = [], when = `${nearest(c.start)} ${frames(c.end - c.start)}`
+    const out = [], when = `${nearest(c.start)} ${frames(c.end - c.start)} ${c.handles?.map(h => h > 0)}`
     for (let p = c.parent; p; p = p.parent) {
       const box = joints.get(p) ?? joints.set(p, new Map()).get(p), was = box.get('still') ?? box.get(when)
       if (was) {
@@ -940,7 +985,7 @@
         continue
       }
       const seeks = ['x', 'y', 'depth', 'scale', 'rotate', 'rotateX', 'rotateY'].map(k => read(p, k, true)), [x, y, z, scale, rotate, pitch, yaw] = seeks
-      const from = (Q.get(p.id) ?? { start: 0 }).start, held = f => {
+      const from = script(Q.get(p.id) ?? { start: 0 }).start, held = f => {
         within++
         const v = f.steady && f(from)
         within--
@@ -959,7 +1004,7 @@
   const extent = (d, n, scale, axis) => {
     within++
     try {
-      return __measure(JSON.stringify(ir({ __proto__: base, ...d, start: 0, end: n, scale, pos: null, opacity: 1, rotate: 0, shown: 1, parts: null, parent: null, depth: null, rotateX: 0, rotateY: 0 }, 0)), ...W, axis)
+      return __measure(JSON.stringify(ir({ __proto__: base, ...d, start: 0, end: n, cuts: null, scale, pos: null, opacity: 1, rotate: 0, shown: 1, parts: null, parent: null, depth: null, rotateX: 0, rotateY: 0 }, 0)), ...W, axis)
     } finally {
       within--
     }
@@ -977,7 +1022,7 @@
     }
   }
   const reader = (d, k, mid) => {
-    const s = Q.get(d.id) ?? { start: 0, end: own(d) ?? D }, n = s.end - s.start, seen = [], runs = {}
+    const s = script(Q.get(d.id) ?? { start: 0, end: own(d) ?? D }), n = s.end - s.start, seen = [], runs = {}
     const get = (v, j) => num(v, j / S.fps, n, s.start + j / S.fps)
     const i = ['x', 'y'].indexOf(k), v = i < 0 ? (k === 'rotateX' ? tilt(d) : d[k]) : d.pos?.[i], eager = v?.[calm] === true || v?.[calm] === 'drawn' && (s.video || s.gain > 0)
     const flat = ['empty', 'camera', 'model', 'light'].includes(d.kind), steady = typeof v !== 'function' && (i < 0 || flat || typeof d.scale !== 'function')

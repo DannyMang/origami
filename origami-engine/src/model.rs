@@ -1,7 +1,7 @@
 use crate::{
     export::CEASED,
     memo::{self, films, home},
-    place::{held, leaps, live, nth, opens, passed},
+    place::{held, leaps, nth, opens, passed, sees},
     preview::{known, probe},
     space::{Eye, Mat, eye, inverse, mul, pose},
     text::rgba,
@@ -138,10 +138,15 @@ fn beside(film: &Path) -> impl Iterator<Item = PathBuf> {
 }
 
 pub fn lights<'a>(tl: &'a Timeline, c: &Clip) -> impl Iterator<Item = (&'a Clip, bool)> {
+    let side = |l: &Clip| {
+        l.dissolves
+            .iter()
+            .all(|v| c.dissolves.iter().all(|b| b.5 != v.5 || (b.2 > 0.) == (v.2 > 0.)))
+    };
     let lit = tl
         .clips
         .iter()
-        .filter(|l| l.kind == Kind::Light && l.start < c.end && c.start < l.end);
+        .filter(move |l| l.kind == Kind::Light && l.start < c.end && c.start < l.end && side(l));
     let casts = !c.casts.is_empty();
     lit.take(MOST).map(move |l| (l, casts && l.shadow && l.lamp != "point"))
 }
@@ -193,6 +198,10 @@ fn valued(tl: &Timeline, c: &Clip, f: f64) -> f64 {
     nth(c, when(tl, c, f), tl.fps as f64)
 }
 
+fn lead(tl: &Timeline, c: &Clip) -> f64 {
+    (c.handles.0 * tl.fps as f64).round()
+}
+
 fn frames(tl: &Timeline, c: &Clip) -> usize {
     ((c.end - c.start) * tl.fps as f64).round() as usize + 1
 }
@@ -210,17 +219,18 @@ fn world(c: &Clip, f: f64, (w, h): (f64, f64)) -> Mat {
 }
 
 pub fn view(tl: &Timeline, c: &Clip, (f, ahead): (f64, f64), size: (f64, f64), seen: Option<Eye>) -> (Mat, f64) {
-    let e = seen.unwrap_or_else(|| eye(tl, when(tl, c, f), ahead, size, None));
+    let e = seen.unwrap_or_else(|| eye(tl, &c.dissolves, when(tl, c, f), ahead, size, None));
     (mul(&e.view, &world(c, valued(tl, c, f) + ahead, size)), e.zoom)
 }
 
 fn job(tl: &Timeline, c: &Clip) -> Value {
     let (size, fps, n) = ((tl.size.0 as f64, tl.size.1 as f64), tl.fps as f64, frames(tl, c));
+    let own = |k: usize| k as f64 - lead(tl, c);
     let (zoom, open) = (view(tl, c, (0., 0.), size, None).1, tl.shutter / 360.);
     let views = |ahead: f64| -> Vec<Vec<f64>> {
         let at = |k| {
-            let t = when(tl, c, k as f64);
-            let cam = tl.clips.iter().rev().find(|c| c.kind == Kind::Camera && live(c, t));
+            let t = when(tl, c, own(k));
+            let cam = tl.clips.iter().rev().find(|m| m.kind == Kind::Camera && sees(m, &c.dissolves, t));
             let hops = [
                 leaps(c, nth(c, t, fps), open),
                 cam.map_or(vec![], |m| leaps(m, nth(m, t, fps), open)),
@@ -231,13 +241,13 @@ fn job(tl: &Timeline, c: &Clip) -> Value {
                 (false, false) => a.min(h - 1e-6),
                 _ => a,
             });
-            let (mut m, z) = view(tl, c, (k as f64, ahead), size, None);
+            let (mut m, z) = view(tl, c, (own(k), ahead), size, None);
             m[..2].as_flattened_mut().iter_mut().for_each(|v| *v *= z / zoom);
             m.as_flattened().to_vec()
         };
         (0..n).map(at).collect()
     };
-    let times: Vec<f64> = (0..n).map(|k| c.src_in + k as f64 / fps * c.speed).collect();
+    let times: Vec<f64> = (0..n).map(|k| (c.src_in + own(k) / fps * c.speed).max(0.)).collect();
     let mut job = json!({ "src": c.src, "size": tl.size, "fps": tl.fps, "zoom": zoom, "times": times, "views": views(0.) });
     if open > 0. {
         (job["from"], job["to"], job["span"]) = (views(-open / 2.).into(), views(open / 2.).into(), (open / fps * c.speed).into());
@@ -252,13 +262,13 @@ fn job(tl: &Timeline, c: &Clip) -> Value {
         job["fit"] = true.into();
     }
     let lamps = lights(tl, c).map(|(l, casts)| {
-        let (seen, ends) = (|k: usize| lit(tl, c, l, (k as f64, 0.), size), lit(tl, c, l, (0., 0.), size).1);
+        let (seen, ends) = (|k: usize| lit(tl, c, l, (own(k), 0.), size), lit(tl, c, l, (0., 0.), size).1);
         let views: Vec<Vec<f64>> = (0..n)
-            .map(|k| mul(&seen(k).0, &world(c, valued(tl, c, k as f64), size)).as_flattened().to_vec())
+            .map(|k| mul(&seen(k).0, &world(c, valued(tl, c, own(k)), size)).as_flattened().to_vec())
             .collect();
         let color = rgba(&l.color).map(|v| (v as f64 / 255.).powf(2.2));
         let mut lamp = json!({ "kind": l.lamp, "color": color[..3], "power": l.power, "cone": l.size, "views": views });
-        let lit = |k: usize| live(l, when(tl, c, k.min(n.saturating_sub(2)) as f64));
+        let lit = |k: usize| sees(l, &c.dissolves, when(tl, c, own(k.min(n.saturating_sub(2)))));
         if !(0..n).all(lit) {
             lamp["powers"] = (0..n).map(|k| if lit(k) { l.power } else { 0. }).collect();
         }
@@ -451,7 +461,7 @@ fn render(tool: Option<PathBuf>, key: u64, run: u64, mut job: Value, all: &[Path
 }
 
 fn still(tl: &Timeline, c: &Clip, at: f64) -> (u64, usize) {
-    let k = (passed(c, held(c, at), tl.fps as f64).max(0.) as usize).min(frames(tl, c) - 1);
+    let k = ((passed(c, held(c, at), tl.fps as f64) + lead(tl, c)).max(0.) as usize).min(frames(tl, c) - 1);
     let mut h = DefaultHasher::new();
     (key(tl, c), k).hash(&mut h);
     (h.finish(), k)
@@ -697,6 +707,30 @@ mod tests {
         assert!(lit(24).is_array() && lit(24) == lit(23) && lit(23) != lit(22));
         let lit = |f| super::lit(&tl, &model, &sun, (f, 0.), (1920., 1080.)).0;
         assert!(lit(24.) == lit(23.) && lit(23.) != lit(22.));
+    }
+
+    // the film of a model beside dissolves counts its values from the cut and holds the first and the last of them
+    // outside the cuts, sharp under motion blur, and its own time in the file runs on from before the cut
+    #[test]
+    fn the_film_holds_outside_the_cuts() {
+        let marks = vec![-20., 40.];
+        let model = Clip {
+            start: 0.5,
+            end: 2.5,
+            handles: (0.5, 0.5),
+            src_in: 1.,
+            pos: (Some(Val::Frames(0, (0..24).map(|i| i as f32 / 24.).collect(), marks)), None),
+            ..clip("model", r#","depth":0"#)
+        };
+        let mut tl = timeline(24, (1920, 1080), 3., vec![model.clone()]);
+        tl.shutter = 180.;
+        assert_eq!([12., 24., 47., 59.].map(|f| still(&tl, &model, f / 24.).1), [0, 12, 35, 47]);
+        let job = &job(&tl, &model);
+        let [now, from, to] = ["views", "from", "to"].map(|side| move |k: usize| &job[side][k]);
+        assert!((0..12).chain(36..49).all(|k| now(k) == from(k) && now(k) == to(k)));
+        assert!((0..12).all(|k| now(k) == now(12)) && (36..49).all(|k| now(k) == now(35)));
+        assert!((13..35).all(|k| from(k) != now(k) && now(k) != to(k) && now(k) != now(k + 1)));
+        assert_eq!([0, 12, 24].map(|k| job["times"][k].as_f64().unwrap()), [0.5, 1., 1.5]);
     }
 
     // a model() one metre wide fills the frame width, the right way up and not mirrored,

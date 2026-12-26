@@ -1,5 +1,6 @@
 use crate::{
     Origami,
+    clip::cut,
     knob::{TRACK, rail},
     motion::{ATTRS, EASES, Form, Key, Pull, Row, bend, curve, handle, secs},
     scene::{FOOT, LEAD, lozenge, option, tick, title, track},
@@ -32,7 +33,7 @@ impl Origami {
             let told = "select a clip and click a diamond to key a property: its curve shows here";
             return hint(told).p_3();
         };
-        let (d, pan, fps, z, start, len) = (self.span(), self.pan, self.fps(), c.z, c.start, c.end - c.start);
+        let (d, pan, fps, z, (start, len)) = (self.span(), self.pan, self.fps(), c.z, cut(c));
         let ((lo, hi), room) = (self.reach(c, rows), (self.dock - RULER - FOOT - TOP - BASE).max(1.));
         let y = move |v: f64| TOP + (1. - (v - lo) / (hi - lo)) as f32 * room;
         let x = move |t: f64| relative(((t - pan) / d) as f32);
@@ -186,10 +187,10 @@ impl Origami {
         let rows = self.rows(c);
         let row = rows.iter().find(|r| r.name == name)?;
         let Form::Keyed(keys) = &row.form else { return None };
-        let (k, len, (lo, hi)) = (keys.get(i)?, c.end - c.start, self.swing(c, row));
+        let (k, (start, len), (lo, hi)) = (keys.get(i)?, cut(c), self.swing(c, row));
         let (w, h) = (f32::from(window.viewport_size().width), f32::from(window.viewport_size().height));
         let at = secs(&k.time, len);
-        let x = LEAD + ((c.start + at - self.pan) / self.per_px(window)) as f32 - 24.;
+        let x = LEAD + ((start + at - self.pan) / self.per_px(window)) as f32 - 24.;
         let y = h - self.dock - 66. - CARD;
         let slider = |label: &str, part: f64, text: String, gain: [f64; 3]| {
             rail(label.into(), part.clamp(0., 1.) as f32, text).on_mouse_down(

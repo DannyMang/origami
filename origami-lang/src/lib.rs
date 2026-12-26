@@ -22,7 +22,7 @@ pub use disk::{load, save};
 pub use error::Error;
 pub use fonts::fonts;
 pub use grade::{Curves, Grade, Secondary, Vignette, Wheels};
-pub use ir::{Bend, Clip, Fx, Joint, Kind, Part, Timeline, Val, Veil};
+pub use ir::{Bend, Clip, Dissolve, Fx, Joint, Kind, Part, Timeline, Val, Veil};
 pub use picture::picture;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -2622,6 +2622,73 @@ text('a').for(2).pos(t => k(t), (t, d) => half(t, d)).opacity(k(0.5))");
         let t = tl("stack(text('a').for(100), text('b').for(1).at(95).shift('-1:30'), text('c').for(1).at('1:00').shift(' -0:05.5'))");
         let span: Vec<_> = t.clips.iter().map(|c| (c.start, c.end)).collect();
         assert_eq!(span, [(0., 100.), (5., 6.), (54.5, 55.5)]);
+    }
+
+    // a dissolve leaves a cat as long as it was: the clips beside it each grow half its length towards the other and
+    // say so, one at an end of the cat grows nothing, both clips name the dissolve they share, a length given to the
+    // cat still ends the clips inside, a fade is no longer than its clip between the cuts, and a camera or light
+    // inside a side names its dissolve too; a dissolve outside a cat, two in a row, one with a method, one in a cat
+    // with no picture or one longer than its clips is an error on its line
+    #[test]
+    fn dissolves_keep_the_length() {
+        let t = tl("cat(text('a').for(2), dissolve(), text('b').for(2), dissolve(0.5), color('#000').for(3), dissolve())");
+        let span: Vec<_> = t.clips.iter().map(|c| (c.start, c.end, c.handles)).collect();
+        assert_eq!(span, [(0., 2.5, (0., 0.5)), (1.5, 4.25, (0.5, 0.25)), (3.75, 7., (0.25, 0.))]);
+        assert_eq!(t.duration, 7.);
+        let sides = |n: usize| t.clips[n].dissolves.iter().map(|v| (v.0, v.1, v.2, v.3, v.4)).collect::<Vec<_>>();
+        assert_eq!(sides(0), [(0., 2.5, 0., 1., true)]);
+        assert_eq!(sides(1), [(0., 2.75, 1., 0., true), (0., 2.75, 0., 0.5, true)]);
+        assert_eq!(sides(2), [(0., 3.25, 0.5, 0., true), (0., 3.25, 0., 1., true)]);
+        let id = |n: usize, i: usize| t.clips[n].dissolves[i].5;
+        assert!(id(0, 0) == id(1, 0) && id(1, 1) == id(2, 0) && id(0, 0) != id(1, 1) && id(2, 1) != id(2, 0));
+        let plain = tl("cat(text('a').for(2), text('b').for(2))");
+        assert!(plain.clips.iter().all(|c| c.dissolves.is_empty() && c.handles == (0., 0.)));
+        let nested = tl("cat(text('a').for(2), dissolve(), stack(color('#000').for(2), text('b').at(1)), dissolve(), text('c').for(2))");
+        let span: Vec<_> = nested.clips.iter().map(|c| (c.start, c.end)).collect();
+        assert_eq!(span, [(0., 2.5), (1.5, 4.5), (3., 4.5), (3.5, 6.)]);
+        let cut = tl("cat(color('#f00').for(2), dissolve(), color('#00f').for(2)).for(2.2)");
+        let ends: Vec<_> = cut.clips.iter().map(|c| (c.start, c.end)).collect();
+        assert_eq!((cut.duration, ends), (2.2, vec![(0., 2.2), (1.5, 2.2)]));
+        let long = tl("cat(text('a').for(2), dissolve(), text('b').for(2).fade(3), dissolve(), text('c').for(2))");
+        assert_eq!(long.clips[1].fade, (2., 2.));
+        let shots = tl("cat(stack(camera(), light(), text('a').for(2)), dissolve(), stack(camera(), text('b').for(2)))");
+        let rigs = shots.clips.iter().filter(|c| matches!(c.kind, Kind::Camera | Kind::Light));
+        let sides: Vec<_> = rigs.map(|c| (c.start, c.end, c.dissolves[0].2 > 0., c.dissolves[0].5)).collect();
+        let id = shots.clips[2].dissolves[0].5;
+        assert_eq!(sides, [(0., 2.5, false, id), (0., 2.5, false, id), (1.5, 4., true, id)]);
+        let dir = scratch("dissolves");
+        let between = "dissolve goes between two clips of a cat, like cat(a, dissolve(), b)";
+        for (src, want) in [
+            ("stack(text('a'),\n  dissolve())", format!("line 2: {between}")),
+            ("text('a')\ndissolve()", format!("line 2: {between}")),
+            (
+                "cat(text('a'),\n  dissolve(), dissolve(), text('b'))",
+                "line 2: two dissolves in a row: a dissolve goes between two clips, like cat(a, dissolve(), b)".into(),
+            ),
+            (
+                "cat(empty().for(2),\n  dissolve(), empty().for(2))",
+                "line 2: dissolve mixes one picture into the next, and this cat has no clip with a picture: sounds in a cat all start together, so fade each one instead, like .fade(1)".into(),
+            ),
+            (
+                "cat(text('a'), dissolve()\n  .for(2), text('b'))",
+                "line 2: for does not go on a dissolve: it sits between two clips of a cat as it is, like cat(a, dissolve(), b)".into(),
+            ),
+            (
+                "cat(text('a').for(1),\n  dissolve(3),\n  text('b').for(4))",
+                "line 2: dissolve(3) takes 1.5 seconds of a, which has 1 second to give: shorten the dissolve or lengthen the clip".into(),
+            ),
+            (
+                "const b = text('b').for(1)\ncat(text('a').for(4), dissolve(),\n  b, dissolve(1.5), text('c').for(4))",
+                "line 3: dissolve(1.5) takes 0.75 seconds of b, which has 0.5 seconds to give: shorten the dissolve or lengthen the clip"
+                    .into(),
+            ),
+            (
+                "cat(text('a'), dissolve(0), text('b'))",
+                "line 1: dissolve takes its length in seconds, above 0, like dissolve(0.5)".into(),
+            ),
+        ] {
+            assert_eq!(fails(&dir, src), want, "{src}");
+        }
     }
 
     // .for() on a group cuts the clips inside at its end, .loop() repeats the whole group, and .trim() on
