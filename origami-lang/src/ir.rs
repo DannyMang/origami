@@ -172,7 +172,7 @@ impl Joint {
 
 pub type Bend = (f64, f64, u32);
 pub type Veil = (f64, f64, f64, f64, bool, Bend);
-pub type Dissolve = (f64, f64, f64, f64, bool);
+pub type Dissolve = (f64, f64, f64, f64, bool, u32);
 
 fn even() -> Bend {
     (0.5, 0.5, 0)

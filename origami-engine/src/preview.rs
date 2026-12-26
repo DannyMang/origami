@@ -7,7 +7,8 @@ use crate::{
     model::{Film, SIDE, deep, lights, lit, look, shade, view},
     pixels::{KEPT, Level, Small, blit, crop, halvings, join, lift, meet, nudge, shows, solid, spin, straight, under, wider, wipe},
     place::{
-        alpha, drifts, frozen, grown, held, inky, live, nth, part, place, plain, seat, stays, steady, unmoved, unseen, values, within,
+        alpha, drifts, frozen, grown, held, inky, level, live, mixes, nth, part, place, plain, seat, stays, steady, unmoved, unseen,
+        values, within,
     },
     shade::{Lamp, Lens, Map, Sheds, Up, inked, up},
     shape,
@@ -54,6 +55,8 @@ type Spot = (u32, (usize, usize), u64, Option<(u64, bool, bool, u32)>);
 type Trail = (Vec<[Option<Stamp>; 4]>, bool, HashSet<String>, HashSet<Spot>);
 type Flat3<'a> = (&'a Clip, f64, f64, bool, Arc<Mips>, (f64, f64), (f64, f64), Option<Arc<Depth>>);
 type Mask<'a> = (Vec<&'a Clip>, Vec<u8>, [usize; 4]);
+type Set<'a> = (u32, &'a [(u32, bool)]);
+type Side = (Vec<u8>, [usize; 4], f64, bool);
 type Cut = (Px, [usize; 4], (bool, bool), Option<Arc<Mips>>);
 
 type Info = (
@@ -122,6 +125,36 @@ fn far(src: &str) -> bool {
 fn seen(c: &Clip, (pw, ph): (usize, usize), k: f64) -> (usize, usize, [usize; 4]) {
     let (tw, th, x, y) = place(c, (pw as f64, ph as f64), k);
     (tw as usize, th as usize, part(c, (tw, th, x, y), (pw, ph)))
+}
+
+fn blend(out: &mut [u8], w: usize, parts: &[Option<Side>; 2]) -> [usize; 4] {
+    let [gone, come] = parts.each_ref().map(Option::as_ref);
+    let [x0, y0, x1, y1] = join(gone.map_or([0; 4], |p| p.1), come.map_or([0; 4], |p| p.1));
+    let paint = |from: usize, rows: &mut [u8]| {
+        for (y, line) in (y0 + from / (w * 4)..).zip(rows.chunks_exact_mut(w * 4)) {
+            let row = (y * w + x0) * 4..(y * w + x1) * 4;
+            let sides = [gone, come].map(|p| p.filter(|p| p.1[1] <= y && y < p.1[3]).map(|p| (&p.0[row.clone()], p.2, p.3)));
+            for (n, d) in line[x0 * 4..x1 * 4].chunks_exact_mut(4).enumerate() {
+                let at = |part: usize, whole: bool| {
+                    let side = sides[part].filter(|l| l.2 == whole);
+                    side.map_or(([0.; 4], 0.), |(px, k, _)| (array::from_fn(|i| px[n * 4 + i] as f64), k))
+                };
+                let (was, (f, left), (t, risen)): ([f64; 4], _, _) = (array::from_fn(|i| d[i] as f64), at(0, false), at(1, false));
+                let left = left.min(1. - risen * t[3] / 255.);
+                let under = 1. - (f[3] * left + t[3] * risen) / 255.;
+                let mut now: [f64; 4] = array::from_fn(|i| f[i] * left + t[i] * risen + was[i] * under);
+                for (px, k) in [at(0, true), at(1, true)] {
+                    (0..4).for_each(|i| now[i] += k * (px[i] - was[i]));
+                }
+                (0..4).for_each(|i| d[i] = (now[i] + 0.5).clamp(0., 255.) as u8);
+            }
+        }
+    };
+    match (x1 - x0) * (y1 - y0) < 1 << 16 {
+        true => paint(0, &mut out[y0 * w * 4..y1 * w * 4]),
+        false => spread(&mut out[y0 * w * 4..y1 * w * 4], w * 4, paint),
+    }
+    [x0, y0, x1, y1]
 }
 
 fn bytes(key: &Key) -> usize {
@@ -992,7 +1025,7 @@ impl Preview {
             let [i, j] = [at, to].map(|t| nth(c, t, fps) as usize);
             let cell = |t: f64| Self::cell(c, t, tl.fps, (0, 0, [0; 4]), false);
             live(c, a) != live(c, b)
-                || alpha(c, at) != alpha(c, to)
+                || level(c, at, false) != level(c, to, false)
                 || i != j && !unmoved(c, i.saturating_sub(open), j + open)
                 || c.matte.as_ref().is_some_and(|m| !Self::repeats(tl, m.0, (a, b), last))
                 || match c.kind {
@@ -1444,7 +1477,7 @@ impl Preview {
                 let (mut px, calm) = (reuse(&mut self.blank, size.0 * size.1 * 4), std::mem::take(&mut self.rough));
                 let names = |pv: &Self| pv.stills.keys().chain(pv.texts.keys()).cloned().collect::<HashSet<_>>();
                 let (had, spots) = (names(self), self.groups[0].keys().copied().collect::<HashSet<_>>());
-                let drawn = match meet(self.draw(&mut px, tl, t, size, k, c.id), whole) {
+                let drawn = match meet(self.draw(&mut px, tl, t, size, k, (c.id, &[])), whole) {
                     [x0, y0, x1, y1] if most(x1.saturating_sub(x0), y1.saturating_sub(y0)) => whole,
                     part => part,
                 };
@@ -2407,13 +2440,17 @@ impl Preview {
         Some((px, far, shades.collect::<Option<_>>()?))
     }
 
-    fn draw(&mut self, out: &mut [u8], tl: &Timeline, t: f64, (pw, ph): (usize, usize), k: f64, into: u32) -> [usize; 4] {
+    fn draw(&mut self, out: &mut [u8], tl: &Timeline, t: f64, (pw, ph): (usize, usize), k: f64, (into, sides): Set) -> [usize; 4] {
+        let side = |c: &Clip, n: usize| mixes(c, t).nth(n);
+        let sided = |c: &&Clip| mixes(c, t).map(|m| (m.0, m.1)).take(sides.len()).eq(sides.iter().copied());
         let drawn = |c: &&Clip| c.into == into && c.scale.max() > 0. && (c.kind != Kind::Text || c.size > 0.);
-        let (all, mut deep): (Vec<&Clip>, _) = (tl.clips.iter().filter(|c| c.video && live(c, t)).filter(drawn).collect(), 0);
+        let on = tl.clips.iter().filter(|c| c.video && live(c, t));
+        let (all, mut deep): (Vec<&Clip>, _) = (on.filter(drawn).filter(sided).collect(), 0);
+        let mixed = !sides.is_empty() || all.iter().any(|c| side(c, 0).is_some());
         let (mut used, mut own, mut mask): (_, (Vec<u8>, _), Mask) = ([0; 4], Default::default(), Default::default());
         let (size, poses) = (
             (pw, ph, k.to_bits()),
-            match into == 0 && self.look.is_none() {
+            match into == 0 && self.look.is_none() && !mixed {
                 true => all.iter().map_while(|c| rests(tl, c, t)).collect(),
                 false => vec![],
             },
@@ -2430,6 +2467,7 @@ impl Preview {
             .collect();
         let files: Vec<_> = cast.iter().map(|c| dated(c)).collect();
         if into == 0
+            && !mixed
             && let Some(b) = self.backdrop.take()
             && b.1 == size
             && b.0.iter().eq(cast.iter().copied())
@@ -2441,7 +2479,7 @@ impl Preview {
             (deep, self.backdrop) = (still, Some(b));
         }
         let (mut over, mut top, mut room) = (vec![vec![]; all.len()], vec![], 1 << 27);
-        for j in (if self.look.is_none() { still } else { all.len() }..all.len()).rev() {
+        for j in (if self.look.is_none() && !mixed { still } else { all.len() }..all.len()).rev() {
             over[j].clone_from(&top);
             if j > still {
                 wider(&mut top, self.cover(all[j], tl, t, (pw, ph), k, &mut room));
@@ -2449,6 +2487,30 @@ impl Preview {
         }
         for (j, c) in all.iter().enumerate() {
             if j < deep || self.look.is_some() && c.depth.is_none() {
+                continue;
+            }
+            if let Some((id, ..)) = side(c, sides.len()) {
+                let both = |m: &&&Clip| side(m, sides.len()).is_some_and(|m| m.0 == id);
+                deep = j + all[j..].iter().take_while(both).count();
+                let weigh = |incoming: bool| all[j..deep].iter().filter_map(|m| side(m, sides.len())).find(|m| m.1 == incoming);
+                let parts = [false, true].map(|incoming| {
+                    weigh(incoming).map(|m| {
+                        let whole = all[j..deep]
+                            .iter()
+                            .any(|c| c.blend == "multiply" && side(c, sides.len()).is_some_and(|m| m.1 == incoming));
+                        let (mut px, set) = (reuse(&mut self.blank, out.len()), [sides, &[(id, incoming)]].concat());
+                        if whole {
+                            px.copy_from_slice(out);
+                        }
+                        let dirty = self.draw(&mut px, tl, t, (pw, ph), k, (into, &set));
+                        (px, dirty, m.2, whole)
+                    })
+                });
+                used = join(used, blend(out, pw, &parts));
+                for (mut px, dirty, ..) in parts.into_iter().flatten().filter(|p| !p.3) {
+                    wipe(&mut px, pw, dirty);
+                    self.blank.push(px);
+                }
                 continue;
             }
             if c.depth.is_some() {
@@ -2541,7 +2603,7 @@ impl Preview {
             true => mask.1 = reuse(&mut self.blank, pw * ph * 4),
             false => wipe(&mut mask.1, pw, mask.2),
         }
-        mask.2 = self.draw(&mut mask.1, tl, t, (pw, ph), k, id);
+        mask.2 = self.draw(&mut mask.1, tl, t, (pw, ph), k, (id, &[]));
         mask.0 = cast;
         true
     }
@@ -2663,7 +2725,7 @@ impl Preview {
             .extend(was.0.into_values().flatten().filter_map(|px| Arc::try_unwrap(px).ok()));
         self.seen = None;
         self.filmed.clear();
-        self.draw(&mut out, tl, t, (pw, ph), k, 0);
+        self.draw(&mut out, tl, t, (pw, ph), k, (0, &[]));
         let reels = films();
         self.decoders
             .retain(|(k, _)| !Path::new(&k.0).starts_with(&reels) || self.filmed.contains(&k.0));

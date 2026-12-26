@@ -1324,9 +1324,60 @@ stack(color('#000000'), video('w.mp4').scale(0.8).pos(-0.5, 0), video('w.mp4').s
             let made: Vec<u8> = grays(&out).chunks(64 * 36).map(|f| f[18 * 64 + 32]).collect();
             assert_eq!(made.len(), n, "{src}");
             let per = (made[n - 1] as f64 - made[0] as f64) / (shown[n - 1] as f64 - shown[0] as f64);
-            let fits = |(a, b): (&u8, &u8)| (made[0] as f64 + (*a as f64 - shown[0] as f64) * per - *b as f64).abs() < 4.;
+            let fits = |(a, b): (&u8, &u8)| (made[0] as f64 + (*a as f64 - shown[0] as f64) * per - *b as f64).abs() < 2.5;
             assert!(shown.iter().zip(&made).all(fits), "{src}: {shown:?} {made:?}");
         }
+    }
+
+    // a dissolve mixes the whole picture of the clip before it into the whole picture of the clip after it: a clip
+    // that covers part of the frame, a merged group with its own scale, a clip that multiplies or a clip moved away
+    // from the cut never dips or leaves the other clip to vanish in one frame
+    #[test]
+    fn dissolves_mix_whole_pictures() {
+        let _tidy = TIDY.read();
+        let dir = scratch("dissolve-whole");
+        let ramp = "color=black:s=64x36:r=30:d=4,geq=lum='16+floor(N*1.84)':cb=128:cr=128";
+        film(
+            &dir.join("n.mp4"),
+            ramp,
+            &["-c:v", "mpeg4", "-q:v", "1", "-g", "1", "-pix_fmt", "yuv420p"],
+        );
+        let tl = |src: &str| script(&dir, &format!("settings({{ size: [64, 36] }})\n{src}"));
+        let mut pv = Preview::default();
+        let mut run = |src: &str, at: usize| -> Vec<f64> {
+            let tl = tl(src);
+            let n = (tl.duration * 30.).round() as usize;
+            (0..n).map(|k| pv.frame(&tl, k as f64 / 30., (64, 36))[at * 4] as f64).collect()
+        };
+        let (mid, corner) = (18 * 64 + 32, 2 * 64 + 2);
+        let grey = run(
+            "cat(color('#808080').for(2), dissolve(), rect(32, 36, { color: '#808080' }).for(2))",
+            mid,
+        );
+        assert!(grey.iter().all(|v| (v - 128.).abs() <= 1.), "{grey:?}");
+        let moved = run(
+            "const v = video('n.mp4')\ncat(v.trim(1, 2), dissolve(), v.trim(2, 3).shift(0.5))",
+            mid,
+        );
+        let jumps = |px: &[f64]| px.windows(2).map(|p| (p[0] - p[1]).abs()).fold(0., f64::max);
+        assert!(moved.len() == 75 && jumps(&moved) < 20., "{moved:?}");
+        for group in [
+            "stack(color('#000'), text('x')).merge().scale(0.5).for(2)",
+            "cat(text('x').for(1), color('#000').for(1))",
+            "stack(text('x').for(2), color('#000').for(1).at(1))",
+            "color('#000').for(2).opacity(0)",
+        ] {
+            let edge = run(&format!("cat(color('#fff').for(2), dissolve(), {group})"), corner);
+            assert!(
+                edge[44] == 255. && edge[74] < 8. && edge[75] == 0. && jumps(&edge) < 20.,
+                "{group}: {edge:?}"
+            );
+        }
+        let dark = "stack(color('#204060').for(4), cat(color('#fff').for(2), dissolve(), color('#808080').for(2).blend('multiply')))";
+        let dark = run(dark, mid);
+        assert!(dark[44] == 255. && jumps(&dark) < 20. && (dark[100] - 48.).abs() <= 1., "{dark:?}");
+        let faded = run("cat(color('#fff').for(2), dissolve(), color('#000').for(2).fade(2))", mid);
+        assert!(jumps(&faded) < 20. && faded[74] < 8., "{faded:?}");
     }
 
     // a dissolve beside a clip leaves the clip's own clock alone: its keys, "100%" and functions of time count from

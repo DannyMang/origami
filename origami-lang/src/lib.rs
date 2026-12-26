@@ -22,7 +22,7 @@ pub use disk::{load, save};
 pub use error::Error;
 pub use fonts::fonts;
 pub use grade::{Curves, Grade, Secondary, Vignette, Wheels};
-pub use ir::{Bend, Clip, Fx, Joint, Kind, Part, Timeline, Val, Veil};
+pub use ir::{Bend, Clip, Dissolve, Fx, Joint, Kind, Part, Timeline, Val, Veil};
 pub use picture::picture;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -2494,17 +2494,21 @@ text('a').for(2).pos(t => k(t), (t, d) => half(t, d)).opacity(k(0.5))");
     }
 
     // a dissolve leaves a cat as long as it was: the clips beside it each grow half its length towards the other and
-    // say so, one at an end of the cat grows nothing, and a clip that fills the frame comes in over a whole one;
-    // a dissolve outside a cat, two in a row, one with a method or one longer than its clips is an error on its line
+    // say so, one at an end of the cat grows nothing, both clips name the dissolve they share, and a length given to
+    // the cat still ends the clips inside; a dissolve outside a cat, two in a row, one with a method, one in a cat
+    // with no picture or one longer than its clips is an error on its line
     #[test]
     fn dissolves_keep_the_length() {
         let t = tl("cat(text('a').for(2), dissolve(), text('b').for(2), dissolve(0.5), color('#000').for(3), dissolve())");
         let span: Vec<_> = t.clips.iter().map(|c| (c.start, c.end, c.handles)).collect();
         assert_eq!(span, [(0., 2.5, (0., 0.5)), (1.5, 4.25, (0.5, 0.25)), (3.75, 7., (0.25, 0.))]);
         assert_eq!(t.duration, 7.);
-        assert_eq!(t.clips[0].dissolves, [(0., 2.5, 0., 1., true)]);
-        assert_eq!(t.clips[1].dissolves, [(0., 2.75, 1., 0., true)]);
-        assert_eq!(t.clips[2].dissolves, [(0., 3.25, 0.5, 0., true), (0., 3.25, 0., 1., true)]);
+        let sides = |n: usize| t.clips[n].dissolves.iter().map(|v| (v.0, v.1, v.2, v.3, v.4)).collect::<Vec<_>>();
+        assert_eq!(sides(0), [(0., 2.5, 0., 1., true)]);
+        assert_eq!(sides(1), [(0., 2.75, 1., 0., true), (0., 2.75, 0., 0.5, true)]);
+        assert_eq!(sides(2), [(0., 3.25, 0.5, 0., true), (0., 3.25, 0., 1., true)]);
+        let id = |n: usize, i: usize| t.clips[n].dissolves[i].5;
+        assert!(id(0, 0) == id(1, 0) && id(1, 1) == id(2, 0) && id(0, 0) != id(1, 1) && id(2, 1) != id(2, 0));
         let plain = tl("cat(text('a').for(2), text('b').for(2))");
         assert!(plain.clips.iter().all(|c| c.dissolves.is_empty() && c.handles == (0., 0.)));
         let nested = tl("cat(text('a').for(2), dissolve(), stack(color('#000').for(2), text('b').at(1)), dissolve(), text('c').for(2))");

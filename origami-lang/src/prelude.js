@@ -755,8 +755,8 @@
     for (let i = 0; i < d.loop && t + i * D < stop - 1e-9; i++) {
       const s = t + i * D, end = d.dur == null ? stop : upto(s + D, stop)
       if (d.kind) out.push({ __proto__: base, ...d, start: s, end: upto(s + D, stop), into, veils, matte: cut(d, s, upto(D, stop - s), out), id: ++N })
-      const inner = d.kind ? N : into, under = d.kind ? veil(veils.map(v => [...v.slice(0, 4), false, v[5]]), d.fade, s, upto(s + D, stop), false) : veils
-      let p = 0, j = 0
+      const inner = d.kind ? N : into, under = d.kind ? veil(veils.map(v => [...v.slice(0, 4), false, ...v.slice(5)]), d.fade, s, upto(s + D, stop), false) : veils
+      let p = 0, j = 0, joint
       const kids = d.kids.map(c => c.$), turns = kids.some(c => c.mix != null) && kids.flatMap((c, i) => c.mix == null && vid(c) ? [i] : [])
       const mix = (a, b) => kids.slice(a + 1, b).find(c => c.mix != null)
       for (const [i, c] of kids.entries()) {
@@ -773,7 +773,7 @@
         for (const [m, takes, room] of [[a, lead, n], [b, tail, n - lead]]) {
           if (takes > room + 1e-9) throw new Error(lined(`dissolve(${m.mix}) takes ${secs(takes)} of ${c.label ?? 'a group'}, which has ${secs(Math.max(room, 0))} to give: shorten the dissolve or lengthen the clip`, m.line))
         }
-        place(c, s + o, n, out, inner, end, [...under, ...a ? [[from, to, a.mix, 0, true, soft]] : [], ...b ? [[from, to, 0, b.mix, next ?? true, soft]] : []])
+        place(c, s + o, n, out, inner, end, [...under, ...a ? [[from, to, a.mix, 0, true, soft, j ? joint : ++N]] : [], ...b ? [[from, to, 0, b.mix, true, soft, joint = ++N]] : []])
         if (l || r) grow(out, k, s + o, s + o + n, l, r, end)
         p += n
         j++
@@ -914,12 +914,9 @@
   }
   const drawn = (c, v) => typeof v === 'function' ? sample(c, v) : Array.isArray(v) ? v.map(x => drawn(c, x)) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, drawn(c, x)])) : v
   const unless = (v, d) => v === d ? undefined : v, zeros = a => a.every(v => v === 0) ? undefined : a
-  const fills = d => d.kids ? d.kids.some(c => fills(c.$)) : d.video && d.scale === 1 && d.opacity === 1 && d.rotate === 0 && !d.pos && !d.matte && !d.parent && !d.blend && d.depth == null
-    && (d.kind === 'color' ? /^#?([\da-f]{3}){1,2}$/i.test(d.src) : (d.kind === 'video' || d.kind === 'image') && d.w * W[1] === d.h * W[0])
   const dims = (c, mixed) => {
-    const all = c.veils?.filter(v => (v[5] === soft) === mixed).map(([from, to, a, b, seen, bend]) => [from, to, a, b, mixed ? seen === true || !!seen && !fills(seen) : seen, bend])
-    const on = all?.filter(([from, to, a, b, seen]) => (seen && c.video || c.audio && c.gain > 0) && (c.start < from + a - 1e-9 || c.end > to - b + 1e-9))
-    return on?.length ? on.map(([from, to, ...v]) => [from - c.start, to - c.start, ...mixed ? v.slice(0, 3) : v]) : undefined
+    const on = c.veils?.filter(([from, to, a, b, seen, bend]) => (bend === soft) === mixed && (seen && c.video || c.audio && c.gain > 0) && (c.start < from + a - 1e-9 || c.end > to - b + 1e-9))
+    return on?.length ? on.map(([from, to, a, b, seen, bend, id]) => [from - c.start, to - c.start, a, b, seen, mixed ? id : bend]) : undefined
   }
   const ir = (o, z) => {
     const c = script(o)

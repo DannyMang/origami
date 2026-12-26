@@ -1,5 +1,5 @@
 use crate::{pixels::reach, shape, text};
-use origami_lang::{Bend, Clip, Fx, Joint, Kind, Val};
+use origami_lang::{Bend, Clip, Dissolve, Fx, Joint, Kind, Val};
 use std::f64::consts::FRAC_PI_2;
 
 fn spot(c: &Clip, (w, h): (f64, f64), (tw, th): (f64, f64)) -> (f64, f64, f64, f64) {
@@ -232,19 +232,37 @@ fn eased(x: f64, heard: bool) -> f64 {
     if heard { (x * FRAC_PI_2).sin() } else { x * x * (3. - 2. * x) }
 }
 
-pub fn level(c: &Clip, t: f64, heard: bool) -> f64 {
-    let own = ramp(t - c.start, c.end - t, c.fade, c.bend);
-    let veils = c.veils.iter().filter(|v| v.4 || heard);
-    let side = |d: f64, f: f64| if f > 0. { eased(d / f, heard) } else { 1. };
-    let dissolves = c.dissolves.iter().filter(|v| v.4 || heard);
-    own * veils
-        .map(|v| ramp(t - c.start - v.0, v.1 - (t - c.start), (v.2, v.3), v.5))
+pub fn alpha(c: &Clip, t: f64) -> f64 {
+    let (since, left) = (t - c.start, c.end - t);
+    let own = ramp(since, left, c.fade, c.bend);
+    own * c
+        .veils
+        .iter()
+        .filter(|v| v.4)
+        .map(|v| ramp(since - v.0, v.1 - since, (v.2, v.3), v.5))
         .product::<f64>()
-        * dissolves
-            .map(|v| side(t - c.start - v.0, v.2).min(side(v.1 - (t - c.start), v.3)))
-            .product::<f64>()
 }
 
-pub fn alpha(c: &Clip, t: f64) -> f64 {
-    level(c, t, false)
+pub fn mixes(c: &Clip, t: f64) -> impl Iterator<Item = (u32, bool, f64)> {
+    let since = t - c.start;
+    let side = move |v: &Dissolve| match v.2 > 0. {
+        true => (v.5, true, eased((since - v.0) / v.2, false)),
+        false => (v.5, false, eased((v.1 - since) / v.3, false)),
+    };
+    c.dissolves.iter().filter(|v| v.4).map(side).filter(|m| m.2 < 1.)
+}
+
+pub fn level(c: &Clip, t: f64, heard: bool) -> f64 {
+    let since = t - c.start;
+    let side = |d: f64, f: f64| if f > 0. { eased(d / f, heard) } else { 1. };
+    let fades = |(from, to, a, b): (f64, f64, f64, f64)| side(since - from, a).min(side(to - since, b));
+    match heard {
+        true => {
+            let own = ramp(since, c.end - t, c.fade, c.bend);
+            let veils = c.veils.iter().map(|v| ramp(since - v.0, v.1 - since, (v.2, v.3), v.5));
+            let soft = c.dissolves.iter().map(|v| fades((v.0, v.1, v.2, v.3)));
+            own * veils.product::<f64>() * soft.product::<f64>()
+        }
+        false => alpha(c, t) * mixes(c, t).map(|m| m.2).product::<f64>(),
+    }
 }
