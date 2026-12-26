@@ -4,7 +4,7 @@ use crate::{
     grade,
     lut::Lut,
     model::{self, wait},
-    rewind::reversed,
+    rewind::{make, reversed},
     shape, text, timing,
 };
 use anyhow::{Result, anyhow, bail};
@@ -77,7 +77,7 @@ fn span(tl: &Timeline, o: &Opts) -> (f64, f64) {
 }
 
 static ROOMS: AtomicUsize = AtomicUsize::new(0);
-static LIVE: Mutex<Vec<(u32, String, PathBuf)>> = Mutex::new(vec![]);
+pub(crate) static LIVE: Mutex<Vec<(u32, String, PathBuf)>> = Mutex::new(vec![]);
 thread_local! {
     pub(crate) static CEASED: Cell<bool> = const { Cell::new(false) };
 }
@@ -97,7 +97,7 @@ pub fn halt() {
     }
 }
 
-fn tether(pid: u32, part: &str, dir: &Path) -> Option<Child> {
+pub(crate) fn tether(pid: u32, part: &str, dir: &Path) -> Option<Child> {
     start(
         Command::new("/bin/sh")
             .args([
@@ -757,6 +757,19 @@ pub fn render(tl: &Timeline, out: &str, o: &Opts, mut progress: impl FnMut(f64))
         reversed(&c.src, &sound(c)).map_err(why)?;
     }
     CEASED.set(false);
+    let (turned, mut done) = (|c: &&Clip| backward(c) && c.start < to && c.end > from, 0.);
+    let many = tl.clips.iter().filter(turned).count() as f64;
+    for (i, c) in tl.clips.iter().filter(turned).enumerate() {
+        make(c, |part| {
+            done = 0.3 * (i as f64 + part) / many;
+            progress(done);
+            !CEASED.get()
+        });
+        if CEASED.get() {
+            bail!("stopped while a reversed video was being copied");
+        }
+    }
+    let mut progress = |part: f64| progress(done + (1. - done) * part);
     let mut films = 0.;
     wait(tl, (from, to), |k, n| {
         films = n as f64 * 8. / (n as f64 * 8. + (to - from) * tl.fps as f64);
@@ -2266,7 +2279,8 @@ file tone.mov
                 "{clip}: {made:?} {played:?} {late:?}"
             );
         }
-        let kept = || fs::read_dir(crate::memo::backs()).unwrap().count();
+        let sound = |e: &fs::DirEntry| e.path().extension().is_some_and(|x| x == "pcm");
+        let kept = || fs::read_dir(crate::memo::backs()).unwrap().flatten().filter(sound).count();
         assert_eq!(kept(), 5);
         let both = "sound('c.wav').trim(0, 1).reverse().loop(2), sound('c.wav').reverse().at(0.15)";
         let tl = script(&dir, &format!("stack(color('#000').for(2.1), {both})"));

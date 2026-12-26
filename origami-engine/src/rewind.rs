@@ -1,18 +1,53 @@
-use crate::memo::{backs, key};
-use origami_lang::{ffmpeg, status};
+use crate::{
+    export::{LIVE, tether},
+    memo::{backs, key},
+    preview::{ask, asking, probe, told},
+};
+use origami_lang::{Clip, ffmpeg, start, status};
 use std::{
     collections::HashMap,
+    ffi::{CString, c_char},
     fs::{self, DirBuilder, File, FileTimes},
     hash::{DefaultHasher, Hash, Hasher},
-    io::{self, BufWriter, Write},
-    os::unix::fs::{DirBuilderExt, FileExt},
+    io::{self, BufRead, BufReader, BufWriter, Write},
+    os::unix::{
+        ffi::OsStrExt,
+        fs::{DirBuilderExt, FileExt},
+    },
     path::{Path, PathBuf},
-    process::{self, Command},
-    sync::{Arc, LazyLock, Mutex},
+    process::{self, Command, Stdio},
+    sync::{
+        Arc, LazyLock, Mutex,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    },
+    thread,
     time::{Duration, SystemTime},
 };
 
-const ROOM: u64 = 4 << 30;
+unsafe extern "C" {
+    fn statfs(path: *const c_char, out: *mut [u64; 271]) -> i32;
+}
+
+pub type Via = (PathBuf, f64, f64, Vec<String>);
+
+const ROOM: u64 = 16 << 30;
+const FAR: u64 = 224;
+const PIX: [&str; 12] = [
+    "yuv420p",
+    "yuv422p",
+    "yuv444p",
+    "yuv420p10le",
+    "yuv422p10le",
+    "yuv444p10le",
+    "yuv420p12le",
+    "yuv422p12le",
+    "yuv444p12le",
+    "yuva420p",
+    "yuva422p",
+    "yuva444p",
+];
+static BUSY: AtomicBool = AtomicBool::new(false);
+static COPIES: LazyLock<Mutex<HashMap<String, Option<Via>>>> = LazyLock::new(Mutex::default);
 static TURNS: LazyLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = LazyLock::new(Mutex::default);
 
 fn flip(plain: &Path, part: &Path) -> io::Result<()> {
@@ -25,6 +60,14 @@ fn flip(plain: &Path, part: &Path) -> io::Result<()> {
         buf[..n].rchunks_exact(8).try_for_each(|frame| to.write_all(frame))?;
     }
     to.flush()
+}
+
+fn free(dir: &Path) -> u64 {
+    let (at, mut disk) = (CString::new(dir.as_os_str().as_bytes()).unwrap_or_default(), [0u64; 271]);
+    match unsafe { statfs(at.as_ptr(), &mut disk) } {
+        0 => (disk[0] as u32 as u64).saturating_mul(disk[3]),
+        _ => 0,
+    }
 }
 
 fn evict(dir: &Path, kept: &Path) {
@@ -45,9 +88,10 @@ fn evict(dir: &Path, kept: &Path) {
         .collect();
     let mut held: u64 = all.iter().map(|f| f.1).sum();
     all.sort();
+    let room = ROOM.min(free(dir).saturating_add(held) / 4);
     let idle = |at: &SystemTime| at.elapsed().is_ok_and(|d| d > Duration::from_secs(3600));
     for (_, len, p) in all.into_iter().filter(|f| f.2 != kept && idle(&f.0)) {
-        if held > ROOM {
+        if held > room {
             let _ = fs::remove_file(p);
             held -= len;
         }
@@ -92,6 +136,108 @@ pub fn reversed(src: &str, args: &[String]) -> io::Result<PathBuf> {
     })
 }
 
+fn copied(cmd: &mut Command, part: &Path, mut seen: impl FnMut(&str) -> bool) -> io::Result<()> {
+    let mut child = start(cmd.arg(part).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()))?;
+    let (pid, name) = (child.id(), part.to_string_lossy().into_owned());
+    LIVE.lock().unwrap().push((pid, name.clone(), PathBuf::new()));
+    let tie = tether(pid, &name, Path::new(""));
+    let told = child.stdout.take().into_iter().flat_map(|out| BufReader::new(out).lines());
+    let whole = told.map_while(Result::ok).all(|line| seen(&line));
+    if !whole {
+        let _ = child.kill();
+    }
+    let done = child.wait();
+    LIVE.lock().unwrap().retain(|l| l.0 != pid);
+    if let Some(mut t) = tie {
+        let _ = (t.kill(), t.wait());
+    }
+    match whole && done?.success() {
+        true => Ok(()),
+        false => Err(io::Error::other("ffmpeg could not copy it")),
+    }
+}
+
+fn made(c: &Clip, mut seen: impl FnMut(f64) -> bool) -> Option<Via> {
+    let (lead, down, n, d, _, tb, _, start, stamps, _, track) = probe(&c.src);
+    let stream = format!("v:{track}");
+    let show = "stream=width,height,pix_fmt,color_range,color_space,chroma_location:format=format_name,start_time";
+    let text = ask(&c.src, &stream, show);
+    let (kind, zero) = text.lines().last()?.rsplit_once(',')?;
+    let zero: f64 = zero.parse().ok()?;
+    let mut cols = text.lines().next()?.split(',');
+    let area = cols.next()?.parse::<u64>().ok()? * cols.next()?.parse::<u64>().ok()?;
+    let (pix, range, space, spot) = (cols.next()?, cols.next()?, cols.next()?, cols.next()?);
+    let (pix, range) = (pix.replace("yuvj", "yuv"), if pix.starts_with("yuvj") { "pc" } else { range });
+    let close = stamps.windows(2).any(|w| w[1].0 - w[0].0 < tb * 1e-3);
+    if !PIX.contains(&pix.as_str()) || n <= 0. || zero < 0. || close || matches!(kind, "flv" | "mpegts" | "mpeg") {
+        return None;
+    }
+    let (first, last) = (c.src_in + start, c.src_in + start + (c.end - c.start) * c.speed);
+    let (a, b) = ((first - 92. * d / n - 1.).floor().max(0.), (last + 2. * d / n + 2.).ceil());
+    let mut keys = asking(&c.src, &stream, "packet=flags");
+    keys.args(["-read_intervals", &format!("{}%{}", zero + a, zero + b)]);
+    let gap = |(top, run): (u64, u64), l: &str| match l.starts_with('K') {
+        true => (top, 0),
+        false => (top.max(run + 1), run + 1),
+    };
+    if told(keys, &c.src).lines().fold((0, 0), gap).0 <= FAR.min((14 << 26) / area.max(1)) {
+        return None;
+    }
+    let tags = [("-color_range", range), ("-colorspace", space), ("-chroma_sample_location", spot)];
+    let tags = tags.iter().filter(|t| !["unknown", "unspecified"].contains(&t.1));
+    let tags: Vec<String> = tags.flat_map(|t| [t.0.to_string(), t.1.to_string()]).collect();
+    let pre = if down.starts_with("hwdownload") { down } else { "" };
+    let (from, span) = (a.to_string(), (b - a).to_string());
+    let (map, chain) = (format!("0:{stream}"), format!("{pre}format={pix}"));
+    let read = ["-copyts", "-ss", &from, "-t", &span, "-i", &c.src, "-map", &map, "-vf", &chain];
+    let write = "-c:v ffv1 -g 1 -slices 16 -slicecrc 0 -enc_time_base demux -fps_mode passthrough -progress pipe:1 -f nut -y";
+    let mut cmd = ffmpeg();
+    cmd.args(["-v", "error", "-nostats", "-xerror"]).args(lead).args(read);
+    cmd.args(write.split(' ')).args(&tags);
+    let file = kept(key(&cmd, &c.src), "nut", |part| {
+        let room = ROOM.min(free(part.parent().unwrap_or(part)) / 4) as f64;
+        copied(&mut cmd, part, |line| {
+            let Some(us) = line.strip_prefix("out_time_us=") else { return true };
+            let done = us.parse::<f64>().map_or(0., |us| (us / 1e6 - zero - a) / (b - a)).clamp(0., 1.);
+            let len = part.metadata().map_or(0, |m| m.len());
+            seen(done) && len as f64 <= room * done.max(0.05)
+        })
+    });
+    Some((file.ok()?, zero, a, tags))
+}
+
+fn name(c: &Clip) -> Option<String> {
+    let last = c.src_in + (c.end - c.start) * c.speed;
+    key(ffmpeg().args([c.src_in.to_string(), last.to_string()]), &c.src)
+}
+
+pub fn make(c: &Clip, mut seen: impl FnMut(f64) -> bool) -> Option<Via> {
+    let (name, mut on) = (name(c)?, true);
+    let via = made(c, |done| {
+        on = seen(done);
+        on
+    });
+    if on {
+        COPIES.lock().unwrap().insert(name, via.clone());
+    }
+    via
+}
+
+pub fn copy(c: &Clip) -> Option<Via> {
+    let known = COPIES.lock().unwrap().get(&name(c)?).cloned();
+    if let Some(via) = known.filter(|via| via.as_ref().is_none_or(|v| v.0.is_file())) {
+        return via;
+    }
+    if !BUSY.swap(true, Relaxed) {
+        let c = c.clone();
+        thread::spawn(move || {
+            make(&c, |_| true);
+            BUSY.store(false, Relaxed);
+        });
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -122,12 +268,8 @@ mod tests {
         assert_eq!(file.metadata().unwrap().modified().unwrap(), made);
         let part = reversed(&src, &args("1")).unwrap();
         assert!(part != file && part.metadata().unwrap().len() == 3 * 48000 * 8);
-        assert!(
-            fs::read_dir(backs())
-                .unwrap()
-                .flatten()
-                .all(|e| e.path().extension().is_some_and(|x| x == "pcm"))
-        );
+        let whole = |e: fs::DirEntry| !e.file_name().to_string_lossy().starts_with('.');
+        assert!(fs::read_dir(backs()).unwrap().flatten().all(whole));
         assert!(remembered() >= 7 * 48000 * 8);
         forget();
         assert!(!file.exists() && !part.exists());

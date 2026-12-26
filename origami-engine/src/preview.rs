@@ -9,6 +9,7 @@ use crate::{
     place::{
         alpha, drifts, frozen, grown, held, inky, live, nth, part, place, plain, seat, stays, steady, unmoved, unseen, values, within,
     },
+    rewind::{Via, copy},
     shade::{Lamp, Lens, Map, Sheds, Up, inked, up},
     shape,
     space::{Eye, Flat, Look, ahead, drift, eye, flip, framed, frustum, inverse, mul, plane, pose, sharp, window},
@@ -155,14 +156,14 @@ fn once<K: Clone + Hash + Eq, V: Clone>(
     })
 }
 
-fn asking(path: &str, stream: &str, show: &str) -> Command {
+pub fn asking(path: &str, stream: &str, show: &str) -> Command {
     let args = ["-v", "error", "-select_streams", stream, "-show_entries", show, "-of", "csv=p=0"];
     let mut cmd = ffprobe();
     cmd.args(lean(path)).args(args).args(literal(path)).arg(path);
     cmd
 }
 
-fn ask(path: &str, stream: &str, show: &str) -> String {
+pub fn ask(path: &str, stream: &str, show: &str) -> String {
     told(asking(path, stream, show), path)
 }
 
@@ -170,7 +171,7 @@ pub fn track(src: &str) -> String {
     format!("v:{}", if Path::new(src).is_file() { probe(src).10 } else { 0 })
 }
 
-fn told(mut cmd: Command, path: &str) -> String {
+pub fn told(mut cmd: Command, path: &str) -> String {
     memo(key(&cmd, path), || {
         let (text, ok) = output(&mut cmd).map_or_else(|_| (vec![], false), |o| (o.stdout, o.status.success()));
         (String::from_utf8_lossy(&text).into(), ok && !text.is_empty())
@@ -1130,7 +1131,7 @@ impl Preview {
                     && self.lap(&key, i) == 0
                     && self.onward(&key, i).is_none()
                 {
-                    self.decoder(&key, i, i, rate);
+                    self.decoder(&key, i, i, rate, None);
                 }
             }
         }
@@ -1170,14 +1171,17 @@ impl Preview {
         if back && !self.once { self.block(key) } else { 0 }
     }
 
-    fn decoder(&mut self, key: &Key, k: i64, from: i64, (n, d): (f64, f64)) -> Option<()> {
+    fn decoder(&mut self, key: &Key, k: i64, from: i64, (n, d): (f64, f64), via: Option<&Via>) -> Option<()> {
         let found = match self.near(key, k) {
             Some(i) => self.decoders.remove(i),
             None => {
                 let (lead, down, .., tb, _, start, stamps, _, track) = probe(&key.0);
+                let timed = |via: &&Via| stamps.is_empty() || stamps.get(from as usize).is_some_and(|s| s.0 / tb > via.2 + 1e-3);
+                let via = via.filter(timed);
                 let (at, pick) = match stamps.is_empty() {
                     false => {
-                        let k = stamps.iter().take(from as usize + 1).rposition(|s| s.1).unwrap_or(0);
+                        let k = stamps.iter().take(from as usize + 1).rposition(|s| s.1 || via.is_some());
+                        let k = k.unwrap_or(0);
                         ((stamps[k].0 / tb - 5e-4).max(0.), format!("trim=start_frame={}", from - k as i64))
                     }
                     true => {
@@ -1190,7 +1194,16 @@ impl Preview {
                 for (end, side) in [(&ours, 0x1002), (&theirs, 0x1001)] {
                     unsafe { setsockopt(end.as_raw_fd(), 0xffff, side, (&raw const PIPE).cast(), 4) };
                 }
-                let (seek, cut) = seek(&key.0, at);
+                let via = via.filter(|via| at >= via.2);
+                let (file, lead, down, track, (seek, cut)) = match via {
+                    Some((file, zero, _, tags)) => {
+                        let (at, down) = ((at + zero).to_string(), if down.starts_with("hwdownload") { "" } else { down });
+                        let seek = ["-seek_timestamp", "1", "-ss", &at].map(String::from).into_iter();
+                        let seek = seek.chain(tags.iter().cloned()).collect();
+                        (file.to_string_lossy().into_owned(), &[][..], down, 0, (seek, String::new()))
+                    }
+                    None => (key.0.clone(), lead, down, track, seek(&key.0, at)),
+                };
                 let cores = thread::available_parallelism().map_or(1, usize::from);
                 let share = (self.shown > 2 && from == k).then(|| (cores / (self.shown - 1)).max(1).to_string());
                 let film = Path::new(&key.0).starts_with(films());
@@ -1229,10 +1242,10 @@ impl Preview {
                         .args(["-v", "error"])
                         .args(share.iter().flat_map(|n| ["-threads", n.as_str()]))
                         .args(lead)
-                        .args(lean(&key.0))
+                        .args(lean(&file))
                         .args(seek)
                         .args(to.iter().flat_map(|t| ["-to", t.as_str()]))
-                        .args(["-i", &key.0, "-map", &format!("0:v:{track}")])
+                        .args(["-i", &file, "-map", &format!("0:v:{track}")])
                         .args(stop.iter().flat_map(|n| ["-frames:v", n.as_str()]))
                         .args(out)
                         .stdin(Stdio::null())
@@ -1304,7 +1317,7 @@ impl Preview {
         }
     }
 
-    fn ahead(&mut self, key: &Key, k: i64, rate: (f64, f64), back: bool) {
+    fn ahead(&mut self, key: &Key, k: i64, rate: (f64, f64), back: bool, via: Option<&Via>) {
         let (block, len, mut low) = (self.block(key), bytes(key), k);
         while low > 0 && k - low < block && self.frames.contains(&(key.clone(), low - 1)) {
             low -= 1;
@@ -1313,7 +1326,7 @@ impl Preview {
             return;
         }
         let from = (low - reach(&key.0).min(block)).max(0);
-        if self.decoder(key, low - 1, from, rate).is_some()
+        if self.decoder(key, low - 1, from, rate, via).is_some()
             && back
             && let Some((_, d)) = self.decoders.last_mut()
         {
@@ -1321,13 +1334,13 @@ impl Preview {
         }
     }
 
-    fn video(&mut self, key: Key, k: i64, rate: (f64, f64), back: bool) -> Option<Px> {
+    fn video(&mut self, key: Key, k: i64, rate: (f64, f64), back: bool, via: Option<&Via>) -> Option<Px> {
         self.drain();
         let (hit, lap) = (self.frames.get(&(key.clone(), k)).cloned(), self.lap(&key, k));
         let missed = hit.is_none();
         let px = hit.or_else(|| self.read(&key, k, lap, rate));
         if back || missed && lap > 0 {
-            self.ahead(&key, k, rate, back);
+            self.ahead(&key, k, rate, back, via);
         }
         px
     }
@@ -1341,7 +1354,7 @@ impl Preview {
                 k
             }
             None => {
-                self.decoder(key, k, (k - lap).max(0), rate)?;
+                self.decoder(key, k, (k - lap).max(0), rate, None)?;
                 0
             }
         };
@@ -1361,7 +1374,7 @@ impl Preview {
                 if died && soft(&key.0) {
                     self.decoders.retain(|(o, _)| o.0 != key.0);
                 }
-                if (ended || died && again) && self.decoder(key, k, d.next, rate).is_some() {
+                if (ended || died && again) && self.decoder(key, k, d.next, rate, None).is_some() {
                     (again, d) = (again && ended, self.decoders.pop()?.1);
                     continue;
                 }
@@ -1376,7 +1389,7 @@ impl Preview {
         let on = (!self.once && d.next == d.end).then_some(d.end);
         self.decoders.push((key.clone(), d));
         if let Some(from) = on {
-            self.decoder(key, from, from, rate);
+            self.decoder(key, from, from, rate, None);
         }
         self.frames.get(&(key.clone(), k)).cloned()
     }
@@ -1523,7 +1536,8 @@ impl Preview {
                     let (key, i, rate) = Self::cell(c, t, fps, (tw, th, cut), *fast);
                     self.renew(&key.0);
                     let back = if c.reverse { self.fore } else { self.back };
-                    Some(((key.clone(), i), self.video(key, i, rate, back)?))
+                    let via = (c.reverse && back && !self.once && key.0 == c.src).then(|| copy(c)).flatten();
+                    Some(((key.clone(), i), self.video(key, i, rate, back, via.as_ref())?))
                 })?;
                 let base = format!("{key:?}|{i}");
                 let lean = if key.0 == c.src {
@@ -2396,7 +2410,8 @@ impl Preview {
         flat.src = name(&file);
         let (_, i, rate) = Self::cell(&flat, t, tl.fps, (size.0, size.1, [0, 0, size.0, size.1]), false);
         let px = self.layer(&flat, t, tl, (size.0 as f64, size.1 as f64), k, 1., None)?.0;
-        let mut read = |(src, (w, h)): &(String, (usize, usize))| self.video((src.clone(), *w, *h, [0, 0, *w, *h]), i, rate, self.back);
+        let mut read =
+            |(src, (w, h)): &(String, (usize, usize))| self.video((src.clone(), *w, *h, [0, 0, *w, *h]), i, rate, self.back, None);
         let far = read(&sides[0])?;
         let shades = maps.iter().zip(&sides[1..]).map(|(n, side)| Some((*n, read(side)?)));
         Some((px, far, shades.collect::<Option<_>>()?))
@@ -2560,7 +2575,7 @@ impl Preview {
                 true
             }
             None => {
-                if self.decoder(&key, i, i, rate).is_some()
+                if self.decoder(&key, i, i, rate, None).is_some()
                     && let Some((_, d)) = self.decoders.last_mut()
                 {
                     d.feed(bytes(&key), i64::MAX, false);
@@ -2681,7 +2696,7 @@ impl Preview {
         for c in tl.clips.iter().filter(soon).filter(|c| c.start == next) {
             let (key, first, rate) = Self::cell(c, c.start, tl.fps, seen(c, (pw, ph), k), self.fast);
             if !self.frames.contains(&(key.clone(), first))
-                && self.decoder(&key, first, first, rate).is_some()
+                && self.decoder(&key, first, first, rate, None).is_some()
                 && let Some((_, d)) = self.decoders.last_mut()
                 && d.feed.is_none()
             {
@@ -2698,7 +2713,7 @@ impl Preview {
         for c in tl.clips.iter().filter(gone).filter(|c| c.end == last) {
             let at = (((c.end - 1e-6) * fps).ceil() - 1.) / fps;
             let (key, end, rate) = Self::cell(c, at, tl.fps, seen(c, (pw, ph), k), false);
-            self.ahead(&key, end + 1, rate, true);
+            self.ahead(&key, end + 1, rate, true, None);
         }
         self.spare.clear();
         self.blank.clear();
@@ -2715,6 +2730,7 @@ mod tests {
     use crate::{
         export::hold,
         pixels::READ,
+        rewind::make,
         tests::{TIDY, clip, film, grays, scratch, script, timeline, until},
     };
     use std::process::Command;
@@ -2905,6 +2921,60 @@ mod tests {
         let back: Vec<_> = (0..60).map(|k| small.frame(&tl(true), k as f64 / 30., (64, 36))).collect();
         let fore: Vec<_> = (0..60).map(|k| plain.frame(&tl(false), k as f64 / 30., (64, 36))).collect();
         assert!(back.iter().rev().eq(&fore));
+    }
+
+    // a reversed video whose keyframes are seconds apart is read from a copy in which every frame is a keyframe,
+    // and shows byte for byte the pictures of the plain clip in the opposite order, at the file's size and at
+    // half of it: with B-frames and full-range colour, starting late in its file, with uneven frame times,
+    // see-through, and decoded by the Mac's own decoder in 8 and 10 bits; footage with close keyframes and a
+    // copy that is refused halfway get none, and a copy that turns out empty changes no picture
+    #[test]
+    fn reversed_videos_far_between_keyframes_read_a_copy() {
+        let _tidy = TIDY.read();
+        let dir = scratch("intra");
+        let src = "testsrc2=s=64x36:r=24:d=12";
+        let words = |text: &'static str| text.split(' ').collect::<Vec<_>>();
+        let made = |file: &str, src: &str, how: &'static str| film(&dir.join(file), src, &words(how));
+        let hard = "-c:v h264_videotoolbox -allow_sw 1 -b:v 4M -bf 3 -g 288 -color_range pc -colorspace bt709";
+        made("far.mp4", src, hard);
+        let far = dir.join("far.mp4").to_string_lossy().to_string();
+        let late = [
+            &["-itsoffset", "0.7", "-i", &far][..],
+            &words("-map 1:v -map 0:a -c:v copy -c:a aac"),
+        ]
+        .concat();
+        film(&dir.join("late.mp4"), "sine=d=12", &late);
+        let uneven = "testsrc2=s=64x36:r=240:d=1.2,setpts='10*N+4*mod(N,3)'";
+        made("uneven.mp4", uneven, "-c:v mpeg4 -q:v 2 -g 288 -fps_mode passthrough");
+        let clear = format!("{src},format=yuva420p,geq=lum='lum(X,Y)':cb='cb(X,Y)':cr='cr(X,Y)':a='mod(4*X+N,256)'");
+        made("clear.mkv", &clear, "-c:v ffv1 -g 288 -level 1");
+        let deep = "-c:v hevc_videotoolbox -allow_sw 1 -profile:v main10 -pix_fmt p010le -b:v 4M -g 288 -tag:v hvc1 -color_range pc";
+        made("deep.mov", src, deep);
+        made("hard.mov", src, "-c:v hevc_videotoolbox -allow_sw 1 -b:v 4M -g 288 -tag:v hvc1");
+        made("near.mp4", src, "-c:v mpeg4 -q:v 2 -g 12");
+        let turned = |file: &str, turn: &str| {
+            let text = format!("settings({{ size: [64, 36], fps: 24 }})\nvideo('{file}').trim(8, 10){turn}");
+            script(&dir, &text)
+        };
+        let frames = |tl: &Timeline, size: (usize, usize)| {
+            let mut pv = Preview::default();
+            pv.wait = true;
+            (0..48).map(|k| pv.frame(tl, k as f64 / 24., size)).collect::<Vec<_>>()
+        };
+        for file in ["far.mp4", "late.mp4", "uneven.mp4", "clear.mkv", "deep.mov", "hard.mov", "near.mp4"] {
+            let (plain, back) = (turned(file, ""), turned(file, ".reverse()"));
+            assert!(file == "near.mp4" || make(&back.clips[0], |_| false).is_none(), "{file}");
+            let copy = make(&back.clips[0], |_| true);
+            assert_eq!(copy.is_some(), file != "near.mp4", "{file}");
+            for size in [(64, 36), (32, 18)] {
+                let fore = frames(&plain, size);
+                assert!(frames(&back, size).iter().rev().eq(&fore), "{file} {size:?}");
+            }
+            if let Some(copy) = copy.filter(|_| file == "far.mp4") {
+                fs::write(&copy.0, "").unwrap();
+                assert!(frames(&back, (64, 36)).iter().rev().eq(&frames(&plain, (64, 36))));
+            }
+        }
     }
 
     // stepping backwards through many videos at once shows the same pictures as playing forwards,
@@ -3303,7 +3373,7 @@ mod tests {
         let file = scratch("end").join("a.mp4");
         film(&file, "testsrc=s=64x36:r=30:d=1", &[]);
         let (mut pv, key) = (Preview::default(), (file.to_string_lossy().into_owned(), 64, 36, [0, 0, 64, 36]));
-        let mut shown = |ks: std::ops::Range<i64>| ks.filter(|k| pv.video(key.clone(), *k, (30., 1.), false).is_some()).count();
+        let mut shown = |ks: std::ops::Range<i64>| ks.filter(|k| pv.video(key.clone(), *k, (30., 1.), false, None).is_some()).count();
         assert_eq!(shown(20..31), 10);
         film(&file, "testsrc=s=64x36:r=30:d=3", &[]);
         assert_eq!(shown(31..61), 0);
@@ -3839,7 +3909,7 @@ mod tests {
             ..Default::default()
         };
         for i in 0..9 {
-            pv.decoder(&(format!("/none/{i}.mp4"), 64, 36, [0, 0, 64, 36]), 0, 0, (30., 1.));
+            pv.decoder(&(format!("/none/{i}.mp4"), 64, 36, [0, 0, 64, 36]), 0, 0, (30., 1.), None);
         }
         assert_eq!(pv.decoders.len(), 4);
     }
@@ -4130,7 +4200,9 @@ stack(color('#000000'), stack(rect(300, 200, {{ color: '#ff8800' }}).centered().
             .map(|(k, p)| (k.clone(), p.clone()))
             .unwrap();
         let ([x, y, w, h], (tw, th)) = (key.3, (key.1, key.2));
-        let whole = pv.video((key.0.clone(), tw, th, [0, 0, tw, th]), i, (30., 1.), false).unwrap();
+        let whole = pv
+            .video((key.0.clone(), tw, th, [0, 0, tw, th]), i, (30., 1.), false, None)
+            .unwrap();
         assert!(shown.iter().any(|&v| v > 0) && w * h * 3 < tw * th, "{:?}", key.3);
         assert!(*part == lift(&whole, [0, 0, tw, th], [x, y, x + w, y + h]));
     }

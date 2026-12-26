@@ -110,6 +110,6 @@ Quit Origami and drag it from Applications to the Trash. To remove what it keeps
 
 - `~/Library/Application Support/Origami`: saved versions, recovered code, comments, export choices, Open Recent, settings, plugins and your answer about reports
 - `~/Library/Logs/Origami`: the crash log
-- `~/Library/Caches/Origami`: what Origami read about your media, and drawn 3D models
+- `~/Library/Caches/Origami`: what Origami read about your media, drawn 3D models, and the copies it makes of reversed sound and video
 
 Your scripts, the `origami.lock` beside them, voiceover takes, footage and exports stay where they are.
