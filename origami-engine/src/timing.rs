@@ -10,24 +10,23 @@ fn ticks(s: f64, tb: f64) -> f64 {
     (us(s) * tb / 1e6).round()
 }
 
-pub fn coarse(fps: f64, tb: f64) -> bool {
-    tb < 2. * fps
-}
-
-pub fn slack(fps: f64, (n, d, tb): (f64, f64, f64), uneven: bool) -> i64 {
-    match !coarse(fps, tb) && (uneven || (tb * d / n).fract() != 0.) {
-        true => (tb / fps / 5.).floor().max(1.) as i64,
-        false => 0,
+pub fn beat(fps: f64, (n, d, tb): (f64, f64, f64)) -> f64 {
+    match tb > 0. && tb % fps == 0. {
+        true => tb,
+        false => fps * (8. * n / d / fps).ceil(),
     }
 }
 
-fn frame(pts: f64, slack: i64, fps: f64, tb: f64) -> i64 {
-    let pts = if coarse(fps, tb) {
-        (pts - 1e-6).ceil()
-    } else {
-        (pts + 1e-6).floor()
-    };
-    ((pts as i64 - slack) * fps as i64 + tb as i64 - 1).div_euclid(tb as i64)
+pub fn clock(tb: f64) -> f64 {
+    tb.max(1.) * (1000. / tb.max(1.)).ceil()
+}
+
+pub fn slack((n, d, tb): (f64, f64, f64)) -> f64 {
+    (tb * d / n / 8.).floor().min(2.)
+}
+
+fn frame(pts: f64, fps: f64, tb: f64) -> i64 {
+    ((pts + 1e-6).floor() as i64 * fps as i64 + tb as i64 - 1).div_euclid(tb as i64)
 }
 
 fn first(s: f64, (n, d, tb): (f64, f64, f64)) -> f64 {
@@ -38,7 +37,7 @@ fn first(s: f64, (n, d, tb): (f64, f64, f64)) -> f64 {
 }
 
 pub fn index(c: &Clip, t: f64, fps: f64, (n, d, tb): (f64, f64, f64), dur: f64) -> i64 {
-    let (rate, per, slack) = (n / d, tb * d / n, slack(fps, (n, d, tb), false));
+    let (rate, per) = (n / d, tb * d / n);
     let frames = if dur > 0. { (dur * rate + 1e-3).round().max(1.) } else { f64::MAX };
     let (step, at, first) = (
         fps / rate / c.speed,
@@ -51,18 +50,15 @@ pub fn index(c: &Clip, t: f64, fps: f64, (n, d, tb): (f64, f64, f64), dur: f64) 
         false => (len * rate - 1e-6).ceil(),
     };
     let last = last.min(frames - first) - 1.;
-    let i = match tb > 0. {
-        true => {
-            let pts = |i: f64| ((first + i) * per).round() - (first * per).round();
-            let tick = |i: f64| frame(pts(i) / c.speed + c.start / (1. / tb), slack, fps, tb);
-            let (k, mut i) = ((t * fps).round() as i64, (at / step - 3.).floor().max(0.));
-            while tick(i + 1.) <= k {
-                i += 1.;
-            }
-            i
-        }
-        false => (at / step + 1e-6).floor(),
-    };
+    let (beat, k, mut i) = (beat(fps, (n, d, tb)), (t * fps).round() as i64, (at / step - 3.).floor().max(0.));
+    let due = |i: f64| (i * (beat * d / n) / c.speed + c.start / (1. / beat) - 1e-6).ceil() as i64;
+    let tick = |i: f64| (due(i) * fps as i64 + beat as i64 - 1).div_euclid(beat as i64);
+    while i > 0. && tick(i) > k {
+        i -= 1.;
+    }
+    while tick(i + 1.) <= k {
+        i += 1.;
+    }
     (first + i.min(last).max(0.)) as i64
 }
 
@@ -145,10 +141,12 @@ pub fn seam(c: &Clip, t: f64, fps: f64, (n, d, tb): (f64, f64, f64), dur: f64, s
 }
 
 pub fn stamp(c: &Clip, t: f64, fps: f64, (n, d, tb): (f64, f64, f64), stamps: &[(f64, bool)]) -> i64 {
-    let (at, slack) = (|s: f64| stamps.partition_point(|p| p.0 < s), slack(fps, (n, d, tb), true));
+    let at = |s: f64| stamps.partition_point(|p| p.0 < s);
     let first = at(ticks(c.src_in, tb)).min(stamps.len() - 1);
     let end = at(stamps[first].0 + ticks((c.end - c.start) * c.speed, tb)).max(first + 1);
-    let tick = |p: &(f64, bool)| frame((p.0 - stamps[first].0) / c.speed + c.start / (1. / tb), slack, fps, tb);
+    let (fine, slack) = (clock(tb), slack((n, d, tb)));
+    let held = |p: &(f64, bool)| (p.0 - stamps[first].0 - slack).max(0.) * (fine / tb);
+    let tick = |p: &(f64, bool)| frame(held(p) / c.speed + c.start / (1. / fine), fps, fine);
     let (k, kept) = ((t * fps).round() as i64, &stamps[first..end]);
     (first + kept.partition_point(|p| tick(p) <= k).max(1) - 1) as i64
 }
@@ -159,8 +157,9 @@ mod tests {
     use crate::tests::clip;
 
     // the preview shows the same frame of a video as the export does, for trimmed, sped-up and slowed clips,
-    // for footage whose frame rate differs from the project's and for files timed in milliseconds, and each frame
-    // is the source frame on screen at its time, counted from the clip's first
+    // for footage whose frame rate differs from the project's and for files timed in milliseconds, once a frame or
+    // on an unknown clock, at any speed and start, and each frame is the source frame on screen at its time, counted
+    // from the clip's first
     #[test]
     fn frames_match_export() {
         let held = |(start, end, src_in, speed): (f64, f64, f64, f64), fps: f64, rate: (f64, f64, f64), dur: f64, frames: &[i64]| {
@@ -224,6 +223,10 @@ mod tests {
             see((0., 2., 0., 1.), 30., day, &[0, 1, 2, 3, 4, 5, 6, 7, 57, 58, 59]),
             [0, 0, 1, 2, 3, 4, 4, 5, 45, 46, 47]
         );
+        assert_eq!(see((0.12, 0.42, 0., 5.), 30., (24., 1., 24.), &[4, 5, 6, 7, 8]), [1, 5, 9, 13, 17]);
+        assert_eq!(see((0., 1., 0., 2.), 30., (30000., 1001., 0.), &[0, 1, 2, 3]), [0, 1, 3, 5]);
+        assert_eq!(see((0., 1.2, 0., 5.), 30., (30., 1., 1000.), &[0, 1, 2, 3]), [0, 5, 10, 15]);
+        assert_eq!(see((0., 2., 0., 1.), 30., (30000., 1001., 1000.), &[0, 1, 2, 3]), [0, 0, 1, 2]);
     }
 
     // splitting a clip in two leaves every frame of the video looking exactly as it did before the split
@@ -319,7 +322,7 @@ mod tests {
             early.push(held);
         }
         assert_eq!((changed, early), (vec![0; 20], vec![0; 20]));
-        assert_eq!(longer, [11, 44, 0, 0, 0, 0, 0, 0, 4, 0, 8, 28, 0, 30, 0, 1, 0, 0, 0, 0]);
+        assert_eq!(longer, [11, 42, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 30, 0, 1, 0, 0, 0, 0]);
         assert_eq!(refused.iter().sum::<usize>(), 0);
     }
 
@@ -346,7 +349,7 @@ mod tests {
             shown(uneven, (0., 2.7, 0.5, 1.), 30., &[0, 1, 2, 3, 4, 5, 6, 7]),
             [10, 11, 11, 12, 13, 13, 14, 15]
         );
-        assert_eq!(shown(uneven, (0., 1.334, 1., 1.5), 24., &[0, 1, 2, 3, 31]), [20, 21, 23, 24, 59]);
+        assert_eq!(shown(uneven, (0., 1.334, 1., 1.5), 24., &[0, 1, 2, 3, 31]), [20, 21, 22, 23, 59]);
         assert_eq!(shown(uneven, (0., 0.466667, 8.5, 1.), 30., &[0, 1, 2, 13]), [170, 171, 171, 179]);
         assert_eq!(
             shown(sixty, (0., 3., 0., 1.), 30., &[0, 1, 2, 3, 4, 5, 6, 7]),

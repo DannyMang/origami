@@ -403,37 +403,50 @@ fn graph(
                 }
                 false => {
                     let (ox, oy) = (x.rem_euclid(2.), y.rem_euclid(2.));
-                    let (flat, pad, pace, fine, grid, per) = match c.kind {
+                    let (at, fps) = (c.start + skip, tl.fps as f64);
+                    let on_grid = ((at * fps).round() / fps - at).abs() < 1e-6;
+                    let (flat, pad, fine, to, grid, soon, even) = match c.kind {
                         Kind::Video => {
                             let held = format!("trim=duration={},tpad=stop=2:stop_mode=clone,", len * c.speed);
                             let fine = match lut.is_some() || mask.is_some() || ox + oy > 0. {
                                 true => exact(&c.src, tw as usize, th as usize),
                                 false => "",
                             };
-                            let (fps, (fr, fd, tb)) = (tl.fps as f64, rate(&c.src, tl.fps as f64));
+                            let (fr, fd, tb) = rate(&c.src, fps);
                             let uneven = Path::new(&c.src).is_file() && !probe(&c.src).8.is_empty();
-                            let early = timing::slack(fps, (fr, fd, tb), uneven);
-                            let grid = format!(",setpts=PTS-{early},fps={}:round=up", tl.fps);
-                            let pad = format!("tpad=stop=-1:stop_mode=clone,{held}");
-                            (flat(&c.src), pad, c.speed, fine, grid, fr / fd * c.speed / fps)
+                            let per = fr / fd * c.speed / fps;
+                            let even = per == 1. && on_grid;
+                            let plain = even && c.speed == 1.;
+                            let ticks = match (uneven, plain) {
+                                (true, _) => timing::clock(tb),
+                                (_, true) => tb,
+                                _ => timing::beat(fps, (fr, fd, tb)),
+                            };
+                            let (up, step) = (ticks != tb, ticks * fd / fr);
+                            let from = match (uneven, up || step.fract() != 0.) {
+                                (true, _) => format!("'max(PTS-STARTPTS-{},0)'", timing::slack((fr, fd, tb)) * ticks / tb),
+                                (_, true) => format!("round((PTS-STARTPTS)/{step})*{step}"),
+                                _ => "(PTS-STARTPTS)".into(),
+                            };
+                            let to = match uneven || plain {
+                                true => format!("{from}/{}+{at}/TB+1e-6", c.speed),
+                                false => format!("ceil({from}/{}+{at}/TB-1e-6)", c.speed),
+                            };
+                            let lift = if up { format!("fps={ticks},") } else { String::new() };
+                            let pad = format!("tpad=stop=-1:stop_mode=clone,{held}{lift}");
+                            let grid = format!(",fps={}:round=up", tl.fps);
+                            (flat(&c.src), pad, fine, to, grid, per > 1. || up, even)
                         }
-                        _ => (String::new(), String::new(), 1., "", String::new(), 1.),
+                        _ => (String::new(), String::new(), "", format!("(PTS-STARTPTS)/1+{at}/TB+1e-6"), String::new(), false, on_grid),
                     };
-                    let at = c.start + skip;
-                    let even = per == 1. && ((at * tl.fps as f64).round() / tl.fps as f64 - at).abs() < 1e-6;
                     let [left, top, wide, high] = crate::place::part(c, (tw, th, x, y), (size.0 as usize, size.1 as usize));
                     let input = match (run, c.kind) {
                         (Some(_), _) => format!("[x{i}]"),
                         (_, Kind::Video) => format!("[{n}:{}]", track(&c.src)),
                         _ => format!("[{n}:v]"),
                     };
-                    let soon = if per > 1. { &grid } else { "" };
-                    let to = format!("(PTS-STARTPTS)/{pace}+{at}/TB");
-                    let to = match c.kind == Kind::Video && timing::coarse(tl.fps as f64, rate(&c.src, tl.fps as f64).2) {
-                        true => format!("ceil({to}-1e-6)"),
-                        false => format!("{to}+1e-6"),
-                    };
-                    let mut s = format!("{input}{flat}{pick}{pad}setpts={to}{soon},scale={tw}:{th}{fine}");
+                    let early = if soon { &grid } else { "" };
+                    let mut s = format!("{input}{flat}{pick}{pad}setpts={to}{early},scale={tw}:{th}{fine}");
                     if [left, top, wide, high] != [0, 0, tw as usize, th as usize] {
                         s += &format!(",crop={wide}:{high}:{left}:{top}:exact=1");
                     }
@@ -462,7 +475,7 @@ fn graph(
                     if c.fade.1 > 0. {
                         fades += &format!(",fade=out:st={}:d={}:alpha=1", c.end - c.fade.1, c.fade.1);
                     }
-                    s += &match (per > 1., even) {
+                    s += &match (soon, even) {
                         (true, _) => fades,
                         (_, true) => fades + &grid,
                         _ => grid + &fades,

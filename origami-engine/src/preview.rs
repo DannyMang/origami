@@ -3503,8 +3503,9 @@ mod tests {
         assert_eq!(made, (0..made.len()).map(shown).collect::<Vec<_>>());
     }
 
-    // footage at another frame rate than the project's, sped up or slowed, in a file whose clock ticks once a frame
-    // or in a GIF, shows the source frame that is on screen at each output frame's time, in the preview and in the export
+    // footage at another frame rate than the project's, sped up or slowed, in a file whose clock ticks once a frame,
+    // in milliseconds or in a GIF, shows the source frame that is on screen at each output frame's time, in the preview
+    // and in the export, and a clip that starts between two ticks of its file's clock is there from its first frame
     #[test]
     fn frames_follow_the_clock() {
         let _tidy = TIDY.read();
@@ -3517,9 +3518,12 @@ mod tests {
             ("n30.avi", "30", &[]),
             ("n2997.avi", "30000/1001", &[]),
             ("n30.mov", "30", &["-video_track_timescale", "30"]),
+            ("m30.mkv", "30", &[]),
+            ("m60.mkv", "60", &[]),
+            ("m2997.mkv", "30000/1001", &[]),
         ] {
-            let src =
-                format!("color=black:s=64x36:r={rate}:d=2,format=yuv420p,geq=lum='16+10*if(lt(X,32),mod(N,16),floor(N/16))':cb=128:cr=128");
+            let code = "geq=lum='16+10*if(lt(X,32),mod(N+1,16),floor((N+1)/16))':cb=128:cr=128";
+            let src = format!("color=black:s=64x36:r={rate}:d=2,format=yuv420p,{code}");
             film(
                 &dir.join(name),
                 &src,
@@ -3527,47 +3531,84 @@ mod tests {
             );
         }
         let digit = |lum: u8| (lum as f64 * 219. / 255. / 10.).round() as i64;
-        let read = |px: &[u8], step: usize| digit(px[(18 * 64 + 16) * step]) + 16 * digit(px[(18 * 64 + 48) * step]);
+        let read = |px: &[u8], step: usize| digit(px[(18 * 64 + 16) * step]) + 16 * digit(px[(18 * 64 + 48) * step]) - 1;
         let out = dir.join("out.mp4").to_string_lossy().to_string();
+        let (white, join) = (
+            "stack(color('#fff').for(3), ",
+            "cat(video('n30.mp4').trim(0, 0.5), video('n2997.avi'))",
+        );
         for (clip, first, last) in [
-            ("video('n24.mp4')", [0, 0, 1, 2, 3, 4, 4, 5], [43, 44, 44, 45, 46, 47]),
-            ("video('n60.mp4')", [0, 2, 4, 6, 8, 10, 12, 14], [108, 110, 112, 114, 116, 118]),
+            ("video('n24.mp4')", &[0, 0, 1, 2, 3, 4, 4, 5][..], &[43, 44, 44, 45, 46, 47][..]),
+            ("video('n60.mp4')", &[0, 2, 4, 6, 8, 10, 12, 14], &[108, 110, 112, 114, 116, 118]),
             (
                 "video('n30.mp4').trim(0.2, 1.4).speed(4)",
-                [6, 10, 14, 18, 22, 26, 30, 34],
-                [18, 22, 26, 30, 34, 38],
+                &[6, 10, 14, 18, 22, 26, 30, 34],
+                &[18, 22, 26, 30, 34, 38],
             ),
             (
                 "video('n30.mp4').trim(0, 1).speed(0.5)",
-                [0, 0, 1, 1, 2, 2, 3, 3],
-                [27, 27, 28, 28, 29, 29],
+                &[0, 0, 1, 1, 2, 2, 3, 3],
+                &[27, 27, 28, 28, 29, 29],
             ),
-            ("video('n24.mp4').speed(2)", [0, 1, 3, 4, 6, 8, 9, 11], [38, 40, 41, 43, 44, 46]),
-            ("video('n24.mp4').speed(0.5)", [0, 0, 0, 1, 1, 2, 2, 2], [45, 46, 46, 46, 47, 47]),
-            ("video('n24.avi')", [0, 0, 1, 2, 3, 4, 4, 5], [43, 44, 44, 45, 46, 47]),
-            ("video('n30.avi')", [0, 1, 2, 3, 4, 5, 6, 7], [54, 55, 56, 57, 58, 59]),
-            ("video('n30.mov')", [0, 1, 2, 3, 4, 5, 6, 7], [54, 55, 56, 57, 58, 59]),
-            ("video('n2997.avi')", [0, 0, 1, 2, 3, 4, 5, 6], [53, 54, 55, 56, 57, 58]),
+            ("video('n24.mp4').speed(2)", &[0, 1, 3, 4, 6, 8, 9, 11], &[38, 40, 41, 43, 44, 46]),
+            ("video('n24.mp4').speed(0.5)", &[0, 0, 0, 1, 1, 2, 2, 2], &[45, 46, 46, 46, 47, 47]),
+            ("video('n24.avi')", &[0, 0, 1, 2, 3, 4, 4, 5], &[43, 44, 44, 45, 46, 47]),
+            ("video('n30.avi')", &[0, 1, 2, 3, 4, 5, 6, 7], &[54, 55, 56, 57, 58, 59]),
+            ("video('n30.mov')", &[0, 1, 2, 3, 4, 5, 6, 7], &[54, 55, 56, 57, 58, 59]),
+            ("video('n2997.avi')", &[0, 0, 1, 2, 3, 4, 5, 6], &[53, 54, 55, 56, 57, 58]),
+            ("video('m2997.mkv')", &[0, 0, 1, 2, 3, 4, 5, 6], &[53, 54, 55, 56, 57, 58]),
+            ("video('n24.avi').speed(2)", &[0, 1, 3, 4, 6, 8, 9, 11], &[38, 40, 41, 43, 44, 46]),
+            ("video('n24.avi').speed(5)", &[0, 4, 8, 12, 16, 20, 24, 28], &[32, 36, 40, 44]),
+            ("video('n2997.avi').speed(2)", &[0, 1, 3, 5, 7, 9, 11, 13], &[]),
+            ("video('m30.mkv').speed(5)", &[0, 5, 10, 15, 20, 25, 30, 35], &[40, 45, 50, 55]),
+            ("video('m60.mkv').speed(4)", &[0, 8, 16, 24, 32, 40, 48, 56], &[]),
+            (
+                &format!("{white}video('n24.avi').at(0.1))"),
+                &[373, 373, 373, 0, 0, 1, 2, 3, 4, 4],
+                &[],
+            ),
+            (
+                &format!("{white}video('n2997.avi').at(0.1))"),
+                &[373, 373, 373, 0, 0, 1, 2, 3, 4, 5],
+                &[],
+            ),
+            (
+                &format!("{white}video('n24.avi').trim(0, 1.5).speed(5).at(0.12))"),
+                &[373, 373, 373, 373, 1, 5, 9, 13, 17],
+                &[],
+            ),
+            (join, &[], &[]),
         ] {
             let tl = script(&dir, &format!("settings({{ size: [64, 36], fps: 30 }})\n{clip}"));
             crate::render(&tl, &out, &Default::default(), |_| {}).unwrap();
             let made: Vec<i64> = grays(&out).chunks(64 * 36).map(|f| read(f, 1)).collect();
             let shown = |k| read(&Preview::default().frame(&tl, k as f64 / 30., (64, 36)), 4);
-            assert_eq!((&made[..8], &made[made.len() - 6..]), (&first[..], &last[..]), "{clip}");
+            assert_eq!((&made[..first.len()], &made[made.len() - last.len()..]), (first, last), "{clip}");
             assert_eq!(made, (0..made.len()).map(shown).collect::<Vec<_>>(), "{clip}");
+            assert!(clip != join || made[12..18] == [12, 13, 14, 0, 0, 1], "{made:?}");
         }
         film(
             &dir.join("g25.gif"),
             "color=black:s=64x36:r=25:d=2,format=gray,geq=lum='255*eq(X,N)'",
             &[],
         );
-        let tl = script(&dir, "settings({ size: [64, 36], fps: 30 })\nvideo('g25.gif')");
-        crate::render(&tl, &out, &Default::default(), |_| {}).unwrap();
         let lit = |px: &[u8], step: usize| (0..64).max_by_key(|x| px[(18 * 64 + x) * step]).unwrap();
-        let made: Vec<usize> = grays(&out).chunks(64 * 36).map(|f| lit(f, 1)).collect();
-        let shown = |k| lit(&Preview::default().frame(&tl, k as f64 / 30., (64, 36)), 4);
-        assert_eq!(made[..8], [0, 0, 1, 2, 3, 4, 5, 5]);
-        assert_eq!(made, (0..made.len()).map(shown).collect::<Vec<_>>());
+        for (fps, clip, from, first) in [
+            (30, "video('g25.gif')", 0, [0, 0, 1, 2, 3, 4, 5, 5]),
+            (
+                60,
+                "stack(color('#fff').for(3), video('g25.gif').at(0.05))",
+                3,
+                [0, 0, 0, 1, 1, 2, 2, 2],
+            ),
+        ] {
+            let tl = script(&dir, &format!("settings({{ size: [64, 36], fps: {fps} }})\n{clip}"));
+            crate::render(&tl, &out, &Default::default(), |_| {}).unwrap();
+            let made: Vec<usize> = grays(&out).chunks(64 * 36).map(|f| lit(f, 1)).collect();
+            let shown = |k| lit(&Preview::default().frame(&tl, k as f64 / fps as f64, (64, 36)), 4);
+            assert_eq!(made[from..from + 8], first, "{clip}");
+            assert_eq!(made, (0..made.len()).map(shown).collect::<Vec<_>>(), "{clip}");
+        }
     }
 
     // a film with two pictures in it shows the one marked as the default, at its size, in the preview, in
