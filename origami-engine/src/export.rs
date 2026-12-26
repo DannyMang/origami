@@ -886,6 +886,17 @@ mod tests {
     };
     use origami_lang::status;
 
+    // a clip with more frames than the project shows has the spare ones dropped before it is resized
+    #[test]
+    fn spare_frames_are_dropped_before_resizing() {
+        let _tidy = TIDY.read();
+        let dir = scratch("spare");
+        film(&dir.join("fast.mp4"), "color=black:s=64x36:r=60:d=1", &[]);
+        let tl = script(&dir, "settings({ size: [32, 18], fps: 30 })\nvideo('fast.mp4')");
+        let (_, made) = graph(&tl, true, None, 0., &dir, (1., (32, 18)));
+        assert!(made.contains(",fps=30:round=up,scale=32:18"), "{made}");
+    }
+
     // extreme speeds, overlong fades and invisible layers export fine, two exports at once do not clash,
     // and a failed export names the script line and keeps the old file
     #[test]

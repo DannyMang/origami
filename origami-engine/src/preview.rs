@@ -3508,6 +3508,21 @@ mod tests {
         assert_eq!(made, (0..made.len()).map(shown).collect::<Vec<_>>());
     }
 
+    // a fade on footage at another frame rate than the project's is as deep on each frame of the export as in the preview
+    #[test]
+    fn fades_step_once_a_frame() {
+        let _tidy = TIDY.read();
+        let dir = scratch("fade-rate");
+        film(&dir.join("black.mp4"), "color=black:s=64x36:r=24:d=2", &[]);
+        let src = "settings({ size: [64, 36], fps: 30 })\nstack(color('#fff').for(2), video('black.mp4').fade(0.5, 0.5))";
+        let (tl, out) = (script(&dir, src), dir.join("out.mp4").to_string_lossy().to_string());
+        crate::render(&tl, &out, &Default::default(), |_| {}).unwrap();
+        let made: Vec<i32> = grays(&out).chunks(64 * 36).map(|f| f[18 * 64 + 32] as i32).collect();
+        let shown = |k| Preview::default().frame(&tl, k as f64 / 30., (64, 36))[(18 * 64 + 32) * 4] as i32;
+        let far: Vec<_> = (0..made.len()).filter(|k| (made[*k] - shown(*k)).abs() > 3).collect();
+        assert!(made[1] < 250 && far.is_empty(), "{far:?} {made:?}");
+    }
+
     // a recording at about the project's frame rate whose frames come a few milliseconds early or late, or with one
     // missing now and then, shows each of its frames once and in order, in the preview and in the export
     #[test]
