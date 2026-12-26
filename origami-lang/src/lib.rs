@@ -2080,6 +2080,16 @@ stack(
         assert_eq!([v.mid(-0.25), v.mid(1.5), v.mid(2.25)], [0.75, 3., 4.]);
     }
 
+    // a child reads its parent's place between frames as it does on them, also when the parent is not centred, so a
+    // parent that starts sharply does not look like a jump to its child
+    #[test]
+    fn a_parents_sharp_start_is_no_jump() {
+        let t = tl("settings({ fps: 30, shutter: 180 })
+const p = rect(400, 200).pos(t => 0.3 + 0.2 * (1 - Math.exp(-25 * t)), 0.3)
+stack(color('#000'), p, rect(40, 40).parent(p)).for(1)");
+        assert!(matches!(&t.clips[2].rig[0].x, Val::Frames(_, s, j) if s.len() == 30 && j.is_empty()));
+    }
+
     // keys hold before the clip only when the first key is not before it, and after it only when the last key is not
     // after its last frame, so a keyed move that the clip cuts short carries on; a wait or an offset moves with them
     #[test]

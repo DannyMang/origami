@@ -994,11 +994,12 @@
       const m = M.get(d)
       return m[1][i] * get(d.scale, j) / m[0] / 2 / W[i]
     }
+    const seated = (own, j) => i < 0 || !mid === !d.mid ? own : mid ? own + half(j) : own - half(j)
     const look = j => {
       const own = eager ? (all ??= v[run](frames(n), n, s.start))[j] : v != null ? get(v, j) : null
       if (i < 0) return own ?? 0
       centre ??= middle()
-      return own == null ? mid ? centre : centre - half(j) : !mid === !d.mid ? own : mid ? own + half(j) : own - half(j)
+      return own == null ? mid ? centre : centre - half(j) : seated(own, j)
     }
     const shown = F => {
       const j = Math.min(Math.max(F - nearest(s.start), 0), frames(n) - 1)
@@ -1018,7 +1019,10 @@
       const F = nearest(from) - lag.reduce((a, b) => a + b, 0) * S.fps
       return Array.from({ length: n }, (_, i) => shown(Math.round(F + i + 1e-6)))
     }
-    const fine = T => typeof v === 'function' && !eager ? get(v, Math.min(Math.max(T * S.fps - nearest(s.start), 0), frames(n) - 1)) : NaN
+    const fine = T => {
+      const j = Math.min(Math.max(T * S.fps - nearest(s.start), 0), frames(n) - 1)
+      return typeof v === 'function' && !eager ? seated(get(v, j), j) : NaN
+    }
     return Object.assign(T => shown(nearest(T)), { steady, fine, all: (n, from, lag = []) => runs[[n, from, lag]] ??= walk(n, from, lag) })
   }
   globalThis.__out = r => {
