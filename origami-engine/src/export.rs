@@ -476,7 +476,7 @@ fn graph(
             if quiet > 0. {
                 s += &format!(",adelay={}S:all=1", (quiet * 48000.).round());
             }
-            let own = (0., c.end - c.start, c.fade.0, c.fade.1, true, c.bend);
+            let own = (c.handles.0, c.end - c.start - c.handles.1, c.fade.0, c.fade.1, true, c.bend);
             let bent = iter::once(&own).chain(&c.veils).map(|v| (v.0, v.1, v.2, v.3, Some((v.5.0, v.5.1))));
             let soft = sounding(c).map(|v| (v.0, v.1, v.2, v.3, None));
             for v in bent.chain(soft).filter(|v| v.2 + v.3 > 0.) {

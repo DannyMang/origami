@@ -246,7 +246,7 @@ pub fn sounding(c: &Clip) -> impl Iterator<Item = (f64, f64, f64, f64)> {
 
 pub fn alpha(c: &Clip, t: f64) -> f64 {
     let (since, left) = (t - c.start, c.end - t);
-    let own = ramp(since, left, c.fade, c.bend);
+    let own = ramp(since - c.handles.0, left - c.handles.1, c.fade, c.bend);
     own * c
         .veils
         .iter()
@@ -270,7 +270,7 @@ pub fn level(c: &Clip, t: f64, heard: bool) -> f64 {
     let fades = |(from, to, a, b): (f64, f64, f64, f64)| side(since - from, a).min(side(to - since, b));
     match heard {
         true => {
-            let own = ramp(since, c.end - t, c.fade, c.bend);
+            let own = ramp(since - c.handles.0, c.end - t - c.handles.1, c.fade, c.bend);
             let veils = c.veils.iter().map(|v| ramp(since - v.0, v.1 - since, (v.2, v.3), v.5));
             own * veils.product::<f64>() * sounding(c).map(fades).product::<f64>()
         }
