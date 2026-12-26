@@ -28,7 +28,8 @@ cat(intro, dissolve(), middle, dissolve(0.5), outro)
 ```
 
 - `dissolve()` lasts 1 second and `dissolve(0.5)` half a second. It is centred on the cut and the `cat` stays as long as it was: the first clip plays on for half the dissolve after the cut, and the second starts half the dissolve before it.
-- Each clip beside the dissolve is drawn as one whole picture, with everything inside it, and the two pictures are mixed. Text, shapes, see-through pictures, a `stack`, a merged group, 3D clips and clips smaller than the frame all mix without a dip in brightness, and nothing cuts off when the dissolve ends.
+- Each clip beside the dissolve is drawn as one whole picture, with everything inside it, and the two pictures are mixed. Text, shapes, see-through pictures, a `stack`, a merged group and clips smaller than the frame all mix without a dip in brightness, and nothing cuts off when the dissolve ends.
+- 3D clips keep their order in depth while a dissolve runs: other 3D clips beside the `cat` stay in front of the two pictures or behind them as they were. A `camera` or `light` inside a clip beside the dissolve belongs to that clip, so a `cat` of two camera angles dissolves from one view into the other, each side drawn through its own camera and lit by its own lights. The two sides are still two pictures: a 3D clip on one side does not cut through a 3D clip on the other.
 - The picture eases in and out, slow at both ends.
 - A trimmed `video` or `sound` plays the part of its file just outside the trim there. Where the file has nothing more, the picture holds its last or its first frame.
 - Sound fades at constant power, so two sounds that both have something to play stay as loud across the dissolve as on either side of it. Where a file has no sound outside its trim, its sound fades only over the part it has: out before the cut, or in after it.
@@ -37,7 +38,7 @@ cat(intro, dissolve(), middle, dissolve(0.5), outro)
 - First in a `cat`, a dissolve fades the first clip in from nothing; last, it fades the last clip out. Both happen inside the clip, which keeps its length.
 - `.for()` on the `cat` still ends everything inside it, and `.speed()` on the `cat` shortens the dissolve with the clips.
 - A dissolve takes half its length from each clip beside it. One that is longer than a clip has to give, two in a row, one outside a `cat` or one in a `cat` with no picture stops the script with an error on its line.
-- In the timeline the two clips overlap for the length of the dissolve, each with its curve drawn on it. Trimming, splitting and moving them works from the cuts written in the script. A trim stops where the dissolve would no longer fit, a split inside the dissolve is refused, and deleting a clip also removes a dissolve that would be left without a clip on both sides.
+- In the timeline the two clips overlap for the length of the dissolve, each with its curve drawn on it. Trimming, splitting and moving them works from the cuts written in the script. A trim stops where the dissolve would no longer fit and a split inside the dissolve is refused. Deleting or cutting a clip also removes the dissolves beside it, and leaves the clip alone, with the reason in the status bar, when the script would stop on a dissolve without it.
 
 ## stack
 
