@@ -3503,6 +3503,45 @@ mod tests {
         assert_eq!(made, (0..made.len()).map(shown).collect::<Vec<_>>());
     }
 
+    // footage at another frame rate than the project's, sped up or slowed, shows the source frame that is on screen at
+    // each output frame's time, in the preview and in the export
+    #[test]
+    fn frames_follow_the_clock() {
+        let _tidy = TIDY.read();
+        let dir = scratch("clock");
+        for rate in [24, 30, 60] {
+            let src =
+                format!("color=black:s=64x36:r={rate}:d=2,format=yuv420p,geq=lum='16+10*if(lt(X,32),mod(N,16),floor(N/16))':cb=128:cr=128");
+            film(&dir.join(format!("n{rate}.mp4")), &src, &["-c:v", "mpeg4", "-q:v", "2", "-g", "12"]);
+        }
+        let digit = |lum: u8| (lum as f64 * 219. / 255. / 10.).round() as i64;
+        let read = |px: &[u8], step: usize| digit(px[(18 * 64 + 16) * step]) + 16 * digit(px[(18 * 64 + 48) * step]);
+        let out = dir.join("out.mp4").to_string_lossy().to_string();
+        for (clip, first, last) in [
+            ("video('n24.mp4')", [0, 0, 1, 2, 3, 4, 4, 5], [43, 44, 44, 45, 46, 47]),
+            ("video('n60.mp4')", [0, 2, 4, 6, 8, 10, 12, 14], [108, 110, 112, 114, 116, 118]),
+            (
+                "video('n30.mp4').trim(0.2, 1.4).speed(4)",
+                [6, 10, 14, 18, 22, 26, 30, 34],
+                [18, 22, 26, 30, 34, 38],
+            ),
+            (
+                "video('n30.mp4').trim(0, 1).speed(0.5)",
+                [0, 0, 1, 1, 2, 2, 3, 3],
+                [27, 27, 28, 28, 29, 29],
+            ),
+            ("video('n24.mp4').speed(2)", [0, 1, 3, 4, 6, 8, 9, 11], [38, 40, 41, 43, 44, 46]),
+            ("video('n24.mp4').speed(0.5)", [0, 0, 0, 1, 1, 2, 2, 2], [45, 46, 46, 46, 47, 47]),
+        ] {
+            let tl = script(&dir, &format!("settings({{ size: [64, 36], fps: 30 }})\n{clip}"));
+            crate::render(&tl, &out, &Default::default(), |_| {}).unwrap();
+            let made: Vec<i64> = grays(&out).chunks(64 * 36).map(|f| read(f, 1)).collect();
+            let shown = |k| read(&Preview::default().frame(&tl, k as f64 / 30., (64, 36)), 4);
+            assert_eq!((&made[..8], &made[made.len() - 6..]), (&first[..], &last[..]), "{clip}");
+            assert_eq!(made, (0..made.len()).map(shown).collect::<Vec<_>>(), "{clip}");
+        }
+    }
+
     // a film with two pictures in it shows the one marked as the default, at its size, in the preview, in
     // thumbnails and in an export
     #[test]
