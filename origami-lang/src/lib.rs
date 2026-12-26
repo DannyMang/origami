@@ -2103,7 +2103,8 @@ cat(stack(p, rect(10, 10).parent(p), rect(10, 10).pos(p.pos.x, 0.2).depth(0)).fo
     }
 
     // keys hold before the clip only when the first key is not before it, and after it only when the last key is not
-    // after its last frame, so a keyed move that the clip cuts short carries on; a wait or an offset moves with them
+    // after its last frame, so a keyed move that the clip cuts short carries on; a wait or an offset moves with them;
+    // a sudden key outside the clip is no mark, so it is not taken for a hold
     #[test]
     fn keys_say_at_which_ends_they_hold() {
         let t = tl("settings({ fps: 30, shutter: 180 })
@@ -2126,6 +2127,9 @@ stack(
         );
         assert_eq!([pos(b), pos(c)], [[vec![-2., 6.], vec![]], [vec![], vec![]]]);
         assert_eq!(Val::Frames(1, vec![3.], vec![]).mid(0.25), 3.);
+        let t = tl("settings({ fps: 30, shutter: 180 })
+stack(rect(8, 8).pos(keys([0, 0.2], [2, 0.8], [3, 0.1, 'step']), delay(keys([0, 0.2], [0.5, 0.1, 'step'], [2, 0.8]), -1)).depth(0)).for(0.5)");
+        assert_eq!(pos(&t.clips[0]), [vec![-2.], vec![]]);
     }
 
     // eased keys worked out all at once give the very same numbers as the keys asked frame by frame

@@ -586,7 +586,7 @@
           return Math.min(f, Math.max((t + by) * S.fps, f - 1 + 1e-6))
         }
         const first = Math.min(...T) + by, last = Math.max(...T) + by
-        s[jump] = [...first > -1e-9 ? [-aside] : [], ...up ? T.flatMap((t, i) => sudden(t, i) ? [mark(t)] : []) : [], ...last < (n - 1) / S.fps + 1e-9 ? [n - 1 + aside] : []]
+        s[jump] = [...first > -1e-9 ? [-aside] : [], ...up ? T.flatMap((t, i) => sudden(t, i) ? [mark(t)] : []).filter(x => x >= 0 && x <= n - 1) : [], ...last < (n - 1) / S.fps + 1e-9 ? [n - 1 + aside] : []]
         return s
       }
       return Object.assign(one, { [run]: all, [calm]: calmed, [late]: true })
