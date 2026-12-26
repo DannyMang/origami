@@ -64,6 +64,8 @@ struct Media {
     video: bool,
     audio: bool,
     native: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    late: Option<f64>,
 }
 
 type Lock = BTreeMap<String, Media>;
@@ -232,6 +234,7 @@ fn scan(path: &Path, prev: Option<&Media>, relock: bool, rel: &str) -> Result<Me
         video: has("video"),
         audio: has("audio"),
         native: false,
+        late: Some(late),
     })
 }
 
@@ -251,8 +254,9 @@ fn media(path: &Path, old: &Lock, new: &mut Lock, relock: bool, rel: &str) -> Re
     }
     let (size, mtime) = stat(path)?;
     let same = |m: &Media| m.size == size && m.mtime == mtime;
+    let timed = |m: &Media| m.late.is_some() || !m.video || m.dur <= 0.04;
     let m = match old.get(rel) {
-        Some(m) if same(m) => m.clone(),
+        Some(m) if same(m) && timed(m) => m.clone(),
         prev => {
             let known = COLD.with_borrow_mut(|(first, missed, probed)| match first {
                 true => {
@@ -3629,6 +3633,42 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
         assert_eq!((locked(&lock).len(), from.elapsed().as_secs() < 5), (3001, true));
     }
 
+    // a film listed in a lock from before films began at their first picture is read once more: its length
+    // loses the time before that picture without --relock, and the next load reads nothing again
+    #[test]
+    fn old_locks_learn_where_films_begin() {
+        let dir = media("old-lock");
+        let (script, lock) = (dir.join("a.js"), dir.join("origami.lock"));
+        let args = [
+            "-v",
+            "error",
+            "-itsoffset",
+            "1",
+            "-i",
+            "v.mp4",
+            "-i",
+            "a.wav",
+            "-c:v",
+            "copy",
+            "late.mp4",
+        ];
+        assert!(status(ffmpeg().args(args).current_dir(&dir)).unwrap().success());
+        fs::write(&script, "stack(video('late.mp4'), video('v.mp4'))").unwrap();
+        let long = |at: &Path| eval(at, false, size).unwrap().duration.round();
+        assert_eq!(long(&script), 2.);
+        let mut old: serde_json::Value = serde_json::from_str(&fs::read_to_string(&lock).unwrap()).unwrap();
+        for (name, dur) in [("late.mp4", 3.), ("v.mp4", 2.)] {
+            old[name].as_object_mut().unwrap().remove("late");
+            old[name]["dur"] = dur.into();
+        }
+        fs::write(&lock, old.to_string()).unwrap();
+        assert_eq!((long(&script), locked(&lock)["late.mp4"].late), (2., Some(1.)));
+        let mut kept = locked(&lock);
+        kept.get_mut("late.mp4").unwrap().dur = 9.;
+        fs::write(&lock, serde_json::to_string(&kept).unwrap()).unwrap();
+        assert_eq!(long(&script), 9.);
+    }
+
     // while another program holds the folder, a script still loads and records its media, so a file that changes later
     // is refused
     #[test]
@@ -3662,6 +3702,7 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
             video: true,
             audio: false,
             native: false,
+            late: None,
         };
         let all = |list: &[(&str, &str, u64)]| list.iter().map(|(k, s, t)| (k.to_string(), media(s, *t))).collect::<Lock>();
         ["a", "b", "c", "d"].iter().for_each(|f| fs::write(dir.join(f), "").unwrap());
