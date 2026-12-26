@@ -15,17 +15,18 @@ pub fn onset(start: f64, fps: f64) -> f64 {
     ((start - 1e-6) * fps).ceil() / fps
 }
 
-pub fn near(stamps: &[(f64, bool)], len: f64, frame: f64) -> bool {
-    let mean = stamps
-        .first()
-        .zip(stamps.last())
-        .map(|(a, b)| (b.0 - a.0) / (stamps.len() - 1) as f64);
-    mean.is_some_and(|mean| [mean, len].iter().any(|gap| (gap / frame - 1.).abs() <= 0.01))
+pub fn nearest(c: &Clip, fps: f64, (n, d, tb): (f64, f64, f64), stamps: &[(f64, bool)], fit: Option<(f64, f64)>) -> Option<f64> {
+    let mean = (stamps.last()?.0 - stamps.first()?.0) / (stamps.len() - 1) as f64;
+    let near = |gap: f64| (gap * fps / tb / c.speed - 1.).abs() <= 0.01;
+    match fit {
+        Some((len, _)) => (near(mean) || near(len)).then(|| onset(c.start, fps) / (1. / tb)),
+        None => Some(c.start / (1. / tb) - (tb / fps * (1. - fps * d / n / c.speed).max(0.) / 2.).floor()),
+    }
 }
 
-pub fn lattice(stamps: &[(f64, bool)], tb: f64) -> (f64, f64) {
+pub fn lattice(stamps: &[(f64, bool)], tb: f64) -> Option<(f64, f64)> {
     let [first, .., last] = stamps else {
-        return (1., 0.);
+        return None;
     };
     let (first, count, span) = (first.0, stamps.len() as f64, last.0 - first.0);
     let mut gaps: Vec<f64> = stamps.windows(2).map(|w| w[1].0 - w[0].0).collect();
@@ -59,7 +60,7 @@ pub fn lattice(stamps: &[(f64, bool)], tb: f64) -> (f64, f64) {
         };
         (len > 0. && stamps.windows(2).filter(off).count() * 4 <= stamps.len()).then_some((len, origin))
     };
-    [span / (count - 1.), span / whole].into_iter().find_map(fit).unwrap_or((1., 0.))
+    [span / (count - 1.), span / whole].into_iter().find_map(fit)
 }
 
 pub fn lean(stamps: &[(f64, bool)], src_in: f64, tb: f64, (len, origin): (f64, f64)) -> f64 {
@@ -178,18 +179,25 @@ pub fn seam(c: &Clip, t: f64, fps: f64, (n, d, tb): (f64, f64, f64), dur: f64, s
     None
 }
 
-pub fn stamp(c: &Clip, t: f64, fps: f64, tb: f64, stamps: &[(f64, bool)], (len, origin): (f64, f64)) -> i64 {
+pub fn stamp(c: &Clip, t: f64, fps: f64, rate: (f64, f64, f64), stamps: &[(f64, bool)], fit: Option<(f64, f64)>) -> i64 {
+    let tb = rate.2;
     let at = |s: f64| stamps.partition_point(|p| p.0 < s);
     let first = at(ticks(c.src_in, tb)).min(stamps.len() - 1);
     let end = at(stamps[first].0 + ticks((c.end - c.start) * c.speed, tb)).max(first + 1);
-    let (near, start) = (near(stamps, len, tb * c.speed / fps), onset(c.start, fps));
-    let place = |p: f64| ((p - origin) / len).round();
-    let tick = |p: &(f64, bool)| match near {
-        true => (((p.0 - stamps[first].0) / c.speed + start / (1. / tb) + 1e-6).floor() * fps / tb).round() as i64,
-        false => due((place(p.0) - place(stamps[first].0)) * (len / tb), c, fps),
+    let (k, from, kept) = ((t * fps).round() as i64, stamps[first].0, &stamps[first..end]);
+    let shown = match (nearest(c, fps, rate, stamps, fit), fit) {
+        (None, Some((len, origin))) => {
+            let place = |p: f64| ((p - origin) / len).round();
+            let tick = |p: &(f64, bool)| due((place(p.0) - place(from)) * (len / tb), c, fps);
+            kept.partition_point(|p| tick(p) <= k).max(1) - 1
+        }
+        (start, _) => {
+            let tick = |p: &(f64, bool)| (((p.0 - from) / c.speed + start.unwrap_or(0.) + 1e-6).floor() * fps / tb).round() as i64;
+            kept.partition_point(|p| tick(p) < k)
+                .min(kept.partition_point(|p| tick(p) <= k).max(1) - 1)
+        }
     };
-    let k = (t * fps).round() as i64;
-    (first + stamps[first..end].partition_point(|p| tick(p) <= k).max(1) - 1) as i64
+    (first + shown) as i64
 }
 
 #[cfg(test)]
@@ -381,7 +389,7 @@ mod tests {
             };
             frames
                 .iter()
-                .map(|k| stamp(&c, *k as f64 / fps, fps, 15360., stamps, lattice(stamps, 15360.)))
+                .map(|k| stamp(&c, *k as f64 / fps, fps, (30., 1., 15360.), stamps, lattice(stamps, 15360.)))
                 .collect::<Vec<_>>()
         };
         let uneven: Vec<_> = (0..180).map(|n| ((n + n / 2) as f64 * 512., n % 24 == 0)).collect();
@@ -415,5 +423,17 @@ mod tests {
             shown(&paused, (0., 6., 0., 1.), 24., &[0, 1, 2, 3, 4, 47, 95, 96]),
             [0, 1, 2, 3, 5, 58, 59, 60]
         );
+        let drift = |n: i64| n * 512 + n * n / 2 + 15 * ((n * 7919 + 12) % 25 - 12);
+        let drift: Vec<_> = (0..150).map(|n| (drift(n) as f64, n % 30 == 0)).collect();
+        assert_eq!(lattice(&drift, 15360.), None);
+        assert_eq!(
+            shown(&drift, (0., 5., 0., 1.), 24., &[0, 1, 2, 3, 4, 5, 6, 7, 8]),
+            [0, 1, 3, 4, 5, 6, 7, 9, 10]
+        );
+        assert_eq!(
+            shown(&drift, (0., 2., 0., 2.), 30., &[0, 1, 2, 3, 7, 8, 9, 10, 11]),
+            [0, 2, 4, 6, 14, 15, 18, 19, 22]
+        );
+        assert_eq!(shown(&drift, (0.7, 4., 0., 1.), 24., &[17, 18, 19, 20]), [0, 2, 3, 4]);
     }
 }

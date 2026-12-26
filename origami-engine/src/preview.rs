@@ -65,7 +65,7 @@ type Info = (
     f64,
     i64,
     f64,
-    (Arc<[(f64, bool)]>, (f64, f64)),
+    (Arc<[(f64, bool)]>, Option<(f64, f64)>),
     bool,
     usize,
 );
@@ -971,7 +971,7 @@ impl Preview {
         let i = match stamps.is_empty() {
             true if src_in == c.src_in => index(c, t, fps, (n, d, tb), probe(&c.src).4),
             true => index(&Clip { src_in, ..c.clone() }, t, fps, (n, d, tb), probe(&c.src).4),
-            false => stamp(&Clip { src_in, ..c.clone() }, t, fps, tb, &stamps, fit),
+            false => stamp(&Clip { src_in, ..c.clone() }, t, fps, (n, d, tb), &stamps, fit),
         };
         ((src, tw, th, cut), i, (n, d))
     }
@@ -3540,6 +3540,8 @@ mod tests {
         let fast = "trunc(N*1500+300+270*sin(N*2.4))";
         let rough = "N*3000+90*(mod(N*7919+12,25)-12)";
         let paused = "N*3000+720*eq(mod(N,3),1)+180000*gte(N,12)";
+        let drift = "trunc(N*3000+N*N*3+900*sin(N*N))";
+        let harsh = "trunc(N*3000+1500+1080*sin(N*N))";
         for (name, times) in [
             ("late.mp4", late),
             ("lost.mp4", lost),
@@ -3547,6 +3549,8 @@ mod tests {
             ("fast.mp4", fast),
             ("rough.mp4", rough),
             ("paused.mp4", paused),
+            ("drift.mp4", drift),
+            ("harsh.mp4", harsh),
         ] {
             let src = format!("color=black:s=64x36:r=90000:d=1,format=yuv420p,{code},setpts='{times}'");
             let clock = ["-fps_mode", "passthrough", "-frames:v", "60", "-video_track_timescale", "90000"];
@@ -3556,8 +3560,10 @@ mod tests {
                 &[&["-c:v", "mpeg4", "-q:v", "2", "-g", "12"], &clock[..]].concat(),
             );
         }
-        let args = ["-v", "error", "-i", &path("late.mp4"), "-c", "copy", &path("web.mkv")];
-        assert!(origami_lang::status(ffmpeg().args(args)).unwrap().success());
+        for (from, to) in [("late.mp4", "web.mkv"), ("harsh.mp4", "harsh.mkv")] {
+            let args = ["-v", "error", "-i", &path(from), "-c", "copy", &path(to)];
+            assert!(origami_lang::status(ffmpeg().args(args)).unwrap().success());
+        }
         let digit = |lum: u8| (lum as f64 * 219. / 255. / 10.).round() as i64;
         let read = |px: &[u8], step: usize| digit(px[(18 * 64 + 16) * step]) + 16 * digit(px[(18 * 64 + 48) * step]) - 1;
         let out = path("out.mp4");
@@ -3589,6 +3595,15 @@ mod tests {
             (30, "video('fast.mp4')", &[0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20]),
             (30, "video('rough.mp4').speed(2)", &[0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20]),
             (24, "video('paused.mp4')", &[0, 1, 2, 3, 5, 6, 7, 8, 10, 11, 11, 11]),
+            (24, "video('drift.mp4')", &[0, 1, 3, 4, 5, 6, 7, 8, 10, 11, 12, 14, 15, 16, 17, 19]),
+            (
+                30,
+                "video('drift.mp4').speed(2)",
+                &[0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 21, 23, 25, 27, 29],
+            ),
+            (24, "video('harsh.mp4')", &[0, 1, 2, 3, 5, 6, 7, 8, 10, 11, 12, 13]),
+            (30, "video('harsh.mp4').speed(2)", &[0, 2, 4, 6, 8, 10, 12, 14]),
+            (24, "video('harsh.mkv')", &[0, 1, 3, 4, 5, 7, 7, 8, 10, 11, 13, 14, 15, 17]),
         ] {
             let tl = script(&dir, &format!("settings({{ size: [64, 36], fps: {fps} }})\n{clip}"));
             crate::render(&tl, &out, &Default::default(), |_| {}).unwrap();
