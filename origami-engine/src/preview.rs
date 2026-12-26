@@ -485,6 +485,18 @@ pub fn flat(src: &str) -> String {
     }
 }
 
+pub fn turned(src: &str) -> &'static str {
+    let told = if Path::new(src).is_file() {
+        ask(src, &track(src), "stream=pix_fmt,color_space")
+    } else {
+        String::new()
+    };
+    match told.lines().next().unwrap_or_default().split_once(',') {
+        Some((pix, space)) if pix.starts_with("yuv") && space != "bt709" => ":flags=bicubic+accurate_rnd+full_chroma_int",
+        _ => "",
+    }
+}
+
 pub fn zero(src: &str) -> String {
     ask(src, "v:0", "format=start_time")
 }

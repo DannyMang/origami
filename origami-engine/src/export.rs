@@ -1,6 +1,6 @@
 use crate::place::{bent, place, plain, sounding};
 use crate::preview::{
-    Preview, exact, flat, head, last, lead, learn, mark, probe, rate, recheck, sealed, shift, torn, track, voice, warm, zero,
+    Preview, exact, flat, head, last, lead, learn, mark, probe, rate, recheck, sealed, shift, torn, track, turned, voice, warm, zero,
 };
 use crate::{
     grade,
@@ -284,6 +284,7 @@ fn graph(
     let size = (w as f64, h as f64);
     let (mut ins, mut f, mut sounds, mut b0, mut fills, mut films) = (vec![], vec![], vec![], 0, 0, vec![]);
     learn(tl, from);
+    let grown = |b: usize| format!("[b{b}]scale={w}:{h}:flags=neighbor[b{}]", b + 1);
     let seen = |c: &Clip| {
         part.is_none_or(|(a, b)| {
             let (on, off) = ticks(c, tl.fps as f64);
@@ -316,8 +317,9 @@ fn graph(
         );
         let n = inputs(&ins);
         let (tw, th, x, y) = place(c, size, k);
-        let solid =
-            c.kind == Kind::Color && text::rgba(&c.src)[3] == 255 && c.fade == (0., 0.) && (tw, th, x, y) == (size.0, size.1, 0., 0.);
+        let whole = c.fade == (0., 0.) && (tw, th, x, y) == (size.0, size.1, 0., 0.);
+        let bare = c.grade.as_ref().is_none_or(|g| g.vignette.is_none());
+        let solid = c.kind == Kind::Color && text::rgba(&c.src)[3] == 255 && whole && bare && fills == b0;
         let (video, mut cut, mut pick, mut trim, mut late) =
             (video && tw >= 1. && th >= 1., String::new(), String::new(), String::new(), 0.);
         let layer = match c.kind {
@@ -326,6 +328,10 @@ fn graph(
                 Some(("text", shape::image(c, size, k, 0).0))
             }
             _ => None,
+        };
+        let turn = match layer.is_none() && video && matches!(c.kind, Kind::Video | Kind::Image) {
+            true => turned(&c.src),
+            false => "",
         };
         match (layer, c.kind) {
             (Some((name, px)), _) => {
@@ -412,19 +418,17 @@ fn graph(
                 ins.extend(raw(&format!("{tw}x{th}"), &["-i", &file]));
                 m
             });
-            let paint = solid && mask.is_none();
-            if fills == b0 && fills > 0 && !paint {
-                f.push(format!("[b{b0}]scale={w}:{h}:flags=neighbor[b{}]", b0 + 1));
+            if fills == b0 && fills > 0 && !solid {
+                f.push(grown(b0));
                 b0 += 1;
             }
-            fills += usize::from(fills == b0 && paint);
+            fills += usize::from(solid);
             f.push(match solid {
                 true => {
                     let [r, g, b, _] = text::rgba(&c.src);
                     let px = lut.map_or(vec![b, g, r], |l| l.apply(&[b, g, r, 255], vec![]));
-                    let shade = mask.map_or(String::new(), |m| format!("[d{i}];[d{i}][{m}:v]overlay={on}"));
                     let fill = format!("color=0x{:02x}{:02x}{:02x}", px[2], px[1], px[0]);
-                    format!("[b{b0}]drawbox=w=iw:h=ih:{fill}:t=fill:{on}{shade}[b{}]", b0 + 1)
+                    format!("[b{b0}]drawbox=w=iw:h=ih:{fill}:t=fill:{on}[b{}]", b0 + 1)
                 }
                 false => {
                     let (ox, oy) = (x.rem_euclid(2.), y.rem_euclid(2.));
@@ -447,7 +451,7 @@ fn graph(
                         (_, Kind::Video) => format!("[{n}:{}]", track(&c.src)),
                         _ => format!("[{n}:v]"),
                     };
-                    let mut s = format!("{input}{flat}{pick}{pad}setpts=(PTS-STARTPTS)/{pace}+{at}/TB+1e-6,scale={tw}:{th}{fine}");
+                    let mut s = format!("{input}{flat}{pick}{pad}setpts=(PTS-STARTPTS)/{pace}+{at}/TB+1e-6,scale={tw}:{th}{turn}{fine}");
                     if [left, top, wide, high] != [0, 0, tw as usize, th as usize] {
                         s += &format!(",crop={wide}:{high}:{left}:{top}:exact=1");
                     }
@@ -543,8 +547,12 @@ fn graph(
     }
     if video {
         let cut = part.map_or(String::new(), |(a, b)| format!(",trim=start_frame={a}:end_frame={b}"));
-        let base = match fills > 0 && b0 > fills {
-            true => format!("2x2:sar={w}/{h}:r={}:d={}{cut},format=yuv420p", tl.fps, tl.duration),
+        if fills == b0 && fills > 0 {
+            f.push(grown(b0));
+            b0 += 1;
+        }
+        let base = match fills > 0 {
+            true => format!("2x2:sar={w}/{h}:r={}:d={}{cut},format=rgb24", tl.fps, tl.duration),
             false => format!("{w}x{h}:r={}:d={}{cut}", tl.fps, tl.duration),
         };
         f.insert(0, format!("color=black:s={base}[b0]"));
@@ -565,6 +573,8 @@ pub fn shell(tl: &Timeline, out: &str, o: &Opts) -> String {
     format!("ffmpeg{}", command(tl, out, o).into_iter().map(quote).collect::<String>())
 }
 
+const REC709: [&str; 4] = ["-colorspace", "bt709", "-color_range", "tv"];
+
 fn coding(o: &Opts, (w, h): (usize, usize)) -> (&'static str, &'static str, &'static str) {
     match o.codec {
         Codec::ProRes => ("prores_videotoolbox", "apcn", "p210le"),
@@ -576,7 +586,7 @@ fn coding(o: &Opts, (w, h): (usize, usize)) -> (&'static str, &'static str, &'st
 fn piece(tl: &Timeline, o: &Opts, dir: &Path, part: (i64, i64)) -> Vec<String> {
     let (mut a, f) = graph(tl, true, Some(part), part.0 as f64 / tl.fps as f64, dir, sized(tl, o));
     let tail = ["-filter_complex", &f, "-map", "[v]", "-fps_mode", "passthrough", "-f", "rawvideo"];
-    a.extend(own(&[&tail[..], &["-pix_fmt", coding(o, sized(tl, o).1).2, "-"]].concat()));
+    a.extend(own(&[&tail[..], &REC709, &["-pix_fmt", coding(o, sized(tl, o).1).2, "-"]].concat()));
     a
 }
 
@@ -587,25 +597,12 @@ fn args(tl: &Timeline, out: &str, o: &Opts, dir: &Path, cut: bool) -> Vec<String
     if cut {
         f += &format!(";[{}:v]null[v]", inputs(&a));
         let (size, fps) = (format!("{w}x{h}"), tl.fps.to_string());
-        a.extend(own(&[
-            "-f",
-            "rawvideo",
-            "-pixel_format",
-            fmt,
-            "-video_size",
-            &size,
-            "-framerate",
-            &fps,
-            "-i",
-            "-",
-        ]));
+        let told = ["-f", "rawvideo", "-pixel_format", fmt, "-video_size", &size, "-framerate", &fps];
+        a.extend(own(&[&told[..], &REC709, &["-i", "-"]].concat()));
     }
     if pipe {
         f += &format!(";[{}:v]scale=out_color_matrix=bt709:out_range=tv,format={fmt}[v]", inputs(&a));
-        a.extend(raw(
-            &format!("{w}x{h}"),
-            &["-framerate", &tl.fps.to_string(), "-i", "-", "-colorspace", "bt709"],
-        ));
+        a.extend(raw(&format!("{w}x{h}"), &["-framerate", &tl.fps.to_string(), "-i", "-"]));
     }
     if !o.audio {
         f += ";[a]anullsink";
@@ -633,6 +630,7 @@ fn args(tl: &Timeline, out: &str, o: &Opts, dir: &Path, cut: bool) -> Vec<String
     let end = (to - from).to_string();
     a.extend(
         tail.iter()
+            .chain(&REC709)
             .chain(grade)
             .chain(sound)
             .chain(&["-t", &end, "-y", out])
@@ -1165,6 +1163,46 @@ stack(color('#000000'), video('w.mp4').scale(0.8).pos(-0.5, 0), video('w.mp4').s
             let opts = Opts { codec, ..Opts::default() };
             render(&tl, &out, &opts, |_| {}).unwrap();
             assert_eq!(told(&out, "sample_aspect_ratio"), "1:1", "{name}");
+        }
+    }
+
+    // an export is Rec. 709 and says so, whether ffmpeg or the engine draws it: a solid colour alone, under a clip and
+    // above one, a rect, and the same rect in a script the engine draws
+    #[test]
+    fn exports_are_rec709_on_both_paths() {
+        let _tidy = TIDY.read();
+        let dir = scratch("rec709");
+        let out = dir.join("out.mp4").to_string_lossy().to_string();
+        let (red, dot) = ("color('#c02040').for(1)", "rect(2, 2).pos(0, 0).for(1)");
+        for clips in [
+            red.to_string(),
+            format!("{red}, {dot}"),
+            format!("{dot}, {red}"),
+            "color('#000').for(1), rect(64, 36, { color: '#c02040' }).for(1)".to_string(),
+            format!("rect(64, 36, {{ color: '#c02040' }}).for(1), {dot}.rotate(45)"),
+        ] {
+            let tl = script(&dir, &format!("settings({{ size: [64, 36] }})\nstack({clips})"));
+            render(&tl, &out, &Opts::default(), |_| {}).unwrap();
+            let args = [
+                "-v",
+                "error",
+                "-i",
+                &out,
+                "-frames:v",
+                "1",
+                "-f",
+                "rawvideo",
+                "-pix_fmt",
+                "yuv420p",
+                "-",
+            ];
+            let px = origami_lang::output(ffmpeg().args(args)).unwrap().stdout;
+            let made = [px[18 * 64 + 32], px[64 * 36 + 9 * 32 + 16], px[64 * 36 + 32 * 18 + 9 * 32 + 16]];
+            assert!(
+                made.iter().zip([75u8, 126, 197]).all(|(a, b)| a.abs_diff(b) < 3),
+                "{clips}: {made:?}"
+            );
+            assert_eq!(told(&out, "color_range,color_space"), "tv,bt709", "{clips}");
         }
     }
 
