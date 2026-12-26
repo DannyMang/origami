@@ -403,18 +403,26 @@ fn graph(
                 }
                 false => {
                     let (ox, oy) = (x.rem_euclid(2.), y.rem_euclid(2.));
-                    let (flat, pad, pace, fine) = match c.kind {
+                    let (flat, pad, pace, fine, grid, even) = match c.kind {
                         Kind::Video => {
                             let held = format!("trim=duration={},tpad=stop=2:stop_mode=clone,", len * c.speed);
                             let fine = match lut.is_some() || mask.is_some() || ox + oy > 0. {
                                 true => exact(&c.src, tw as usize, th as usize),
                                 false => "",
                             };
-                            (flat(&c.src), format!("tpad=stop=-1:stop_mode=clone,{held}"), c.speed, fine)
+                            let (fps, (fr, fd, tb)) = (tl.fps as f64, rate(&c.src, tl.fps as f64));
+                            let early = match timing::slack(fps, (fr, fd, tb), !probe(&c.src).8.is_empty()) {
+                                0 => "",
+                                _ => "setpts=PTS-1,",
+                            };
+                            let grid = format!(",{early}fps={}:round=up", tl.fps);
+                            let pad = format!("tpad=stop=-1:stop_mode=clone,{held}");
+                            (flat(&c.src), pad, c.speed, fine, grid, fr / fd * c.speed == fps)
                         }
-                        _ => (String::new(), String::new(), 1., ""),
+                        _ => (String::new(), String::new(), 1., "", String::new(), true),
                     };
                     let at = c.start + skip;
+                    let even = even && ((at * tl.fps as f64).round() / tl.fps as f64 - at).abs() < 1e-6;
                     let [left, top, wide, high] = crate::place::part(c, (tw, th, x, y), (size.0 as usize, size.1 as usize));
                     let input = match (run, c.kind) {
                         (Some(_), _) => format!("[x{i}]"),
@@ -443,19 +451,14 @@ fn graph(
                     if c.kind != Kind::Video {
                         s += &format!(",tpad=stop=-1:stop_mode=clone,trim=duration={len}");
                     }
+                    let mut fades = String::new();
                     if c.fade.0 > 0. {
-                        s += &format!(",fade=in:st={}:d={}:alpha=1", c.start, c.fade.0);
+                        fades += &format!(",fade=in:st={}:d={}:alpha=1", c.start, c.fade.0);
                     }
                     if c.fade.1 > 0. {
-                        s += &format!(",fade=out:st={}:d={}:alpha=1", c.end - c.fade.1, c.fade.1);
+                        fades += &format!(",fade=out:st={}:d={}:alpha=1", c.end - c.fade.1, c.fade.1);
                     }
-                    if c.kind == Kind::Video {
-                        let fps = tl.fps as f64;
-                        if timing::slack(fps, rate(&c.src, fps), !probe(&c.src).8.is_empty()) > 0 {
-                            s += ",setpts=PTS-1";
-                        }
-                        s += &format!(",fps={}:round=up", tl.fps);
-                    }
+                    s += &if even { fades + &grid } else { grid + &fades };
                     let (x, y) = (x - ox + left as f64, y - oy + top as f64);
                     format!("{s}[c{i}];[b{b0}][c{i}]overlay={x}:{y}:eof_action=pass:{on}[b{}]", b0 + 1)
                 }
