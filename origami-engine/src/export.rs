@@ -1437,7 +1437,8 @@ stack(color('#000000'), video('w.mp4').scale(0.8).pos(-0.5, 0), video('w.mp4').s
     }
 
     // 3D clips around a dissolve keep their order in depth while it runs: a nearer clip listed before the cat stays in
-    // front, a farther one listed after it stays behind, and a clip inside one side comes in with that side
+    // front, a farther one listed after it stays behind, and a clip inside one side comes in with that side; the nearer
+    // clip, soft edges included, moves by no more than one level when the dissolve starts and ends
     #[test]
     fn dissolves_keep_depth_order() {
         let _tidy = TIDY.read();
@@ -1447,8 +1448,8 @@ stack(color('#000000'), video('w.mp4').scale(0.8).pos(-0.5, 0), video('w.mp4').s
         let cat = format!("cat(color('#f00').depth(0.5).for(2), dissolve(), {next})");
         let src = format!("settings({{ size: [64, 36] }})\nstack(camera(), {near}, {cat}, color('#00f').depth(2).for(4))");
         let (tl, mut pv) = (script(&dir, &src), Preview::default());
-        let mut greens = vec![];
-        for k in 42..=78 {
+        let (mut greens, mut riders) = (vec![], vec![]);
+        for k in 40..=80 {
             let px = pv.frame(&tl, k as f64 / 30., (64, 36));
             let at = |x: usize| [2, 1, 0].map(|i| px[(18 * 64 + x) * 4 + i]);
             let ([front, mid, side], g) = ([22, 32, 48].map(at), at(32)[1]);
@@ -1456,11 +1457,51 @@ stack(color('#000000'), video('w.mp4').scale(0.8).pos(-0.5, 0), video('w.mp4').s
             assert!(mid[0] >= 254 && mid[1].abs_diff(mid[2]) <= 2, "{k}: {mid:?}");
             assert!(side[0] >= 254 && side[1].abs_diff(g) <= 2 && side[2] <= 20, "{k}: {side:?}");
             greens.push(g);
+            riders.push([18, 19, 22, 26, 27].map(at));
         }
         assert!(
-            greens.is_sorted() && greens[3] <= 1 && greens[18].abs_diff(128) <= 3 && greens[33] >= 254,
+            greens.is_sorted() && greens[5] <= 1 && greens[20].abs_diff(128) <= 3 && greens[35] >= 254,
             "{greens:?}"
         );
+        let close = |a: usize, b: usize| {
+            let pairs = riders[a].as_flattened().iter().zip(riders[b].as_flattened());
+            pairs.map(|(a, b)| a.abs_diff(*b)).all(|d| d <= 1)
+        };
+        assert!(close(4, 6) && close(36, 34), "{riders:?}");
+        assert!(
+            riders.iter().all(|r| (0..5).all(|i| r[i][0].abs_diff(riders[0][i][0]) <= 1)),
+            "{riders:?}"
+        );
+    }
+
+    // two dissolves that run on the same frames in one 3D space both mix: a nearer pair listed after a farther pair
+    // stays in front of it from start to end, and a clip nearer than both holds still
+    #[test]
+    fn dissolves_run_together_in_one_space() {
+        let _tidy = TIDY.read();
+        let dir = scratch("dissolve-pairs");
+        let wall = "cat(color('#f00').depth(0.5).for(2), dissolve(), color('#fff').depth(0.5).for(2))";
+        let tile = |color: &str| format!("rect(10, 10, {{ color: '{color}' }}).depth(0.4).pos(0.75, 0.5).for(2)");
+        let pair = format!("cat({}, dissolve(), {})", tile("#00f"), tile("#0f0"));
+        let near = "rect(10, 10, { color: '#ff0' }).depth(0.3).pos(0.25, 0.5).for(4)";
+        let src = format!("settings({{ size: [64, 36] }})\nstack(camera(), {wall}, {pair}, {near})");
+        let (tl, mut pv) = (script(&dir, &src), Preview::default());
+        let (mut walls, mut tiles) = (vec![], vec![]);
+        for k in 40..=80 {
+            let px = pv.frame(&tl, k as f64 / 30., (64, 36));
+            let [front, mid, tile] = [22, 32, 48].map(|x| [2, 1, 0].map(|i| px[(18 * 64 + x) * 4 + i]));
+            assert!(front[0] >= 254 && front[1] >= 235 && front[2] <= 20, "{k}: {front:?}");
+            assert!(mid[0] >= 254 && mid[1].abs_diff(mid[2]) <= 2, "{k}: {mid:?}");
+            assert!(tile[0] <= 20 && tile[1].abs_diff(mid[1]) <= 2, "{k}: {tile:?}");
+            walls.push(mid[1]);
+            tiles.push(255 - tile[2]);
+        }
+        for levels in [walls, tiles] {
+            assert!(
+                levels.is_sorted() && levels[5] <= 20 && levels[20].abs_diff(128) <= 3 && levels[35] >= 235,
+                "{levels:?}"
+            );
+        }
     }
 
     // each side of a dissolve is drawn through its own camera: the clip going out stays where its camera shows it until
