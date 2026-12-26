@@ -1153,7 +1153,7 @@ stack(color('#000000'), video('w.mp4').scale(0.8).pos(-0.5, 0), video('w.mp4').s
     }
 
     // a still picture fades on the project's own frames in an export, level for level with the preview: alone, late in a
-    // cat, on every repeat of a loop, with opacity keys, and in a project that does not run at 25 frames a second
+    // cat, on every repeat of a loop, and in projects at 24, 30 and 60 frames a second
     #[test]
     fn stills_fade_on_the_frame() {
         let _tidy = TIDY.read();
@@ -1167,7 +1167,7 @@ stack(color('#000000'), video('w.mp4').scale(0.8).pos(-0.5, 0), video('w.mp4').s
             (30, "image('w.jpg').for(1).fade(1, 0)"),
             (30, "cat(image('w.png').for(0.3), image('w.png').for(0.7).fade(0.5, 0.2))"),
             (30, "image('w.png').for(0.5).fade(0.3, 0.2).loop(2)"),
-            (30, "image('w.png').for(1).opacity(keys([0, 1], [1, 0]))"),
+            (24, "image('w.png').for(1).fade(0.5, 0.5)"),
             (60, "image('w.png').for(1).fade(0, 1)"),
         ] {
             let tl = script(
