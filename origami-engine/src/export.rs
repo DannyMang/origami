@@ -2202,7 +2202,7 @@ file tone.mov
         film(&dir.join("b24.mp4"), &src, &hard);
         let deep = turned("video('b24.mp4')");
         assert_eq!((deep[0], deep[59]), (47, 0));
-        let uneven = format!("{src},setpts='(N+0.4*mod(N,3))/24/TB'");
+        let uneven = format!("{},setpts='10*N+4*mod(N,3)'", src.replace("r=24:d=2", "r=240:d=0.2"));
         film(
             &dir.join("u24.mp4"),
             &uneven,
