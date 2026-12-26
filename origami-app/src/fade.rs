@@ -1,5 +1,6 @@
 use crate::{
     Origami,
+    clip::cut,
     mouse::Grab,
     view::{BG, BLUE, TEXT},
 };
@@ -83,14 +84,15 @@ impl Origami {
                 room: (b - a - pick((fade.1, fade.0))).max(len),
             }
         };
+        let span = |c: &Clip| (cut(c).0, cut(c).0 + cut(c).1);
         if c.fade != (0., 0.) {
-            return side((c.start, c.end), c.fade, c.bend);
+            return side(span(c), c.fade, c.bend);
         }
         if let Some(v) = c.veils.last() {
             return side((c.start + v.0, c.start + v.1), (v.2, v.3), v.5);
         }
         let all = self.copies(c);
-        let ends = all.iter().fold((c.start, c.end), |e, o| (e.0.min(o.start), e.1.max(o.end)));
+        let ends = all.iter().fold(span(c), |e, o| (e.0.min(span(o).0), e.1.max(span(o).1)));
         side(ends, (0., 0.), (0.5, 0.5, 0))
     }
 
@@ -162,7 +164,7 @@ impl Origami {
         let dot = |out: bool| {
             let s = self.side(c, out);
             let at = s.edge + if out { -s.len / 2. } else { s.len / 2. } - c.start;
-            if at < -1e-6 || at > len + 1e-6 || s.len == 0. && (at - if out { len } else { 0. }).abs() > 1e-6 {
+            if at < -1e-6 || at > len + 1e-6 || s.len == 0. && (at - if out { len - c.handles.1 } else { c.handles.0 }).abs() > 1e-6 {
                 return None;
             }
             let held = matches!(&self.drag, Some((Grab::Fade(o, ..), d, ..)) if *o == out && d.z == c.z && d.kind == c.kind);
@@ -272,6 +274,19 @@ mod tests {
         let made = args(&text);
         assert!(made[0] == 0. && made[1] > 0.5 && made[2..] == [0.5, 0.7], "{text}");
         assert_eq!(pull(cx, src, "fade-in-1", (0., 0.)).0, src);
+    }
+
+    // beside a dissolve the dots sit on the cut the script names, where the clip's own fade starts, and a fade drags no
+    // longer than the clip is between its cuts
+    #[gpui::test]
+    fn dots_sit_on_the_cut(cx: &mut TestAppContext) {
+        let src = "cat(text(\"a\").for(4), dissolve(2), text(\"b\").for(6))";
+        let (_, shown) = window(cx, "dots-cut", src);
+        shown.run_until_parked();
+        let [a, b] = ["fade-out-0", "fade-in-1"].map(|dot| shown.debug_bounds(dot).unwrap().center().x);
+        assert!((a - b).abs() < px(1.5), "{a} {b}");
+        let (text, ..) = pull(cx, &src.replace("for(6)", "for(6).fade(0, 5)"), "fade-in-1", (200., 0.));
+        assert_eq!(args(&text)[..2], [1., 5.], "{text}");
     }
 
     // a dot changes the fade call that made its curve wherever it is written: on a group, on a definition, on a line of its
