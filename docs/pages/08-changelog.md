@@ -6,7 +6,7 @@ What changed in each version of Origami. The launch screen shows the version you
 
 ### Dec 26
 
-- A clip at another frame rate than the project's, or sped up, shows the source frame that is on screen at each frame's time, as Premiere Pro does: 24 fps footage in a 30 fps project plays `0 0 1 2 3 4 4 5` where it played `0 1 1 2 3 4 5 5`. The order no longer depends on the file's container (AVI and MKV match MP4), and the preview and the export agree for sped-up AVI files. Footage at the project's own frame rate is unchanged.
+- A clip at another frame rate than the project's, or sped up, shows the source frame that is on screen at each frame's time, as Premiere Pro does: 24 fps footage in a 30 fps project plays `0 0 1 2 3 4 4 5` where it played `0 1 1 2 3 4 5 5`. The order no longer depends on the file's container (AVI and MKV match MP4), and the preview and the export agree for sped-up AVI files. Recordings with uneven frame times step as evenly as steady footage. Footage at the project's own frame rate is unchanged at normal speed when the clip starts on a frame.
 
 ### Dec 19
 

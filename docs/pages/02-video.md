@@ -14,7 +14,7 @@ video("clips/surf.mp4")
 
 Origami reads H.264, HEVC, AV1, ProRes, VP9, GIF and more: [Supported formats](supported-formats.html) has the whole list. Playlist files (`.m3u8`, `.m3u` and ffmpeg concat lists) are not supported, in `video`, `sound` or `image`: use a video or sound file.
 
-A clip at another frame rate than the project's, or sped up or slowed, shows on each frame of the video the source frame that is on screen at that frame's time, in the preview and in the export.
+A clip at another frame rate than the project's, or sped up or slowed, shows on each frame of the video the source frame that is on screen at that frame's time, in the preview and in the export. A recording whose frames come a little early or late, as from a phone, a webcam or a browser, is shown as if they came at its average rate.
 
 ## sound
 
