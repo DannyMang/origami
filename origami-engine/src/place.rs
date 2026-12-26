@@ -232,6 +232,18 @@ fn eased(x: f64, heard: bool) -> f64 {
     if heard { (x * FRAC_PI_2).sin() } else { x * x * (3. - 2. * x) }
 }
 
+pub fn sounding(c: &Clip) -> impl Iterator<Item = (f64, f64, f64, f64)> {
+    let (first, last) = (
+        (-c.src_in / c.speed).max(0.),
+        if c.total > 0. { (c.total - c.src_in) / c.speed } else { f64::MAX },
+    );
+    c.dissolves.iter().map(move |v| {
+        let (from, to) = (v.0.max(first), v.1.min(last));
+        let (a, b) = (v.0 + v.2 - from, to - (v.1 - v.3));
+        (from, to, a.clamp(0., v.2), b.clamp(0., v.3))
+    })
+}
+
 pub fn alpha(c: &Clip, t: f64) -> f64 {
     let (since, left) = (t - c.start, c.end - t);
     let own = ramp(since, left, c.fade, c.bend);
@@ -260,8 +272,7 @@ pub fn level(c: &Clip, t: f64, heard: bool) -> f64 {
         true => {
             let own = ramp(since, c.end - t, c.fade, c.bend);
             let veils = c.veils.iter().map(|v| ramp(since - v.0, v.1 - since, (v.2, v.3), v.5));
-            let soft = c.dissolves.iter().map(|v| fades((v.0, v.1, v.2, v.3)));
-            own * veils.product::<f64>() * soft.product::<f64>()
+            own * veils.product::<f64>() * sounding(c).map(fades).product::<f64>()
         }
         false => alpha(c, t) * mixes(c, t).map(|m| m.2).product::<f64>(),
     }

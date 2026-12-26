@@ -1,4 +1,4 @@
-use crate::place::{bent, place, plain};
+use crate::place::{bent, place, plain, sounding};
 use crate::preview::{Preview, exact, flat, head, last, lead, learn, mark, probe, rate, recheck, sealed, torn, track, warm, zero};
 use crate::{
     grade,
@@ -478,7 +478,7 @@ fn graph(
             }
             let own = (0., c.end - c.start, c.fade.0, c.fade.1, true, c.bend);
             let bent = iter::once(&own).chain(&c.veils).map(|v| (v.0, v.1, v.2, v.3, Some((v.5.0, v.5.1))));
-            let soft = c.dissolves.iter().map(|v| (v.0, v.1, v.2, v.3, None));
+            let soft = sounding(c).map(|v| (v.0, v.1, v.2, v.3, None));
             for v in bent.chain(soft).filter(|v| v.2 + v.3 > 0.) {
                 s += &format!(",asetpts=PTS+{}/TB", skip - v.0);
                 if v.2 > 0. {
@@ -1289,22 +1289,30 @@ stack(color('#000000'), video('w.mp4').scale(0.8).pos(-0.5, 0), video('w.mp4').s
         };
         let full = level(&tl("sound('s.wav')"), 0., 0.5);
         let sound = |trim: &str| format!("stack(color('#fff').for(2), sound('s.wav'){trim})");
-        for (src, gains) in [
+        for (src, times, gains) in [
             (
                 format!("cat(color('#000').for(2), dissolve(), {})", sound(".trim(1, 3)")),
+                [1.75, 2., 2.25],
                 [0.383, 0.707, 0.924],
             ),
             (
                 format!("cat({}, dissolve(), color('#000').for(2))", sound(".trim(0, 2)")),
+                [1.75, 2., 2.25],
                 [0.924, 0.707, 0.383],
             ),
             (
                 format!("cat(color('#000').for(2), dissolve(), {})", sound(".for(2)")),
-                [0., 0.707, 0.924],
+                [1.9, 2.25, 2.4],
+                [0., 0.707, 0.951],
+            ),
+            (
+                format!("cat({}, dissolve(), color('#000').for(2))", sound(".trim(2, 4)")),
+                [1.6, 1.75, 2.1],
+                [0.951, 0.707, 0.],
             ),
         ] {
             let tl = tl(&src);
-            for (t, want) in [1.75, 2., 2.25].into_iter().zip(gains) {
+            for (t, want) in times.into_iter().zip(gains) {
                 let (whole, late) = (level(&tl, 0., t + 0.001) / full, level(&tl, t, t + 0.001) / full);
                 assert!(
                     [whole, late].iter().all(|v| (v - want).abs() < 0.03),
