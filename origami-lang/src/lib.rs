@@ -2520,6 +2520,10 @@ text('a').for(2).pos(t => k(t), (t, d) => half(t, d)).opacity(k(0.5))");
                 "line 2: two dissolves in a row: a dissolve goes between two clips, like cat(a, dissolve(), b)".into(),
             ),
             (
+                "cat(empty().for(2),\n  dissolve(), empty().for(2))",
+                "line 2: dissolve mixes one picture into the next, and this cat has no clip with a picture: sounds in a cat all start together, so fade each one instead, like .fade(1)".into(),
+            ),
+            (
                 "cat(text('a'), dissolve()\n  .for(2), text('b'))",
                 "line 2: for does not go on a dissolve: it sits between two clips of a cat as it is, like cat(a, dissolve(), b)".into(),
             ),

@@ -487,15 +487,17 @@
   })
   const group = (cat, k) => line(n => (...kids) => {
     at = n
-    let nest = 1, open
+    let nest = 1, open, first, shown
     kids.flat().forEach((c, i) => {
       const d = c?.$
       must(d, `${k} takes clips, but item ${i + 1} is not a clip`)
       if (d.nest >= nest) nest = d.nest + 1
-      if (d.mix == null) return open &&= !vid(d)
+      if (d.mix == null) return [shown, open] = [shown || vid(d), open && !vid(d)]
       if (!cat || open) throw new Error(lined(cat ? 'two dissolves in a row: a dissolve goes between two clips, like cat(a, dissolve(), b)' : between, d.line))
       open = true
+      first ??= d.line
     })
+    if (first && !shown) throw new Error(lined('dissolve mixes one picture into the next, and this cat has no clip with a picture: sounds in a cat all start together, so fade each one instead, like .fade(1)', first))
     if (nest > nested[0]) nested = [nest, nested[1] || (nest > 100 ? n : 0)]
     return clip({ cat, kids: kids.flat(), nest })
   })
