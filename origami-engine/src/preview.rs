@@ -3612,6 +3612,31 @@ mod tests {
             assert_eq!(&made[..first.len()], first, "{clip}");
             assert_eq!(made, (0..made.len()).map(shown).collect::<Vec<_>>(), "{clip}");
         }
+        let look = "vignette({ amount: -5, midpoint: 0, roundness: 0, feather: 40 })";
+        let tl = script(&dir, &format!("settings({{ size: [64, 36], fps: 24 }})\nvideo('drift.mp4').{look}"));
+        crate::render(&tl, &out, &Default::default(), |_| {}).unwrap();
+        assert!(grays(&out)[0] < 4);
+    }
+
+    // a video is read frame by frame when its rate is neither whole nor a TV rate, however that rate is written
+    #[test]
+    fn odd_rates_are_read_frame_by_frame() {
+        let _tidy = TIDY.read();
+        let dir = scratch("odd-rates");
+        for (rate, scale, read) in [
+            ("30", "15360", false),
+            ("30000/1001", "30000", false),
+            ("2997/100", "2997", false),
+            ("25/2", "12800", true),
+        ] {
+            let file = dir.join(format!("{scale}.mp4"));
+            film(
+                &file,
+                &format!("color=black:s=64x36:r={rate}:d=2"),
+                &["-video_track_timescale", scale],
+            );
+            assert_eq!(!probe(&file.to_string_lossy()).8.0.is_empty(), read, "{rate}");
+        }
     }
 
     // footage at another frame rate than the project's, sped up or slowed, in a file whose clock ticks once a frame,

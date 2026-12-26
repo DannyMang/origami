@@ -15,12 +15,15 @@ pub fn onset(start: f64, fps: f64) -> f64 {
     ((start - 1e-6) * fps).ceil() / fps
 }
 
-pub fn nearest(c: &Clip, fps: f64, (n, d, tb): (f64, f64, f64), stamps: &[(f64, bool)], fit: Option<(f64, f64)>) -> Option<f64> {
-    let mean = (stamps.last()?.0 - stamps.first()?.0) / (stamps.len() - 1) as f64;
-    let near = |gap: f64| (gap * fps / tb / c.speed - 1.).abs() <= 0.01;
+pub fn paced(stamps: &[(f64, bool)], fit: Option<(f64, f64)>, frame: f64) -> Option<(f64, f64)> {
+    let near = |gap: f64| (gap / frame - 1.).abs() <= 0.01;
+    fit.filter(|(len, _)| !near(*len) && !near((stamps[stamps.len() - 1].0 - stamps[0].0) / (stamps.len() - 1) as f64))
+}
+
+pub fn nearest(start: f64, speed: f64, fps: f64, (n, d, tb): (f64, f64, f64), fit: Option<(f64, f64)>) -> (f64, f64) {
     match fit {
-        Some((len, _)) => (near(mean) || near(len)).then(|| onset(c.start, fps) / (1. / tb)),
-        None => Some(c.start / (1. / tb) - (tb / fps * (1. - fps * d / n / c.speed).max(0.) / 2.).floor()),
+        Some(_) => (onset(start, fps) / (1. / tb), 0.),
+        None => (start / (1. / tb), (tb / fps * (1. - fps * d / n / speed).max(0.) / 2.).floor()),
     }
 }
 
@@ -185,14 +188,15 @@ pub fn stamp(c: &Clip, t: f64, fps: f64, rate: (f64, f64, f64), stamps: &[(f64, 
     let first = at(ticks(c.src_in, tb)).min(stamps.len() - 1);
     let end = at(stamps[first].0 + ticks((c.end - c.start) * c.speed, tb)).max(first + 1);
     let (k, from, kept) = ((t * fps).round() as i64, stamps[first].0, &stamps[first..end]);
-    let shown = match (nearest(c, fps, rate, stamps, fit), fit) {
-        (None, Some((len, origin))) => {
+    let shown = match paced(stamps, fit, tb * c.speed / fps) {
+        Some((len, origin)) => {
             let place = |p: f64| ((p - origin) / len).round();
             let tick = |p: &(f64, bool)| due((place(p.0) - place(from)) * (len / tb), c, fps);
             kept.partition_point(|p| tick(p) <= k).max(1) - 1
         }
-        (start, _) => {
-            let tick = |p: &(f64, bool)| (((p.0 - from) / c.speed + start.unwrap_or(0.) + 1e-6).floor() * fps / tb).round() as i64;
+        None => {
+            let (start, shift) = nearest(c.start, c.speed, fps, rate, fit);
+            let tick = |p: &(f64, bool)| ((((p.0 - from) / c.speed + start + 1e-6).floor() - shift) * fps / tb).round() as i64;
             kept.partition_point(|p| tick(p) < k)
                 .min(kept.partition_point(|p| tick(p) <= k).max(1) - 1)
         }

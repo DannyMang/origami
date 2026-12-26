@@ -414,18 +414,19 @@ fn graph(
                             };
                             let (fr, fd, tb) = rate(&c.src, fps);
                             let (stamps, fit) = Path::new(&c.src).is_file().then(|| probe(&c.src).8).unwrap_or_default();
-                            let near = timing::nearest(&Clip { start: at, ..c.clone() }, fps, (fr, fd, tb), &stamps, fit);
+                            let pace = timing::paced(&stamps, fit, tb * c.speed / fps);
+                            let near = (!stamps.is_empty() && pace.is_none()).then(|| timing::nearest(at, c.speed, fps, (fr, fd, tb), fit));
                             let per = fr / fd * c.speed / fps;
                             let even = per == 1. && on_grid;
                             let once = near.is_some() || stamps.is_empty() && even && c.speed == 1.;
                             let up = !once && tb < fps;
                             let to = match once {
                                 true => {
-                                    let from = near.map_or(format!("{at}/TB"), |from| from.to_string());
+                                    let from = near.map_or(format!("{at}/TB"), |(from, _)| from.to_string());
                                     format!("floor((PTS-STARTPTS)/{}+{from}+1e-6)", c.speed)
                                 }
                                 false => {
-                                    let (step, lean) = match fit {
+                                    let (step, lean) = match pace {
                                         None => (fd / fr, 0.),
                                         Some(fit) => (fit.0 / tb, timing::lean(&stamps, c.src_in + skip * c.speed, tb, fit)),
                                     };
@@ -438,8 +439,12 @@ fn graph(
                                 false => String::new(),
                             };
                             let pad = format!("tpad=stop=-1:stop_mode=clone,{held}{lift}");
-                            let grid = if once { String::new() } else { format!(",fps={}:round=up", tl.fps) };
-                            (flat(&c.src), pad, fine, to, grid, per > 1. || up, even)
+                            let grid = match (once, near) {
+                                (false, _) => format!(",fps={}:round=up", tl.fps),
+                                (_, Some((_, shift))) if shift > 0. => format!(",setpts=PTS-{shift}"),
+                                _ => String::new(),
+                            };
+                            (flat(&c.src), pad, fine, to, grid, !once && (per > 1. || up), once || even)
                         }
                         _ => (String::new(), String::new(), "", format!("(PTS-STARTPTS)/1+{at}/TB+1e-6"), String::new(), false, on_grid),
                     };
