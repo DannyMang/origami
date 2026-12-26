@@ -6,7 +6,7 @@ use crate::{
     stage::{drag, rest},
 };
 use gpui::{Pixels, Point};
-use origami_engine::{held, nth, place, tone};
+use origami_engine::{held, passed, place, tone};
 use origami_lang::{Clip, Kind, Val};
 use std::mem;
 
@@ -549,7 +549,7 @@ impl Origami {
     }
 
     pub fn frame(&self, c: &Clip) -> f64 {
-        nth(c, held(c, self.t), self.fps()).clamp(0., ((c.end - c.start) * self.fps()).round())
+        passed(c, held(c, self.t), self.fps()).clamp(0., ((c.end - c.start) * self.fps()).round())
     }
 
     fn centre(&self, c: &Clip, name: &str) -> f64 {
