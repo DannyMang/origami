@@ -4,6 +4,10 @@ What changed in each version of Origami. The launch screen shows the version you
 
 ## Next (not yet released)
 
+### Dec 26
+
+- A clip at another frame rate than the project's, or sped up, shows the source frame that is on screen at each frame's time, as Premiere Pro does: 24 fps footage in a 30 fps project plays `0 0 1 2 3 4 4 5` where it played `0 1 1 2 3 4 5 5`. The order no longer depends on the file's container (AVI and MKV match MP4), and the preview and the export agree for sped-up AVI files. Footage at the project's own frame rate is unchanged.
+
 ### Dec 19
 
 - The project's name at the top left of a window opens a list of this project, the projects opened recently and Open…. Another project opens in a window of its own, and one that is already open comes to the front.
