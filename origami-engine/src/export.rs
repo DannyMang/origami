@@ -1200,6 +1200,14 @@ stack(color('#000000'), video('w.mp4').scale(0.8).pos(-0.5, 0), video('w.mp4').s
             ),
             ("video('small.mp4')".to_string(), [75, 126, 197]),
             ("image('red.jpg').for(1)".to_string(), [75, 126, 197]),
+            (
+                "cat(color('#c02040').for(1), dissolve(), color('#c02040').for(1))".to_string(),
+                [75, 126, 197],
+            ),
+            (
+                "cat(video('small.mp4'), dissolve(), image('red.jpg').for(1))".to_string(),
+                [75, 126, 197],
+            ),
             ("video('large.mp4')".to_string(), [88, 118, 196]),
             ("video('wide.mp4')".to_string(), [88, 118, 196]),
             ("video('turned.mp4')".to_string(), [88, 118, 196]),
