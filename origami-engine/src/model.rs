@@ -173,7 +173,7 @@ pub fn lit(tl: &Timeline, c: &Clip, l: &Clip, (f, ahead): (f64, f64), (w, h): (f
     if l.lamp != "parallel" {
         return (inverse(&lamp), [SIDE as f64 / 2. / (l.size.to_radians() / 2.).tan(), 0., 0.]);
     }
-    let (world, far) = (world(c, f + ahead, (w, h)), far * metre(c, w));
+    let (world, far) = (world(c, valued(tl, c, f) + ahead, (w, h)), far * metre(c, w));
     let mid = [0, 1, 2].map(|r| world[r][3] + world[r][0] * mid[0] + world[r][1] * mid[1] + world[r][2] * mid[2]);
     let long = (0..3).map(|r| lamp[r][2].powi(2)).sum::<f64>().sqrt().max(1e-9);
     let turned = [0, 1, 2].map(|r| [0, 1, 2].map(|i| lamp[r][i] / long));
@@ -187,6 +187,10 @@ pub fn lit(tl: &Timeline, c: &Clip, l: &Clip, (f, ahead): (f64, f64), (w, h): (f
 
 fn when(tl: &Timeline, c: &Clip, f: f64) -> f64 {
     (opens(c, tl.fps as f64) + f) / tl.fps as f64
+}
+
+fn valued(tl: &Timeline, c: &Clip, f: f64) -> f64 {
+    nth(c, when(tl, c, f), tl.fps as f64)
 }
 
 fn frames(tl: &Timeline, c: &Clip) -> usize {
@@ -207,7 +211,7 @@ fn world(c: &Clip, f: f64, (w, h): (f64, f64)) -> Mat {
 
 pub fn view(tl: &Timeline, c: &Clip, (f, ahead): (f64, f64), size: (f64, f64), seen: Option<Eye>) -> (Mat, f64) {
     let e = seen.unwrap_or_else(|| eye(tl, when(tl, c, f), ahead, size, None));
-    (mul(&e.view, &world(c, nth(c, when(tl, c, f), tl.fps as f64) + ahead, size)), e.zoom)
+    (mul(&e.view, &world(c, valued(tl, c, f) + ahead, size)), e.zoom)
 }
 
 fn job(tl: &Timeline, c: &Clip) -> Value {
@@ -250,7 +254,7 @@ fn job(tl: &Timeline, c: &Clip) -> Value {
     let lamps = lights(tl, c).map(|(l, casts)| {
         let (seen, ends) = (|k: usize| lit(tl, c, l, (k as f64, 0.), size), lit(tl, c, l, (0., 0.), size).1);
         let views: Vec<Vec<f64>> = (0..n)
-            .map(|k| mul(&seen(k).0, &world(c, k as f64, size)).as_flattened().to_vec())
+            .map(|k| mul(&seen(k).0, &world(c, valued(tl, c, k as f64), size)).as_flattened().to_vec())
             .collect();
         let color = rgba(&l.color).map(|v| (v as f64 / 255.).powf(2.2));
         let mut lamp = json!({ "kind": l.lamp, "color": color[..3], "power": l.power, "cone": l.size, "views": views });
@@ -668,7 +672,8 @@ mod tests {
     }
 
     // a model's film has one frame more than its clip has values: that frame is shown on the clip's last frame
-    // after a clip that is not a whole number of frames long, and is seen from where the last value puts the model
+    // after a clip that is not a whole number of frames long, and is seen from where the last value puts the model,
+    // by the camera and by a lamp alike
     #[test]
     fn the_film_runs_a_frame_past_the_values() {
         let model = Clip {
@@ -677,10 +682,21 @@ mod tests {
             pos: (Some(Val::Frames(0, (0..24).map(|i| i as f32 / 24.).collect(), vec![])), None),
             ..clip("model", r#","depth":0"#)
         };
-        let tl = timeline(24, (1920, 1080), 1.3, vec![]);
+        let [spot, sun] = ["spot", "parallel"].map(|kind| Clip {
+            start: 0.3,
+            end: 1.3,
+            lamp: kind.into(),
+            ..clip("light", r#","depth":-1"#)
+        });
+        let tl = timeline(24, (1920, 1080), 1.3, vec![model.clone(), spot]);
         assert_eq!([30., 31.].map(|f| still(&tl, &model, f / 24.).1), [23, 24]);
         let at = |f| view(&tl, &model, (f, 0.), (1920., 1080.), None).0;
         assert!(at(24.) == at(23.) && at(23.) != at(22.));
+        let job = job(&tl, &model);
+        let lit = |k: usize| &job["lights"][0]["views"][k];
+        assert!(lit(24).is_array() && lit(24) == lit(23) && lit(23) != lit(22));
+        let lit = |f| super::lit(&tl, &model, &sun, (f, 0.), (1920., 1080.)).0;
+        assert!(lit(24.) == lit(23.) && lit(23.) != lit(22.));
     }
 
     // a model() one metre wide fills the frame width, the right way up and not mirrored,
