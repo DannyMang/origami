@@ -1167,19 +1167,30 @@ stack(color('#000000'), video('w.mp4').scale(0.8).pos(-0.5, 0), video('w.mp4').s
     }
 
     // an export is Rec. 709 and says so, whether ffmpeg or the engine draws it: a solid colour alone, under a clip and
-    // above one, a rect, and the same rect in a script the engine draws
+    // above one, a rect, and the same rect in a script the engine draws; a small video without colour tags is taken
+    // as BT.601 and converted, a large one is taken as Rec. 709, as players do, and keeps its values
     #[test]
     fn exports_are_rec709_on_both_paths() {
         let _tidy = TIDY.read();
         let dir = scratch("rec709");
         let out = dir.join("out.mp4").to_string_lossy().to_string();
+        film(&dir.join("small.mp4"), "color=0xc02040:s=64x36:r=30:d=1", &[]);
+        film(&dir.join("large.mp4"), "color=0xc02040:s=1280x720:r=30:d=1", &[]);
         let (red, dot) = ("color('#c02040').for(1)", "rect(2, 2).pos(0, 0).for(1)");
-        for clips in [
-            red.to_string(),
-            format!("{red}, {dot}"),
-            format!("{dot}, {red}"),
-            "color('#000').for(1), rect(64, 36, { color: '#c02040' }).for(1)".to_string(),
-            format!("rect(64, 36, {{ color: '#c02040' }}).for(1), {dot}.rotate(45)"),
+        for (clips, want) in [
+            (red.to_string(), [75u8, 126, 197]),
+            (format!("{red}, {dot}"), [75, 126, 197]),
+            (format!("{dot}, {red}"), [75, 126, 197]),
+            (
+                "color('#000').for(1), rect(64, 36, { color: '#c02040' }).for(1)".to_string(),
+                [75, 126, 197],
+            ),
+            (
+                format!("rect(64, 36, {{ color: '#c02040' }}).for(1), {dot}.rotate(45)"),
+                [75, 126, 197],
+            ),
+            ("video('small.mp4')".to_string(), [75, 126, 197]),
+            ("video('large.mp4')".to_string(), [88, 118, 196]),
         ] {
             let tl = script(&dir, &format!("settings({{ size: [64, 36] }})\nstack({clips})"));
             render(&tl, &out, &Opts::default(), |_| {}).unwrap();
@@ -1198,10 +1209,7 @@ stack(color('#000000'), video('w.mp4').scale(0.8).pos(-0.5, 0), video('w.mp4').s
             ];
             let px = origami_lang::output(ffmpeg().args(args)).unwrap().stdout;
             let made = [px[18 * 64 + 32], px[64 * 36 + 9 * 32 + 16], px[64 * 36 + 32 * 18 + 9 * 32 + 16]];
-            assert!(
-                made.iter().zip([75u8, 126, 197]).all(|(a, b)| a.abs_diff(b) < 3),
-                "{clips}: {made:?}"
-            );
+            assert!(made.iter().zip(want).all(|(a, b)| a.abs_diff(b) < 3), "{clips}: {made:?}");
             assert_eq!(told(&out, "color_range,color_space"), "tv,bt709", "{clips}");
         }
     }

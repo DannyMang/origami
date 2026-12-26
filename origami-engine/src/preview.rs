@@ -487,12 +487,18 @@ pub fn flat(src: &str) -> String {
 
 pub fn turned(src: &str) -> &'static str {
     let told = if Path::new(src).is_file() {
-        ask(src, &track(src), "stream=pix_fmt,color_space")
+        ask(src, &track(src), "stream=height,pix_fmt,color_space")
     } else {
         String::new()
     };
-    match told.lines().next().unwrap_or_default().split_once(',') {
-        Some((pix, space)) if pix.starts_with("yuv") && space != "bt709" => ":flags=bicubic+accurate_rnd+full_chroma_int",
+    let said: Vec<&str> = told.lines().next().unwrap_or_default().split(',').collect();
+    let &[high, pix, space] = &said[..] else {
+        return "";
+    };
+    let large = space == "unknown" && high.parse::<u32>().is_ok_and(|h| h > 576);
+    match (pix.starts_with("yuv") && space != "bt709", large) {
+        (true, true) => ":in_color_matrix=bt709",
+        (true, false) => ":flags=bicubic+accurate_rnd+full_chroma_int",
         _ => "",
     }
 }
