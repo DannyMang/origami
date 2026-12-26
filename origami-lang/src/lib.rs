@@ -2494,8 +2494,9 @@ text('a').for(2).pos(t => k(t), (t, d) => half(t, d)).opacity(k(0.5))");
     }
 
     // a dissolve leaves a cat as long as it was: the clips beside it each grow half its length towards the other and
-    // say so, one at an end of the cat grows nothing, both clips name the dissolve they share, and a length given to
-    // the cat still ends the clips inside; a dissolve outside a cat, two in a row, one with a method, one in a cat
+    // say so, one at an end of the cat grows nothing, both clips name the dissolve they share, a length given to the
+    // cat still ends the clips inside, a fade is no longer than its clip between the cuts, and a camera or light
+    // inside a side names its dissolve too; a dissolve outside a cat, two in a row, one with a method, one in a cat
     // with no picture or one longer than its clips is an error on its line
     #[test]
     fn dissolves_keep_the_length() {
@@ -2519,6 +2520,11 @@ text('a').for(2).pos(t => k(t), (t, d) => half(t, d)).opacity(k(0.5))");
         assert_eq!((cut.duration, ends), (2.2, vec![(0., 2.2), (1.5, 2.2)]));
         let long = tl("cat(text('a').for(2), dissolve(), text('b').for(2).fade(3), dissolve(), text('c').for(2))");
         assert_eq!(long.clips[1].fade, (2., 2.));
+        let shots = tl("cat(stack(camera(), light(), text('a').for(2)), dissolve(), stack(camera(), text('b').for(2)))");
+        let rigs = shots.clips.iter().filter(|c| matches!(c.kind, Kind::Camera | Kind::Light));
+        let sides: Vec<_> = rigs.map(|c| (c.start, c.end, c.dissolves[0].2 > 0., c.dissolves[0].5)).collect();
+        let id = shots.clips[2].dissolves[0].5;
+        assert_eq!(sides, [(0., 2.5, false, id), (0., 2.5, false, id), (1.5, 4., true, id)]);
         let dir = scratch("dissolves");
         let between = "dissolve goes between two clips of a cat, like cat(a, dissolve(), b)";
         for (src, want) in [

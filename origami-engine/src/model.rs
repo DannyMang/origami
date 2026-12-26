@@ -1,7 +1,7 @@
 use crate::{
     export::CEASED,
     memo::{self, films, home},
-    place::{held, live, nth, opens},
+    place::{held, nth, opens, sees},
     preview::{known, probe},
     space::{Eye, Mat, eye, inverse, mul, pose},
     text::rgba,
@@ -138,10 +138,15 @@ fn beside(film: &Path) -> impl Iterator<Item = PathBuf> {
 }
 
 pub fn lights<'a>(tl: &'a Timeline, c: &Clip) -> impl Iterator<Item = (&'a Clip, bool)> {
+    let side = |l: &Clip| {
+        l.dissolves
+            .iter()
+            .all(|v| c.dissolves.iter().all(|b| b.5 != v.5 || (b.2 > 0.) == (v.2 > 0.)))
+    };
     let lit = tl
         .clips
         .iter()
-        .filter(|l| l.kind == Kind::Light && l.start < c.end && c.start < l.end);
+        .filter(move |l| l.kind == Kind::Light && l.start < c.end && c.start < l.end && side(l));
     let casts = !c.casts.is_empty();
     lit.take(MOST).map(move |l| (l, casts && l.shadow && l.lamp != "point"))
 }
@@ -210,7 +215,7 @@ fn world(c: &Clip, f: f64, (w, h): (f64, f64)) -> Mat {
 }
 
 pub fn view(tl: &Timeline, c: &Clip, (f, ahead): (f64, f64), size: (f64, f64), seen: Option<Eye>) -> (Mat, f64) {
-    let e = seen.unwrap_or_else(|| eye(tl, when(tl, c, f), ahead, size, None));
+    let e = seen.unwrap_or_else(|| eye(tl, &c.dissolves, when(tl, c, f), ahead, size, None));
     (mul(&e.view, &world(c, f + ahead, size)), e.zoom)
 }
 
@@ -247,7 +252,7 @@ fn job(tl: &Timeline, c: &Clip) -> Value {
             .collect();
         let color = rgba(&l.color).map(|v| (v as f64 / 255.).powf(2.2));
         let mut lamp = json!({ "kind": l.lamp, "color": color[..3], "power": l.power, "cone": l.size, "views": views });
-        let lit = |k: usize| live(l, when(tl, c, nth(k.min(n.saturating_sub(2)))));
+        let lit = |k: usize| sees(l, &c.dissolves, when(tl, c, nth(k.min(n.saturating_sub(2)))));
         if !(0..n).all(lit) {
             lamp["powers"] = (0..n).map(|k| if lit(k) { l.power } else { 0. }).collect();
         }

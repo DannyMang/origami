@@ -254,6 +254,12 @@ pub fn alpha(c: &Clip, t: f64) -> f64 {
         .product::<f64>()
 }
 
+pub fn sees(m: &Clip, by: &[Dissolve], t: f64) -> bool {
+    let cut = m.start + m.handles.0 <= t + 1e-6 && t + 1e-6 < m.end - m.handles.1;
+    let side = |v: &Dissolve| by.iter().find(|b| b.5 == v.5).map(|b| (b.2 > 0.) == (v.2 > 0.));
+    live(m, t) && m.dissolves.iter().all(|v| side(v).unwrap_or(cut))
+}
+
 pub fn mixes(c: &Clip, t: f64) -> impl Iterator<Item = (u32, bool, f64)> {
     let since = t - c.start;
     let side = move |v: &Dissolve| match v.2 > 0. {

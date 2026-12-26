@@ -1463,6 +1463,31 @@ stack(color('#000000'), video('w.mp4').scale(0.8).pos(-0.5, 0), video('w.mp4').s
         );
     }
 
+    // each side of a dissolve is drawn through its own camera: the clip going out stays where its camera shows it until
+    // it is gone, and the clip coming in starts where its camera shows it, with a camera on both sides or on one
+    #[test]
+    fn dissolves_keep_each_side_its_camera() {
+        let _tidy = TIDY.read();
+        let dir = scratch("dissolve-cameras");
+        let wall = "color('#fff').depth(0.5).for(2)";
+        let mut pv = Preview::default();
+        for (a, b) in [
+            ("camera().rotateY(-25), ", "camera().rotateY(25), "),
+            ("camera().rotateY(-25), ", ""),
+            ("", "camera().rotateY(25), "),
+        ] {
+            let src = format!("settings({{ size: [64, 36] }})\ncat(stack({a}{wall}), dissolve(), stack({b}{wall}))");
+            let tl = script(&dir, &src);
+            let mut lit = |t: f64| -> Vec<bool> {
+                let px = pv.frame(&tl, t, (64, 36));
+                (0..64).map(|x| px[(18 * 64 + x) * 4] > 128).collect()
+            };
+            let (first, last) = (lit(1.4), lit(2.6));
+            assert!(first != last && first.contains(&true) && last.contains(&true), "{a}{b}");
+            assert_eq!([lit(46. / 30.), lit(74. / 30.)], [first, last], "{a}{b}");
+        }
+    }
+
     // a dissolve beside a clip leaves the clip's own clock alone: its keys, "100%" and functions of time count from
     // the cut as they do without the dissolve, a clip that follows it reads the same values, and the parts played
     // before the cut and after the end hold the first and the last value

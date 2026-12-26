@@ -915,7 +915,7 @@
   const drawn = (c, v) => typeof v === 'function' ? sample(c, v) : Array.isArray(v) ? v.map(x => drawn(c, x)) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, drawn(c, x)])) : v
   const unless = (v, d) => v === d ? undefined : v, zeros = a => a.every(v => v === 0) ? undefined : a
   const dims = (c, mixed) => {
-    const on = c.veils?.filter(([from, to, a, b, seen, bend]) => (bend === soft) === mixed && (seen && c.video || c.audio && c.gain > 0) && (c.start < from + a - 1e-9 || c.end > to - b + 1e-9))
+    const on = c.veils?.filter(([from, to, a, b, seen, bend]) => (bend === soft) === mixed && (seen && c.video || c.audio && c.gain > 0 || mixed && (c.kind === 'camera' || c.kind === 'light')) && (c.start < from + a - 1e-9 || c.end > to - b + 1e-9))
     return on?.length ? on.map(([from, to, a, b, seen, bend, id]) => [from - c.start, to - c.start, a, b, seen, mixed ? id : bend]) : undefined
   }
   const ir = (o, z) => {

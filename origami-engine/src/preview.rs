@@ -7,7 +7,7 @@ use crate::{
     model::{Film, SIDE, deep, lights, lit, look, shade, view},
     pixels::{KEPT, Level, Small, blit, crop, halvings, join, lift, meet, nudge, shows, solid, spin, straight, under, wider, wipe},
     place::{
-        alpha, drifts, frozen, grown, held, inky, level, live, mixes, nth, part, place, plain, seat, stays, steady, unmoved, unseen,
+        alpha, drifts, frozen, grown, held, inky, level, live, mixes, nth, part, place, plain, seat, sees, stays, steady, unmoved, unseen,
         values, within,
     },
     shade::{Lamp, Lens, Map, Sheds, Up, inked, up},
@@ -1949,7 +1949,7 @@ impl Preview {
         let look = self.look?;
         let e = match self.seen {
             Some((size, e)) if size == (pw, ph) => e,
-            _ => eye(tl, 0., 0., (pw as f64, ph as f64), Some(look)),
+            _ => eye(tl, &[], 0., 0., (pw as f64, ph as f64), Some(look)),
         };
         self.seen = Some(((pw, ph), e));
         Some(e)
@@ -1957,15 +1957,16 @@ impl Preview {
 
     fn scene(&mut self, out: &mut [u8], run: &[&Clip], tl: &Timeline, t: f64, (pw, ph): (usize, usize), k: f64) -> [usize; 4] {
         let (size, fps, mut flats, mut ghosts, mut shades) = ((pw as f64, ph as f64), tl.fps as f64, vec![], vec![], vec![]);
+        let by = run.iter().map(|c| &c.dissolves[..]).find(|d| !d.is_empty()).unwrap_or_default();
         let (seen, pinhole) = (self.chart(tl, (pw, ph)), self.pinhole);
         let open = if pinhole { 0. } else { tl.shutter / 360. };
         let see = |ahead: f64| {
-            seen.unwrap_or_else(|| match eye(tl, t, ahead, size, None) {
+            seen.unwrap_or_else(|| match eye(tl, by, t, ahead, size, None) {
                 e if pinhole => Eye { iris: 0., ..e },
                 e => e,
             })
         };
-        let later = |n: f64| seen.unwrap_or_else(|| eye(tl, t + n / fps, 0., size, None));
+        let later = |n: f64| seen.unwrap_or_else(|| eye(tl, by, t + n / fps, 0., size, None));
         let (front, ends) = (see(0.), [-open / 2., open / 2.].map(see));
         let (gap, least, most) = match (self.live, pw < tl.size.0 as usize) {
             (true, _) => (3., 2., 8.),
@@ -1999,7 +2000,7 @@ impl Preview {
                         let mips = kept(now, was, Arc::as_ptr(&px) as usize + soft as usize, || {
                             Arc::new(Mips::new(px, (pw, ph), [0, 0, pw, ph], [0; 4], soft))
                         });
-                        let zoom = eye(tl, c.start, 0., size, None).zoom;
+                        let zoom = eye(tl, &c.dissolves, c.start, 0., size, None).zoom;
                         let keep = |f: &Fx| !matches!(f, Fx::Noise(..) | Fx::Fractal { .. } | Fx::Roughen { .. });
                         let grows: Vec<Fx> = fx::now(&c.fx, i).into_iter().filter(keep).collect();
                         let spread = fx::reach(&grows, k).unwrap_or(size.0 + size.1);
@@ -2263,7 +2264,7 @@ impl Preview {
                 maps: maps.collect(),
             }
         };
-        let shining = |l: &&Clip| l.kind == Kind::Light && l.shadow && l.lamp != "point" && live(l, t) && self.look.is_none();
+        let shining = |l: &&Clip| l.kind == Kind::Light && l.shadow && l.lamp != "point" && sees(l, by, t) && self.look.is_none();
         let shot = |ahead: f64| {
             let e = see(ahead);
             let sheet = |((c, i, a, baked, mips, tile, fine, depth), cut): (&'_ Flat3, &Option<Cut>)| {
