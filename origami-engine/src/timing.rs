@@ -21,12 +21,26 @@ pub fn clock(tb: f64) -> f64 {
     tb.max(1.) * (1000. / tb.max(1.)).ceil()
 }
 
+pub fn near(stamps: &[(f64, bool)], frame: f64) -> bool {
+    let gaps = stamps.windows(2).map(|w| (w[1].0 - w[0].0) / frame);
+    let (sum, each, whole) = gaps.fold((0., 0., 0.), |(sum, each, whole), g| (sum + g, each + 1., whole + g.round()));
+    [each, whole].iter().any(|count| (sum / count - 1.).abs() <= 0.01)
+}
+
+pub fn onset(start: f64, fps: f64) -> f64 {
+    ((start - 1e-6) * fps).ceil() / fps
+}
+
 pub fn slack((n, d, tb): (f64, f64, f64)) -> f64 {
     (tb * d / n / 8.).floor().min(2.)
 }
 
-fn frame(pts: f64, fps: f64, tb: f64) -> i64 {
-    ((pts + 1e-6).floor() as i64 * fps as i64 + tb as i64 - 1).div_euclid(tb as i64)
+fn frame(pts: f64, fps: f64, tb: f64, near: bool) -> i64 {
+    let (pts, fps, tb) = ((pts + 1e-6).floor() as i64, fps as i64, tb as i64);
+    match near {
+        true => (2 * pts * fps + tb).div_euclid(2 * tb),
+        false => (pts * fps + tb - 1).div_euclid(tb),
+    }
 }
 
 fn first(s: f64, (n, d, tb): (f64, f64, f64)) -> f64 {
@@ -144,9 +158,13 @@ pub fn stamp(c: &Clip, t: f64, fps: f64, (n, d, tb): (f64, f64, f64), stamps: &[
     let at = |s: f64| stamps.partition_point(|p| p.0 < s);
     let first = at(ticks(c.src_in, tb)).min(stamps.len() - 1);
     let end = at(stamps[first].0 + ticks((c.end - c.start) * c.speed, tb)).max(first + 1);
-    let (fine, slack) = (clock(tb), slack((n, d, tb)));
+    let (fine, near) = (clock(tb), near(stamps, tb * c.speed / fps));
+    let (start, slack) = match near {
+        true => (onset(c.start, fps), 0.),
+        false => (c.start, slack((n, d, tb))),
+    };
     let held = |p: &(f64, bool)| (p.0 - stamps[first].0 - slack).max(0.) * (fine / tb);
-    let tick = |p: &(f64, bool)| frame(held(p) / c.speed + c.start / (1. / fine), fps, fine);
+    let tick = |p: &(f64, bool)| frame(held(p) / c.speed + start / (1. / fine), fps, fine, near);
     let (k, kept) = ((t * fps).round() as i64, &stamps[first..end]);
     (first + kept.partition_point(|p| tick(p) <= k).max(1) - 1) as i64
 }
@@ -326,7 +344,8 @@ mod tests {
         assert_eq!(refused.iter().sum::<usize>(), 0);
     }
 
-    // footage with an uneven frame rate shows the same frame in the preview as in the export
+    // footage with an uneven frame rate shows the same frame in the preview as in the export, and when its frames
+    // are about one to a project frame each is shown once, however early or late it comes
     #[test]
     fn stamps_match_export() {
         let shown = |(stamps, n): (&[(f64, bool)], f64), (start, end, src_in, speed): (f64, f64, f64, f64), fps: f64, frames: &[i64]| {
@@ -356,5 +375,10 @@ mod tests {
             [0, 2, 2, 4, 5, 6, 8, 8]
         );
         assert_eq!(shown(sixty, (0., 1.98, 1.01, 0.5), 30., &[0, 1, 2, 3, 4]), [37, 38, 38, 38, 39]);
+        let late: Vec<_> = (0..90).map(|n| ((n * 512 + n % 3 * 120) as f64, n % 30 == 0)).collect();
+        let late = (&late[..], 30.);
+        assert_eq!(shown(late, (0., 2., 0., 1.), 30., &[0, 1, 2, 3, 4, 5]), [0, 1, 2, 3, 4, 5]);
+        assert_eq!(shown(late, (0.05, 2.05, 0., 1.), 30., &[2, 3, 4, 5]), [0, 1, 2, 3]);
+        assert_eq!(shown(late, (0., 1., 0., 2.), 30., &[0, 1, 2, 3]), [0, 1, 3, 6]);
     }
 }

@@ -413,28 +413,31 @@ fn graph(
                                 false => "",
                             };
                             let (fr, fd, tb) = rate(&c.src, fps);
-                            let uneven = Path::new(&c.src).is_file() && !probe(&c.src).8.is_empty();
-                            let per = fr / fd * c.speed / fps;
+                            let stamps = Path::new(&c.src).is_file().then(|| probe(&c.src).8).unwrap_or_default();
+                            let (uneven, per) = (!stamps.is_empty(), fr / fd * c.speed / fps);
                             let even = per == 1. && on_grid;
-                            let plain = even && c.speed == 1.;
-                            let ticks = match (uneven, plain) {
+                            let near = uneven && timing::near(&stamps, tb * c.speed / fps);
+                            let once = near || !uneven && even && c.speed == 1.;
+                            let ticks = match (uneven, once) {
                                 (true, _) => timing::clock(tb),
                                 (_, true) => tb,
                                 _ => timing::beat(fps, (fr, fd, tb)),
                             };
                             let (up, step) = (ticks != tb, ticks * fd / fr);
-                            let from = match (uneven, up || step.fract() != 0.) {
-                                (true, _) => format!("'max(PTS-STARTPTS-{},0)'", timing::slack((fr, fd, tb)) * ticks / tb),
-                                (_, true) => format!("round((PTS-STARTPTS)/{step})*{step}"),
+                            let from = match (once, uneven, up || step.fract() != 0.) {
+                                (true, ..) => "(PTS-STARTPTS)".into(),
+                                (_, true, _) => format!("'max(PTS-STARTPTS-{},0)'", timing::slack((fr, fd, tb)) * ticks / tb),
+                                (.., true) => format!("round((PTS-STARTPTS)/{step})*{step}"),
                                 _ => "(PTS-STARTPTS)".into(),
                             };
-                            let to = match uneven || plain {
+                            let at = if near { timing::onset(at, fps) } else { at };
+                            let to = match uneven || once {
                                 true => format!("{from}/{}+{at}/TB+1e-6", c.speed),
                                 false => format!("ceil({from}/{}+{at}/TB-1e-6)", c.speed),
                             };
                             let lift = if up { format!("fps={ticks},") } else { String::new() };
                             let pad = format!("tpad=stop=-1:stop_mode=clone,{held}{lift}");
-                            let grid = format!(",fps={}:round=up", tl.fps);
+                            let grid = format!(",fps={}:round={}", tl.fps, if once { "near" } else { "up" });
                             (flat(&c.src), pad, fine, to, grid, per > 1. || up, even)
                         }
                         _ => (String::new(), String::new(), "", format!("(PTS-STARTPTS)/1+{at}/TB+1e-6"), String::new(), false, on_grid),

@@ -279,7 +279,12 @@ pub fn probe(path: &str) -> Info {
         let (n, d) = rate.split_once('/').unwrap_or_default();
         let num = |s: &str| s.parse::<f64>().ok().filter(|n| n.is_finite()).unwrap_or(0.);
         let (n, d, tb, zero) = (num(n), num(d), tb.map_or(0., num), num(zero));
-        let (ts, vfr, flv) = (matches!(format, "mpegts" | "mpeg"), real != rate && tb > 0., format == "flv");
+        let odd = d > 1. && d != 1001.;
+        let (ts, vfr, flv) = (
+            matches!(format, "mpegts" | "mpeg"),
+            (real != rate || odd) && tb > 0.,
+            format == "flv",
+        );
         let stream = format!("v:{track}");
         let packets: Vec<Option<(f64, bool)>> = match ts || vfr || flv {
             true => ask(path, &stream, "packet=pts,flags")
@@ -3501,6 +3506,48 @@ mod tests {
         let shown = |k| frame(Preview::default().frame(&tl, k as f64 / 30., (64, 36))[(18 * 64 + 32) * 4]);
         assert_eq!(made[0], 5);
         assert_eq!(made, (0..made.len()).map(shown).collect::<Vec<_>>());
+    }
+
+    // a recording at about the project's frame rate whose frames come a few milliseconds early or late, or with one
+    // missing now and then, shows each of its frames once and in order, in the preview and in the export
+    #[test]
+    fn uneven_recordings_show_every_frame() {
+        let _tidy = TIDY.read();
+        let dir = scratch("uneven");
+        let path = |name: &str| dir.join(name).to_string_lossy().to_string();
+        let code = "geq=lum='16+10*if(lt(X,32),mod(N+1,16),floor((N+1)/16))':cb=128:cr=128";
+        let late = "N*3000+720*eq(mod(N,3),1)";
+        let lost = "N*3000+3000*floor(N/20)+90*(mod(N*7919+3,7)-3)";
+        for (name, times) in [("late.mp4", late), ("lost.mp4", lost)] {
+            let src = format!("color=black:s=64x36:r=90000:d=1,format=yuv420p,{code},setpts='{times}'");
+            let clock = ["-fps_mode", "passthrough", "-frames:v", "60", "-video_track_timescale", "90000"];
+            film(
+                Path::new(&path(name)),
+                &src,
+                &[&["-c:v", "mpeg4", "-q:v", "2", "-g", "12"], &clock[..]].concat(),
+            );
+        }
+        let args = ["-v", "error", "-i", &path("late.mp4"), "-c", "copy", &path("web.mkv")];
+        assert!(origami_lang::status(ffmpeg().args(args)).unwrap().success());
+        let digit = |lum: u8| (lum as f64 * 219. / 255. / 10.).round() as i64;
+        let read = |px: &[u8], step: usize| digit(px[(18 * 64 + 16) * step]) + 16 * digit(px[(18 * 64 + 48) * step]) - 1;
+        let out = path("out.mp4");
+        for (clip, held) in [
+            ("video('late.mp4')", 0),
+            ("video('web.mkv')", 0),
+            ("video('lost.mp4')", 2),
+            ("stack(color('#fff').for(3), video('late.mp4').at(0.05))", 0),
+        ] {
+            let tl = script(&dir, &format!("settings({{ size: [64, 36], fps: 30 }})\n{clip}"));
+            crate::render(&tl, &out, &Default::default(), |_| {}).unwrap();
+            let made: Vec<i64> = grays(&out).chunks(64 * 36).map(|f| read(f, 1)).collect();
+            let shown = |k| read(&Preview::default().frame(&tl, k as f64 / 30., (64, 36)), 4);
+            let from = made.iter().position(|n| *n == 0).unwrap();
+            let steps: Vec<i64> = made[from..from + 56].windows(2).map(|w| w[1] - w[0]).collect();
+            assert!(steps.iter().all(|s| *s == 0 || *s == 1), "{clip} {made:?}");
+            assert_eq!(steps.iter().filter(|s| **s == 0).count(), held, "{clip} {made:?}");
+            assert_eq!(made, (0..made.len()).map(shown).collect::<Vec<_>>(), "{clip}");
+        }
     }
 
     // footage at another frame rate than the project's, sped up or slowed, in a file whose clock ticks once a frame,
