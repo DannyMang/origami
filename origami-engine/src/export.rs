@@ -450,7 +450,7 @@ fn graph(
                     }
                     s += ",format=yuva420p";
                     if c.kind != Kind::Video {
-                        s += &format!(",tpad=stop=-1:stop_mode=clone,trim=duration={len}");
+                        s += &format!(",tpad=stop=-1:stop_mode=clone,trim=duration={}", len + 2. / tl.fps as f64);
                     }
                     if c.fade.0 > 0. {
                         s += &format!(",fade=in:st={}:d={}:alpha=1", c.start, c.fade.0);
@@ -1095,6 +1095,25 @@ stack(color('#000000'), video('w.mp4').scale(0.8).pos(-0.5, 0), video('w.mp4').s
         };
         let (whole, late) = (loud(0., 48000), loud(1., 0));
         assert!((late / whole - 1.).abs() < 0.1, "{whole} {late}");
+    }
+
+    // a picture or a shape that ends between two frames is still there on its last frame, as in the preview
+    #[test]
+    fn stills_last_to_their_final_frame() {
+        let _tidy = TIDY.read();
+        let dir = scratch("still-end");
+        film(&dir.join("w.png"), "color=white:s=64x36", &["-frames:v", "1"]);
+        let out = dir.join("out.mp4").to_string_lossy().to_string();
+        for clip in ["image('w.png')", "rect(64, 36)"] {
+            let src = format!("settings({{ size: [64, 36] }})\nstack(color('#000').for(1), {clip}.at(0.3).for(0.37))");
+            let (tl, mut pv) = (script(&dir, &src), Preview::default());
+            let shown: Vec<bool> = (0..30)
+                .map(|k| pv.frame(&tl, k as f64 / 30., (64, 36))[(18 * 64 + 32) * 4] > 128)
+                .collect();
+            render(&tl, &out, &Opts::default(), |_| {}).unwrap();
+            let made: Vec<bool> = grays(&out).chunks(64 * 36).map(|f| f[18 * 64 + 32] > 128).collect();
+            assert!(shown[20] && !shown[21] && made == shown, "{clip}: {made:?}");
+        }
     }
 
     // a still picture fades on the project's own frames in an export, level for level with the preview: alone, late in a
