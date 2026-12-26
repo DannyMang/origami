@@ -158,7 +158,7 @@ fn copied(cmd: &mut Command, part: &Path, mut seen: impl FnMut(&str) -> bool) ->
 }
 
 fn made(c: &Clip, mut seen: impl FnMut(f64) -> bool) -> Option<Via> {
-    let (lead, down, n, d, _, tb, _, start, stamps, _, track) = probe(&c.src);
+    let (lead, down, n, d, _, tb, _, start, (stamps, _), _, track) = probe(&c.src);
     let stream = format!("v:{track}");
     let show = "stream=width,height,pix_fmt,color_range,color_space,chroma_location:format=format_name,start_time";
     let text = ask(&c.src, &stream, show);

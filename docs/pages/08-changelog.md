@@ -6,7 +6,8 @@ What changed in each version of Origami. The launch screen shows the version you
 
 ### Dec 26
 
-- `reverse()` plays a video or a sound backwards, sound included, like Reverse Speed in Premiere Pro: `video("surf.mp4").trim(2, 5).reverse()`. The clip keeps its place and length, and the preview and the export show its frames in the exact opposite order. On the timeline its pictures and waveform follow, and its edges trim and its splits cut the part of the source that plays there.
+- `reverse()` plays a video or a sound backwards, sound included, like Reverse Speed in Premiere Pro: `video("surf.mp4").trim(2, 5).reverse()`. The clip keeps its place and length, and the preview and the export show the same frames in the opposite order. On the timeline its pictures and waveform follow, and its edges trim and its splits cut the part of the source that plays there.
+- A clip at another frame rate than the project's, or sped up, shows the source frame that is on screen at each frame's time, as Premiere Pro does: 24 fps footage in a 30 fps project plays `0 0 1 2 3 4 4 5` where it played `0 1 1 2 3 4 5 5`. For steady footage the order no longer depends on the file's container (AVI and MKV match MP4), and the preview and the export agree for sped-up AVI files. Recordings whose frames come a little early or late step as evenly as steady footage, and those that fit no steady rate play as before. Footage at the project's own frame rate is unchanged at normal speed when the clip starts on a frame.
 
 ### Dec 19
 
