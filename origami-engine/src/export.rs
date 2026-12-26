@@ -1168,7 +1168,8 @@ stack(color('#000000'), video('w.mp4').scale(0.8).pos(-0.5, 0), video('w.mp4').s
 
     // an export is Rec. 709 and says so, whether ffmpeg or the engine draws it: a solid colour alone, under a clip and
     // above one, a rect, a JPEG, and the same rect in a script the engine draws, in H.264, HEVC and ProRes; a small video
-    // without colour tags is taken as BT.601 and converted, a large one as Rec. 709, as players do, and keeps its values
+    // without colour tags is taken as BT.601 and converted, a large one as Rec. 709, as players do, and keeps its values,
+    // also when it is graded, dissolved or drawn by the engine
     #[test]
     fn exports_are_rec709_on_both_paths() {
         let _tidy = TIDY.read();
@@ -1185,6 +1186,8 @@ stack(color('#000000'), video('w.mp4').scale(0.8).pos(-0.5, 0), video('w.mp4').s
                 .unwrap()
                 .success()
         );
+        let same = "LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n";
+        fs::write(dir.join("same.cube"), same).unwrap();
         let (red, dot) = ("color('#c02040').for(1)", "rect(2, 2).pos(0, 0).for(1)");
         for (clips, want) in [
             (red.to_string(), [75u8, 126, 197]),
@@ -1211,6 +1214,14 @@ stack(color('#000000'), video('w.mp4').scale(0.8).pos(-0.5, 0), video('w.mp4').s
             ("video('large.mp4')".to_string(), [88, 118, 196]),
             ("video('wide.mp4')".to_string(), [88, 118, 196]),
             ("video('turned.mp4')".to_string(), [88, 118, 196]),
+            (format!("video('large.mp4'), {dot}.rotate(45)"), [88, 118, 196]),
+            (format!("video('turned.mp4'), {dot}.rotate(45)"), [88, 118, 196]),
+            ("cat(video('large.mp4'), dissolve(), video('wide.mp4'))".to_string(), [88, 118, 196]),
+            ("video('large.mp4').inputLut('same.cube')".to_string(), [88, 118, 196]),
+            (
+                format!("video('large.mp4').inputLut('same.cube'), {dot}.rotate(45)"),
+                [88, 118, 196],
+            ),
         ] {
             let tl = script(&dir, &format!("settings({{ size: [64, 36] }})\nstack({clips})"));
             render(&tl, &out, &Opts::default(), |_| {}).unwrap();

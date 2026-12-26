@@ -282,7 +282,11 @@ fn sized(src: &str, down: &str, w: usize, h: usize) -> String {
     } else {
         ""
     };
-    format!("{down}scale={w}:{h}{}{straight}", exact(src, w, h))
+    let read = match turned(src) {
+        REC709 => REC709,
+        _ => "",
+    };
+    format!("{down}scale={w}:{h}{read}{}{straight}", exact(src, w, h))
 }
 
 pub fn known(src: &str) -> bool {
@@ -485,6 +489,8 @@ pub fn flat(src: &str) -> String {
     }
 }
 
+const REC709: &str = ":in_color_matrix=bt709:out_color_matrix=bt709";
+
 pub fn turned(src: &str) -> &'static str {
     let told = if Path::new(src).is_file() {
         ask(src, &track(src), "stream=width,height,pix_fmt,color_space")
@@ -498,7 +504,7 @@ pub fn turned(src: &str) -> &'static str {
     let over = |n: &str, most: u32| n.parse::<u32>().is_ok_and(|n| n > most);
     let large = space == "unknown" && (over(wide, 1279) || over(high, 576));
     match (pix.starts_with("yuv") && space != "bt709", large) {
-        (true, true) => ":in_color_matrix=bt709",
+        (true, true) => REC709,
         (true, false) => ":flags=bicubic+accurate_rnd+full_chroma_int",
         _ => "",
     }
@@ -3147,6 +3153,42 @@ mod tests {
         let grey = |t: f64| thumb(&file.to_string_lossy(), t, 16, 9, false).map(|px| px[(4 * 16 + 8) * 4]);
         let seen = [0.5, 1.5, 2.5, 3.5].map(grey);
         assert!(seen[0].is_some() && seen.windows(2).all(|w| w[0] < w[1]), "{seen:?}");
+    }
+
+    // a large video without colour tags shows as Rec. 709 in the preview, whole or in part, and as a thumbnail, as players
+    // show it, while a tagged one, a small one and a jpeg keep the colours they were made from
+    #[test]
+    fn large_untagged_videos_show_as_rec709() {
+        let dir = scratch("untagged");
+        let at = |name: &str| dir.join(name).to_string_lossy().to_string();
+        let red = |size: &str| format!("color=0xc02040:s={size}:r=30:d=1");
+        film(Path::new(&at("large.mp4")), &red("1280x720"), &[]);
+        film(Path::new(&at("wide.mp4")), &red("1280x544"), &[]);
+        film(Path::new(&at("small.mp4")), &red("640x360"), &[]);
+        film(Path::new(&at("photo.jpg")), &red("1280x720"), &["-frames:v", "1"]);
+        let tags = ["-colorspace", "bt709", "-color_range", "tv"];
+        film(Path::new(&at("tagged.mp4")), &red("1280x720"), &tags);
+        for (name, want) in [
+            ("large.mp4", [62u8, 49, 205]),
+            ("wide.mp4", [62, 49, 205]),
+            ("small.mp4", [64, 32, 192]),
+            ("tagged.mp4", [64, 32, 192]),
+            ("photo.jpg", [64, 32, 192]),
+        ] {
+            let clip = match name {
+                "photo.jpg" => format!("image('{name}').for(1)"),
+                _ => format!("video('{name}')"),
+            };
+            for (how, clip) in [("fit", clip.clone()), ("part", format!("{clip}.scale(4)"))] {
+                let tl = crate::tests::script(&dir, &format!("settings({{ size: [64, 36] }})\nstack({clip})"));
+                let px = Preview::default().frame(&tl, 0.5, (64, 36));
+                let mid = &px[(18 * 64 + 32) * 4..][..3];
+                assert!(mid.iter().zip(want).all(|(a, b)| a.abs_diff(b) < 5), "{name} {how}: {mid:?}");
+            }
+            let px = thumb(&at(name), 0., 64, 36, false).unwrap();
+            let mid = &px[(18 * 64 + 32) * 4..][..3];
+            assert!(mid.iter().zip(want).all(|(a, b)| a.abs_diff(b) < 5), "{name} thumb: {mid:?}");
+        }
     }
 
     // a jpeg image shows in the preview and as a timeline thumbnail
