@@ -328,7 +328,7 @@ impl Origami {
                     if c.kind == Kind::Image {
                         0.
                     } else {
-                        ((c.src_in + (i as f64 + 0.5) / n as f64 * len * c.speed) / grid).floor() * grid
+                        ((c.src_in + (i as f64 + 0.5) / n as f64 * len * c.speed).max(0.) / grid).floor() * grid
                     }
                 };
                 let thumb = |this: &mut Self, t: f64| match this.asset(format!("{}@{t:.1}", c.src), &c.src, Some(t)) {
