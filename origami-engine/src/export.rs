@@ -2149,7 +2149,10 @@ file tone.mov
 
     // a reversed video shows its frames in the exact opposite order, in the preview and in an export alike: for
     // 24 and 60 frames a second footage in a 30 frames a second project, trimmed and sped up, and in every repeat
-    // of a loop; with fps its steps still count from the clip's start, and two reverses change nothing
+    // of a loop; with fps its steps still count from the clip's start, and two reverses change nothing; a clip
+    // cut short by for or by its group shows the start of the whole backwards play; a file with B-frames played
+    // back from its last frame, one with uneven frame times, a trim past the file's end and a clip that starts
+    // between two project frames mirror too
     #[test]
     fn reversed_videos_mirror_their_frames() {
         let _tidy = TIDY.read();
@@ -2189,6 +2192,28 @@ file tone.mov
         assert_eq!(frames("video('c24.mp4').reverse().reverse()"), frames("video('c24.mp4')"));
         let stepped = frames("video('c60.mp4').trim(0, 1).fps(10).reverse()");
         assert_eq!(stepped[..7], [58, 58, 58, 52, 52, 52, 46]);
+        assert_eq!(frames("video('c24.mp4').reverse().for(1)"), slow[..30]);
+        assert_eq!(frames("stack(video('c24.mp4').reverse()).for(1)"), slow[..30]);
+        let cut = frames("video('c24.mp4').trim(0, 1).reverse().loop(2).for(1.5)");
+        assert_eq!((&cut[..30], &cut[30..]), (&twice[..30], &twice[..15]));
+        let lum = "16+8*if(lt(X,32),mod(N,12),floor(N/12))";
+        let src = format!("color=black:s=64x36:r=24:d=2,format=yuv420p,geq=lum='{lum}':cb=128:cr=128");
+        let hard = ["-c:v", "h264_videotoolbox", "-allow_sw", "1", "-b:v", "4M", "-bf", "3", "-g", "24"];
+        film(&dir.join("b24.mp4"), &src, &hard);
+        let deep = turned("video('b24.mp4')");
+        assert_eq!((deep[0], deep[59]), (47, 0));
+        let uneven = format!("{src},setpts='(N+0.4*mod(N,3))/24/TB'");
+        film(
+            &dir.join("u24.mp4"),
+            &uneven,
+            &["-c:v", "mpeg4", "-q:v", "2", "-g", "12", "-fps_mode", "passthrough"],
+        );
+        turned("video('u24.mp4')");
+        turned("video('c24.mp4').trim(1, 2.5)");
+        let offset = "stack(color('#000').for(2.1), video('c24.mp4').at(0.017))";
+        let (mut plain, back) = (frames(offset), frames(&offset.replace("at", "reverse().at")));
+        plain[1..61].reverse();
+        assert_eq!(plain, back);
     }
 
     // a reversed sound, and the sound of a reversed video, is heard backwards in the export and in playback, also
