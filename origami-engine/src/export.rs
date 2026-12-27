@@ -1774,7 +1774,8 @@ stack(color('#000000'), video('w.mp4').scale(0.8).pos(-0.5, 0), video('w.mp4').s
     }
 
     // a dissolve leaves sound where it was: a click keeps its time to the sample with held or spare sound before the
-    // cut, in a whole render and in one started inside the dissolve, and the sound never steps at the cut
+    // cut, in a whole render and in one started inside the dissolve, also in a file that does not state its length, and
+    // the sound never steps at the cut
     #[test]
     fn dissolves_keep_sound_in_sync() {
         let _tidy = TIDY.read();
@@ -1783,6 +1784,9 @@ stack(color('#000000'), video('w.mp4').scale(0.8).pos(-0.5, 0), video('w.mp4').s
             film(&dir.join(name), &format!("aevalsrc='if(eq(n,{n}),1,0)':s=48000:d=4"), &[]);
         }
         film(&dir.join("s.wav"), "sine=r=48000:d=4", &[]);
+        let click = "aevalsrc='if(between(t,1.1,1.103),0.9,0)':s=48000:d=4";
+        let piped = ["-v", "error", "-f", "lavfi", "-i", click, "-c:a", "aac", "-f", "matroska", "-"];
+        fs::write(dir.join("open.mka"), origami_lang::output(ffmpeg().args(piped)).unwrap().stdout).unwrap();
         let tl = |src: &str| script(&dir, &format!("settings({{ size: [64, 36] }})\n{src}"));
         let heard = |tl: &Timeline, from: f64| -> Vec<f32> {
             let made = origami_lang::output(ffmpeg().args(["-v", "error"]).args(audio_args(tl, from, 48000, 1.)));
@@ -1804,6 +1808,10 @@ stack(color('#000000'), video('w.mp4').scale(0.8).pos(-0.5, 0), video('w.mp4').s
             let (whole, late) = (peak(&heard(&tl, 0.)), peak(&heard(&tl, 1.9)) + 91200);
             assert!(whole.abs_diff(at) <= 1 && late.abs_diff(at) <= 1, "{at}: {whole} {late}");
         }
+        let open = after("sound('open.mka').trim(1, 3)");
+        assert_eq!(open.clips[2].total, 0.);
+        let at = peak(&heard(&open, 0.));
+        assert!(at.abs_diff(100800) < 1200, "{at}");
         let step = |tl: &Timeline| {
             let all = heard(tl, 0.);
             all[95760..96240].windows(2).map(|w| (w[1] - w[0]).abs()).fold(0f32, f32::max)
@@ -1942,6 +1950,29 @@ stack(color('#000000'), video('w.mp4').scale(0.8).pos(-0.5, 0), video('w.mp4').s
             });
             let fits = |(a, b): (&u8, &u8)| (sent.0 + (*a as f64 - seen.0) / seen.1 * sent.1 - *b as f64).abs() < 3.;
             assert!(b.iter().zip(&made).all(fits), "{cat}: {b:?} {made:?}");
+        }
+    }
+
+    // a video that does not state its length dissolves with the same pictures as one that does, forwards and reversed
+    #[test]
+    fn dissolves_mix_videos_of_unknown_length() {
+        let dir = scratch("dissolve-open");
+        let ramp = "color=black:s=64x36:r=30:d=5,geq=lum='16+N':cb=128:cr=128";
+        let video = ["-c:v", "mpeg4", "-q:v", "1", "-pix_fmt", "yuv420p"];
+        film(&dir.join("full.mkv"), ramp, &video);
+        let piped = [&["-v", "error", "-f", "lavfi", "-i", ramp][..], &video, &["-f", "matroska", "-"]].concat();
+        fs::write(dir.join("open.mkv"), origami_lang::output(ffmpeg().args(piped)).unwrap().stdout).unwrap();
+        for back in ["", ".reverse()"] {
+            let [full, open] = ["full.mkv", "open.mkv"].map(|file| {
+                let cat = format!("cat(v.trim(1, 2){back}, dissolve(), v.trim(3, 4){back})");
+                let tl = script(&dir, &format!("settings({{ size: [64, 36] }})\nconst v = video('{file}')\n{cat}"));
+                assert_eq!(tl.clips[0].total > 0., file == "full.mkv");
+                let mut pv = Preview::default();
+                (0..60)
+                    .map(|k| pv.frame(&tl, k as f64 / 30., (64, 36))[(18 * 64 + 32) * 4])
+                    .collect::<Vec<u8>>()
+            });
+            assert_eq!(full, open, "{back}");
         }
     }
 

@@ -76,10 +76,11 @@ pub fn takes(c: &Clip) -> (f64, f64) {
 
 pub fn between(c: &Clip) -> Clip {
     let (footage, (start, len)) = (if c.reverse { c.handles.1 } else { c.handles.0 }, cut(c));
+    let timed = matches!(c.kind, Kind::Video | Kind::Sound);
     Clip {
         start,
         end: start + len,
-        src_in: c.src_in + if c.total > 0. { footage * c.speed } else { 0. },
+        src_in: c.src_in + if timed { footage * c.speed } else { 0. },
         handles: (0., 0.),
         ..c.clone()
     }
@@ -705,8 +706,9 @@ mod tests {
 
     // split, duplicate, copy, cut, paste and delete change the script the way you would by hand and keep clip times,
     // a clip that cannot be changed safely is left alone with a reason, and a removed clip takes the dissolves beside it
-    // along, past comments, blank lines and sounds, while a removed sound leaves the dissolve beside it; the check runs
-    // off the main thread, and a line typed while it runs is kept and the clip stays
+    // along, past comments, blank lines and sounds, while a removed sound leaves the dissolve beside it; beside one, a
+    // film that does not state its length splits where any other does; the check runs off the main thread, and a line
+    // typed while it runs is kept and the clip stays
     #[gpui::test]
     fn shapes(cx: &mut TestAppContext) {
         let (view, cx) = open(cx, "shapes");
@@ -817,6 +819,23 @@ mod tests {
         let want = "cat(\n  v.trim(0, 4),\n  dissolve(),\n  v.trim(4.000, 5.000),\n  v.trim(5.000, 6.000),\n)";
         assert_eq!((got.0.as_str(), got.3.as_str()), (want, ""));
         assert_eq!(got.1, [(0., 4.5), (3.5, 5.), (5., 6.)]);
+        let piped = [
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=black:s=64x64:r=30:d=10",
+            "-f",
+            "matroska",
+            "-",
+        ];
+        let piped = origami_lang::output(origami_lang::ffmpeg().args(piped)).unwrap().stdout;
+        fs::write(view.update(cx, |o, _| o.script.with_file_name("v.mkv")), piped).unwrap();
+        let bare = DEF.replace(".mp4", ".mkv");
+        let got = run(cx, &format!("{bare}{mixed}"), &[("split", 1, 5.)]);
+        assert_eq!(view.update(cx, |o, _| o.tl.clips[0].total), 0.);
+        assert_eq!((got.0.as_str(), got.3.as_str()), (want, ""));
         let got = run(cx, mixed, &[("twin", 0, 1.)]);
         let want = "cat(\n  v.trim(0, 4),\n  v.trim(0, 4),\n  dissolve(),\n  v.trim(4, 6),\n)";
         assert_eq!((got.0.as_str(), got.3.as_str()), (want, ""));

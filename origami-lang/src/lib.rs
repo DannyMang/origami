@@ -3841,6 +3841,37 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
         assert_eq!(run(&dir, "video('piped.mkv').trim(1, 2)").unwrap().duration, 1.);
     }
 
+    // beside a dissolve a film or a sound that does not state its length starts as much earlier in its file as it does on
+    // the timeline, so its own part stays in place, and a reversed one runs as much further; a photo, a title and a solid
+    // colour, which have no time of their own, start at their beginning
+    #[test]
+    fn films_of_unknown_length_dissolve_in_place() {
+        let dir = media("open-mix");
+        let film = ["-v", "error", "-f", "lavfi", "-i", "color=black:s=64x36:r=30:d=6"];
+        let rest = [
+            "-f", "lavfi", "-i", "sine=d=6", "-c:v", "mpeg4", "-c:a", "aac", "-f", "matroska", "-",
+        ];
+        fs::write(dir.join("piped.mkv"), output(ffmpeg().args(film).args(rest)).unwrap().stdout).unwrap();
+        let starts = |src: &str| -> Vec<f64> {
+            let clips = run(&dir, src).unwrap().clips;
+            clips.iter().for_each(|c| assert_eq!(c.total, 0., "{src}"));
+            clips.iter().map(|c| c.src_in).collect()
+        };
+        for (cat, want) in [
+            ("V.trim(1, 2), dissolve(), V.trim(3, 4)", [1., 2.5]),
+            ("V.trim(1, 3).speed(2), dissolve(), V.trim(3, 5).speed(2)", [1., 2.]),
+            ("V.trim(1, 2).reverse(), dissolve(), V.trim(3, 4).reverse()", [0.5, 3.]),
+        ] {
+            assert_eq!(starts(&format!("cat({cat})").replace('V', "video('piped.mkv')")), want, "{cat}");
+            let heard = cat
+                .replace("V", "stack(color('#000').for(1), sound('piped.mkv')")
+                .replace(", dissolve", "), dissolve");
+            assert_eq!(starts(&format!("cat({heard}))")), [0., want[0], 0., want[1]], "{heard}");
+        }
+        let still = "cat(image('i.png').for(1), dissolve(), text('a').for(1), dissolve(), color('#000').for(1))";
+        assert_eq!(starts(still), [0.; 3]);
+    }
+
     // a film listed in a lock from before films began at their first picture is read once more: its length
     // loses the time before that picture without --relock, and the next load reads nothing again
     #[test]
