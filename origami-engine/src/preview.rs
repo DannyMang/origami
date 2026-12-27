@@ -410,7 +410,7 @@ pub fn flat(src: &str) -> String {
     } else {
         String::new()
     };
-    match told.lines().next().unwrap_or_default().split_once(',') {
+    match told.lines().next().unwrap_or_default().trim_end_matches(',').split_once(',') {
         Some(("hevc", pix)) if !pix.is_empty() => format!("format={pix},"),
         _ => String::new(),
     }
