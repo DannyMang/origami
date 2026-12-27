@@ -960,6 +960,58 @@ stack(color('#0000ff'), {model}, rect(64, 36, {{ color: '#00ff00' }}).depth({dep
         assert_eq!(lines(&dir.join("case.glb.runs")).len(), 2);
     }
 
+    // a model() keeps step with a shape in the same clip, in the preview and in an export, wherever between two frames
+    // the clip starts, also trimmed, sped up, with motion blur and at a lower frame rate of its own; on its last frame a
+    // shape may hold its value while this film counts on, and beside a dissolve this film counts from before the cut
+    #[test]
+    fn models_keep_step_with_shapes() {
+        let (_one, _tidy, _plugin) = (ONE.lock(), TIDY.read(), *PLUGIN);
+        let dir = scratch("model-step");
+        fs::write(dir.join("count.glb"), "x").unwrap();
+        for (start, mix, shutter, model) in [
+            ("8 / 24", "", 0, ""),
+            ("0.3", "", 0, ""),
+            ("7.5 / 24", "", 0, ""),
+            ("7.6 / 24", "", 0, ""),
+            ("0.3", "", 180, ".rotateY(t => 90 * t)"),
+            ("0.3", "", 0, ".speed(2)"),
+            ("0.3", "", 0, ".trim(0.2)"),
+            ("0.3", "", 0, ".fps(10)"),
+            ("1", "dissolve(7 / 24), ", 0, ""),
+            ("1.1", "dissolve(0.3), ", 0, ""),
+            ("1.1", "dissolve(0.3), ", 180, ".rotateY(t => 90 * t)"),
+        ] {
+            let step = if model == ".fps(10)" { model } else { "" };
+            let src = format!(
+                "settings({{ fps: 24, size: [64, 36], shutter: {shutter} }})
+cat(color('#000').for({start}), {mix}stack(
+  color('#000'), model('count.glb'){model}, rect(24, 36).centered().pos(0.8, 0.5).opacity(t => t * 24 * 8 / 255){step},
+).for(1))"
+            );
+            let tl = script(&dir, &src);
+            assert!(matches!(settled(&tl), Film::Ready(_)));
+            let mut pv = Preview::default();
+            pv.wait = true;
+            let n = (tl.duration * 24.).round() as usize;
+            let lead = (tl.clips.iter().find(|c| c.kind == Kind::Model).unwrap().handles.0 * 24.).round() as usize;
+            let from = if lead > 0 { 24 + 5 } else { 0 };
+            let shown: Vec<_> = (0..n).map(|k| pv.frame(&tl, k as f64 / 24., (64, 36))).collect();
+            let out = dir.join("out.mp4").to_string_lossy().to_string();
+            render(&tl, &out, &Opts::default(), |_| {}).unwrap();
+            let args = ["-v", "error", "-i", &out, "-f", "rawvideo", "-pix_fmt", "rgba", "-"];
+            let made = origami_lang::output(origami_lang::ffmpeg().args(args)).unwrap().stdout;
+            for frames in [shown.concat(), made] {
+                let pair = |f: &[u8]| [16, 51].map(|x| f[(18 * 64 + x) * 4]);
+                let seen: Vec<_> = frames.chunks_exact(64 * 36 * 4).map(pair).collect();
+                let step = |[a, b]: &[u8; 2]| a.abs_diff(*b + lead as u8 * 8) < 4;
+                assert!(
+                    seen.len() == n && seen[n - 2][0] > 120 && seen[from..n - 1].iter().all(step),
+                    "{src}: {seen:?}"
+                );
+            }
+        }
+    }
+
     // a light() lights a model(), the model's shadow falls on the clips around it,
     // and changing the light renders the model again
     #[test]

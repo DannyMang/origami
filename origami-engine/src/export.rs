@@ -160,17 +160,16 @@ fn heard(c: &Clip) -> bool {
 }
 
 fn sound(c: &Clip) -> Vec<String> {
-    let (from, quiet) = (c.src_in.max(0.) + shift(&c.src), (-c.src_in).max(0.));
-    let (len, slack, whole) = ((c.end - c.start) * c.speed - quiet, lead(&c.src), from < head(&c.src));
+    let from = c.src_in.max(0.) + shift(&c.src);
+    let (len, slack, whole) = ((c.end - c.start) * c.speed + c.src_in.min(0.), lead(&c.src), from < head(&c.src));
     let lead = if whole { from } else { slack.min(from) };
     let (seek, trim) = match slack > 0. || whole {
         true => (from - lead, format!("atrim=start={}:duration={len},", lead - 2e-5)),
         false => (from, String::new()),
     };
     let chain = format!(
-        "{trim}{},aresample={FILL},apad=whole_dur={len},atrim=duration={len},volume='if(eq(nb_channels,1),sqrt(2),1)',aresample=48000,aformat=channel_layouts=stereo,adelay={}S:all=1",
-        synced(if trim.is_empty() { 0. } else { lead }, c.speed),
-        (quiet * 48000.).round()
+        "{trim}{},aresample={FILL},apad=whole_dur={len},atrim=duration={len},volume='if(eq(nb_channels,1),sqrt(2),1)',aresample=48000,aformat=channel_layouts=stereo",
+        synced(if trim.is_empty() { 0. } else { lead }, c.speed)
     );
     let seek = if whole { vec![] } else { own(&["-ss", &seek.to_string()]) };
     let (read, track) = ((len + lead + slack).to_string(), format!("0:{}", voice(&c.src)));
@@ -3312,6 +3311,21 @@ file tone.mov
                     "{file} {scene}: {made:?} {played:?} {late:?}"
                 );
             }
+        }
+        let over = "stack(cat(V.trim(0.1, 1.1).reverse(), dissolve(0.5), color('#000').for(2)), V.at(1.05))";
+        let over = tl(&over.replace('V', "video('av.mov')"));
+        render(&over, &out, &Opts::default(), |_| {}).unwrap();
+        let mut runs = vec![(
+            heard(own(&["-i", &out, "-f", "f32le", "-ar", "48000", "-ac", "2", "-"])),
+            vec![897, 1250],
+        )];
+        for (from, at) in [(0., vec![897, 1250]), (1.15, vec![100]), (1.2, vec![50])] {
+            runs.push((heard(audio_args(&over, from, 48000, 1.)), at));
+        }
+        for (run, at) in runs {
+            let heard = clicks(run);
+            let near = heard.iter().zip(&at).all(|(h, a)| (h - a).abs() <= 1);
+            assert!(heard.len() == at.len() && near, "{at:?}: {heard:?}");
         }
         let step = |all: &[f32]| all.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0f32, f32::max);
         let hum = heard(audio_args(&tl("video('hum.mov').reverse()"), 0., 48000, 1.));
