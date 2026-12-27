@@ -2165,7 +2165,7 @@ file tone.mov
     }
 
     // a film cut short part way exports with one note naming the file and the second it stops at, unless only
-    // the part before that is used, and a whole film whose picture ends before its sound gives none
+    // the part before that is used, also when it is rotated, and a whole film whose picture ends before its sound gives none
     #[test]
     fn films_that_stop_early_are_noted() {
         let _tidy = TIDY.read();
@@ -2174,7 +2174,14 @@ file tone.mov
         film(&dir.join("whole.mp4"), "testsrc=s=64x36:r=30:d=8", &sound);
         film(&dir.join("short.mp4"), "testsrc=s=64x36:r=30:d=3", &sound);
         film(&dir.join("whole.mkv"), "testsrc=s=64x36:r=30:d=8", &sound[..6]);
-        for kind in ["mp4", "mkv"] {
+        let turn = ["-v", "error", "-display_rotation", "90", "-i"];
+        let mut copy = ffmpeg();
+        copy.args(turn)
+            .arg(dir.join("whole.mkv"))
+            .args(["-c", "copy"])
+            .arg(dir.join("whole.turned.mkv"));
+        assert!(status(&mut copy).unwrap().success());
+        for kind in ["mp4", "mkv", "turned.mkv"] {
             let data = fs::read(dir.join(format!("whole.{kind}"))).unwrap();
             fs::write(dir.join(format!("cut.{kind}")), &data[..data.len() * 3 / 5]).unwrap();
         }
@@ -2188,7 +2195,7 @@ file tone.mov
             )
             .unwrap()
         };
-        for kind in ["mp4", "mkv"] {
+        for kind in ["mp4", "mkv", "turned.mkv"] {
             let said = notes(&format!("cat(video('cut.{kind}').trim(0, 8), video('cut.{kind}').trim(6, 7))"));
             assert!(
                 said.len() == 1 && said[0].starts_with(&format!("line 2: cut.{kind} stops at ")) && said[0].contains(" s of 8.0 s: "),
@@ -2196,7 +2203,7 @@ file tone.mov
             );
             assert_eq!(notes(&format!("video('cut.{kind}').trim(0, 1)")), [""; 0]);
         }
-        let fine = "stack(cat(video('whole.mp4'), video('short.mp4'), video('whole.mkv')), video('whole.mp4').trim(7, 7.5).loop(3))";
+        let fine = "stack(cat(video('whole.mp4'), video('short.mp4'), video('whole.mkv'), video('whole.turned.mkv')), video('whole.mp4').trim(7, 7.5).loop(3))";
         assert_eq!(notes(fine), [""; 0]);
     }
 
@@ -2222,6 +2229,72 @@ file tone.mov
             assert_eq!((notes.unwrap(), left), (vec![], None));
             fs::copy(&whole, &film_at).unwrap();
             assert_eq!(render(&tl, &out, &Opts::default(), |_| {}).unwrap(), [""; 0]);
+        }
+    }
+
+    // a rotated HEVC video, as phones record portrait, exports upright and at its turned size, cut, resized and graded:
+    // the white top left quarter it was recorded with ends in the corner the rotation brings it to
+    #[test]
+    fn rotated_hevc_exports_upright() {
+        let _tidy = TIDY.read();
+        let dir = scratch("rotated");
+        let quarter = "color=black:s=640x360:r=30:d=1,geq=lum='if(lt(X,320)*lt(Y,180),235,16)':cb=128:cr=128";
+        film(
+            &dir.join("flat.mp4"),
+            quarter,
+            &["-c:v", "hevc_videotoolbox", "-allow_sw", "1", "-tag:v", "hvc1"],
+        );
+        let same = "LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n";
+        fs::write(dir.join("same.cube"), same).unwrap();
+        let out = dir.join("out.mp4").to_string_lossy().to_string();
+        for (turn, (w, h), want) in [
+            ("90", (360, 640), [false, false, true, false]),
+            ("180", (640, 360), [false, false, false, true]),
+            ("270", (360, 640), [false, true, false, false]),
+        ] {
+            let copy = ["-v", "error", "-y", "-display_rotation", turn, "-i"];
+            let made = status(
+                ffmpeg()
+                    .args(copy)
+                    .arg(dir.join("flat.mp4"))
+                    .args(["-c", "copy"])
+                    .arg(dir.join(format!("{turn}.mov"))),
+            );
+            assert!(made.unwrap().success());
+            for clip in [
+                "cat(film.trim(0, 0.3), film.trim(0.6, 0.9))",
+                "film.scale(0.98)",
+                "film.inputLut('same.cube')",
+            ] {
+                let tl = script(
+                    &dir,
+                    &format!("settings({{ size: [{w}, {h}] }})\nconst film = video('{turn}.mov')\n{clip}"),
+                );
+                render(&tl, &out, &Opts::default(), |_| {}).unwrap();
+                let told = origami_lang::output(origami_lang::ffprobe().args([
+                    "-v",
+                    "error",
+                    "-select_streams",
+                    "v:0",
+                    "-show_entries",
+                    "stream=width,height",
+                    "-of",
+                    "csv=p=0",
+                    &out,
+                ]));
+                assert_eq!(
+                    String::from_utf8_lossy(&told.unwrap().stdout).trim(),
+                    format!("{w},{h}"),
+                    "{turn} {clip}"
+                );
+                let px = grays(&out);
+                let frames = (tl.duration * 30.).round() as usize;
+                assert_eq!(px.len(), w * h * frames, "{turn} {clip}");
+                for f in px.chunks(w * h) {
+                    let lit = [(1, 1), (3, 1), (1, 3), (3, 3)].map(|(x, y)| f[h * y / 4 * w + w * x / 4] > 128);
+                    assert_eq!(lit, want, "{turn} {clip}");
+                }
+            }
         }
     }
 
