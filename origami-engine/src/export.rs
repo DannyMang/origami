@@ -1289,7 +1289,7 @@ stack(color('#000000'), video('w.mp4').scale(0.8).pos(-0.5, 0), video('w.mp4').s
     // an export is Rec. 709 and says so, whether ffmpeg or the engine draws it: a solid colour alone, under a clip and
     // above one, a rect, a JPEG, and the same rect in a script the engine draws, in H.264, HEVC and ProRes; a small video
     // without colour tags is taken as BT.601 and converted, a large one as Rec. 709, as players do, and keeps its values,
-    // also when it is graded, dissolved or drawn by the engine
+    // also when it is graded, dissolved, drawn by the engine, at another frame rate or reversed
     #[test]
     fn exports_are_rec709_on_both_paths() {
         let _tidy = TIDY.read();
@@ -1299,6 +1299,10 @@ stack(color('#000000'), video('w.mp4').scale(0.8).pos(-0.5, 0), video('w.mp4').s
         film(&dir.join("red.jpg"), "color=0xc02040:s=64x36", &["-frames:v", "1"]);
         film(&dir.join("large.mp4"), "color=0xc02040:s=1280x720:r=30:d=1", &[]);
         film(&dir.join("wide.mp4"), "color=0xc02040:s=1280x544:r=30:d=1", &[]);
+        for (name, rate, len, gop) in [("quick.mp4", 25, 1, "12"), ("far.mp4", 30, 12, "400")] {
+            let src = format!("color=0xc02040:s=1280x32:r={rate}:d={len}");
+            film(&dir.join(name), &src, &["-c:v", "mpeg4", "-q:v", "2", "-g", gop]);
+        }
         let (large, turned) = (dir.join("large.mp4"), dir.join("turned.mp4"));
         let copy = ["-v", "error", "-display_rotation", "90", "-i"];
         assert!(
@@ -1334,6 +1338,9 @@ stack(color('#000000'), video('w.mp4').scale(0.8).pos(-0.5, 0), video('w.mp4').s
             ("video('large.mp4')".to_string(), [88, 118, 196]),
             ("video('wide.mp4')".to_string(), [88, 118, 196]),
             ("video('turned.mp4')".to_string(), [88, 118, 196]),
+            ("video('quick.mp4').scale(8)".to_string(), [88, 118, 196]),
+            ("video('quick.mp4').scale(8).speed(1.5)".to_string(), [88, 118, 196]),
+            ("video('far.mp4').scale(8).trim(5, 6).reverse()".to_string(), [88, 118, 196]),
             (format!("video('large.mp4'), {dot}.rotate(45)"), [88, 118, 196]),
             (format!("video('turned.mp4'), {dot}.rotate(45)"), [88, 118, 196]),
             ("cat(video('large.mp4'), dissolve(), video('wide.mp4'))".to_string(), [88, 118, 196]),
