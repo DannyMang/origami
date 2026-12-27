@@ -5,7 +5,7 @@ use crate::{
     view::{BORDER, DIM, ORANGE, PANEL, RED},
     warn::loops,
 };
-use gpui::{Div, Window, div, prelude::*, px, rgb};
+use gpui::{Anchored, Corner, Div, Window, anchored, div, point, prelude::*, px, rgb};
 use origami_lang::Kind;
 use std::{collections::HashMap, time::Duration};
 
@@ -205,22 +205,36 @@ impl Origami {
         due
     }
 
-    pub fn tip(&self, window: &Window) -> Option<(Div, String)> {
-        let (row, col) = self
-            .hover
-            .filter(|_| self.knobbed.is_none() && self.offers.1.is_empty() && self.turning.is_none())?;
+    pub fn tip(&self, window: &Window) -> Option<(Anchored, Div, String)> {
+        let (row, col) = self.hover.filter(|_| {
+            self.tipped
+                && self.menu.is_empty()
+                && self.picking.is_none()
+                && self.knobbed.is_none()
+                && self.offers.1.is_empty()
+                && self.turning.is_none()
+        })?;
         let scans = self.scans();
         let issue = scans.2.iter().find(|i| i.row == row && i.span.0 <= col && col <= i.span.1);
         let (from, text, tone) = match issue {
             Some(i) => (i.span.0, i.text.clone(), Some(if i.warn { ORANGE } else { RED })),
-            None => self.about(row, col).filter(|_| self.tipped).map(|a| (a.0, a.1, None))?,
+            None => self.about(row, col).map(|a| (a.0, a.1, None))?,
         };
-        let (y, w) = (self.line_y(row)?, f32::from(window.viewport_size().width));
+        let (y, far) = (self.line_y(row)?, window.viewport_size());
+        let (w, h) = (f32::from(far.width), f32::from(far.height));
+        let tall = (text.chars().count() as f32 / 45.).ceil() * 20. + 20.;
+        let (corner, top) = match y + self.row() + tall > h && y > h / 2. {
+            true => (Corner::BottomLeft, y),
+            false => (Corner::TopLeft, y + self.row()),
+        };
+        let left = (w - self.side + self.inset() + from as f32 * self.glyph()).min(w - 420.);
         Some((
+            anchored()
+                .anchor(corner)
+                .position(point(px(left), px(top)))
+                .snap_to_window_with_margin(px(8.)),
             div()
-                .absolute()
-                .left(px((w - self.side + self.inset() + from as f32 * self.glyph()).min(w - 420.)))
-                .top(px(y + self.row()))
+                .debug_selector(|| "tip".into())
                 .max_w(px(410.))
                 .px_3()
                 .py_1()
@@ -239,6 +253,7 @@ impl Origami {
 #[cfg(test)]
 mod tests {
     use super::MOST;
+    use gpui::px;
 
     // a trim written with sums and divisions that stays inside the file gets no warning that the file is too short
     #[gpui::test]
@@ -248,6 +263,34 @@ mod tests {
         let src = format!("video(\"{}\").trim(2/10, 2/10 + 0.1)", clip.display());
         let (view, cx) = crate::tests::window(cx, "lint-sums", &src);
         assert_eq!(view.update(cx, |o, _| o.issues().len()), 0);
+    }
+
+    // the tip of a line at the bottom of the window opens above the line, and no tip crosses an edge of the window
+    #[gpui::test]
+    fn tips_stay_in_the_window(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut app = crate::fresh(cx.focus_handle(), vec![]);
+            app.script = "tips.js".into();
+            app.lines = vec!["let i = 0".to_string()];
+            app.lines.extend((0..200).map(|_| "while (i < 3) {}".to_string()));
+            app
+        });
+        cx.run_until_parked();
+        let far = cx.update(|window, _| window.viewport_size());
+        let all = view.update(cx, |o, _| (1..200).filter_map(|r| Some((r, o.line_y(r)?))).collect::<Vec<_>>());
+        let last = *all.iter().rfind(|a| a.1 + 24. < f32::from(far.height)).unwrap();
+        for (row, y) in [all[0], last] {
+            view.update(cx, |o, cx| {
+                (o.hover, o.tipped) = (Some((row, 1)), true);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let tip = cx.debug_bounds("tip").unwrap();
+            assert!(tip.top() >= px(8.) && tip.left() >= px(8.), "{tip:?}");
+            assert!(tip.bottom() <= far.height - px(8.) && tip.right() <= far.width - px(8.), "{tip:?}");
+            assert!(tip.bottom() <= px(y + 1.) || tip.top() >= px(y + 10.), "{tip:?} covers {y}");
+        }
+        assert!(cx.debug_bounds("tip").unwrap().bottom() <= px(last.1 + 1.));
     }
 
     // a loop that cannot end and a line the script had to adjust are underlined as warnings with their reason; an

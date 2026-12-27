@@ -136,6 +136,7 @@ impl Origami {
     pub fn quality(&self, cx: &mut Context<Self>) -> Div {
         let pick = |to: &'static str| {
             self.tool(to, cx, move |t, _, _| t.tune(to))
+                .id(to)
                 .text_color(rgb(if to == self.tl.preview { TEXT } else { DIM }))
         };
         div()

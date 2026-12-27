@@ -7,6 +7,7 @@ mod clip;
 mod comment;
 mod complete;
 mod crash;
+mod doubt;
 mod edit;
 mod fade;
 mod feel;
@@ -211,6 +212,7 @@ struct Origami {
     crashed: bool,
     parting: bool,
     ship: Option<ship::Ship>,
+    doubt: Option<doubt::Doubt>,
     begin: Option<begin::Begin>,
     shelf: Option<Arc<shelf::Shelf>>,
     saves: Option<saves::Saves>,
@@ -244,6 +246,7 @@ struct Origami {
     desk: Option<settings::Page>,
     deaf: bool,
     moved: feel::Moved,
+    hint: feel::Tip,
     keyed: bool,
     heard: bool,
     struck: Option<Keystroke>,
@@ -737,7 +740,24 @@ impl Origami {
         }
     }
 
+    pub fn posed(&self) -> bool {
+        self.begin.is_some() || self.doubt.is_some() || self.ship.is_some()
+    }
+
+    pub fn usher(&mut self) -> bool {
+        let free = !self.posed();
+        if free {
+            self.menu = "";
+        }
+        free
+    }
+
     fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.keyed = false;
+        if self.full && self.posed() {
+            self.fullscreen();
+            cx.notify();
+        }
         let arrived = menu::ARRIVED.lock().unwrap().is_some() && windows::ahead(window, cx);
         if let Some(path) = arrived.then(|| menu::ARRIVED.lock().unwrap().take()).flatten() {
             self.switch(path, window, cx);
@@ -753,7 +773,11 @@ impl Origami {
             crash::UNSAVED.lock().unwrap().entry(cx.entity_id()).or_default(),
             self.dirty.then(|| (self.script.clone(), self.text())),
         );
-        if self.dwell() || self.lit().is_some() {
+        if self.glow.is_some() && self.lit().is_none() {
+            self.glow = None;
+            cx.notify();
+        }
+        if self.creep(window) || self.dwell() || self.hint.due() || self.lit().is_some() {
             cx.notify();
         }
         self.gaze(cx);
@@ -992,6 +1016,7 @@ fn fresh(focus: FocusHandle, recent: Vec<PathBuf>) -> Origami {
         crashed: false,
         parting: false,
         ship: None,
+        doubt: None,
         begin: None,
         shelf: None,
         saves: None,
@@ -1026,6 +1051,7 @@ fn fresh(focus: FocusHandle, recent: Vec<PathBuf>) -> Origami {
         deaf: false,
         moved: None,
         keyed: false,
+        hint: Default::default(),
         heard: false,
         struck: None,
         marked: String::new(),

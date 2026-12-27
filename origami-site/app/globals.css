@@ -231,6 +231,10 @@ html:has(.menu:popover-open) {
   gap: 8px;
 }
 
+:is(.button, .nav-github, .nav-download):active {
+  opacity: 0.7;
+}
+
 .button {
   padding: 10px 24px;
   border-radius: 999px;
@@ -1227,6 +1231,8 @@ html:has(.menu:popover-open) {
 }
 
 .footer-columns a {
+  margin-block: -6px;
+  padding-block: 6px;
   color: var(--ink);
 }
 
@@ -1515,5 +1521,10 @@ html:has(.menu:popover-open) {
 
   .footer-columns div {
     width: auto;
+  }
+
+  .footer-columns a {
+    margin-block: 0;
+    padding-block: 5px;
   }
 }

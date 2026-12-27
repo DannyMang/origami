@@ -1,6 +1,6 @@
 use crate::{
     Origami, crash,
-    feel::{DIALOG, enter},
+    feel::{DIALOG, enter, press},
     menu::STARTER,
     ship::{button, frame, hint, home, row},
     view::{BAR, BG, BLUE, BORDER, DIM, MUTED, RED},
@@ -44,6 +44,9 @@ impl Begin {
 
 impl Origami {
     pub fn create(&mut self) {
+        if !self.usher() {
+            return;
+        }
         self.desk = None;
         let last = Some(PathBuf::from(&self.prefs.folder));
         let dir = last.filter(|d| d.is_dir()).unwrap_or(crash::home().join("Movies/Origami"));
@@ -133,11 +136,12 @@ impl Origami {
             .border_1()
             .border_color(rgb(BLUE))
             .rounded(px(6.))
+            .cursor_text()
             .child(b.name.clone())
             .child(div().w(px(1.)).h(px(16.)).bg(rgb(BLUE)))
             .children(b.name.is_empty().then(|| div().pl(px(6.)).text_color(rgb(DIM)).child("my film")));
         let folder = |label: String, to: PathBuf| {
-            div()
+            press(div(), SharedString::from(label.clone()))
                 .h(px(26.))
                 .px(px(10.))
                 .flex()

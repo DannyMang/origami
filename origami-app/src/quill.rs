@@ -1,10 +1,11 @@
 use crate::{
     Origami,
+    feel::lit,
     stage::{rest, share},
     view::{BLUE, INK, TEXT},
     voice::{defined, top},
 };
-use gpui::{Bounds, Context, Div, PathBuilder, Pixels, Point, Window, point, prelude::*, px, quad, rgb, rgba, size};
+use gpui::{Bounds, Context, Div, PathBuilder, Pixels, Point, Stateful, Window, point, prelude::*, px, quad, rgb, size};
 
 fn drawn(lines: &mut Vec<String>, points: &[(f64, f64)], open: bool) -> usize {
     let taken = |n: &String| lines.iter().any(|l| l.starts_with(&format!("const {n} ")));
@@ -150,10 +151,9 @@ impl Origami {
         }
     }
 
-    pub fn tracer(&self, cx: &mut Context<Self>) -> Div {
-        self.tool("\u{270e}", cx, |t, _, _| t.quill())
-            .text_size(px(15.))
-            .when(self.trace.is_some(), |d| d.bg(rgba(BLUE << 8 | 0x40)).text_color(rgb(TEXT)))
+    pub fn tracer(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let (tool, on) = (self.tool("\u{270e}", cx, |t, _, _| t.quill()), self.trace.is_some());
+        lit(tool.text_size(px(15.)).when(on, |d| d.text_color(rgb(TEXT))), on)
     }
 }
 
@@ -256,6 +256,12 @@ mod tests {
         assert_eq!(view.update(cx, |o, _| o.ghost.clone()), None);
         cx.simulate_keystrokes("cmd-z");
         assert_eq!(view.update(cx, |o, _| o.lines.clone()), lines);
+        view.update_in(cx, |o, window, cx| {
+            o.flash(0, 1);
+            o.glow.as_mut().unwrap().0 -= std::time::Duration::from_secs(3);
+            o.tick(window, cx);
+            assert!(o.glow.is_none());
+        });
     }
 
     // finishing a shape while a conflict is open leaves the code alone and keeps the points, so it can be finished afterwards

@@ -1,5 +1,7 @@
 use crate::{
-    Origami, agent, journal, mouse,
+    Origami, agent,
+    feel::heed,
+    journal, mouse,
     prefs::{COMMANDS, Prefs},
     pulse,
     release::{Update, VERSION, back, latest},
@@ -233,6 +235,12 @@ pub fn bind(cx: &mut App, prefs: &Prefs) {
 
 pub fn install(cx: &mut App) {
     bind(cx, &Prefs::default());
+    cx.intercept_keystrokes(|_, window, cx| {
+        if let Some(Some(view)) = window.root::<Origami>() {
+            view.update(cx, |this, _| this.keyed = true);
+        }
+    })
+    .detach();
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &Docs, cx| cx.open_url(DOCS));
@@ -513,6 +521,7 @@ impl Origami {
     }
 
     pub fn woke(&mut self, cx: &mut Context<Self>) {
+        heed();
         let mut disk = Prefs::load();
         (disk.window, disk.spot, disk.side, disk.dock) = (self.prefs.window, self.prefs.spot, self.prefs.side, self.prefs.dock);
         if disk != self.prefs {

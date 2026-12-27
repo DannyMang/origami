@@ -1,7 +1,7 @@
 use crate::{
     Origami, crash,
     edit::pasted,
-    feel::{ENTER, enter},
+    feel::{ENTER, enter, lit, press},
     keys::stamp,
     menu::place,
     shelf::now,
@@ -9,8 +9,8 @@ use crate::{
     view::{BAR, BLUE, DIM, GREEN, MUTED, ORANGE, TEXT, card},
 };
 use gpui::{
-    App, Bounds, Context, Div, Keystroke, MouseButton, MouseExitEvent, PathBuilder, PathPromptOptions, Pixels, Point, Window, canvas,
-    deferred, div, point, prelude::*, px, rgb, rgba,
+    App, Bounds, Context, Div, Keystroke, MouseButton, MouseExitEvent, PathBuilder, PathPromptOptions, Pixels, Point, Stateful, Window,
+    canvas, deferred, div, point, prelude::*, px, rgb,
 };
 pub use origami_engine::notes::Note as Comment;
 use origami_engine::{
@@ -111,15 +111,14 @@ impl Origami {
         }
     }
 
-    pub fn commenter(&self, cx: &mut Context<Self>) -> Div {
-        self.tool(bubble(if self.commenting { TEXT } else { MUTED }), cx, |t, _, _| t.comment())
-            .debug_selector(|| "comment-tool".into())
-            .when(self.commenting, |d| d.bg(rgba(BLUE << 8 | 0x40)))
+    pub fn commenter(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let tool = self.tool(bubble(if self.commenting { TEXT } else { MUTED }), cx, |t, _, _| t.comment());
+        lit(tool.debug_selector(|| "comment-tool".into()), self.commenting)
     }
 
     pub fn veil(&mut self, window: &Window) {
         let at = window.mouse_position();
-        let covered = self.desk.is_some() || self.ship.is_some() || self.begin.is_some() || self.help;
+        let covered = self.desk.is_some() || self.posed() || self.help;
         let open = !covered && self.menu.is_empty() && window.is_window_active();
         let aim = self.commenting && open && !self.full && !self.outside && self.sheet().contains(&at);
         if aim != self.veiled && !cfg!(test) {
@@ -353,11 +352,15 @@ impl Origami {
 
     fn thread(&self, cx: &mut Context<Self>) -> Div {
         let side = |label: &'static str, color: u32, id: u32, f: fn(&mut Self, u32)| {
-            div()
-                .w(px(16.))
+            press(div(), (label, id as usize))
+                .w(px(28.))
+                .h(px(26.))
+                .mx(px(-6.))
                 .flex_none()
                 .flex()
+                .items_center()
                 .justify_center()
+                .cursor_pointer()
                 .text_color(rgb(color))
                 .hover(|s| s.text_color(rgb(TEXT)))
                 .on_mouse_down(MouseButton::Left, Self::touch(cx, move |this, _, _, _| f(this, id)))
@@ -383,7 +386,7 @@ impl Origami {
                 .lost
                 .contains(&id)
                 .then(|| div().flex_none().text_color(rgb(DIM)).child("unplaced"));
-            div()
+            press(div(), ("note", id as usize))
                 .h(px(26.))
                 .px(px(6.))
                 .flex()
@@ -415,7 +418,7 @@ impl Origami {
                 .children(back)
                 .child(side("\u{2715}", DIM, id, Self::forget))
         };
-        let rows: Vec<Div> = self.comments.iter().map(row).collect();
+        let rows: Vec<_> = self.comments.iter().map(row).collect();
         let add = self.tool(format!("+ comment at {}", stamp(self.t)), cx, |t, _, _| t.comment());
         let list = card()
             .id("comment-list")
@@ -430,7 +433,7 @@ impl Origami {
         div().absolute().top(px(30.)).right_0().w(px(340.)).occlude().child(list)
     }
 
-    pub fn inbox(&self, cx: &mut Context<Self>) -> Div {
+    pub fn inbox(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let list = (self.menu == "comments").then(|| deferred(enter(self.thread(cx), "comments", ENTER, true)));
         let open = self.comments.iter().filter(|c| c.state != State::Verified).count();
         let label = div()

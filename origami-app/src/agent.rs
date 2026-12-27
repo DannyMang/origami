@@ -262,7 +262,8 @@ impl Agent {
     async fn get_guide(&self, Extension(by): Extension<Parts>, Parameters(Topic { topic }): Parameters<Topic>) -> Result<String, String> {
         mark(&by, "read the guide");
         let topics = || GUIDES.map(|g| g.0).join(", ");
-        origami_engine::guide(topic.as_deref()).ok_or_else(|| format!("no such topic: {}, use one of: {}", topic.unwrap_or_default(), topics()))
+        origami_engine::guide(topic.as_deref())
+            .ok_or_else(|| format!("no such topic: {}, use one of: {}", topic.unwrap_or_default(), topics()))
     }
 
     #[tool(description = "The project in Origami's front window and the ones opened recently.")]

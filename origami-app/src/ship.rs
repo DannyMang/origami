@@ -1,6 +1,6 @@
 use crate::{
     Origami, crash,
-    feel::{DIALOG, Hit, enter, group, knob, press},
+    feel::{DIALOG, Hit, enter, group, knob, press, sheen},
     journal,
     keys::stamp,
     menu::place,
@@ -114,10 +114,19 @@ pub fn button(label: &str, main: bool) -> Stateful<Div> {
         .cursor_pointer()
         .when(main, |d| d.bg(rgb(BLUE)).text_color(rgb(INK)))
         .when(!main, |d| d.border_1().border_color(rgb(BORDER)).hover(|s| s.bg(rgb(BAR))))
+        .relative()
         .child(label.to_string())
+        .children(main.then(|| sheen(6.)))
 }
 
-pub fn frame(title: &str, head: String, body: Div, foot: Div, shut: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static) -> Div {
+pub fn frame(
+    title: &str,
+    head: String,
+    body: impl Into<Option<Div>>,
+    foot: Div,
+    shut: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+) -> Div {
+    let body = body.into();
     let panel = div()
         .w(px(600.))
         .max_h_full()
@@ -138,7 +147,7 @@ pub fn frame(title: &str, head: String, body: Div, foot: Div, shut: impl Fn(&Mou
                 .px(px(24.))
                 .pt(px(20.))
                 .pb(px(16.))
-                .border_b_1()
+                .when(body.is_some(), |d| d.border_b_1())
                 .border_color(rgb(BORDER))
                 .child(
                     div()
@@ -146,17 +155,17 @@ pub fn frame(title: &str, head: String, body: Div, foot: Div, shut: impl Fn(&Mou
                         .font_weight(gpui::FontWeight::BOLD)
                         .child(title.to_string()),
                 )
-                .child(div().text_size(px(12.)).text_color(rgb(MUTED)).child(head)),
+                .children((!head.is_empty()).then(|| div().text_size(px(12.)).text_color(rgb(MUTED)).child(head))),
         )
-        .child(
+        .children(body.map(|body| {
             body.id("choices")
                 .overflow_y_scroll()
                 .flex()
                 .flex_col()
                 .gap(px(18.))
                 .px(px(24.))
-                .py(px(20.)),
-        )
+                .py(px(20.))
+        }))
         .child(
             foot.flex_none()
                 .flex()
@@ -188,6 +197,9 @@ impl Origami {
     pub fn ask(&mut self) {
         if self.export.is_some() {
             return self.note = "an export is already running: wait for it to finish".into();
+        }
+        if !self.usher() {
+            return;
         }
         let dir = self.script.parent().unwrap_or(Path::new(".")).to_path_buf();
         let name = dir.file_name().map_or("out".into(), |n| n.to_string_lossy().to_string());
@@ -239,7 +251,7 @@ impl Origami {
         then: impl FnOnce(&mut Self, Option<PathBuf>, &mut Context<Self>) + 'static,
     ) {
         if self.err.is_empty() || self.tl.clips.is_empty() {
-            return self.spare(path, window, cx, then);
+            return self.spare(path, cx, then);
         }
         let ask = format!("{}\n\nExport the last version that worked?", self.err);
         let answer = window.prompt(
@@ -251,7 +263,10 @@ impl Origami {
         );
         cx.spawn_in(window, async move |this, cx| {
             if matches!(answer.await, Ok(0)) {
-                let _ = this.update_in(cx, |this, window, cx| this.spare(path, window, cx, then));
+                let _ = this.update_in(cx, |this, _, cx| {
+                    this.spare(path, cx, then);
+                    cx.notify();
+                });
             }
         })
         .detach();
@@ -260,7 +275,6 @@ impl Origami {
     fn spare(
         &mut self,
         path: PathBuf,
-        window: &mut Window,
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, Option<PathBuf>, &mut Context<Self>) + 'static,
     ) {
@@ -269,25 +283,10 @@ impl Origami {
         }
         let both = free(&path);
         let ask = format!("Replace it, or keep it and save this export as \u{201c}{}\u{201d}?", place(&both).0);
-        let answer = window.prompt(
-            PromptLevel::Warning,
-            &format!("\u{201c}{}\u{201d} already exists", place(&path).0),
-            Some(&ask),
-            &["Replace", "Keep Both", "Cancel"],
-            cx,
-        );
-        cx.spawn(async move |this, cx| {
-            let pick = answer.await;
-            let _ = this.update(cx, |this, cx| {
-                match pick {
-                    Ok(0) => then(this, None, cx),
-                    Ok(1) => then(this, Some(both), cx),
-                    _ => return,
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        let line = format!("\u{201c}{}\u{201d} already exists", place(&path).0);
+        self.mull(&line, &ask, &["Replace", "Keep Both"], move |this, pick, cx| {
+            then(this, Some(both).filter(|_| pick == "Keep Both"), cx);
+        });
     }
 
     fn ship_out(&mut self, out: Option<PathBuf>, cx: &mut Context<Self>) {
@@ -427,7 +426,8 @@ impl Origami {
             .gap(px(8.))
             .w_full()
             .child(
-                div()
+                press(div(), "file")
+                    .hover(|s| s.border_color(rgb(DIM)))
                     .flex_1()
                     .min_w_0()
                     .h(px(30.))
@@ -574,7 +574,7 @@ pub mod tests {
             o.ask();
             let s = o.ship.as_ref().unwrap();
             assert_eq!((s.path.clone(), s.opts.quality, s.opts.audio), (dir.join("trip.mov"), 50, false));
-            o.prefs = Default::default();
+            (o.prefs, o.ship) = (Default::default(), None);
             o.ask();
             let s = o.ship.as_mut().unwrap();
             assert_eq!((s.path.clone(), s.opts.quality), (dir.join("trip.mp4"), 80));
@@ -603,23 +603,22 @@ pub mod tests {
         cx.simulate_keystrokes("escape");
         assert!(view.update(cx, |o, _| o.ship.is_none() && o.export.is_none()));
         let before = fs::metadata(&out).unwrap().modified().unwrap();
-        let again = |cx: &mut gpui::VisualTestContext, answer: &str| {
+        let again = |cx: &mut gpui::VisualTestContext, answer: &'static str| {
             view.update(cx, |o, _| (o.export, o.ship) = (None, None));
             view.update(cx, |o, _| o.ask());
             cx.simulate_keystrokes("enter");
             assert_eq!(
-                cx.pending_prompt().map(|p| p.0),
+                crate::doubt::tests::asked(&view, cx).map(|p| p.0),
                 Some("\u{201c}trip.mov\u{201d} already exists".into())
             );
-            cx.simulate_prompt_answer(answer);
-            cx.run_until_parked();
+            crate::doubt::tests::answer(&view, cx, answer);
             view.update(cx, |o, _| (o.ship.is_some(), o.export.is_some()))
         };
-        assert_eq!(again(cx, "Cancel"), (true, false));
+        assert_eq!(again(cx, "doubt-Cancel"), (true, false));
         assert_eq!(fs::metadata(&out).unwrap().modified().unwrap(), before);
-        assert_eq!(again(cx, "Keep Both"), (false, true));
+        assert_eq!(again(cx, "doubt-Keep Both"), (false, true));
         assert!(dir.join("trip 2.mov").exists() && fs::metadata(&out).unwrap().modified().unwrap() == before);
-        assert_eq!(again(cx, "Replace"), (false, true));
+        assert_eq!(again(cx, "doubt-Replace"), (false, true));
         assert!(fs::metadata(&out).unwrap().modified().unwrap() > before);
     }
 
@@ -703,6 +702,7 @@ pub mod tests {
         let shown = |cx: &mut gpui::VisualTestContext, row: String| {
             fs::write(&kept, row).unwrap();
             view.update(cx, |o, _| {
+                o.ship = None;
                 o.ask();
                 o.ship
                     .as_ref()

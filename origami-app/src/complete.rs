@@ -1,10 +1,11 @@
 use crate::{
     Origami,
+    feel::press,
     scene::stem,
     ship::hint,
-    view::{BLUE, DIM, card},
+    view::{BLUE, DIM, LIFT, card},
 };
-use gpui::{Div, Styled, Window, div, prelude::*, px, rgb, rgba};
+use gpui::{Context, Div, MouseButton, Styled, Window, div, prelude::*, px, rgb, rgba};
 pub use origami_engine::DEFS;
 use std::{
     collections::HashSet,
@@ -308,7 +309,7 @@ impl Origami {
         self.slide = self.slide.fract();
     }
 
-    pub fn popup(&self, window: &Window) -> Option<Div> {
+    pub fn popup(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
         let (start, list) = &self.offers;
         let (r, _) = self.cursor.filter(|_| !list.is_empty())?;
         let y = self.line_y(r)?;
@@ -318,7 +319,7 @@ impl Origami {
         let (down, shown) = room(y, row, h, list.len());
         let (wide, first) = ((wide + 2.) * glyph + 22., (self.pick + 1).saturating_sub(shown));
         let rows = list.iter().enumerate().skip(first).take(shown).map(|(i, (name, args, _))| {
-            div()
+            press(div(), ("offer", i))
                 .h(px(row))
                 .px(px(6.))
                 .flex()
@@ -326,7 +327,19 @@ impl Origami {
                 .gap(px(2. * glyph))
                 .rounded(px(3.))
                 .whitespace_nowrap()
-                .when(i == self.pick, |d| d.bg(rgba(BLUE << 8 | 0x40)))
+                .cursor_pointer()
+                .debug_selector(move || format!("offer-{i}"))
+                .map(|d| match i == self.pick {
+                    true => d.bg(rgba(BLUE << 8 | 0x40)),
+                    false => d.hover(|s| s.bg(rgba(LIFT))),
+                })
+                .on_mouse_down(
+                    MouseButton::Left,
+                    Self::touch(cx, move |this, _, _, _| {
+                        this.pick = i;
+                        this.choose("enter", true);
+                    }),
+                )
                 .child(name.clone())
                 .child(div().text_color(rgb(DIM)).child(*args))
         });
