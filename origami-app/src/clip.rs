@@ -411,9 +411,9 @@ impl Origami {
             let line = div().flex_1().flex().justify_between().gap_4().child(label).child(hint);
             self.tool(line, cx, move |t, _, cx| f(t, cx))
         };
+        let within = c.start < self.t && self.t < c.end && matches!(c.kind, Kind::Video | Kind::Sound);
         let items = vec![
-            row("Split at playhead", "S", cx, |t, _| t.split())
-                .when(self.cuts(c, true).is_none() && self.part(c).is_none(), |d| d.text_color(rgb(DIM))),
+            row("Split at playhead", "S", cx, |t, _| t.split()).when(!within && self.part(c).is_none(), |d| d.text_color(rgb(DIM))),
             row("Cut", "\u{2318}X", cx, |t, cx| t.copy(true, cx)),
             row("Copy", "\u{2318}C", cx, |t, cx| t.copy(false, cx)),
             row("Paste at playhead", "\u{2318}V", cx, |t, cx| t.lay(cx)),
