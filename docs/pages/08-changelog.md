@@ -23,7 +23,7 @@ What changed in each version of Origami. The launch screen shows the version you
 - `delay(a.scale, 0.5)` holds back a followed value, like After Effects' `valueAtTime`, and a `keys` value can be read inside a function as `k(t)`.
 - Text sets up to 9% narrower: letter advances are no longer rounded up, so centred and width-dependent text in existing projects shifts slightly, and wrapped text can fit one more word on a row.
 - Letters scaled past about 3x, and groups zoomed 4x or more, no longer have hard, cut-off edges.
-- At a jump between held keys, motion blur shows the clip in both places instead of smearing across. Jumps that come from a parent, a followed value or a function of time are still smeared.
+- At a jump, such as a `step` key or a function of time that wraps round, motion blur shows the clip in both places instead of smearing across. A `step` key on a parent and any jump in a followed value are still smeared. See [motion blur](space.html#motion-blur).
 - 3D clips are drawn at the size they show on screen, so far layers use much less memory, and a huge 3D clip that casts no shadow is drawn soft instead of refused.
 - Out-of-focus points in depth of field blend into soft discs instead of dots or slanted strokes. Scenes with depth of field render about 12–38% slower.
 - The top, front and side views frame the whole scene over the timeline and hold still as it plays. Lights no longer shrink the scene.
