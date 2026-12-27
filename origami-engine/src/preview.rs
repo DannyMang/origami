@@ -3684,7 +3684,7 @@ mod tests {
         );
         for (clip, first, last) in [
             (
-                &format!("{white}video('n30.mp4').at(0.075))"),
+                &format!("{white}video('n30.mp4').at(0.075))")[..],
                 &[373, 373, 373, 1, 2, 3, 4, 5, 6, 7][..],
                 &[][..],
             ),
@@ -3719,7 +3719,7 @@ mod tests {
             ),
             (
                 &format!("{white}video('n2997.avi').at(0.1))"),
-                &[373, 373, 373, 1, 2, 3, 4, 5, 6, 7],
+                &[373, 373, 373, 0, 1, 2, 3, 4, 5, 6],
                 &[],
             ),
             (
@@ -3745,7 +3745,7 @@ mod tests {
             let shown = |k| read(&Preview::default().frame(&tl, k as f64 / 30., (64, 36)), 4);
             assert_eq!((&made[..first.len()], &made[made.len() - last.len()..]), (first, last), "{clip}");
             assert_eq!(made, (0..made.len()).map(shown).collect::<Vec<_>>(), "{clip}");
-            assert!(clip != join || made[12..18] == [12, 13, 14, 1, 2, 3], "{made:?}");
+            assert!(clip != join || made[12..18] == [12, 13, 14, 0, 1, 2], "{made:?}");
         }
         film(
             &dir.join("g25.gif"),

@@ -19,6 +19,17 @@ pub fn paced(stamps: &[(f64, bool)], fit: Option<(f64, f64)>, frame: f64) -> Opt
     fit.filter(|(len, _)| !own(len / frame) && !own((stamps[stamps.len() - 1].0 - stamps[0].0) / (stamps.len() - 1) as f64 / frame))
 }
 
+fn coarse(speed: f64, fps: f64, (n, d, tb): (f64, f64, f64)) -> bool {
+    tb * d / n < 2. && own(fps * d / n / speed)
+}
+
+pub fn fine(speed: f64, fps: f64, (n, d, tb): (f64, f64, f64)) -> f64 {
+    match coarse(speed, fps, (n, d, tb)) {
+        true => n * (1e4 / n).log2().ceil().max(0.).exp2(),
+        false => tb,
+    }
+}
+
 pub fn nearest(start: f64, speed: f64, fps: f64, (n, d, tb): (f64, f64, f64), fit: Option<(f64, f64)>) -> (f64, f64) {
     match fit {
         Some(_) => ((start * fps + 1e-6).round() / fps, 0.),
@@ -105,7 +116,8 @@ pub fn index(c: &Clip, t: f64, fps: f64, (n, d, tb): (f64, f64, f64), dur: f64) 
         false => (len * rate - 1e-6).ceil(),
     };
     let last = last.min(frames - first) - 1.;
-    let (own, from) = (own(step), nearest(c.start, c.speed, fps, (n, d, tb), None));
+    let tb = fine(c.speed, fps, (n, d, tb));
+    let (own, per, from) = (own(step), tb * d / n, nearest(c.start, c.speed, fps, (n, d, tb), None));
     let tick = |i: f64| match own {
         true => land(((first + i) * per).round() - (first * per).round(), c.speed, fps, tb, from),
         false => due(i * (d / n), c, fps),
@@ -129,7 +141,11 @@ pub fn seam(c: &Clip, t: f64, fps: f64, (n, d, tb): (f64, f64, f64), dur: f64, s
     let span = ((c.start + (cut(i) - 4. * d / n - a) / v) * fps).floor() as i64..(c.end * fps).ceil() as i64 + 2;
     let was: Vec<_> = span.clone().map(|k| shown(&[c], k)).collect();
     let read = |v: f64| serde_json::from_str(&v.to_string()).unwrap_or(v);
-    let edge = if tb > 0. { 0.6 / tb } else { 1e-4 };
+    let edge = match tb > 0. {
+        true if coarse(v, fps, (n, d, tb)) => 0.5 / tb + 1e-6,
+        true => 0.6 / tb,
+        false => 1e-4,
+    };
     let reads = |from: f64, to: f64, j: i64| (j - first(from)) as f64 * d / n + edge <= to - from;
     let tail = was.iter().rev().find_map(|w| *w).filter(|j| reads(a, b, *j));
     let tiers: [&[i64]; 7] = [&[i, i + 1], &[i + 2], &[i - 1], &[i + 3], &[i - 2], &[i + 4], &[i - 3]];
@@ -298,7 +314,11 @@ mod tests {
         assert_eq!(see((0., 1., 0., 2.), 30., (30000., 1001., 0.), &[0, 1, 2, 3]), [0, 1, 3, 5]);
         assert_eq!(see((0., 1.2, 0., 5.), 30., (30., 1., 1000.), &[0, 1, 2, 3]), [0, 5, 10, 15]);
         assert_eq!(see((0., 2., 0., 1.), 30., (30000., 1001., 1000.), &[0, 1, 2, 3]), [0, 1, 2, 3]);
-        assert_eq!(see((0.2, 0.7, 0.18018, 1.), 30., (30000., 1001., 0.), &[6, 7, 8]), [6, 7, 8]);
+        assert_eq!(see((0.2, 0.7, 0.18018, 1.), 30., (30000., 1001., 0.), &[6, 7, 8]), [5, 6, 7]);
+        assert_eq!(
+            see((0.215, 3.215, 0., 1.), 30., (30000., 1001., 0.), &[7, 55, 56, 57]),
+            [1, 49, 49, 50]
+        );
     }
 
     // splitting a clip in two leaves every frame of the video looking exactly as it did before the split
@@ -310,6 +330,7 @@ mod tests {
             (25., 1., 12800.),
             (24., 1., 12288.),
             (60., 1., 15360.),
+            (30000., 1001., 0.),
         ];
         let read = |v: f64| serde_json::from_str::<f64>(&v.to_string()).unwrap();
         let (mut changed, mut longer, mut refused, mut early) = (vec![], vec![], vec![], vec![]);
@@ -380,7 +401,9 @@ mod tests {
                     let alone = |j: &usize| live(&now[1], *j as f64 / fps) && !live(&now[2], *j as f64 / fps);
                     let lead = (src_in * rate.0 / rate.1 - 1e-6).ceil() as i64;
                     let cut = |j: usize| {
-                        (index(&now[1], j as f64 / fps, fps, rate, 0.) - lead) as f64 * rate.1 / rate.0 + 0.6 / rate.2 > m - src_in
+                        (index(&now[1], j as f64 / fps, fps, rate, 0.) - lead) as f64 * rate.1 / rate.0
+                            + if rate.2 > 0. { 0.6 / rate.2 } else { 1e-4 }
+                            > m - src_in
                     };
                     held += (0..(next.end * fps) as usize).filter(alone).filter(|j| cut(*j)).count();
                     let written = [m, s, end, if seq { 0. } else { by }];
@@ -393,8 +416,11 @@ mod tests {
             refused.push(no);
             early.push(held);
         }
-        assert_eq!((changed, early), (vec![0; 20], vec![0; 20]));
-        assert_eq!(longer, [11, 42, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 30, 0, 1, 0, 0, 0, 0]);
+        assert_eq!((changed, early), (vec![0; 24], vec![0; 24]));
+        assert_eq!(
+            longer,
+            [11, 42, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 30, 0, 1, 0, 0, 0, 0, 11, 42, 0, 0]
+        );
         assert_eq!(refused.iter().sum::<usize>(), 0);
         for (speed, src_in, start, k, at) in [(1.5, 0.2, 0., 1., 0.24), (2., 0.063, 0.15, 10., 0.103)] {
             let c = Clip {
@@ -443,6 +469,7 @@ mod tests {
         let late = &late[..];
         assert_eq!(shown(late, (0., 2., 0., 1.), 30., &[0, 1, 2, 3, 4, 5]), [0, 1, 2, 3, 4, 5]);
         assert_eq!(shown(late, (0.05, 2.05, 0., 1.), 30., &[2, 3, 4, 5]), [0, 1, 2, 3]);
+        assert_eq!(shown(late, (0.075, 2.075, 0., 1.), 30., &[3, 4, 5]), [1, 2, 3]);
         assert_eq!(shown(late, (0., 1., 0., 2.), 30., &[0, 1, 2, 3]), [0, 2, 4, 6]);
         let rough = |step: i64, odd: i64| -> Vec<_> {
             let off = |n: i64| 15 * ((n * 7919 + odd / 2) % odd - odd / 2);

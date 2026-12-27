@@ -415,9 +415,13 @@ fn graph(
                             let (stamps, fit) = Path::new(&c.src).is_file().then(|| probe(&c.src).8).unwrap_or_default();
                             let pace = timing::paced(&stamps, fit, tb * c.speed / fps);
                             let per = fr / fd * c.speed / fps;
-                            let once = if stamps.is_empty() { timing::own(1. / per) } else { pace.is_none() };
-                            let (at, shift) = match once {
-                                true => timing::nearest(at, c.speed, fps, (fr, fd, tb), fit),
+                            let (own, tick) = match stamps.is_empty() {
+                                true => (timing::own(1. / per), timing::fine(c.speed, fps, (fr, fd, tb))),
+                                false => (pace.is_none(), tb),
+                            };
+                            let once = own && tick == tb;
+                            let (at, shift) = match own {
+                                true => timing::nearest(at, c.speed, fps, (fr, fd, tick), fit),
                                 false => (at, 0.),
                             };
                             let up = !once && tb < fps;
@@ -429,7 +433,10 @@ fn graph(
                                         Some(fit) => (fit.0 / tb, timing::lean(&stamps, c.src_in + skip * c.speed, tb, fit)),
                                     };
                                     let past = format!("round((PTS-STARTPTS)*TB/{step}+{lean})*{step}/{}", c.speed);
-                                    format!("ceil(({past}+{at}-1e-6)*{fps})/{fps}/TB+1e-6")
+                                    match own {
+                                        true => format!("round((floor(({past}+{at})*{tick}+1e-6)-{shift})*{fps}/{tick})/{fps}/TB+1e-6"),
+                                        false => format!("ceil(({past}+{at}-1e-6)*{fps})/{fps}/TB+1e-6"),
+                                    }
                                 }
                             };
                             let lift = match up {
