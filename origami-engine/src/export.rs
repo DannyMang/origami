@@ -2032,7 +2032,7 @@ file tone.mov
     }
 
     // a film cut short part way exports with one note naming the file and the second it stops at, unless only
-    // the part before that is used, and a whole film whose picture ends before its sound gives none
+    // the part before that is used, also when it is rotated, and a whole film whose picture ends before its sound gives none
     #[test]
     fn films_that_stop_early_are_noted() {
         let _tidy = TIDY.read();
@@ -2041,7 +2041,14 @@ file tone.mov
         film(&dir.join("whole.mp4"), "testsrc=s=64x36:r=30:d=8", &sound);
         film(&dir.join("short.mp4"), "testsrc=s=64x36:r=30:d=3", &sound);
         film(&dir.join("whole.mkv"), "testsrc=s=64x36:r=30:d=8", &sound[..6]);
-        for kind in ["mp4", "mkv"] {
+        let turn = ["-v", "error", "-display_rotation", "90", "-i"];
+        let mut copy = ffmpeg();
+        copy.args(turn)
+            .arg(dir.join("whole.mkv"))
+            .args(["-c", "copy"])
+            .arg(dir.join("whole.turned.mkv"));
+        assert!(status(&mut copy).unwrap().success());
+        for kind in ["mp4", "mkv", "turned.mkv"] {
             let data = fs::read(dir.join(format!("whole.{kind}"))).unwrap();
             fs::write(dir.join(format!("cut.{kind}")), &data[..data.len() * 3 / 5]).unwrap();
         }
@@ -2055,7 +2062,7 @@ file tone.mov
             )
             .unwrap()
         };
-        for kind in ["mp4", "mkv"] {
+        for kind in ["mp4", "mkv", "turned.mkv"] {
             let said = notes(&format!("cat(video('cut.{kind}').trim(0, 8), video('cut.{kind}').trim(6, 7))"));
             assert!(
                 said.len() == 1 && said[0].starts_with(&format!("line 2: cut.{kind} stops at ")) && said[0].contains(" s of 8.0 s: "),
@@ -2063,7 +2070,7 @@ file tone.mov
             );
             assert_eq!(notes(&format!("video('cut.{kind}').trim(0, 1)")), [""; 0]);
         }
-        let fine = "stack(cat(video('whole.mp4'), video('short.mp4'), video('whole.mkv')), video('whole.mp4').trim(7, 7.5).loop(3))";
+        let fine = "stack(cat(video('whole.mp4'), video('short.mp4'), video('whole.mkv'), video('whole.turned.mkv')), video('whole.mp4').trim(7, 7.5).loop(3))";
         assert_eq!(notes(fine), [""; 0]);
     }
 

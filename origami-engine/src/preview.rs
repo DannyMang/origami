@@ -472,8 +472,8 @@ fn torn_at(src: &str, read: impl Fn(&mut Command) -> Option<Output>) -> Option<S
     let track = track(src);
     let told = read(&mut asking(src, &track, "stream=start_time,duration:format=duration"))?;
     let told = String::from_utf8_lossy(&told.stdout).into_owned();
-    let mut nums = told.split(['\n', ',']).map(|n| n.trim().parse::<f64>().ok());
-    let (first, long, whole) = (nums.next()?.unwrap_or(0.), nums.next()?, nums.next()?);
+    let mut nums = told.trim().split(['\n', ',']).map(|n| n.trim().parse::<f64>().ok());
+    let (first, long, whole) = (nums.next()?.unwrap_or(0.), nums.next()?, nums.next_back()?);
     let Some(whole) = long.or(whole).filter(|w| *w > 1.) else {
         return Some(String::new());
     };
