@@ -278,9 +278,10 @@ pub fn copy(c: &Clip, begin: bool) -> Option<Via> {
 mod tests {
     use super::*;
     use crate::{
+        export::{Opts, render},
         memo::{forget, remembered},
         preview::Preview,
-        tests::{TIDY, film, scratch, script},
+        tests::{TIDY, film, grays, scratch, script},
     };
     use origami_lang::output;
 
@@ -345,6 +346,55 @@ mod tests {
         assert!(!fits(&dir, &part, free(&dir), u64::MAX) && free(&dir) > 1 << 20);
         put("just.nut", 0);
         assert!(!fits(&dir, &part, 350, 500) && fits(&dir, &part, 300, 500));
+    }
+
+    // clips cut from one video show the right frames in the preview whichever of them have a copy, and in the export:
+    // each frame carries its number, reversed clips of the same part and of another part follow one another, and
+    // forward clips come first and last; no clip goes black where the copy of the clip before it ends
+    #[test]
+    fn clips_with_and_without_copies_mix() {
+        let _tidy = TIDY.read();
+        let dir = scratch("mix");
+        let far = "-c:v mpeg4 -q:v 2 -g 600 -sc_threshold 1000000000".split(' ').collect::<Vec<_>>();
+        let count = "color=gray:s=64x36:r=60:d=12,geq=lum='30+20*mod(floor(N/if(lt(X,21),100,if(lt(X,42),10,1))),10)':cb=128:cr=128";
+        film(&dir.join("far.mkv"), count, &far);
+        let parts = [(0, 2), (0, 3), (6, 9), (0, 5), (0, 2)];
+        let cuts = parts.map(|(a, b)| format!("v.trim({a}, {b}).reverse(), ")).concat();
+        let text = format!("settings({{ size: [64, 36], fps: 20 }})\nconst v = video('far.mkv')\ncat(v.trim(0, 4), {cuts}v.trim(0, 9))");
+        let tl = script(&dir, &text);
+        let turned = parts.iter().flat_map(|(a, b)| (a * 20..b * 20).rev());
+        let want: Vec<usize> = (0..80).chain(turned).chain(0..180).map(|k| k * 3).collect();
+        let read = |inks: Vec<[f64; 3]>| {
+            let ends = |f: fn(f64, f64) -> f64, from| inks.iter().map(|p| p[2]).fold(from, f);
+            let (low, high) = (ends(f64::min, 255.), ends(f64::max, 0.));
+            let step = |v: f64| ((v - low) / (high - low) * 9.).round() as usize;
+            inks.iter()
+                .map(|p| step(p[0]) * 100 + step(p[1]) * 10 + step(p[2]))
+                .collect::<Vec<_>>()
+        };
+        let spots = [10, 31, 53].map(|x| 18 * 64 + x);
+        for with in [1, 2, 13, 18, 31] {
+            for (i, c) in tl.clips.iter().filter(|c| c.reverse).enumerate() {
+                match with >> i & 1 {
+                    1 => assert!(make(c, |_| true).is_some()),
+                    _ => drop(COPIES.lock().unwrap().insert(name(c).unwrap(), None)),
+                }
+            }
+            let mut pv = Preview::default();
+            pv.wait = true;
+            let mut shown = |k: usize| pv.frame(&tl, k as f64 / 20., (64, 36));
+            let got = read(
+                (0..want.len())
+                    .map(|k| shown(k))
+                    .map(|px| spots.map(|i| px[i * 4] as f64))
+                    .collect(),
+            );
+            assert!(got == want, "{with:05b} {got:?}");
+        }
+        let out = dir.join("out.mp4").to_string_lossy().to_string();
+        render(&tl, &out, &Opts::default(), |_| {}).unwrap();
+        let made = grays(&out);
+        assert_eq!(read(made.chunks(64 * 36).map(|px| spots.map(|i| px[i] as f64)).collect()), want);
     }
 
     // an export keeps the copy it made for as long as it holds on to it, also when it last opened it hours ago;
