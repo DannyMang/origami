@@ -3412,6 +3412,28 @@ mod tests {
         }
     }
 
+    // while only a decoder of a reversed clip's copy is open, a clip that reads the video itself and one that reads
+    // another copy find none to share, and the clip it was opened for does; a decoder of the video serves them all
+    #[test]
+    fn copies_are_read_only_by_their_own_clips() {
+        let _tidy = TIDY.read();
+        let dir = scratch("own");
+        let far = "-c:v mpeg4 -q:v 2 -g 288".split(' ').collect::<Vec<_>>();
+        film(&dir.join("far.mkv"), "testsrc2=s=64x36:r=24:d=12", &far);
+        let text =
+            "settings({ size: [64, 36], fps: 24 })\nconst v = video('far.mkv')\ncat(v.trim(7, 9).reverse(), v.trim(8, 10).reverse())";
+        let tl = script(&dir, text);
+        let [mine, other] = [0, 1].map(|i| make(&tl.clips[i], |_| true).unwrap());
+        assert_ne!(mine.0, other.0);
+        let (key, _, rate) = Preview::cell(&tl.clips[0], 0., 24, (64, 36, [0, 0, 64, 36]), false);
+        for (from, found) in [(Some(&mine), [false, true, false]), (None, [true; 3])] {
+            let mut pv = Preview::default();
+            pv.decoder(&key, 200, 200, rate, from).unwrap();
+            let near = [None, Some(&mine), Some(&other)].map(|via| pv.near(&key, 200, via).is_some());
+            assert_eq!(near, found);
+        }
+    }
+
     // stepping backwards through many videos at once shows the same pictures as playing forwards,
     // without reopening the videos on every step
     #[test]
