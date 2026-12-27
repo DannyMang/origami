@@ -85,13 +85,17 @@ fn hhmm(t: u64, z: i64) -> String {
     format!("{:02}:{:02}", s / 3600, s / 60 % 60)
 }
 
-fn date(day: i64) -> String {
+pub fn civil(day: i64) -> (i64, &'static str) {
     let doe = (day + 719468).rem_euclid(146097);
     let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
     let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
     let mp = (5 * doy + 2) / 153;
-    let weekday = WEEK[(day + 4).rem_euclid(7) as usize];
-    format!("{weekday} {} {}", doy - (153 * mp + 2) / 5 + 1, MONTHS[((mp + 2) % 12) as usize])
+    (doy - (153 * mp + 2) / 5 + 1, MONTHS[((mp + 2) % 12) as usize])
+}
+
+fn date(day: i64) -> String {
+    let (weekday, (n, month)) = (WEEK[(day + 4).rem_euclid(7) as usize], civil(day));
+    format!("{weekday} {n} {month}")
 }
 
 fn heading(day: i64, today: i64) -> String {

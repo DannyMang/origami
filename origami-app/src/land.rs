@@ -2,10 +2,10 @@ use crate::{
     Origami,
     complete::DEFS,
     keys::stamp,
-    view::{BG, MUTED, tint},
+    view::{BAR, BG, BORDER, MUTED, TEXT, tint},
     voice::added,
 };
-use gpui::{Context, Div, div, prelude::*, px, relative, rgb, rgba};
+use gpui::{Bounds, Context, Div, Pixels, Point, Window, div, prelude::*, px, relative, rgb, rgba};
 use origami_engine::footprint;
 use origami_lang::Clip;
 use std::{
@@ -17,7 +17,23 @@ const RESERVED: &str = "await break case catch class const continue debugger def
 false finally for function if implements import in instanceof interface let new null package private protected public return \
 static super switch this throw true try typeof undefined var void while with yield arguments";
 
-fn kind(path: &Path) -> Option<&'static str> {
+pub struct Carry(pub PathBuf);
+
+pub struct Chip(pub String, pub Point<Pixels>);
+
+impl Render for Chip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let chip = div().px(px(8.)).py(px(4.)).rounded(px(4.)).border_1().border_color(rgb(BORDER));
+        let chip = chip.bg(rgb(BAR)).text_size(px(12.)).text_color(rgb(TEXT)).whitespace_nowrap();
+        div()
+            .flex()
+            .pl(self.1.x + px(12.))
+            .pt(self.1.y + px(12.))
+            .child(chip.child(self.0.clone()))
+    }
+}
+
+pub fn kind(path: &Path) -> Option<&'static str> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     Some(match ext.as_str() {
         "mp4" | "m4v" | "mov" | "mkv" | "webm" | "mts" | "ts" | "mpg" | "mpeg" | "avi" | "flv" | "wmv" | "gif" => "video",
@@ -46,13 +62,25 @@ fn named(path: &Path, kind: &str, lines: &[String]) -> String {
     (1..).map(name).find(|n| !taken(n)).unwrap_or(base)
 }
 
-fn call(p: &Path, kind: &str, dir: &Path, secs: f64) -> String {
+pub fn call(p: &Path, kind: &str, dir: &Path, secs: f64) -> String {
     let src = p.strip_prefix(dir).unwrap_or(p).to_string_lossy().to_string();
     let call = format!("{kind}({})", serde_json::to_string(&src).unwrap_or_default());
     if kind == "image" { format!("{call}.for({secs})") } else { call }
 }
 
 impl Origami {
+    pub fn hover(&mut self, paths: &[PathBuf], dock: Bounds<Pixels>, at: Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
+        let over = dock.contains(&at) && !self.motion && !self.web && !self.posed();
+        self.approach(paths, over.then(|| self.at(at.x, window).max(0.)), cx);
+    }
+
+    pub fn alight(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
+        if let Some((t, ..)) = self.landing.take() {
+            self.land(paths, t);
+            cx.notify();
+        }
+    }
+
     pub fn approach(&mut self, paths: &[PathBuf], t: Option<f64>, cx: &mut Context<Self>) {
         let (dir, secs) = (self.script.parent().unwrap_or(Path::new("")).to_path_buf(), self.prefs.text);
         let calls: Vec<String> = paths.iter().filter_map(|p| Some(call(p, kind(p)?, &dir, secs))).collect();

@@ -112,6 +112,7 @@ impl Origami {
         let _ = fs::create_dir_all(list.parent().unwrap());
         let _ = origami_lang::save(&list, listed(&self.recent));
         self.hoist(cx);
+        self.unpile();
         (self.script, self.mtime, self.t, self.dirty, self.clash) = (path, None, 0., false, false);
         self.rifts.clear();
         self.copied.clear();

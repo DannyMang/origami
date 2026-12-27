@@ -142,6 +142,10 @@ impl Origami {
             self.finish(k == "space", false);
             return cx.notify();
         }
+        if k == "escape" && self.media.open {
+            self.media.open = false;
+            return cx.notify();
+        }
         let again = key.modifiers.platform && key.key == "g";
         if self.finding.is_some() && (again || !(self.away || key.modifiers.platform || save)) {
             self.search(if again { "enter" } else { &k }, key.modifiers.shift);
