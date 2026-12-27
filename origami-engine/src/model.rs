@@ -319,8 +319,9 @@ fn mark(h: &mut DefaultHasher, c: &Clip) {
             }
         }
     }
-    let nums = [c.start, c.end, c.size, c.src_in, c.speed]
+    let nums = [c.start, c.end, c.size, c.src_in, c.speed, c.handles.0, c.handles.1]
         .into_iter()
+        .chain(c.dissolves.iter().flat_map(|v| [v.2, v.5 as f64]))
         .chain(c.rig.iter().flat_map(|j| j.at));
     (
         nums.map(f64::to_bits).collect::<Vec<_>>(),
@@ -731,6 +732,31 @@ mod tests {
         assert!((0..12).all(|k| now(k) == now(12)) && (36..49).all(|k| now(k) == now(35)));
         assert!((13..35).all(|k| from(k) != now(k) && now(k) != to(k) && now(k) != now(k + 1)));
         assert_eq!([0, 12, 24].map(|k| job["times"][k].as_f64().unwrap()), [0.5, 1., 1.5]);
+    }
+
+    // a model between dissolves has a film of its own, not that of a model that plays at the same times without them,
+    // and another one when only the cuts inside its time differ or the lamp beside it belongs to another dissolve
+    #[test]
+    fn films_differ_by_their_dissolves() {
+        let (_one, _plugin) = (ONE.lock(), *PLUGIN);
+        let dir = scratch("model-mix");
+        fs::write(dir.join("case.glb"), "x").unwrap();
+        let tl = |cat: &str| script(&dir, &format!("settings({{ size: [64, 36] }})\nconst dark = color('#000')\n{cat}"));
+        let find = |tl: &Timeline| tl.clips.iter().position(|c| c.kind == Kind::Model).unwrap();
+        let film = |tl: &Timeline| (job(tl, &tl.clips[find(tl)]), key(tl, &tl.clips[find(tl)]));
+        let plain = tl("stack(dark.for(4), model('case.glb').for(3).at(0.5))");
+        let mixed = tl("cat(dark.for(1), dissolve(), model('case.glb').for(2), dissolve(), dark.for(1))");
+        let times = |tl: &Timeline| Some(&tl.clips[find(tl)]).map(|c| (c.start, c.end, c.src_in));
+        assert_eq!(times(&plain), times(&mixed));
+        let lit = tl("cat(stack(light({ kind: 'spot' }), model('case.glb')).for(2), dissolve(), dark.for(2))");
+        let (mut moved, mut other, nth) = (mixed.clone(), lit.clone(), find(&mixed));
+        moved.clips[nth].handles.0 = 0.25;
+        let lamp = other.clips.iter_mut().find(|c| c.kind == Kind::Light).unwrap();
+        lamp.dissolves[0].5 += 9;
+        for (a, b) in [(&plain, &mixed), (&mixed, &moved), (&lit, &other)] {
+            let ((a, one), (b, two)) = (film(a), film(b));
+            assert!(a != b && one != two);
+        }
     }
 
     // a model() one metre wide fills the frame width, the right way up and not mirrored,
