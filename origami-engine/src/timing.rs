@@ -141,10 +141,10 @@ pub fn seam(c: &Clip, t: f64, fps: f64, (n, d, tb): (f64, f64, f64), dur: f64, s
     let span = ((c.start + (cut(i) - 4. * d / n - a) / v) * fps).floor() as i64..(c.end * fps).ceil() as i64 + 2;
     let was: Vec<_> = span.clone().map(|k| shown(&[c], k)).collect();
     let read = |v: f64| serde_json::from_str(&v.to_string()).unwrap_or(v);
-    let edge = match tb > 0. {
-        true if coarse(v, fps, (n, d, tb)) => 0.5 / tb + 1e-6,
-        true => 0.6 / tb,
-        false => 1e-4,
+    let (edge, most) = match tb > 0. {
+        true if coarse(v, fps, (n, d, tb)) => (0.5 / tb + 1e-6, 500),
+        true => (0.6 / tb, i64::MAX),
+        false => (1e-4, i64::MAX),
     };
     let reads = |from: f64, to: f64, j: i64| (j - first(from)) as f64 * d / n + edge <= to - from;
     let tail = was.iter().rev().find_map(|w| *w).filter(|j| reads(a, b, *j));
@@ -152,9 +152,14 @@ pub fn seam(c: &Clip, t: f64, fps: f64, (n, d, tb): (f64, f64, f64), dur: f64, s
     let order = tiers
         .into_iter()
         .flat_map(|near| (3..7).flat_map(move |p| [true, false].map(|whole| (near, p, whole))));
+    let mut odd = 0;
     for (near, p, whole) in order {
         let k = 10f64.powi(p);
-        let reach = if p == 3 { (d / n * k) as i64 + 3 } else { (edge * k) as i64 + 10 };
+        let reach = if p == 3 {
+            (d / n * k) as i64 + 3
+        } else {
+            ((edge * k) as i64 + 10).min(most)
+        };
         let grid = |v: f64| (v * k).round() / k;
         let flat = |v: f64| (grid(v) - v).abs() < 1e-9;
         for &f in near {
@@ -206,8 +211,12 @@ pub fn seam(c: &Clip, t: f64, fps: f64, (n, d, tb): (f64, f64, f64), dur: f64, s
                     .copied()
                     .flatten()
                     .filter(|_| live(&one, k as f64 / fps));
-                if last.is_none_or(|j| reads(a, m, j)) && span.clone().zip(&was).all(|(k, w)| shown(&[&one, &two], k) == *w) {
-                    return Some((m, s, by, end));
+                let same = |i: &usize| shown(&[&one, &two], span.start + *i as i64) == was[*i];
+                if last.is_none_or(|j| reads(a, m, j)) && same(&odd) {
+                    match (0..was.len()).find(|i| !same(i)) {
+                        Some(i) => odd = i,
+                        None => return Some((m, s, by, end)),
+                    }
                 }
             }
         }
