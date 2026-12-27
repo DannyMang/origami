@@ -21,15 +21,15 @@ use std::{
         atomic::{AtomicBool, Ordering::Relaxed},
     },
     thread,
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, SystemTime},
 };
 
 unsafe extern "C" {
     fn statvfs(path: *const c_char, out: *mut [u64; 8]) -> i32;
 }
 
-pub type Via = (PathBuf, f64, f64, Vec<String>, Arc<File>);
-type Kept = (PathBuf, Arc<File>);
+pub type Via = (PathBuf, f64, f64, Vec<String>, Option<Arc<File>>);
+type Kept = (PathBuf, Option<Arc<File>>);
 
 const ROOM: u64 = 16 << 30;
 const FAR: u64 = 224;
@@ -48,7 +48,7 @@ const PIX: [&str; 12] = [
     "yuva444p",
 ];
 static BUSY: AtomicBool = AtomicBool::new(false);
-static COPIES: LazyLock<Mutex<HashMap<String, (Option<Via>, Instant)>>> = LazyLock::new(Mutex::default);
+static COPIES: LazyLock<Mutex<HashMap<String, Option<Via>>>> = LazyLock::new(Mutex::default);
 static TURNS: LazyLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = LazyLock::new(Mutex::default);
 
 fn flip(plain: &Path, part: &Path) -> io::Result<()> {
@@ -71,8 +71,11 @@ fn free(dir: &Path) -> u64 {
     }
 }
 
+fn old(at: SystemTime, secs: u64) -> bool {
+    at.elapsed().is_ok_and(|d| d > Duration::from_secs(secs))
+}
+
 fn fits(dir: &Path, part: &Path, size: u64, most: u64) -> bool {
-    let old = |at: SystemTime, secs| at.elapsed().is_ok_and(|d| d > Duration::from_secs(secs));
     let aged = |p: PathBuf| {
         let (m, busy) = (p.metadata().ok()?, p.file_name()?.to_str()?.starts_with('.'));
         let left = busy && old(m.modified().ok()?, 86400);
@@ -91,10 +94,6 @@ fn fits(dir: &Path, part: &Path, size: u64, most: u64) -> bool {
     let held: u64 = all.iter().map(|f| f.1).sum();
     let room = most.min(free(dir).saturating_add(held) / 4);
     let mut rest: u64 = all.iter().filter(|f| f.2 != part).map(|f| f.1).sum();
-    COPIES
-        .lock()
-        .unwrap()
-        .retain(|_, (via, at)| via.is_none() || at.elapsed() < Duration::from_secs(60));
     for (at, len, p, _) in all.into_iter().filter(|f| !f.3) {
         let idle = old(at, if p.extension().is_some_and(|x| x == "nut") { 60 } else { 3600 });
         if rest + size > room
@@ -110,12 +109,16 @@ fn fits(dir: &Path, part: &Path, size: u64, most: u64) -> bool {
     rest + size <= room
 }
 
-fn hold(file: &Path) -> io::Result<Arc<File>> {
+fn touch(f: &File) -> io::Result<()> {
+    f.set_times(FileTimes::new().set_accessed(SystemTime::now()))
+}
+
+fn hold(file: &Path) -> io::Result<Option<Arc<File>>> {
     let f = File::open(file)?;
     f.lock_shared()?;
-    f.set_times(FileTimes::new().set_accessed(SystemTime::now()))?;
+    touch(&f)?;
     match file.is_file() {
-        true => Ok(f.into()),
+        true => Ok(Some(f.into())),
         false => Err(io::ErrorKind::NotFound.into()),
     }
 }
@@ -246,17 +249,20 @@ pub fn make(c: &Clip, mut seen: impl FnMut(f64) -> bool) -> Option<Via> {
         on
     });
     if on {
-        COPIES.lock().unwrap().insert(name, (via.clone(), Instant::now()));
+        let known = via.clone().map(|v| (v.0, v.1, v.2, v.3, None));
+        COPIES.lock().unwrap().insert(name, known);
     }
     via
 }
 
 pub fn copy(c: &Clip, begin: bool) -> Option<Via> {
-    if let Some((via, at)) = COPIES.lock().unwrap().get_mut(&name(c)?)
-        && via.as_ref().is_none_or(|v| v.0.is_file())
-    {
-        *at = Instant::now();
-        return via.clone();
+    let known = COPIES.lock().unwrap().get(&name(c)?).cloned();
+    let there = |v: &Via| match v.0.metadata().and_then(|m| m.accessed()) {
+        Ok(at) => !old(at, 30) || File::open(&v.0).and_then(|f| touch(&f)).is_ok(),
+        Err(_) => false,
+    };
+    if let Some(via) = known.filter(|via| via.as_ref().is_none_or(there)) {
+        return via;
     }
     if begin && !BUSY.swap(true, Relaxed) {
         let c = c.clone();
@@ -273,7 +279,8 @@ mod tests {
     use super::*;
     use crate::{
         memo::{forget, remembered},
-        tests::{TIDY, film, scratch},
+        preview::Preview,
+        tests::{TIDY, film, scratch, script},
     };
     use origami_lang::output;
 
@@ -338,5 +345,48 @@ mod tests {
         assert!(!fits(&dir, &part, free(&dir), u64::MAX) && free(&dir) > 1 << 20);
         put("just.nut", 0);
         assert!(!fits(&dir, &part, 350, 500) && fits(&dir, &part, 300, 500));
+    }
+
+    // an export keeps the copy it made for as long as it holds on to it, also when it last opened it hours ago;
+    // once the export is over the copy stays while a preview shows it, and an hour later another window's copy
+    // may take its place, after which the preview goes on from the video itself with the same pictures
+    #[test]
+    fn only_exports_hold_on_to_copies() {
+        let _tidy = TIDY.write();
+        let dir = scratch("hold");
+        let far = "-c:v mpeg4 -q:v 2 -g 288".split(' ').collect::<Vec<_>>();
+        film(&dir.join("far.mkv"), "testsrc2=s=64x36:r=24:d=12", &far);
+        let clip = |turn: &str| {
+            let text = format!("settings({{ size: [64, 36], fps: 24 }})\nvideo('far.mkv').trim(7, 9){turn}");
+            script(&dir, &text)
+        };
+        let (plain, back) = (clip(""), clip(".reverse()"));
+        let c = &back.clips[0];
+        let held = make(c, |_| true).unwrap();
+        let file = held.0.clone();
+        let age = || {
+            let at = SystemTime::now() - Duration::from_secs(5 * 3600);
+            let times = FileTimes::new().set_accessed(at);
+            File::open(&file).unwrap().set_times(times).unwrap();
+        };
+        let tidied = || {
+            fits(&backs(), Path::new(""), 0, 0);
+            !file.exists()
+        };
+        age();
+        assert!(!tidied());
+        drop(held);
+        assert!(copy(c, false).is_some() && !tidied());
+        let show = |tl, k: usize, pv: &mut Preview| pv.frame(tl, k as f64 / 24., (64, 36));
+        let (mut fore, mut pv) = (Preview::default(), Preview::default());
+        (fore.wait, pv.wait) = (true, true);
+        let want: Vec<_> = (0..48).map(|k| show(&plain, k, &mut fore)).collect();
+        for k in 0..48 {
+            if k == 20 {
+                age();
+                assert!(tidied() && copy(c, false).is_none());
+            }
+            assert!(show(&back, k, &mut pv) == want[47 - k], "{k}");
+        }
     }
 }
