@@ -4,7 +4,7 @@ use crate::{
     knob::groove,
     view::{BLUE, MUTED, PANEL},
 };
-use gpui::{Context, Div, MouseButton, MouseDownEvent, Pixels, Window, div, prelude::*, px, rgb, rgba};
+use gpui::{Context, Div, MouseButton, MouseDownEvent, Pixels, Stateful, Window, div, prelude::*, px, rgb, rgba};
 use std::time::{Duration, Instant};
 
 const WIDE: f32 = 480.;
@@ -28,7 +28,8 @@ pub fn corners(out: bool) -> Div {
 
 impl Origami {
     pub fn fullscreen(&mut self) {
-        (self.full, self.stir) = (!self.full, Instant::now());
+        (self.full, self.stir, self.hint) = (!self.full, Instant::now(), Default::default());
+        (self.menu, self.hover) = ("", None);
     }
 
     fn rail(window: &Window) -> f32 {
@@ -45,7 +46,7 @@ impl Origami {
             return None;
         }
         let done = (self.t / self.tl.duration.max(1e-3)) as f32;
-        let button = |d: Div| d.w(px(24.)).px_0().justify_center().flex_none();
+        let button = |d: Stateful<Div>| d.w(px(24.)).px_0().justify_center().flex_none();
         let time = |t: f64| div().w(px(64.)).flex_none().flex().justify_center().child(stamp(t));
         let rail = div()
             .w(px(RAIL))

@@ -1,12 +1,11 @@
 use crate::{
     Mode, Origami,
+    feel::{press, sheen},
     shelf::{DAY, Entry, Shelf, diff, now},
     ship::hint,
     view::{BAR, BG, BLUE, BORDER, COMMENT, DIM, GREEN, GUTTER, INK, MUTED, PANEL, RED, TEXT, card, tokens},
 };
-use gpui::{
-    Context, Div, HighlightStyle, MouseButton, PromptLevel, ScrollWheelEvent, StyledText, Window, deferred, div, prelude::*, px, rgb, rgba,
-};
+use gpui::{Context, Div, HighlightStyle, MouseButton, ScrollWheelEvent, Stateful, StyledText, deferred, div, prelude::*, px, rgb, rgba};
 use std::{ops::Range, sync::Arc, time::Duration};
 
 const SHOWN: usize = 12;
@@ -39,6 +38,7 @@ pub struct Saves {
     diff: Option<Diff>,
     mark: Option<String>,
     sure: bool,
+    rounds: Vec<(String, String)>,
 }
 fn changed(row: &Row) -> bool {
     matches!(row, Row::Gone(_) | Row::Came(_))
@@ -256,10 +256,12 @@ impl Origami {
             diff: None,
             mark: None,
             sure: false,
+            rounds: self.tally(),
         })
     }
 
     pub fn history(&mut self, pick: Option<usize>) {
+        self.hint = Default::default();
         self.saves = match self.saves.take() {
             Some(_) => None,
             None => self.versions(pick),
@@ -351,29 +353,18 @@ impl Origami {
         .detach();
     }
 
-    pub fn purge(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn purge(&mut self, cx: &mut Context<Self>) {
         let Some(shelf) = self.shelf.clone() else { return };
         let kept = shelf.list().len();
         if kept == 0 {
             return self.wipe(cx);
         }
-        let answer = window.prompt(
-            PromptLevel::Warning,
-            "Remove all saved versions?",
-            Some(&format!("This script has {kept}. This cannot be undone.")),
-            &["Remove", "Cancel"],
-            cx,
-        );
-        cx.spawn(async move |this, cx| {
-            if answer.await == Ok(0) {
-                let _ = this.update(cx, |this, cx| {
-                    if this.holds(&shelf) {
-                        this.wipe(cx);
-                    }
-                });
+        let cost = format!("This script has {kept}. This cannot be undone.");
+        self.mull("Remove all saved versions?", &cost, &["Remove"], move |this, _, cx| {
+            if this.holds(&shelf) {
+                this.wipe(cx);
             }
-        })
-        .detach();
+        });
     }
 
     fn spin(&mut self, by: f32) {
@@ -444,7 +435,7 @@ impl Origami {
         }
     }
 
-    pub fn dial(&self, cx: &mut Context<Self>) -> Div {
+    pub fn dial(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let open = self.saves.is_some();
         let hint = card()
             .absolute()
@@ -457,12 +448,14 @@ impl Origami {
             .text_size(px(12.))
             .text_color(rgb(TEXT))
             .whitespace_nowrap()
-            .hidden()
-            .group_hover("dial", |s| s.flex())
+            .flex()
             .child("history")
             .child(div().text_color(rgb(DIM)).child("\u{2318}Y"));
-        div()
-            .group("dial")
+        press(div(), "dial")
+            .on_hover(cx.listener(|this, on: &bool, _, cx| {
+                this.hint.over("history", *on);
+                cx.notify();
+            }))
             .size(px(26.))
             .flex_none()
             .flex()
@@ -474,7 +467,9 @@ impl Origami {
             .text_color(rgb(if open { TEXT } else { MUTED }))
             .map(|d| match open {
                 true => d.bg(rgba(BLUE << 8 | 0x40)),
-                false => d.hover(|s| s.bg(rgb(BAR)).text_color(rgb(TEXT))).child(deferred(hint)),
+                false => d
+                    .hover(|s| s.bg(rgb(BAR)).text_color(rgb(TEXT)))
+                    .children((self.hint.shows() == Some("history")).then(|| deferred(hint))),
             })
             .on_mouse_down(MouseButton::Left, Self::touch(cx, |this, _, _, _| this.history(None)))
             .child("\u{21ba}")
@@ -514,7 +509,12 @@ impl Origami {
         let lines = s.shown(now).into_iter().enumerate().flat_map(|(n, (head, i))| {
             let e = &s.list[i];
             let keyed = s.pick == Some(i);
+            let round = s.rounds.iter().find(|r| r.0 == e.what);
             let what = match e.clip.is_empty() {
+                true if round.is_some() => painted(
+                    format!("{} \u{b7} {}", e.what, round.map_or("", |r| r.1.as_str())),
+                    vec![ink(0..e.what.len(), TEXT)],
+                ),
                 true => painted(e.what.clone(), vec![]),
                 false => painted(format!("{} \u{b7} {}", e.clip, e.what), vec![ink(0..e.clip.len(), TEXT)]),
             };
@@ -531,7 +531,7 @@ impl Origami {
                     .text_color(rgb(DIM))
                     .child(h)
             });
-            let row = div()
+            let row = press(div(), ("save", i))
                 .h(px(24.))
                 .flex_none()
                 .flex()
@@ -560,21 +560,24 @@ impl Origami {
                         .text_color(rgb(BLUE))
                         .children((i == 0 && !self.dirty).then_some("current")),
                 );
-            head.into_iter().chain([row])
+            head.map(IntoElement::into_any_element).into_iter().chain([row.into_any_element()])
         });
         let sure = s.sure;
         let ask = |label: &'static str, color: u32, wipe: bool| {
-            div()
+            press(div(), label)
                 .w(px(44.))
                 .flex()
                 .justify_end()
                 .cursor_pointer()
                 .text_color(rgb(color))
-                .hover(|s| s.text_color(rgb(TEXT)))
+                .when(!wipe, |d| d.hover(|s| s.text_color(rgb(TEXT))))
                 .child(label)
                 .on_mouse_down(
                     MouseButton::Left,
-                    Self::touch(cx, move |this, _, _, cx| {
+                    Self::touch(cx, move |this, e, _, cx| {
+                        if wipe && e.click_count > 1 {
+                            return;
+                        }
                         if let Some(s) = &mut this.saves {
                             s.sure = !sure;
                         }
@@ -605,7 +608,7 @@ impl Origami {
                     .gap(px(12.))
                     .child(match s.sure {
                         true => ask("cancel", MUTED, false),
-                        false => div().child("esc closes"),
+                        false => div().id("esc").child("esc closes"),
                     })
                     .child(match s.sure {
                         true => ask("remove", RED, true),
@@ -619,8 +622,8 @@ impl Origami {
         let today = s.today();
         let (since, when) = s.list.get(d.at).map(|e| (e.since(today), e.moment(today))).unwrap_or_default();
         let span = format!("{since} \u{2192} now");
-        let small = |d: Div| d.h(px(20.)).rounded(px(3.));
-        let arrow = |d: Div| small(d).w(px(22.)).px_0().justify_center();
+        let small = |d: Stateful<Div>| d.h(px(20.)).rounded(px(3.));
+        let arrow = |d: Stateful<Div>| small(d).w(px(22.)).px_0().justify_center();
         let bar = div()
             .h(px(30.))
             .flex_none()
@@ -713,7 +716,7 @@ impl Origami {
                 .min_w_0(),
             )
             .child(
-                div()
+                press(div(), "restore")
                     .h(px(26.))
                     .px(px(10.))
                     .flex_none()
@@ -725,7 +728,9 @@ impl Origami {
                     .text_size(px(12.))
                     .cursor_pointer()
                     .on_mouse_down(MouseButton::Left, Self::touch(cx, |this, _, _, _| this.restore()))
-                    .child("Restore this version"),
+                    .relative()
+                    .child("Restore this version")
+                    .child(sheen(4.)),
             );
         div().flex_1().min_h_0().flex().flex_col().child(bar).child(body).child(foot)
     }
@@ -765,6 +770,7 @@ mod tests {
             diff: None,
             mark: None,
             sure: false,
+            rounds: vec![],
         };
         let rows: Vec<_> = saves
             .shown(NOW)
@@ -854,6 +860,24 @@ mod tests {
         view.update(cx, |o, cx| o.watch(cx));
         cx.run_until_parked();
         (view, cx, path)
+    }
+
+    // an export keeps a version named after its round even when the script did not change, and its row tells the round's notes
+    #[gpui::test]
+    fn rounds_are_named_versions(cx: &mut TestAppContext) {
+        let (view, cx, path) = open(cx, "round", &[&["color(\"#203040\").for(2)"]]);
+        let _ = fs::remove_file(crate::crash::kept(&path, "rounds"));
+        view.update(cx, |o, cx| {
+            o.round("/out/trip.mp4");
+            o.round("/out/trip.mp4");
+            o.stow(cx);
+        });
+        cx.run_until_parked();
+        let named: Vec<String> = Shelf::new(&path).list().into_iter().map(|e| e.what).collect();
+        assert_eq!(named.iter().filter(|w| *w == "round 1 \u{b7} trip.mp4").count(), 1, "{named:?}");
+        view.update(cx, |o, _| o.history(Some(0)));
+        let rounds = view.update(cx, |o, _| o.saves.as_ref().unwrap().rounds.clone());
+        assert_eq!(rounds, [("round 1 \u{b7} trip.mp4".to_string(), "no notes".to_string())]);
     }
 
     // restoring an old version first keeps the unsaved code on screen as a version,
@@ -962,6 +986,13 @@ mod tests {
         cx.simulate_keystrokes("cmd-y");
         let asked = [kept(cx, Some(w - 30.)), kept(cx, Some(w - 86.)), kept(cx, Some(w - 30.))];
         assert_eq!(asked, [(3, Some(3)); 3]);
+        let position = point(px(w - 30.), px(50. + view.update(cx, |o, _| o.ledge())));
+        cx.simulate_event(gpui::MouseDownEvent {
+            position,
+            click_count: 2,
+            ..Default::default()
+        });
+        assert_eq!(kept(cx, None), (3, Some(3)));
         assert_eq!(kept(cx, Some(w - 30.)), (0, Some(0)));
         view.update(cx, |o, cx| {
             o.shelve("d\n".into());
@@ -972,14 +1003,14 @@ mod tests {
             "Remove all saved versions?".to_string(),
             "This script has 1. This cannot be undone.".to_string(),
         );
-        for (answer, left) in [("Cancel", 1), ("Remove", 0)] {
+        for (answer, left) in [("doubt-Cancel", 1), ("doubt-Remove", 0)] {
             cx.simulate_keystrokes(": h i s t o r y space c l e a r enter");
-            assert_eq!((cx.pending_prompt(), kept(cx, None).0), (Some(ask.clone()), 1));
-            cx.simulate_prompt_answer(answer);
+            assert_eq!((crate::doubt::tests::asked(&view, cx), kept(cx, None).0), (Some(ask.clone()), 1));
+            crate::doubt::tests::answer(&view, cx, answer);
             assert_eq!(kept(cx, None).0, left);
         }
         cx.simulate_keystrokes(": h i s t o r y space c l e a r enter");
-        assert!(!cx.has_pending_prompt());
+        assert!(crate::doubt::tests::asked(&view, cx).is_none());
     }
 
     // browsing, comparing and restoring versions works the same from the keyboard as from clicking

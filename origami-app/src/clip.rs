@@ -397,20 +397,23 @@ impl Origami {
 
     pub fn actions(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let c = self.focused().filter(|_| self.menu == "clip")?;
-        let row = |label: &'static str, key: &'static str, cx: &mut Context<Self>, f: fn(&mut Self, &mut Context<Self>)| {
-            let hint = div().text_color(rgb(DIM)).child(key);
-            let line = div().flex_1().flex().justify_between().gap_4().child(label).child(hint);
-            self.tool(line, cx, move |t, _, cx| f(t, cx))
-        };
+        let row =
+            |label: &'static str, key: &'static str, tone: Option<u32>, cx: &mut Context<Self>, f: fn(&mut Self, &mut Context<Self>)| {
+                let hint = div().text_color(rgb(DIM)).child(key);
+                let line = div().flex_1().flex().justify_between().gap_4();
+                let label = div().when_some(tone, |d, tone| d.text_color(rgb(tone))).child(label);
+                let line = line.child(label).child(hint);
+                self.tool(line, cx, move |t, _, cx| f(t, cx))
+            };
+        let whole = self.cuts(c, true).is_none() && self.part(c).is_none();
         let items = vec![
-            row("Split at playhead", "S", cx, |t, _| t.split())
-                .when(self.cuts(c, true).is_none() && self.part(c).is_none(), |d| d.text_color(rgb(DIM))),
-            row("Cut", "\u{2318}X", cx, |t, cx| t.copy(true, cx)),
-            row("Copy", "\u{2318}C", cx, |t, cx| t.copy(false, cx)),
-            row("Paste at playhead", "\u{2318}V", cx, |t, cx| t.lay(cx)),
-            row("Duplicate", "\u{2318}D", cx, |t, _| t.twin()),
-            div().h(px(1.)).my_1().bg(rgb(BORDER)),
-            row("Delete", "\u{232b}", cx, |t, _| t.delete()).text_color(rgb(RED)),
+            row("Split at playhead", "S", whole.then_some(DIM), cx, |t, _| t.split()),
+            row("Cut", "\u{2318}X", None, cx, |t, cx| t.copy(true, cx)),
+            row("Copy", "\u{2318}C", None, cx, |t, cx| t.copy(false, cx)),
+            row("Paste at playhead", "\u{2318}V", None, cx, |t, cx| t.lay(cx)),
+            row("Duplicate", "\u{2318}D", None, cx, |t, _| t.twin()),
+            div().id("rule").h(px(1.)).my_1().bg(rgb(BORDER)),
+            row("Delete", "\u{232b}", Some(RED), cx, |t, _| t.delete()),
         ];
         let (w, h) = (f32::from(window.viewport_size().width), f32::from(window.viewport_size().height));
         let (x, y) = (f32::from(self.pin.x).min(w - 228.), f32::from(self.pin.y));

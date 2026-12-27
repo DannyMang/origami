@@ -1,4 +1,4 @@
-use crate::{Origami, comment::Comment, complete::DEFS, menu::ARRIVED};
+use crate::{Origami, comment::Comment, menu::ARRIVED};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use gpui::Context;
 use hyper::{
@@ -12,8 +12,12 @@ use hyper_util::{
     service::TowerToHyperService,
 };
 use image::{ExtendedColorType, codecs::jpeg::JpegEncoder};
-use origami_engine::{Film, Preview, look};
-use origami_lang::{Kind, Timeline};
+use origami_engine::{
+    Film, GUIDES, Preview, look,
+    notes::{self, Round, State},
+    still,
+};
+use origami_lang::{Clip, Kind, Timeline};
 use rmcp::{
     ServerHandler,
     handler::server::{common::Extension, wrapper::Parameters},
@@ -60,22 +64,8 @@ const CHANGE: u32 = 1 << 2 | 1 << 4 | 1 << 5 | 1 << 6 | 1 << 8 | 1 << 10 | 1 << 
 static PORT: AtomicU16 = AtomicU16::new(47600);
 static LIVE: AtomicBool = AtomicBool::new(false);
 static CALLS: Mutex<Vec<(String, &'static str, Instant)>> = Mutex::new(vec![]);
-const WIDE: f64 = 960.;
 const IDLE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 30 });
-const GUIDES: [(&str, &str); 10] = [
-    ("basics", include_str!("../../docs/pages/01-basics.md")),
-    ("video", include_str!("../../docs/pages/02-video.md")),
-    ("arranging", include_str!("../../docs/pages/03-arranging.md")),
-    ("methods", include_str!("../../docs/pages/04-methods.md")),
-    ("color", include_str!("../../docs/pages/05-color.md")),
-    ("motion", include_str!("../../docs/pages/07-motion.md")),
-    ("3d", include_str!("../../docs/pages/07-space.md")),
-    ("formats", include_str!("../../docs/pages/07-supported-formats.md")),
-    ("editor", include_str!("../../docs/pages/06-editor.md")),
-    ("shortcuts", include_str!("../../docs/pages/06-shortcuts-and-settings.md")),
-];
-
-static ASKS: Mutex<Vec<(Option<u32>, mpsc::Sender<Seen>)>> = Mutex::new(vec![]);
+static ASKS: Mutex<Vec<(Option<(u32, String)>, mpsc::Sender<Seen>)>> = Mutex::new(vec![]);
 
 struct Seen {
     script: PathBuf,
@@ -88,6 +78,9 @@ struct Seen {
     unsaved: bool,
     rifts: usize,
     comments: Vec<Comment>,
+    lost: Vec<u32>,
+    base: Vec<String>,
+    rounds: Vec<Round>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -118,6 +111,16 @@ struct Done {
     project: Option<String>,
     #[schemars(description = "The comment's id from get_comments.")]
     id: u32,
+    #[schemars(description = "What you changed, in a few words. The user reads it beside the comment.")]
+    answer: Option<String>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+struct Noted {
+    #[schemars(description = "Path of the script the user named. Leave out to use the project that is open.")]
+    project: Option<String>,
+    #[schemars(description = "The comment's id from get_comments.")]
+    id: u32,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -129,24 +132,13 @@ struct Target {
 struct Agent(Arc<Mutex<Preview>>);
 
 fn picture(preview: &Mutex<Preview>, tl: &Timeline, t: f64, spot: Option<(f64, f64)>) -> Result<(ContentBlock, usize, usize), String> {
-    let (w, h) = shrunk(tl.size);
-    let px = {
+    let (rgb, w, h) = {
         let mut preview = preview.lock().unwrap();
-        let px = preview.frame(tl, t, (w, h));
+        let made = still(&mut preview, tl, t, spot);
         preview.idle();
-        px
+        made
     };
-    let (mut rgb, mut jpeg): (Vec<u8>, _) = (px.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0]]).collect(), vec![]);
-    if let Some((x, y)) = spot {
-        let (x, y, r) = (x * w as f64, y * h as f64, w as f64 / 60.);
-        for (i, p) in rgb.chunks_exact_mut(3).enumerate() {
-            match (((i % w) as f64 - x).hypot((i / w) as f64 - y) - r).abs() {
-                d if d < 1.5 => p.copy_from_slice(&[255, 0, 200]),
-                d if d < 3. => p.fill(0),
-                _ => {}
-            }
-        }
-    }
+    let mut jpeg = vec![];
     let made = JpegEncoder::new_with_quality(&mut jpeg, 80).encode(&rgb, w as u32, h as u32, ExtendedColorType::Rgb8);
     made.map_err(|e| e.to_string())?;
     Ok((ContentBlock::image(STANDARD.encode(jpeg), "image/jpeg"), w, h))
@@ -211,12 +203,6 @@ fn ours(path: &Path) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn shrunk(size: (u32, u32)) -> (usize, usize) {
-    let (w, h) = (size.0 as f64, size.1 as f64);
-    let n = (8. * WIDE / w).ceil().clamp(1., 8.) / 8.;
-    (((w * n) as usize).max(1), ((h * n) as usize).max(1))
-}
-
 fn host() -> String {
     format!("127.0.0.1:{}", PORT.load(Relaxed))
 }
@@ -253,7 +239,7 @@ pub fn asked() -> bool {
     !ASKS.lock().unwrap().is_empty()
 }
 
-fn ask(done: Option<u32>) -> Result<Seen, String> {
+fn ask(done: Option<(u32, String)>) -> Result<Seen, String> {
     let (tell, told) = mpsc::channel();
     ASKS.lock().unwrap().push((done, tell));
     told.recv_timeout(Duration::from_secs(2))
@@ -275,14 +261,9 @@ impl Agent {
     #[tool(description = "How to work in Origami and what the script language can do. Call this before any other Origami tool.")]
     async fn get_guide(&self, Extension(by): Extension<Parts>, Parameters(Topic { topic }): Parameters<Topic>) -> Result<String, String> {
         mark(&by, "read the guide");
-        let Some(topic) = topic else {
-            let defs = DEFS
-                .iter()
-                .map(|d| format!("- `{}{}({})`: {}\n", if d.method { "." } else { "" }, d.name, d.args, d.about));
-            return Ok(include_str!("agent.md").chars().chain(defs.collect::<String>().chars()).collect());
-        };
-        let guide = GUIDES.iter().find(|g| g.0 == topic).map(|g| g.1.into());
-        guide.ok_or(format!("no such topic: {topic}, use one of: {}", GUIDES.map(|g| g.0).join(", ")))
+        let topics = || GUIDES.map(|g| g.0).join(", ");
+        origami_engine::guide(topic.as_deref())
+            .ok_or_else(|| format!("no such topic: {}, use one of: {}", topic.unwrap_or_default(), topics()))
     }
 
     #[tool(description = "The project in Origami's front window and the ones opened recently.")]
@@ -313,7 +294,7 @@ impl Agent {
     }
 
     #[tool(
-        description = "State of the open project: script path, frame rate, size, duration, playhead, selected clip, the script error if any, warnings, how many of your changes the user is still choosing over their own, and how many comments the user left that are not done. Call it after every edit to the script."
+        description = "State of the open project: script path, frame rate, size, duration, playhead, selected clip, the script error if any, warnings, how many of your changes the user is still choosing over their own, and how many comments the user left that are neither answered nor verified. Call it after every edit to the script."
     )]
     async fn get_project(
         &self,
@@ -334,7 +315,7 @@ impl Agent {
             "issues": seen.issues.iter().map(|(row, text)| json!({ "line": row + 1, "text": text })).collect::<Vec<_>>(),
             "unsaved": seen.unsaved,
             "conflicts": seen.rifts,
-            "comments": seen.comments.iter().filter(|c| !c.done).count(),
+            "comments": seen.comments.iter().filter(|c| c.state != State::Verified && c.answer.is_none()).count(),
         });
         Ok(state.to_string())
     }
@@ -392,7 +373,7 @@ impl Agent {
     }
 
     #[tool(
-        description = "The comments the user left on the video, each with an id, a time in seconds, a spot in the picture (x and y from the top left, in the units of .pos()), their words, whether it is done, and the clips on screen at that time with their script lines, topmost first. Each comment not done comes with its frame, the spot ringed. Make each change, look at the frame, then call resolve_comment."
+        description = "The comments the user left on the video, each with an id, a time in seconds, a spot in the picture (x and y from the top left, in the units of .pos()), their words, its state (open, changed since the round it was written on, or verified by the user), the round it belongs to, your earlier answer if any, and the clips on screen at that time with their script lines, topmost first. A comment follows the clip it was written on: that clip comes first, marked anchored, with the line and column of the call that made it, and the time is where that moment of the clip plays now. A comment marked unplaced lost its clip: its time is the last one known. Each comment not verified comes with its frame, the spot ringed. Make each change, look at the frame, then call resolve_comment with what you changed."
     )]
     async fn get_comments(
         &self,
@@ -402,18 +383,25 @@ impl Agent {
         mark(&by, "read the comments");
         let seen = seen(project)?;
         let tl = &seen.tl;
-        let on = |t: f64| {
-            let shown = tl.clips.iter().rev().filter(|c| c.start <= t && t < c.end);
-            shown
-                .map(|c| json!({ "line": c.line, "kind": c.kind, "label": c.label }))
-                .collect::<Vec<_>>()
+        let on = |n: &Comment| {
+            let held = notes::find(n, tl).map(|f| f.0);
+            let shown = tl
+                .clips
+                .iter()
+                .rev()
+                .filter(|c| c.start <= n.t && n.t < c.end && held.is_none_or(|h| h.z != c.z));
+            let one = |c: &Clip| json!({ "line": c.line, "kind": c.kind, "label": c.label, "made_on_line": c.home, "column": c.col });
+            let first = held.map(
+                |c| json!({ "anchored": true, "line": c.line, "kind": c.kind, "label": c.label, "made_on_line": c.home, "column": c.col }),
+            );
+            first.into_iter().chain(shown.map(one)).collect::<Vec<_>>()
         };
-        let all = seen
-            .comments
-            .iter()
-            .map(|c| json!({ "id": c.id, "time": c.t, "x": c.x, "y": c.y, "text": c.text, "done": c.done, "clips": on(c.t) }));
+        let all = seen.comments.iter().map(|c| {
+            let unplaced = seen.lost.contains(&c.id);
+            json!({ "id": c.id, "time": c.t, "x": c.x, "y": c.y, "text": c.text, "state": c.state, "round": c.round, "answer": c.answer, "by": c.by, "unplaced": unplaced, "clips": on(c) })
+        });
         let mut out = vec![ContentBlock::text(json!(all.collect::<Vec<_>>()).to_string())];
-        for c in seen.comments.iter().filter(|c| !c.done) {
+        for c in seen.comments.iter().filter(|c| c.state != State::Verified) {
             let t = c.t.clamp(0., (tl.duration - 1. / tl.fps.max(1) as f64).max(0.));
             out.push(ContentBlock::text(format!("comment {} at {t} s, the spot ringed:", c.id)));
             out.push(picture(&self.0, tl, t, Some((c.x, c.y)))?.0);
@@ -422,33 +410,78 @@ impl Agent {
     }
 
     #[tool(
-        description = "Checks off a comment from get_comments once its change is in the script and you have looked at the frame. The user sees it ticked in Origami."
+        description = "Marks a comment from get_comments as answered once its change is in the script and you have looked at the frame, with a few words on what you changed. The user reads your answer beside the comment; only the user can verify it, in Origami."
     )]
     async fn resolve_comment(
         &self,
         Extension(by): Extension<Parts>,
-        Parameters(Done { project, id }): Parameters<Done>,
+        Parameters(Done { project, id, answer }): Parameters<Done>,
     ) -> Result<String, String> {
-        mark(&by, "resolved a comment");
+        mark(&by, "answered a comment");
         if !seen(project)?.comments.iter().any(|c| c.id == id) {
             return Err(format!("there is no comment {id}: call get_comments"));
         }
-        ask(Some(id))?;
-        Ok(format!("comment {id} is checked off"))
+        let words: String = answer.unwrap_or_default().chars().filter(|c| !c.is_control()).take(400).collect();
+        ask(Some((id, if words.trim().is_empty() { "answered".into() } else { words })))?;
+        Ok(format!("comment {id} is marked answered: the user verifies it in Origami"))
+    }
+
+    #[tool(
+        description = "For one comment: the frame it was written on, from the round (the export) it belongs to, and the frame at the same moment of its clip now, the spot ringed in both, with the lines of its clip that changed since that round. Look at both before resolve_comment."
+    )]
+    async fn get_comment_frames(
+        &self,
+        Extension(by): Extension<Parts>,
+        Parameters(Noted { project, id }): Parameters<Noted>,
+    ) -> Result<CallToolResult, String> {
+        mark(&by, "compared a comment");
+        let seen = seen(project)?;
+        let (tl, c) = (&seen.tl, seen.comments.iter().find(|c| c.id == id));
+        let c = c.ok_or(format!("there is no comment {id}: call get_comments"))?;
+        let round = seen.rounds.iter().find(|r| Some(r.n) == c.round).or(seen.rounds.first());
+        let round =
+            round.ok_or("there is no round yet: Origami keeps one each time the user exports, and the earlier frame comes from it")?;
+        let (was, then) =
+            notes::before(c, round, &seen.base, &seen.script).map_err(|e| format!("round {} no longer runs: {e}", round.n))?;
+        let told = json!({ "id": id, "state": c.state, "round": round.n, "time_then": then, "time_now": c.t, "unplaced": seen.lost.contains(&id), "lines_changed": notes::changed(c, &round.text, &seen.base, tl) });
+        let now = c.t.clamp(0., (tl.duration - 1. / tl.fps.max(1) as f64).max(0.));
+        Ok(CallToolResult::success(vec![
+            ContentBlock::text(told.to_string()),
+            ContentBlock::text(format!("round {} at {then} s:", round.n)),
+            picture(&self.0, &was, then, Some((c.x, c.y)))?.0,
+            ContentBlock::text(format!("now at {now} s:")),
+            picture(&self.0, tl, now, Some((c.x, c.y)))?.0,
+        ]))
+    }
+
+    #[tool(
+        description = "The review rounds of the project, oldest first. A round is the script as it was at an export, with the notes written on that export: each note's words, state (open, changed, verified), your answer, and the lines of its clip that changed since that round."
+    )]
+    async fn get_rounds(
+        &self,
+        Extension(by): Extension<Parts>,
+        Parameters(Which { project }): Parameters<Which>,
+    ) -> Result<String, String> {
+        mark(&by, "read the rounds");
+        let seen = seen(project)?;
+        let told = notes::summary(&seen.rounds, &seen.comments, &seen.base, &seen.tl);
+        let note = |(n, rows): &(&Comment, Vec<u32>)| json!({ "id": n.id, "text": n.text, "state": n.state, "answer": n.answer, "lines_changed": rows });
+        let round = |(r, (_, notes)): (&Round, &(u32, Vec<(&Comment, Vec<u32>)>))| json!({ "round": r.n, "name": r.name, "export": r.out, "notes": notes.iter().map(note).collect::<Vec<_>>() });
+        Ok(json!(seen.rounds.iter().zip(&told).map(round).collect::<Vec<_>>()).to_string())
     }
 }
 
 #[tool_handler(
     name = "origami",
-    instructions = "Origami is a video editor where the whole edit is one JavaScript file, and this server is the Origami app the user has open. Call get_guide before any other tool. Edit the script with your own file tools: Origami reloads it when it is saved. After every edit call get_project and fix any error it reports, then call get_frame and look at the result before you say you are done. When get_project counts comments, call get_comments: they are the user's notes on the video."
+    instructions = "Origami is a video editor where the whole edit is one JavaScript file, and this server is the Origami app the user has open. Call get_guide before any other tool. Edit the script with your own file tools: Origami reloads it when it is saved. After every edit call get_project and fix any error it reports, then call get_frame and look at the result before you say you are done. When get_project counts comments, call get_comments: they are the user's notes on the video. You answer a comment with resolve_comment; only the user verifies it."
 )]
 impl ServerHandler for Agent {}
 
 impl Origami {
     pub fn answer(&mut self, cx: &mut Context<Self>) {
         for (done, ask) in ASKS.lock().unwrap().drain(..) {
-            if let Some(id) = done {
-                self.resolve(id, Some(true));
+            if let Some((id, words)) = done {
+                self.reply(id, words);
                 cx.notify();
             }
             let _ = ask.send(Seen {
@@ -462,6 +495,9 @@ impl Origami {
                 unsaved: self.dirty,
                 rifts: self.rifts.len(),
                 comments: self.comments.clone(),
+                lost: self.lost.clone(),
+                base: self.agreed.clone(),
+                rounds: notes::rounds(&crate::crash::kept(&self.script, "rounds")),
             });
         }
     }
@@ -536,9 +572,10 @@ pub fn serve(port: u16) {
 
 #[cfg(test)]
 mod tests {
-    use super::{GUIDES, IDLE, Topic, callers, host, link, mark, ours, serve, shrunk};
+    use super::{GUIDES, IDLE, Topic, callers, host, link, mark, ours, serve};
     use crate::{Origami, comment::Comment, tests::window};
     use gpui::{Entity, TestAppContext, VisualTestContext};
+    use origami_engine::notes::State;
     use serde_json::{Value, json};
     use std::{
         fs,
@@ -587,22 +624,13 @@ mod tests {
         view.update(cx, |o, _| o.note.split(':').next().unwrap_or_default().to_string())
     }
 
-    // a picture sent to an ai assistant is scaled down but never to nothing, even for a very wide flat video
-    #[test]
-    fn frames_keep_a_pixel() {
-        assert_eq!(
-            [shrunk((1920, 1080)), shrunk((320, 180)), shrunk((16384, 2))],
-            [(960, 540), (320, 180), (2048, 1)]
-        );
-    }
-
     // the setup command connects the assistant in every folder, and every guide page is named wherever an assistant looks for topics
     #[test]
     fn names_every_guide() {
         assert!(link().starts_with("claude mcp add --scope user "));
         let topics = GUIDES.map(|g| g.0).join(", ");
         let schema = serde_json::to_string(&rmcp::schemars::schema_for!(Topic)).unwrap();
-        assert!(schema.contains(&topics) && include_str!("agent.md").contains(&topics));
+        assert!(schema.contains(&topics) && origami_engine::guide(None).unwrap().contains(&topics));
     }
 
     // an ai assistant connected to the app reads the open project, its timeline, frames and comments, while web pages (by origin or a site
@@ -612,15 +640,15 @@ mod tests {
         cx.update(crate::menu::install);
         let (view, cx) = window(cx, "agent", "color(\"#ff0000\").for(2)\n");
         let script = view.update(cx, |o, _| {
-            let said = |id, t, done| Comment {
-                id,
-                t,
-                x: 0.25,
-                y: 0.5,
-                text: "brighter".into(),
-                done,
+            let said = |id, t, done| {
+                let mut c = Comment::new(id, t, (0.25, 0.5), "brighter".into());
+                c.state = if done { State::Verified } else { State::Open };
+                c
             };
             o.comments = vec![said(1, 1., false), said(2, 1.5, true)];
+            let _ = fs::remove_file(crate::crash::kept(&o.script, "rounds"));
+            o.agreed = o.lines.clone();
+            o.round("/out/first.mp4");
             o.script.canonicalize().unwrap()
         });
         assert_eq!(connect(&view, cx), "no agent can connect");
@@ -671,9 +699,9 @@ mod tests {
                 &listed[0]["id"],
                 &listed[0]["text"],
                 &listed[0]["clips"][0]["line"],
-                &listed[1]["done"]
+                &listed[1]["state"]
             ),
-            (&json!(1), &json!("brighter"), &json!(1), &json!(true))
+            (&json!(1), &json!("brighter"), &json!(1), &json!("verified"))
         );
         assert_eq!(notes["content"].as_array().unwrap().len(), 3);
         let jpeg = base64::Engine::decode(
@@ -685,9 +713,31 @@ mod tests {
         let ring = seen.get_pixel(w / 4 + w / 60, h / 2);
         assert!(ring[2] > 120 && seen.get_pixel(w / 4, h / 2)[2] < 60, "{ring:?}");
         assert_eq!(call("resolve_comment", json!({ "id": 9 }))["isError"], true);
-        assert_eq!(text(&call("resolve_comment", json!({ "id": 1 }))), "comment 1 is checked off");
+        let answered = "comment 1 is marked answered: the user verifies it in Origami";
+        assert_eq!(
+            text(&call("resolve_comment", json!({ "id": 1, "answer": "raised the red" }))),
+            answered
+        );
         let state: Value = serde_json::from_str(&text(&call("get_project", json!({})))).unwrap();
         assert_eq!(state["comments"], 0);
+        let kept: Value = serde_json::from_str(&text(&call("get_comments", json!({})))).unwrap();
+        assert_eq!((&kept[0]["state"], &kept[0]["answer"]), (&json!("open"), &json!("raised the red")));
+        assert_eq!(call("get_comment_frames", json!({ "id": 9 }))["isError"], true);
+        let both = call("get_comment_frames", json!({ "id": 1 }));
+        let told: Value = serde_json::from_str(&text(&both)).unwrap();
+        assert_eq!(
+            (&told["round"], &told["time_then"], &told["state"]),
+            (&json!(1), &json!(1.0), &json!("open"))
+        );
+        assert_eq!(
+            (both["content"].as_array().unwrap().len(), &both["content"][4]["type"]),
+            (5, &json!("image"))
+        );
+        let rounds: Value = serde_json::from_str(&text(&call("get_rounds", json!({})))).unwrap();
+        assert_eq!(
+            (&rounds[0]["round"], &rounds[0]["name"], &rounds[0]["notes"]),
+            (&json!(1), &json!("first.mp4"), &json!([]))
+        );
         assert_eq!(call("get_project", json!({ "project": "/no/such.js" }))["isError"], true);
         assert_eq!(
             text(&call("open_project", json!({ "path": "/no/such.js" }))),
@@ -744,7 +794,7 @@ mod tests {
         assert!(kept.len() == 8 && kept.iter().all(|c| c.0.len() == 32));
         assert_eq!(connect(&view, cx), "copied");
         let list = post(&view, cx, json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }), "X-None: 1").0;
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 8);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 10);
         for page in ["Origin: https://example.com", "Origin: null", "Host: rebind.example"] {
             assert_eq!(
                 post(&view, cx, json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }), page).1,
@@ -764,7 +814,7 @@ mod tests {
         }
         assert_eq!(shut(), 40);
         let list = post(&view, cx, json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }), "X-None: 1").0;
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 8);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 10);
         let ask = |more: &str| {
             let heads = "Content-Type: application/json\r\nAccept: application/json, text/event-stream";
             format!("POST /mcp HTTP/1.1\r\nHost: {}\r\n{heads}\r\n{more}\r\n\r\n", host()).into_bytes()

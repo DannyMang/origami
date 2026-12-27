@@ -1,5 +1,6 @@
 use crate::{
     Origami,
+    feel::lit,
     knob::{TRACK, rail},
     motion::{ATTRS, EASES, Form, Key, Pull, Row, bend, curve, handle, secs},
     scene::{FOOT, LEAD, lozenge, option, tick, title, track},
@@ -7,8 +8,8 @@ use crate::{
     view::{BAR, BLUE, DIM, GREEN, MUTED, ORANGE, PANEL, PURPLE, RED, RULER, TEXT, card},
 };
 use gpui::{
-    App, Bounds, Context, Div, MouseButton, PathBuilder, Pixels, Window, canvas, div, fill, point, prelude::*, px, relative, rgb, rgba,
-    size,
+    App, Bounds, Context, Div, MouseButton, MouseMoveEvent, PathBuilder, Pixels, Window, canvas, div, fill, point, prelude::*, px,
+    relative, rgb, size,
 };
 use origami_lang::Clip;
 
@@ -206,25 +207,33 @@ impl Origami {
                 "bezier" => k.ease.starts_with("bezier("),
                 e => k.ease.trim_matches(['"', '\'']) == e,
             };
-            option(e.into())
+            lit(option(e.into()), on)
                 .w(relative(0.5))
                 .h(px(22.))
-                .when(on, |d| d.bg(rgba(BLUE << 8 | 0x40)))
                 .on_mouse_down(MouseButton::Left, Self::tap(cx, move |this, _, _| this.ease(e)))
         });
-        let eases: Vec<Div> = eases.collect();
+        let eases: Vec<_> = eases.collect();
         Some(
             card()
                 .absolute()
                 .left(px(x.min(w - self.side - 344.).max(8.)))
-                .top(px(y))
+                .top(px(y.max(8.)))
                 .h(px(CARD))
                 .p(px(10.))
                 .flex()
                 .flex_col()
                 .text_size(px(12.))
                 .occlude()
+                .debug_selector(|| "key-card".into())
+                .capture_any_mouse_down(cx.listener(|this, _, _, _| this.menu = ""))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
+                    if e.dragging() {
+                        this.slide(e.position);
+                        this.watch(cx);
+                        cx.notify();
+                    }
+                }))
                 .child(
                     div()
                         .h(px(18.))

@@ -1,13 +1,14 @@
 use crate::{
     Origami,
     complete::{called, faces},
+    feel::{ENTER, enter, lit, press},
     motion::{ATTRS, Cord, FOLLOWS, Form, Link, Pull, Row, STILL, curve, name, secs},
     ship::hint,
     view::{BAR, BG, BLUE, BORDER, DIM, MUTED, ORANGE, RULER, TEXT, card, tint},
 };
 use gpui::{
-    App, Bounds, Context, Div, MouseButton, MouseDownEvent, PathBuilder, Pixels, Point, ScrollWheelEvent, Window, canvas, deferred, div,
-    fill, point, prelude::*, px, relative, rgb, rgba, size,
+    AnyElement, App, Bounds, Context, Div, MouseButton, MouseDownEvent, PathBuilder, Pixels, Point, ScrollWheelEvent, SharedString,
+    Stateful, Window, canvas, deferred, div, fill, point, prelude::*, px, relative, rgb, rgba, size,
 };
 use origami_engine::tone;
 use origami_lang::{Clip, Kind};
@@ -118,8 +119,8 @@ fn sheet(left: f32, bottom: f32) -> Div {
         .occlude()
 }
 
-pub fn option(label: String) -> Div {
-    div()
+pub fn option(label: String) -> Stateful<Div> {
+    press(div(), SharedString::from(label.clone()))
         .h(px(20.))
         .px_2()
         .flex()
@@ -618,18 +619,19 @@ impl Origami {
             .child(names().overflow_hidden().child(column(cells)))
             .child(time);
         let side = |label: &'static str, graph: bool| {
-            div()
+            press(div(), label)
                 .h_full()
                 .px(px(7.))
                 .flex()
                 .items_center()
                 .cursor_pointer()
+                .hover(|s| s.text_color(rgb(TEXT)))
                 .when(self.graph == graph, |d| d.bg(rgb(BORDER)).text_color(rgb(TEXT)))
                 .on_mouse_down(MouseButton::Left, Self::tap(cx, move |this, _, _| this.graph = graph))
                 .child(label)
         };
         let nudge = |label: &'static str, k: f64| {
-            div()
+            press(div(), SharedString::from(format!("zoom {label}")))
                 .w(px(14.))
                 .flex()
                 .justify_center()
@@ -745,7 +747,8 @@ impl Origami {
             let y = self.floor(window) + top(&self.slots(), (c.z, "-")) + ATTR;
             Some(((c.home as usize).checked_sub(1)?, 128., h - y))
         };
-        (self.menu == "font").then(|| self.roost(window).map(code).or_else(motion))?
+        let clear = |(row, x, bottom): (usize, f32, f32)| (row, x, bottom.min(h - tall - 8.));
+        (self.menu == "font").then(|| self.roost(window).map(code).or_else(motion).map(clear))?
     }
 
     pub fn narrow(&mut self, k: &str, held: bool, window: &Window) -> bool {
@@ -771,24 +774,25 @@ impl Origami {
         true
     }
 
-    pub fn fonts(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
+    pub fn fonts(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (row, left, bottom) = self.fount(window)?;
         let (all, now, want) = (self.shelf(), self.faced(row), &self.sift.0);
         let first = (self.sift.1 as usize).min(all.len().saturating_sub(FACES));
         let items = all.iter().skip(first).take(FACES).map(|name| {
             let pick = name.clone();
-            option(if name.is_empty() { "default".into() } else { name.clone() })
+            let face = option(if name.is_empty() { "default".into() } else { name.clone() });
+            lit(face, stem(name) == now)
                 .flex_none()
                 .whitespace_nowrap()
                 .overflow_hidden()
-                .when(stem(name) == now, |d| d.bg(rgba(BLUE << 8 | 0x40)))
                 .on_mouse_down(MouseButton::Left, Self::tap(cx, move |this, _, _| this.face(row, &pick)))
         });
-        let items: Vec<Div> = items.collect();
+        let items: Vec<_> = items.collect();
         let find = match want.is_empty() {
             true => field("type to filter".into()).text_color(rgb(DIM)),
             false => field(format!("{want}\u{2502}")),
-        };
+        }
+        .cursor_text();
         let note = match all.len() {
             0 => "no font matches \u{b7} backspace widens".to_string(),
             n if n > FACES => format!("{}\u{2013}{} of {n} \u{b7} scroll for more", first + 1, first + FACES),
@@ -800,17 +804,16 @@ impl Origami {
             cx.stop_propagation();
             cx.notify();
         });
-        Some(
-            sheet(left, bottom)
-                .w(px(230.))
-                .on_scroll_wheel(roll)
-                .child(find.h(px(20.)).mb_1())
-                .child(div().h(px(FACES as f32 * 20.)).flex().flex_col().children(items))
-                .child(hint(&note).h(px(18.)).px_2().flex().items_center()),
-        )
+        let list = sheet(left, bottom)
+            .w(px(230.))
+            .on_scroll_wheel(roll)
+            .child(find.h(px(20.)).mb_1())
+            .child(div().h(px(FACES as f32 * 20.)).flex().flex_col().children(items))
+            .child(hint(&note).h(px(18.)).px_2().flex().items_center());
+        Some(enter(list, "font", ENTER, true))
     }
 
-    pub fn wires(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
+    pub fn wires(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let at = self.tie.filter(|_| self.motion && ["follow", "chip"].contains(&self.menu))?;
         let me = self.tl.clips.iter().find(|c| c.z == at.0)?;
         let up = f32::from(window.viewport_size().height) - self.floor(window) - top(&self.slots(), at);
@@ -820,7 +823,13 @@ impl Origami {
                 .iter()
                 .any(|r| r.name == at.1 && matches!(&r.form, Form::Linked(l) if l.wire.is_some()));
             let item = |label: &str, act: fn(&mut Self, (u32, &'static str)), cx: &mut Context<Self>| {
-                option(label.into()).on_mouse_down(MouseButton::Left, Self::tap(cx, move |this, _, _| act(this, at)))
+                option(label.into()).on_mouse_down(
+                    MouseButton::Left,
+                    Self::tap(cx, move |this, _, _| {
+                        this.menu = "";
+                        act(this, at)
+                    }),
+                )
             };
             let maths = match wired {
                 true => vec![item("remove the maths", |this, at| this.wrap(at, None), cx)],
@@ -832,7 +841,7 @@ impl Origami {
             let menu = sheet(128., up)
                 .child(item("go to source", Self::trace, cx))
                 .child(item("break", Self::sever, cx));
-            return Some(menu.children(maths));
+            return Some(enter(menu.children(maths), "chip", ENTER, true));
         }
         let (text, sites) = self.sites();
         let above = self
@@ -847,12 +856,17 @@ impl Origami {
         let lines = named.iter().map(|(c, name)| {
             let from = c.z;
             let picks = both.clone().chain(FOLLOWS[..8].iter().copied()).map(|a| {
-                option(title(a).into())
-                    .text_color(rgb(MUTED))
-                    .on_mouse_down(MouseButton::Left, Self::tap(cx, move |this, _, _| this.bind(at, (from, a))))
+                option(title(a).into()).text_color(rgb(MUTED)).on_mouse_down(
+                    MouseButton::Left,
+                    Self::tap(cx, move |this, _, _| {
+                        this.menu = "";
+                        this.bind(at, (from, a))
+                    }),
+                )
             });
-            let picks: Vec<Div> = picks.collect();
+            let picks: Vec<_> = picks.collect();
             div()
+                .id(("follow", from as usize))
                 .h(px(22.))
                 .px_1()
                 .flex()
@@ -861,12 +875,21 @@ impl Origami {
                 .child(div().w(px(84.)).flex_none().pl_2().overflow_hidden().child(name.clone()))
                 .children(picks)
         });
-        let lines: Vec<Div> = lines.collect();
+        let lines: Vec<_> = lines.collect();
         let head = match lines.is_empty() {
             true => "no named clip is defined above this one in the script".to_string(),
             false => format!("{} follows", title(at.1)),
         };
-        Some(sheet(48., up).child(hint(&head).h(px(18.)).px_2()).children(lines))
+        let room = f32::from(window.viewport_size().height) - up - 8.;
+        let lines = div()
+            .id("follows")
+            .flex()
+            .flex_col()
+            .max_h(px((room - 28.).max(44.)))
+            .overflow_y_scroll()
+            .children(lines);
+        let list = sheet(48., up).child(hint(&head).h(px(18.)).px_2()).child(lines);
+        Some(enter(list, "follow", ENTER, true))
     }
 
     pub fn cable(&self) -> Option<Div> {

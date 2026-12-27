@@ -83,8 +83,8 @@
     must(Math.abs(s) <= DAY && !(some && s <= 0), `${k} takes a time${some ? ' above 0' : ''}, in seconds or "m:ss", up to 24 hours`)
     return s
   }
-  const whole = n => typeof n === 'string' && (String(n >>> 0) === n || digits.test(n))
-  const line = g => new Proxy(g(0), { get: (t, n) => whole(n) ? g(+n) : t[n] })
+  const cell = /^\d+:\d+$/, whole = n => typeof n === 'string' && (String(n >>> 0) === n || digits.test(n))
+  const line = g => new Proxy(g(0, 0), { get: (t, n) => whole(n) ? g(+n, 0) : typeof n === 'string' && cell.test(n) ? g(...n.split(':').map(Number)) : t[n] })
   const spell = (of, p) => `${of.label ?? 'a group'}.${p === 'x' || p === 'y' ? 'pos.' : ''}${p}`
   const unread = (of, p) => {
     const name = spell(of, p)
@@ -440,7 +440,7 @@
     return this[k](...a)
   } })
   const base = { __proto__: null, in: 0, out: null, speed: 1, gain: 1, fade: [0, 0], scale: 1, opacity: 1, rotate: 0, shown: 1, shift: 0, loop: 1 }
-  const leaf = f => line(n => (...a) => { at = n; const d = f.apply(null, a); return clip({ ...d, line: n, home: n, label: L[n] ?? d.label, id: ++N }) })
+  const leaf = f => line((n, col) => (...a) => { at = n; const d = f.apply(null, a); return clip({ ...d, line: n, home: n, col, label: L[n] ?? d.label, id: ++N }) })
   const stem = p => p.split('/').pop().replace(/\.\w+$/, '')
   const swaps = { __proto__: null, position: 'pos', rotation: 'rotate', duration: 'for', muted: 'mute', width: 'scale', height: 'scale' }
   const none = (k, o, only) => {
@@ -620,7 +620,7 @@
     image: file('image', () => ({ video: true, audio: false })),
     text: words('text', 72),
     caption: words('caption', undefined, low, 0.9),
-    captions: line(n => (p, o) => {
+    captions: line((n, col) => (p, o) => {
       at = n
       filed('captions', p)
       const cues = JSON.parse(__read(p, 'captions', n)), t = x => T(x.replace(',', '.'))
@@ -631,7 +631,7 @@
         const where = `captions("${p}") line ${row}: ${a} --> ${z}`, long = t(z) - t(a)
         if (long === 0) return hint(`${where} ends when it starts, so this caption is left out`)
         must(long > 0, `${where} is not a time range like 00:00:01,000 --> 00:00:04,000`)
-        const c = caption[n](s.replace(/<\/?(?:i|b|u|font)(?:\s[^>]*)?>|\{\\[^}]*\}/gi, '').trim(), o)
+        const c = caption[`${n}:${col}`](s.replace(/<\/?(?:i|b|u|font)(?:\s[^>]*)?>|\{\\[^}]*\}/gi, '').trim(), o)
         c.$.cue = true
         return c.at[n](t(a)).for[n](long)
       }).filter(Boolean))
@@ -889,7 +889,7 @@
     if (kid && !within) return
     return {
       line: c.line, kind: c.kind, src: unless(c.src, ''), w: unless(c.kind === 'group' ? W[0] : c.w ?? 0, 0), h: unless(c.kind === 'group' ? W[1] : c.h ?? 0, 0), id: unless(c.id, 0), into: unless(c.into, 0), start: unless(c.start, 0), end: c.end, src_in: unless(c.in, 0), speed: unless(c.speed, 1), z: unless(z, 0),
-      scale: unless(scale, 1), pos, gain: unless(c.gain, 1), fade: zeros(c.fade.slice(0, 2).map(f => Math.min(f, c.end - c.start))), bend: c.fade[2], veils: dims(c), label: c.label, home: unless(c.home, 0), total: unless(c.total ?? 0, 0),
+      scale: unless(scale, 1), pos, gain: unless(c.gain, 1), fade: zeros(c.fade.slice(0, 2).map(f => Math.min(f, c.end - c.start))), bend: c.fade[2], veils: dims(c), label: c.label, home: unless(c.home, 0), col: unless(c.col ?? 0, 0), total: unless(c.total ?? 0, 0),
       video: unless(c.video, true), audio: unless(c.audio, false), size: unless(c.fov ? 18 * W[1] / W[0] / Math.tan(c.fov / 2) : c.size ?? (c.kind === 'text' ? Math.min(...W) * 44 / 1080 : 0), 0), color: unless(c.color ?? '', ''), font: unless(c.font ?? '', ''), face: c.face, grade: c.grade,
       radius: unless(c.radius ?? 0, 0), ends: zeros(c.ends ?? [0, 0, 0, 0]), background: unless(c.background ?? '', ''), align: unless(c.align ?? '', ''), wrap: unless((c.wrap ?? 0) * W[0], 0),
       opacity: unless(opacity, 1), rotate: unless(rotate, 0), shown: unless(shown, 1),
