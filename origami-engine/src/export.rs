@@ -404,8 +404,7 @@ fn graph(
                 false => {
                     let (ox, oy) = (x.rem_euclid(2.), y.rem_euclid(2.));
                     let (at, fps) = (c.start + skip, tl.fps as f64);
-                    let on_grid = ((at * fps).round() / fps - at).abs() < 1e-6;
-                    let (flat, pad, fine, to, grid, soon, even) = match c.kind {
+                    let (flat, pad, fine, to, grid, soon, once) = match c.kind {
                         Kind::Video => {
                             let held = format!("trim=duration={},tpad=stop=2:stop_mode=clone,", len * c.speed);
                             let fine = match lut.is_some() || mask.is_some() || ox + oy > 0. {
@@ -415,16 +414,15 @@ fn graph(
                             let (fr, fd, tb) = rate(&c.src, fps);
                             let (stamps, fit) = Path::new(&c.src).is_file().then(|| probe(&c.src).8).unwrap_or_default();
                             let pace = timing::paced(&stamps, fit, tb * c.speed / fps);
-                            let near = (!stamps.is_empty() && pace.is_none()).then(|| timing::nearest(at, c.speed, fps, (fr, fd, tb), fit));
                             let per = fr / fd * c.speed / fps;
-                            let even = per == 1. && on_grid;
-                            let once = near.is_some() || stamps.is_empty() && even && c.speed == 1.;
+                            let once = if stamps.is_empty() { timing::own(1. / per) } else { pace.is_none() };
+                            let (at, shift) = match once {
+                                true => timing::nearest(at, c.speed, fps, (fr, fd, tb), fit),
+                                false => (at, 0.),
+                            };
                             let up = !once && tb < fps;
                             let to = match once {
-                                true => {
-                                    let from = near.map_or(format!("{at}/TB"), |(from, _)| from.to_string());
-                                    format!("floor((PTS-STARTPTS)/{}+{from}+1e-6)", c.speed)
-                                }
+                                true => format!("floor((PTS-STARTPTS)/{}+{at}/TB+1e-6)", c.speed),
                                 false => {
                                     let (step, lean) = match pace {
                                         None => (fd / fr, 0.),
@@ -439,14 +437,13 @@ fn graph(
                                 false => String::new(),
                             };
                             let pad = format!("tpad=stop=-1:stop_mode=clone,{held}{lift}");
-                            let grid = match (once, near) {
-                                (false, _) => format!(",fps={}:round=up", tl.fps),
-                                (_, Some((_, shift))) if shift > 0. => format!(",setpts=PTS-{shift}"),
-                                _ => String::new(),
+                            let grid = match once {
+                                true => format!(",setpts=PTS-{shift}"),
+                                false => format!(",fps={}:round=up", tl.fps),
                             };
-                            (flat(&c.src), pad, fine, to, grid, !once && (per > 1. || up), once || even)
+                            (flat(&c.src), pad, fine, to, grid, !once && (per > 1. || up), once)
                         }
-                        _ => (String::new(), String::new(), "", format!("(PTS-STARTPTS)/1+{at}/TB+1e-6"), String::new(), false, on_grid),
+                        _ => (String::new(), String::new(), "", format!("(PTS-STARTPTS)/1+{at}/TB+1e-6"), String::new(), false, true),
                     };
                     let [left, top, wide, high] = crate::place::part(c, (tw, th, x, y), (size.0 as usize, size.1 as usize));
                     let input = match (run, c.kind) {
@@ -484,7 +481,7 @@ fn graph(
                     if c.fade.1 > 0. {
                         fades += &format!(",fade=out:st={}:d={}:alpha=1", c.end - c.fade.1, c.fade.1);
                     }
-                    s += &match (soon, even) {
+                    s += &match (soon, once) {
                         (true, _) => fades,
                         (_, true) => fades + &grid,
                         _ => grid + &fades,

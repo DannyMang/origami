@@ -11,20 +11,23 @@ fn ticks(s: f64, tb: f64) -> f64 {
     (us(s) * tb / 1e6).round()
 }
 
-pub fn onset(start: f64, fps: f64) -> f64 {
-    ((start - 1e-6) * fps).ceil() / fps
+pub fn own(gap: f64) -> bool {
+    (gap - 1.).abs() <= 0.01
 }
 
 pub fn paced(stamps: &[(f64, bool)], fit: Option<(f64, f64)>, frame: f64) -> Option<(f64, f64)> {
-    let near = |gap: f64| (gap / frame - 1.).abs() <= 0.01;
-    fit.filter(|(len, _)| !near(*len) && !near((stamps[stamps.len() - 1].0 - stamps[0].0) / (stamps.len() - 1) as f64))
+    fit.filter(|(len, _)| !own(len / frame) && !own((stamps[stamps.len() - 1].0 - stamps[0].0) / (stamps.len() - 1) as f64 / frame))
 }
 
 pub fn nearest(start: f64, speed: f64, fps: f64, (n, d, tb): (f64, f64, f64), fit: Option<(f64, f64)>) -> (f64, f64) {
     match fit {
-        Some(_) => (onset(start, fps) / (1. / tb), 0.),
-        None => (start / (1. / tb), (tb / fps * (1. - fps * d / n / speed).max(0.) / 2.).floor()),
+        Some(_) => ((start * fps + 1e-6).round() / fps, 0.),
+        None => (start, (tb / fps * (1. - fps * d / n / speed).max(0.) / 2.).floor()),
     }
+}
+
+fn land(past: f64, speed: f64, fps: f64, tb: f64, (start, shift): (f64, f64)) -> i64 {
+    (((past / speed + start / (1. / tb) + 1e-6).floor() - shift) * fps / tb).round() as i64
 }
 
 pub fn lattice(stamps: &[(f64, bool)], tb: f64) -> Option<(f64, f64)> {
@@ -83,7 +86,12 @@ fn first(s: f64, (n, d, tb): (f64, f64, f64)) -> f64 {
     }
 }
 
+fn clock(c: &Clip, fps: f64, (n, d, tb): (f64, f64, f64)) -> f64 {
+    if tb == 0. && own(fps * d / n / c.speed) { n / d } else { tb }
+}
+
 pub fn index(c: &Clip, t: f64, fps: f64, (n, d, tb): (f64, f64, f64), dur: f64) -> i64 {
+    let tb = clock(c, fps, (n, d, tb));
     let (rate, per) = (n / d, tb * d / n);
     let frames = if dur > 0. { (dur * rate + 1e-3).round().max(1.) } else { f64::MAX };
     let (step, at, first) = (
@@ -97,15 +105,24 @@ pub fn index(c: &Clip, t: f64, fps: f64, (n, d, tb): (f64, f64, f64), dur: f64) 
         false => (len * rate - 1e-6).ceil(),
     };
     let last = last.min(frames - first) - 1.;
+    let (own, from) = (own(step), nearest(c.start, c.speed, fps, (n, d, tb), None));
+    let tick = |i: f64| match own {
+        true => land(((first + i) * per).round() - (first * per).round(), c.speed, fps, tb, from),
+        false => due(i * (d / n), c, fps),
+    };
     let (k, mut i) = ((t * fps).round() as i64, (at / step - 3.).floor().max(0.));
-    while due((i + 1.) * (d / n), c, fps) <= k {
+    while tick(i + 1.) <= k {
         i += 1.;
+    }
+    while own && i > 0. && tick(i - 1.) == k {
+        i -= 1.;
     }
     (first + i.min(last).max(0.)) as i64
 }
 
 pub fn seam(c: &Clip, t: f64, fps: f64, (n, d, tb): (f64, f64, f64), dur: f64, seq: bool) -> Option<(f64, f64, f64, f64)> {
     let at = |c: &Clip, t: f64| index(c, t, fps, (n, d, tb), dur);
+    let tb = clock(c, fps, (n, d, tb));
     let shown = |p: &[&Clip], k: i64| p.iter().rev().find(|c| live(c, k as f64 / fps)).map(|c| at(c, k as f64 / fps));
     let (a, v, i, first) = (c.src_in, c.speed, at(c, t), |s: f64| first(s, (n, d, tb)) as i64);
     let (b, cut) = (a + (c.end - c.start) * v, |f: i64| a + (f - first(a)) as f64 * d / n);
@@ -195,8 +212,8 @@ pub fn stamp(c: &Clip, t: f64, fps: f64, rate: (f64, f64, f64), stamps: &[(f64, 
             kept.partition_point(|p| tick(p) <= k).max(1) - 1
         }
         None => {
-            let (start, shift) = nearest(c.start, c.speed, fps, rate, fit);
-            let tick = |p: &(f64, bool)| ((((p.0 - from) / c.speed + start + 1e-6).floor() - shift) * fps / tb).round() as i64;
+            let start = nearest(c.start, c.speed, fps, rate, fit);
+            let tick = |p: &(f64, bool)| land(p.0 - from, c.speed, fps, tb, start);
             kept.partition_point(|p| tick(p) < k)
                 .min(kept.partition_point(|p| tick(p) <= k).max(1) - 1)
         }
@@ -212,7 +229,7 @@ mod tests {
     // the preview shows the same frame of a video as the export does, for trimmed, sped-up and slowed clips,
     // for footage whose frame rate differs from the project's and for files timed in milliseconds, once a frame or
     // on an unknown clock, at any speed and start, and each frame is the source frame on screen at its time, counted
-    // from the clip's first
+    // from the clip's first, or the nearest one when about one source frame passes on each frame of the video
     #[test]
     fn frames_match_export() {
         let held = |(start, end, src_in, speed): (f64, f64, f64, f64), fps: f64, rate: (f64, f64, f64), dur: f64, frames: &[i64]| {
@@ -230,11 +247,12 @@ mod tests {
         };
         let see = |span, fps, rate, frames: &[i64]| held(span, fps, rate, 0., frames);
         let (film, thirty, day) = ((30000., 1001., 30000.), (30., 1., 15360.), (24., 1., 12288.));
+        assert_eq!(see((5.975, 7.975, 0., 1.), 30., thirty, &[180, 181, 182]), [1, 2, 3]);
         assert_eq!(
             see((0., 40., 0., 1.), 30., film, &[0, 1, 499, 500, 501, 1199]),
-            [0, 0, 498, 499, 500, 1197]
+            [0, 1, 499, 499, 500, 1198]
         );
-        assert_eq!(see((2., 3.666, 4.334, 1.), 30., film, &[60, 61, 109]), [130, 130, 178]);
+        assert_eq!(see((2., 3.666, 4.334, 1.), 30., film, &[60, 61, 109]), [130, 131, 179]);
         assert_eq!(see((3.666, 4.166, 1.5, 2.), 30., film, &[110, 111, 124]), [45, 47, 73]);
         assert_eq!(
             see((4.166, 6.166, 3., 0.5), 30., film, &[125, 126, 127, 183, 184]),
@@ -279,7 +297,8 @@ mod tests {
         assert_eq!(see((0.12, 0.42, 0., 5.), 30., (24., 1., 24.), &[4, 5, 6, 7, 8]), [1, 5, 9, 13, 17]);
         assert_eq!(see((0., 1., 0., 2.), 30., (30000., 1001., 0.), &[0, 1, 2, 3]), [0, 1, 3, 5]);
         assert_eq!(see((0., 1.2, 0., 5.), 30., (30., 1., 1000.), &[0, 1, 2, 3]), [0, 5, 10, 15]);
-        assert_eq!(see((0., 2., 0., 1.), 30., (30000., 1001., 1000.), &[0, 1, 2, 3]), [0, 0, 1, 2]);
+        assert_eq!(see((0., 2., 0., 1.), 30., (30000., 1001., 1000.), &[0, 1, 2, 3]), [0, 1, 2, 3]);
+        assert_eq!(see((0.2, 0.7, 0.18018, 1.), 30., (30000., 1001., 0.), &[6, 7, 8]), [6, 7, 8]);
     }
 
     // splitting a clip in two leaves every frame of the video looking exactly as it did before the split
