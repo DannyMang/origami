@@ -523,6 +523,25 @@ pub fn flat(src: &str) -> String {
     }
 }
 
+pub fn recolour(src: &str) -> &'static str {
+    let told = if Path::new(src).is_file() {
+        ask(src, &track(src), "stream=width,height,pix_fmt,color_space")
+    } else {
+        String::new()
+    };
+    let said: Vec<&str> = told.lines().next().unwrap_or_default().split(',').collect();
+    let [wide, high, pix, space, ..] = said[..] else {
+        return "";
+    };
+    let over = |n: &str, most: u32| n.parse::<u32>().is_ok_and(|n| n > most);
+    let large = space == "unknown" && (over(wide, 1279) || over(high, 576));
+    match (pix.starts_with("yuv") && space != "bt709", large) {
+        (true, true) => ":in_color_matrix=bt709",
+        (true, false) => ":flags=bicubic+accurate_rnd+full_chroma_int",
+        _ => "",
+    }
+}
+
 pub fn zero(src: &str) -> String {
     ask(src, "v:0", "format=start_time")
 }
