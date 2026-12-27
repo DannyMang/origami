@@ -6,6 +6,7 @@ use crate::{
     full::corners,
     journal,
     keys::stamp,
+    land::Carry,
     lint::Issue,
     quill::trail,
     release::{VERSION, back},
@@ -809,17 +810,15 @@ impl Origami {
                         }),
                     )
                     .on_drag_move(cx.listener(|this, e: &DragMoveEvent<ExternalPaths>, window, cx| {
-                        let over = e.bounds.contains(&e.event.position) && !this.motion && !this.web && !this.posed();
-                        let t = over.then(|| this.at(e.event.position.x, window).max(0.));
                         let paths = e.drag(cx).paths().to_vec();
-                        this.approach(&paths, t, cx);
+                        this.hover(&paths, e.bounds, e.event.position, window, cx);
                     }))
-                    .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
-                        if let Some((t, ..)) = this.landing.take() {
-                            this.land(paths.paths(), t);
-                            cx.notify();
-                        }
+                    .on_drag_move(cx.listener(|this, e: &DragMoveEvent<Carry>, window, cx| {
+                        let paths = [e.drag(cx).0.clone()];
+                        this.hover(&paths, e.bounds, e.event.position, window, cx);
                     }))
+                    .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.alight(paths.paths(), cx)))
+                    .on_drop(cx.listener(|this, held: &Carry, _, cx| this.alight(std::slice::from_ref(&held.0), cx)))
                     .children(body),
             )
             .child(self.grip(false, cx))
@@ -837,7 +836,7 @@ impl Origami {
     }
 
     fn script(&self, focus: Option<&Clip>, rows: usize, cx: &mut Context<Self>) -> Div {
-        let (dial, ledger) = (self.dial(cx), self.ledger(rows, cx));
+        let (dial, ledger, assets) = (self.dial(cx), self.ledger(rows, cx), self.piler(cx));
         let active = focus.map_or(0, |c| c.line as usize);
         let outline = focus.filter(|c| self.sel == Some(c.z)).map_or(vec![], |c| self.outline(c));
         let caret = self.cursor;
@@ -1039,6 +1038,29 @@ impl Origami {
                         .child(arrow),
                 )
         };
+        let on = assets.is_some();
+        let pick = |label: String, lit: bool, id: &'static str| {
+            press(div(), id)
+                .h_full()
+                .flex()
+                .items_center()
+                .gap_2()
+                .cursor_pointer()
+                .hover(|s| s.text_color(rgb(TEXT)))
+                .text_color(rgb(if lit { TEXT } else { DIM }))
+                .when(lit, |d| d.border_b_1().border_color(rgb(BLUE)))
+                .debug_selector(move || id.into())
+                .child(label)
+        };
+        let code = pick(name, !on, "tab-script")
+            .children(self.dirty.then(|| div().size(px(7.)).rounded_full().bg(rgb(TEXT))))
+            .on_mouse_down(MouseButton::Left, Self::touch(cx, |this, _, _, _| this.media.open = false));
+        let media =
+            pick("Assets".into(), on, "tab-assets").on_mouse_down(MouseButton::Left, Self::touch(cx, |this, _, _, cx| this.pile(cx)));
+        let state = div()
+            .text_size(px(11.))
+            .text_color(rgb(if self.dirty { ORANGE } else { DIM }))
+            .child(state);
         div()
             .w(px(self.side))
             .flex_none()
@@ -1047,18 +1069,13 @@ impl Origami {
             .border_l_1()
             .border_color(rgb(BORDER))
             .child(
-                tab(name)
-                    .gap_2()
+                tab(code)
+                    .gap_3()
                     .pr(px(6.))
-                    .children(self.dirty.then(|| div().size(px(7.)).rounded_full().bg(rgb(TEXT))))
+                    .child(media)
                     .child(div().flex_1())
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(rgb(if self.dirty { ORANGE } else { DIM }))
-                            .child(state),
-                    )
-                    .child(dial),
+                    .child(state)
+                    .children((!on).then_some(dial)),
             )
             .children(self.clash.then(|| {
                 let pick = |label: &'static str, mine: bool| {
@@ -1155,12 +1172,13 @@ impl Origami {
                     .child(step("\u{203a}", true))
             }))
             .children(ledger)
+            .children(assets)
             .child(
                 div()
                     .flex_1()
                     .min_h_0()
                     .overflow_hidden()
-                    .when(self.comparing(), |d| d.hidden())
+                    .when(self.comparing() || on, |d| d.hidden())
                     .pt_2()
                     .text_size(px(self.prefs.font))
                     .when(self.mouse, |d| d.cursor_text())
@@ -1645,6 +1663,7 @@ impl Render for Origami {
         .children(self.keyed(window, cx))
         .children(self.fonts(window, cx))
         .children(self.actions(window, cx))
+        .children(self.vista(window, cx))
         .children(self.wires(window, cx))
         .children(self.cable())
         .children(self.tip(window).map(|(at, tip, text)| {

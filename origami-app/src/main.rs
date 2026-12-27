@@ -20,6 +20,7 @@ mod keys;
 mod knob;
 mod land;
 mod lint;
+mod media;
 mod menu;
 mod merge;
 mod motion;
@@ -146,6 +147,8 @@ struct Origami {
     hit: usize,
     modes: [bool; 3],
     peek: Option<peek::Peek>,
+    brood: peek::Brood,
+    media: media::Media,
     scout: Arc<Mutex<Preview>>,
     eyeing: bool,
     seeker: Option<regex::Regex>,
@@ -780,6 +783,8 @@ impl Origami {
         if self.creep(window) || self.dwell() || self.hint.due() || self.lit().is_some() {
             cx.notify();
         }
+        self.repile(cx);
+        self.brew(cx);
         self.gaze(cx);
         if !(window.is_window_active() || self.busy || self.rough || self.player.is_some())
             && let Ok(mut preview) = self.preview.try_lock()
@@ -870,11 +875,12 @@ impl Origami {
         {
             let (key, path, t) = self.jobs.remove(i);
             let native = self.tl.clips.iter().any(|c| c.native && c.src == path);
+            let (w, h) = if key.ends_with("@tile") { (352, 200) } else { (176, 100) };
             self.loading += 1;
             cx.spawn(async move |this, cx| {
                 let load = async move {
                     match t {
-                        Some(t) => thumb(&path, t, 176, 100, native).map(|px| Asset::Thumb(bitmap(px, 176, 100))),
+                        Some(t) => thumb(&path, t, w, h, native).map(|px| Asset::Thumb(bitmap(px, w, h))),
                         None => Some(Asset::Wave(peaks(&path))),
                     }
                 };
@@ -950,6 +956,8 @@ fn fresh(focus: FocusHandle, recent: Vec<PathBuf>) -> Origami {
         hit: 0,
         modes: [false; 3],
         peek: None,
+        brood: Default::default(),
+        media: Default::default(),
         scout: Arc::default(),
         eyeing: false,
         seeker: None,

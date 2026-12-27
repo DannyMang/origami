@@ -64,7 +64,7 @@ pub fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
-fn zone(t: u64) -> i64 {
+pub fn zone(t: u64) -> i64 {
     let mut kept = ZONE.lock().unwrap();
     if kept.0 != t / 3600 {
         let s = crash::reply(Command::new("/bin/date").args(["-r", &t.to_string(), "+%z"]));

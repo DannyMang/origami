@@ -1,23 +1,53 @@
 use crate::{
     Asset, Origami, bitmap,
-    feel::{ENTER, enter, press},
+    feel::{ENTER, calm, enter, press},
     keys::stamp,
     knob::groove,
-    view::{BG, BLUE, BORDER, DIM, GREEN, INK, TEXT, card},
+    land::{call, kind},
+    view::{BG, BLUE, BORDER, DIM, GREEN, INK, MUTED, TEXT, card},
     voice::defined,
 };
 use gpui::{
-    AnyElement, App, Bounds, Context, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, PathBuilder, Pixels, RenderImage,
+    AnyElement, App, Bounds, Context, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, PathBuilder, Pixels, RenderImage,
     StyledImage, Window, canvas, div, img, point, prelude::*, px, rgb, rgba,
 };
 use origami_engine::{Player, Preview, footprint};
 use origami_lang::{Clip, Kind, Timeline};
-use std::{sync::Arc, time::Instant};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 const WIDE: f32 = 278.;
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum Hold {
+    Pinned,
+    Loose,
+    Tile,
+}
+
+#[derive(Default)]
+pub struct Brood {
+    over: Option<(Facts, Instant)>,
+    due: bool,
+    left: Option<Instant>,
+    card: bool,
+}
+
+#[derive(Clone)]
+pub struct Facts {
+    pub path: PathBuf,
+    pub size: String,
+    pub place: String,
+    pub top: f32,
+}
+
 pub struct Peek {
     row: usize,
+    facts: Option<Facts>,
+    hold: Hold,
     tl: Arc<Timeline>,
     t: f64,
     run: Option<(Instant, f64, Option<Player>)>,
@@ -28,9 +58,15 @@ pub struct Peek {
 }
 
 impl Peek {
+    fn wide(&self) -> f32 {
+        if self.facts.is_some() { 256. } else { WIDE }
+    }
+
     fn new(row: usize, tl: Timeline) -> Self {
         Self {
             row,
+            facts: None,
+            hold: Hold::Pinned,
             tl: Arc::new(tl),
             t: 0.,
             run: None,
@@ -87,8 +123,96 @@ impl Origami {
         .detach();
     }
 
+    pub fn regards(&self, path: &Path) -> bool {
+        let open = |p: &Peek| p.facts.as_ref().is_some_and(|f| f.path == path);
+        self.peek.as_ref().is_some_and(open)
+    }
+
+    pub fn nears(&mut self, facts: Facts, on: bool) {
+        let b = &mut self.brood;
+        if on {
+            (b.over, b.due) = (Some((facts, Instant::now())), true);
+        } else if b.over.as_ref().is_some_and(|o| o.0.path == facts.path) {
+            (b.over, b.due, b.left) = (None, false, Some(Instant::now()));
+        }
+    }
+
+    pub fn brew(&mut self, cx: &mut Context<Self>) {
+        if !self.media.open {
+            self.brood = Brood::default();
+            return;
+        }
+        let tiles = self.prefs.assets == 2;
+        let still = self.menu.is_empty() && !self.posed() && !cx.has_active_drag();
+        if self.eyeing {
+            return;
+        }
+        let loose = self.peek.as_ref().is_some_and(|p| p.hold != Hold::Pinned);
+        if !still && loose {
+            return self.blink(cx);
+        }
+        let wait = Duration::from_millis(match (tiles, loose) {
+            (true, _) => 120,
+            (_, true) => 80,
+            _ => 450,
+        });
+        let due = self.brood.due && still && !(tiles && calm());
+        let over = self.brood.over.as_ref().filter(|o| due && o.1.elapsed() > wait);
+        if let Some(facts) = over.map(|o| o.0.clone()) {
+            self.brood.due = false;
+            if (loose || self.peek.is_none()) && !self.regards(&facts.path) {
+                self.regard(facts, if tiles { Hold::Tile } else { Hold::Loose }, cx);
+            }
+        }
+        let back = self.brood.over.as_ref().is_some_and(|o| self.regards(&o.0.path));
+        if self.brood.left.is_some_and(|l| l.elapsed() > Duration::from_millis(200)) {
+            self.brood.left = None;
+            if loose && !back && !self.brood.card {
+                self.blink(cx);
+                cx.notify();
+            }
+        }
+    }
+
+    pub fn playing(&self, path: &Path) -> Option<Arc<RenderImage>> {
+        let shown = |p: &&Peek| p.hold == Hold::Tile && p.facts.as_ref().is_some_and(|f| f.path == path);
+        self.peek.as_ref().filter(shown)?.image.clone()
+    }
+
+    pub fn regard(&mut self, facts: Facts, hold: Hold, cx: &mut Context<Self>) {
+        if self.regards(&facts.path) {
+            return match self.peek.as_mut().filter(|p| p.hold != Hold::Pinned) {
+                Some(p) => (p.hold, p.run, p.facts) = (Hold::Pinned, None, Some(facts)),
+                None => self.blink(cx),
+            };
+        }
+        let script = self.script.clone();
+        let dir = script.parent().unwrap_or(&script);
+        let code = kind(&facts.path)
+            .filter(|kind| *kind != "captions")
+            .map(|kind| call(&facts.path, kind, dir, 1.));
+        cx.spawn(async move |this, cx| {
+            let seen = async move { origami_lang::peek(&script, &code?, footprint).ok() };
+            let tl = cx.background_executor().spawn(seen).await;
+            this.update(cx, |this, cx| {
+                let near = this.brood.over.as_ref().is_some_and(|o| o.0.path == facts.path);
+                if hold != Hold::Pinned && !near {
+                    return;
+                }
+                this.blink(cx);
+                let mut peek = Peek::new(0, tl.unwrap_or_default());
+                (peek.facts, peek.hold) = (Some(facts), hold);
+                peek.run = (hold == Hold::Tile).then(|| (Instant::now(), 0., None));
+                this.peek = Some(peek);
+                cx.notify();
+            })
+        })
+        .detach();
+    }
+
     pub fn blink(&mut self, cx: &mut Context<Self>) {
         let Some(p) = self.peek.take() else { return };
+        self.brood.card = false;
         if let Some(image) = p.image {
             cx.drop_image(image, None);
         }
@@ -108,7 +232,8 @@ impl Origami {
         }
         let fps = p.tl.fps.max(1) as f64;
         let want = (p.t * fps).round() as i64;
-        if p.busy || p.shown == Some(want) && (!p.rough || self.eyeing) || !p.tl.clips.iter().any(|c| c.video) {
+        let seen = |c: &Clip| c.video || c.kind == Kind::Image;
+        if p.busy || p.shown == Some(want) && (!p.rough || self.eyeing) || !p.tl.clips.iter().any(seen) {
             return;
         }
         p.busy = true;
@@ -156,10 +281,17 @@ impl Origami {
     }
 
     fn perch(&self, window: &Window) -> Option<(f32, f32)> {
-        let p = self.peek.as_ref()?;
-        let y = self.line_y(p.row)?;
+        let p = self.peek.as_ref().filter(|p| p.hold != Hold::Tile)?;
         let (w, h) = (f32::from(window.viewport_size().width), f32::from(window.viewport_size().height));
-        let tall = if p.tl.clips.iter().any(|c| c.video) { 230. } else { 130. };
+        let tall = match p.tl.clips.first() {
+            Some(c) if c.video || c.kind == Kind::Image => 230.,
+            Some(_) => 130.,
+            None => 0.,
+        };
+        if let Some(f) = &p.facts {
+            return Some((w - self.side - 288., f.top.min(h - 158. - tall).max(0.)));
+        }
+        let y = self.line_y(p.row)?;
         Some((
             (w - self.side + self.gutter()).min(w - WIDE - 26.),
             if y + self.row() + tall > h - 28. {
@@ -174,15 +306,22 @@ impl Origami {
         let Some((left, _)) = self.perch(window) else { return };
         if let Some(p) = self.peek.as_mut() {
             let end = (p.tl.duration - 1. / p.tl.fps.max(1) as f64).max(0.);
-            (p.run, p.t) = (None, (((f32::from(x) - left - 11.) / WIDE) as f64 * p.tl.duration).clamp(0., end));
+            (p.run, p.t) = (
+                None,
+                (((f32::from(x) - left - 11.) / p.wide()) as f64 * p.tl.duration).clamp(0., end),
+            );
         }
     }
 
     pub fn peep(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.media.open && self.peek.as_ref().is_some_and(|p| p.facts.is_some()) {
+            self.blink(cx);
+        }
         let (left, top) = self.perch(window)?;
-        let c = self.peek.as_ref()?.tl.clips.first()?.clone();
-        let bars: Vec<f32> = match self.asset(c.src.clone(), &c.src, None).filter(|_| !c.video) {
-            Some(Asset::Wave(w)) => {
+        let c = self.peek.as_ref()?.tl.clips.first().cloned();
+        let sound = c.as_ref().filter(|c| !c.video && c.kind != Kind::Image);
+        let bars: Vec<f32> = match sound.and_then(|c| Some((c, self.asset(c.src.clone(), &c.src, None)?))) {
+            Some((c, Asset::Wave(w))) => {
                 let b = (((c.src_in + c.end * c.speed) * 20.) as usize).min(w.len());
                 let part = &w[((c.src_in * 20.) as usize).min(b)..b];
                 part.chunks((part.len() / 139).max(1))
@@ -192,7 +331,7 @@ impl Origami {
             _ => vec![],
         };
         let p = self.peek.as_ref()?;
-        let done = (p.t / p.tl.duration.max(0.001)) as f32;
+        let (wide, done) = (p.wide(), (p.t / p.tl.duration.max(0.001)) as f32);
         let wave = move |b: Bounds<Pixels>, _, window: &mut Window, _: &mut App| {
             let w = b.size.width / bars.len().max(1) as f32;
             for (i, bar) in bars.iter().enumerate() {
@@ -209,22 +348,27 @@ impl Origami {
                 }
             }
         };
-        let media = match (c.video, &p.image) {
-            (true, Some(i)) => div().h(px(156.)).child(img(i.clone()).size_full().object_fit(ObjectFit::Cover)),
-            (true, None) => div().h(px(156.)).bg(rgb(BG)),
+        let tall = px((wide * 0.5625).floor());
+        let media = c.as_ref().map(|_| match (sound.is_none(), &p.image) {
+            (true, Some(i)) => {
+                let poster = div().h(tall).debug_selector(|| "peek-poster".into());
+                poster.child(img(i.clone()).size_full().object_fit(ObjectFit::Cover))
+            }
+            (true, None) => div().h(tall).bg(rgb(BG)),
             _ => div().h(px(56.)).child(canvas(|_, _, _| (), wave).size_full()),
-        };
+        });
         let play = press(div(), "peek-press")
             .size(px(24.))
             .flex_none()
             .rounded_full()
             .bg(rgb(BORDER))
-            .hover(|s| s.bg(rgb(DIM)).text_color(rgb(INK)))
             .flex()
             .items_center()
             .justify_center()
             .text_size(px(10.))
             .cursor_pointer()
+            .hover(|s| s.bg(rgb(DIM)).text_color(rgb(INK)))
+            .debug_selector(|| "peek-play".into())
             .child(if p.run.is_some() { "||" } else { "\u{25b6}" })
             .on_mouse_down(MouseButton::Left, Self::touch(cx, |this, _, _, _| this.eye()));
         let bar = div()
@@ -239,16 +383,58 @@ impl Origami {
                     this.scan(e.position.x, window);
                 }),
             )
-            .child(groove(done * WIDE, rgb(BLUE)).w_full());
-        let about = match c.video {
+            .child(groove(done * wide, rgb(BLUE)).w_full());
+        let about = c.as_ref().filter(|_| p.facts.is_none()).map(|c| match c.video {
             true => format!("{}\u{d7}{}{}", c.w, c.h, if c.audio { " \u{b7} sound" } else { "" }),
             false => c.src.rsplit('/').next().unwrap_or_default().to_string(),
-        };
+        });
+        let runs = c.as_ref().filter(|c| c.kind != Kind::Image).map(|_| {
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(play)
+                .child(format!("{} / {}", stamp(p.t), stamp(p.tl.duration)))
+                .child(div().flex_1())
+                .children(about.map(|about| div().text_color(rgb(DIM)).whitespace_nowrap().child(about)))
+        });
+        let facts = p.facts.as_ref().map(|f| {
+            let fact = |label: &'static str, value: String| {
+                let row = div().flex().gap(px(8.));
+                row.child(div().w(px(64.)).flex_none().text_color(rgb(MUTED)).child(label))
+                    .child(div().min_w_0().truncate().child(value))
+            };
+            let secs = p.tl.duration.round() as u64;
+            let long = runs.is_some().then(|| fact("Length", format!("{}:{:02}", secs / 60, secs % 60)));
+            let seen = c.as_ref().filter(|_| sound.is_none());
+            let name = f.path.file_name().unwrap_or_default().to_string_lossy().to_string();
+            let name = div()
+                .min_w_0()
+                .truncate()
+                .text_size(px(14.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(name);
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .when(c.is_some(), |d| d.pt(px(10.)).border_t_1().border_color(rgb(BORDER)))
+                .debug_selector(|| "peek-facts".into())
+                .child(div().pb(px(4.)).flex().items_center().gap(px(4.)).child(name))
+                .children(long)
+                .children(seen.map(|c| fact("Picture", format!("{} \u{d7} {}", c.w, c.h))))
+                .child(fact("Size", f.size.clone()))
+                .child(fact(if f.place.contains('/') { "Folder" } else { "Modified" }, f.place.clone()))
+        });
         let shown = card()
+            .id("peek")
+            .on_hover(cx.listener(|this, on: &bool, _, _| {
+                (this.brood.card, this.brood.left) = (*on, (!on).then(Instant::now));
+            }))
             .absolute()
             .left(px(left))
             .top(px(top))
-            .w(px(WIDE + 22.))
+            .w(px(wide + 22.))
             .p(px(10.))
             .flex()
             .flex_col()
@@ -270,18 +456,10 @@ impl Origami {
                     cx.notify();
                 }),
             )
-            .child(media.rounded(px(3.)).overflow_hidden())
-            .child(bar)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(play)
-                    .child(format!("{} / {}", stamp(p.t), stamp(p.tl.duration)))
-                    .child(div().flex_1())
-                    .child(div().text_color(rgb(DIM)).whitespace_nowrap().child(about)),
-            );
+            .children(media.map(|media| media.rounded(px(3.)).overflow_hidden()))
+            .children(runs.is_some().then_some(bar))
+            .children(runs)
+            .children(facts);
         Some(enter(div().absolute().top_0().left_0().child(shown), "peek-enter", ENTER, true))
     }
 }
