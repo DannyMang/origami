@@ -3041,7 +3041,7 @@ file tone.mov
     }
 
     // a reversed video shows its frames in the exact opposite order, in the preview and in an export alike: for
-    // 24 and 60 frames a second footage in a 30 frames a second project, trimmed and sped up, and in every repeat
+    // 24, 30 and 60 frames a second footage in a 30 frames a second project, trimmed and sped up, and in every repeat
     // of a loop; with fps its steps still count from the clip's start, and two reverses change nothing; a clip
     // cut short by for or by its group shows the start of the whole backwards play; a file with B-frames played
     // back from its last frame, one with uneven frame times and a trim past the file's end mirror too, and a clip
@@ -3050,7 +3050,7 @@ file tone.mov
     fn reversed_videos_mirror_their_frames() {
         let _tidy = TIDY.read();
         let dir = scratch("reverse");
-        for rate in [24, 60] {
+        for rate in [24, 30, 60] {
             let lum = "16+8*if(lt(X,32),mod(N,12),floor(N/12))";
             let src = format!("color=black:s=64x36:r={rate}:d=2,format=yuv420p,geq=lum='{lum}':cb=128:cr=128");
             film(&dir.join(format!("c{rate}.mp4")), &src, &["-c:v", "mpeg4", "-q:v", "2", "-g", "12"]);
@@ -3110,7 +3110,7 @@ file tone.mov
         );
         let fits = ["c24", "f24", "u24"].map(|f| probe(&dir.join(format!("{f}.mp4")).to_string_lossy()).8.1.is_some());
         assert_eq!(fits, [false, true, false]);
-        for (file, speed) in ["c24", "f24", "u24"].into_iter().flat_map(|f| [0.5, 1., 2.].map(|v| (f, v))) {
+        for (file, speed) in ["c24", "c30", "f24", "u24"].into_iter().flat_map(|f| [0.5, 1., 2.].map(|v| (f, v))) {
             for (from, at) in [("0", 0.), ("0.5", 0.5), ("0.316333", 0.317)] {
                 let clip = format!("stack(color('#000').for(3), video('{file}.mp4').trim(0.5, 1.5).speed({speed})");
                 let (mut plain, back) = (

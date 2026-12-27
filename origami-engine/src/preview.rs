@@ -4348,6 +4348,9 @@ mod tests {
         for (name, rate, times, more) in [
             ("n24", "24", "", &[][..]),
             ("n25", "25", "", &[]),
+            ("n30", "30", "", &[]),
+            ("n2997", "30000/1001", "", &[]),
+            ("avi", "30000/1001", "", &["-f", "avi"]),
             ("n60", "60", "", &[]),
             ("uneven", "90000", uneven, &clock),
         ] {
@@ -4366,9 +4369,10 @@ mod tests {
         }
     }
 
-    // footage at another frame rate, sped up, unevenly timed or starting after its sound keeps its frames when a dissolve
-    // is put beside it, trimmed between two of its frames too, and the export shows what the preview shows, with spare
-    // and with held frames in the dissolve
+    // footage at any frame rate, sped up, unevenly timed, in an AVI or starting after its sound keeps its frames when a
+    // dissolve is put beside it, trimmed between two of its frames and cut between two of the project's too, and the
+    // export shows what the preview shows, with spare and with held frames in the dissolve; an AVI's trim starts on the
+    // nearest frame, so it is compared with itself only
     #[test]
     fn frame_rates_mix_with_dissolves_and_late_videos() {
         let _tidy = TIDY.read();
@@ -4378,15 +4382,20 @@ mod tests {
         let digit = |lum: u8| (lum as f64 * 219. / 255. / 10.).round() as i64;
         let read = |[a, b]: &[u8; 2]| digit(*a) + 16 * digit(*b) - 1;
         let out = path("out.mp4");
-        for name in ["n24", "n25", "n60", "uneven"] {
+        for name in ["n24", "n25", "n30", "n2997", "avi", "n60", "uneven"] {
             for (fps, a, b) in [
                 (30, "v.trim(1.01, 2.01)", "v.trim(2.51, 3.51)"),
                 (30, "v.trim(0.52, 2.52).speed(2)", "v.trim(1.03, 3.03).speed(2)"),
                 (30, "v.trim(2.9, 3.9)", "v.trim(0, 1)"),
+                (30, "v.trim(1.01, 2.025)", "v.trim(2.51, 3.51)"),
                 (24, "v.trim(1.01, 2.01)", "v.trim(2.51, 3.51)"),
             ] {
+                if name == "avi" && fps == 24 {
+                    continue;
+                }
                 let mut all: Vec<Vec<i64>> = vec![];
-                for file in [name.to_string(), format!("late-{name}")] {
+                let files = [name.to_string(), format!("late-{name}")];
+                for file in files.iter().take(if name == "avi" { 1 } else { 2 }) {
                     let mixed = fps * 3 / 4 - 1..fps * 5 / 4 + 1;
                     for mix in ["", "dissolve(0.5), "] {
                         let head = format!("settings({{ size: [64, 36], fps: {fps} }})\nconst v = video('{file}.mp4').mute()");
@@ -4422,7 +4431,19 @@ mod tests {
         coded(&dir, "288");
         let digit = |lum: u8| (lum as f64 * 219. / 255. / 10.).round() as i64;
         let out = dir.join("out.mp4").to_string_lossy().to_string();
-        for name in ["n24", "n60", "uneven", "late-n24", "late-n60", "late-uneven"] {
+        for name in [
+            "n24",
+            "n30",
+            "n2997",
+            "avi",
+            "n60",
+            "uneven",
+            "late-n24",
+            "late-n30",
+            "late-n2997",
+            "late-n60",
+            "late-uneven",
+        ] {
             let mut copies = 0;
             for (fps, a, b) in [
                 (30, "trim(1.01, 2.01)", "trim(2.51, 3.51)"),
