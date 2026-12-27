@@ -3330,6 +3330,21 @@ mod tests {
         let side = [&["-display_rotation", "90", "-i", &wide][..], &words("-map 1:v -c copy")].concat();
         film(&dir.join("side.mkv"), src, &side);
         made("near.mp4", src, "-c:v mpeg4 -q:v 2 -g 12");
+        let close = "-c:v hevc_videotoolbox -allow_sw 1 -profile:v main10 -pix_fmt p010le -b:v 4M -g 12 -tag:v hvc1 -color_range pc";
+        made("close.mov", src, close);
+        let turns = [
+            ("deep", "90"),
+            ("deep", "180"),
+            ("deep", "270"),
+            ("close", "90"),
+            ("close", "180"),
+            ("close", "270"),
+        ];
+        for (base, turn) in turns {
+            let file = dir.join(format!("{base}.mov")).to_string_lossy().to_string();
+            let copy = [&["-display_rotation", turn, "-i", &file][..], &words("-map 1:v -c copy")].concat();
+            film(&dir.join(format!("{base}{turn}.mov")), src, &copy);
+        }
         let turned = |file: &str, from: usize, turn: &str| {
             let cut = format!("trim({from} / 24, {} / 24){turn}", from + 96);
             let text = format!("settings({{ size: [64, 36], fps: 24 }})\nvideo('{file}').{cut}");
@@ -3351,9 +3366,15 @@ mod tests {
             ("old.avi", 97),
             ("side.mkv", 180),
             ("near.mp4", 180),
+            ("deep90.mov", 180),
+            ("deep180.mov", 180),
+            ("deep270.mov", 180),
+            ("close90.mov", 180),
+            ("close180.mov", 180),
+            ("close270.mov", 180),
         ] {
             let (plain, back) = (turned(file, from, ""), turned(file, from, ".reverse()"));
-            let slow = ["side.mkv", "near.mp4"].contains(&file);
+            let slow = ["side.mkv", "near.mp4"].contains(&file) || file.starts_with("close");
             assert!(slow || make(&back.clips[0], |_| false).is_none(), "{file}");
             let mut done = vec![];
             let copy = make(&back.clips[0], |part| {
