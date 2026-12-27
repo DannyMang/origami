@@ -52,6 +52,7 @@ What changed in each version of Origami. The launch screen shows the version you
 - Playback started inside a sound's fade-out is as quiet as the export there. Before, it started at full level.
 - Fades show on the timeline as a curve on the clip. Point at a clip and drag the dot on the curve sideways to change the fade's length, or up and down to bend it. Dragging a dot in from a corner makes a fade. In a script, two more numbers bend a fade, as in `.fade(1, 2, 0.7, 0.3)`; without them it stays a straight line.
 - HEVC videos that are rotated, as phones record portrait, or marked as HDR10 or Dolby Vision export. Before, an export of only cuts, titles and colour stopped with "No such filter".
+- Rotated 10-bit HEVC videos, as phones record HDR portrait, show upright in the preview, in thumbnails and in exports. Before, the preview, thumbnails and exports with 3D, dissolves or turned shapes showed them on their side and stretched.
 - The Editor docs are split in two: Editor, and Shortcuts and settings.
 
 ## 0.4.0 (Dec 18, 2026)
