@@ -1007,7 +1007,8 @@ mod tests {
         assert_eq!(view.update(cx, |o, _| o.lines[4].clone()), "    v.trims(0, 4),");
     }
 
-    // footage can be split where the first piece is exactly 0.04 seconds of it, the shortest a split may leave
+    // footage can be split where a piece is exactly 0.04 seconds of it, the shortest a split may leave: the first
+    // piece, and either piece of a reversed clip
     #[gpui::test]
     fn splits_leave_the_shortest_piece(cx: &mut TestAppContext) {
         let (view, cx) = open(cx, "shortest");
@@ -1037,6 +1038,21 @@ mod tests {
                 assert_eq!((o.lines.join("\n"), o.note.as_str()), (code(cut), ""));
             });
             assert_eq!(sync(&view, cx).len(), z as usize + 2);
+        }
+        let code = |item: &str| format!("settings({{ fps: 25 }})\nconst w = video(\"w.mp4\")\ncat(\n  {item}\n)");
+        for (frame, cut) in [
+            (1., "w.trim(3.160, 3.200).reverse(),\n  w.trim(0.200, 3.160).reverse()"),
+            (74., "w.trim(0.240, 3.200).reverse(),\n  w.trim(0.200, 0.240).reverse()"),
+        ] {
+            let whole = code("w.trim(0.2, 3.2).reverse()");
+            view.update(cx, |o, _| o.lines = whole.lines().map(String::from).collect());
+            sync(&view, cx);
+            view.update(cx, |o, _| {
+                (o.t, o.sel) = (frame / 25., Some(0));
+                o.split();
+                assert_eq!((o.lines.join("\n"), o.note.as_str()), (code(cut), ""));
+            });
+            assert_eq!(sync(&view, cx).len(), 2);
         }
     }
 
