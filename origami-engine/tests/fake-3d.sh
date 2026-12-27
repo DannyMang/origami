@@ -25,6 +25,10 @@ case "$src" in
     wait
     ;;
 esac
+case "$src" in
+*count*) light="r='8*N':g='8*N':b='8*N'" ;;
+*) light="r='255*lt(X,W/2-1)':g=0:b=0" ;;
+esac
 echo "frame 1 $n"
 "$(text ffmpeg "$2")" -v error -y -f lavfi -i "color=black:s=$size:r=$fps,format=gray16le,geq=lum='32768*lt(X,W/2-1)'" \
     -frames:v "$n" -c:v ffv1 -pix_fmt gray16le "$out.part.mkv" || exit 1
@@ -34,7 +38,7 @@ grep -o '"shade":"[^"]*"' "$2" | cut -d'"' -f4 | while read -r shade; do
         -frames:v "$n" -c:v ffv1 -pix_fmt gray16le "$out.part.mkv" || exit 1
     mv "$out.part.mkv" "$shade"
 done
-"$(text ffmpeg "$2")" -v error -y -f lavfi -i "color=red:s=$size:r=$fps,format=rgba,geq=r='255*lt(X,W/2-1)':g=0:b=0:a='255*lt(X,W/2-1)'" \
+"$(text ffmpeg "$2")" -v error -y -f lavfi -i "color=red:s=$size:r=$fps,format=rgba,geq=$light:a='255*lt(X,W/2-1)'" \
     -frames:v "$n" -c:v prores_ks -profile:v 4444 -pix_fmt yuva444p10le "$out.part.mov" || exit 1
 mv "$out.part.mov" "$out"
 echo "frame $n $n"

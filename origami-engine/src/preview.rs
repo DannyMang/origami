@@ -10,8 +10,8 @@ use crate::{
         unrolled, wider, wipe,
     },
     place::{
-        alpha, drifts, frozen, grown, held, inky, leaps, level, live, mixes, nth, part, place, plain, seat, sees, stays, steady, tame,
-        unmoved, unseen, values, within,
+        alpha, drifts, frozen, grown, held, inky, leaps, level, live, mixes, nth, part, passed, place, plain, seat, sees, stays, steady,
+        tame, unmoved, unseen, values, within,
     },
     rewind::{Via, copy},
     shade::{Lamp, Lens, Map, Sheds, Up, inked, up},
@@ -2714,9 +2714,15 @@ impl Preview {
         let sides = maps.iter().map(|n| (name(&shade(&file, *n)), (SIDE, SIDE)));
         let sides: Vec<(String, (usize, usize))> = [(name(&deep(&file)), size)].into_iter().chain(sides).collect();
         self.filmed.extend(sides.iter().map(|s| s.0.clone()).chain([name(&file)]));
+        let fps = tl.fps as f64;
+        let (first, lead) = (crate::place::opens(c, fps), (c.handles.0 * fps).round());
+        let t = (first + passed(c, t, fps)) / fps;
         let mut flat = Clip {
             kind: Kind::Video,
             src: name(&file),
+            start: (first - lead) / fps,
+            step: 0.,
+            handles: (lead / fps, c.handles.1),
             w: 0,
             h: 0,
             src_in: 0.,
