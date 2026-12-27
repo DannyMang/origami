@@ -1057,6 +1057,13 @@ impl Origami {
             .on_mouse_down(MouseButton::Left, Self::touch(cx, |this, _, _, _| this.media.open = false));
         let media =
             pick("Assets".into(), on, "tab-assets").on_mouse_down(MouseButton::Left, Self::touch(cx, |this, _, _, cx| this.pile(cx)));
+        let media = media
+            .drag_over::<ExternalPaths>(|s, _, _, _| s.text_color(rgb(TEXT)).bg(rgba(BLUE << 8 | 0x33)))
+            .on_drag_move(cx.listener(|this, e: &DragMoveEvent<ExternalPaths>, _, cx| this.beckon(e, cx)))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                this.pile(cx);
+                this.ingest(paths.paths().to_vec(), None, cx);
+            }));
         let state = div()
             .text_size(px(11.))
             .text_color(rgb(if self.dirty { ORANGE } else { DIM }))
