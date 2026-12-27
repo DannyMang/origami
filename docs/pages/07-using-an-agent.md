@@ -22,6 +22,16 @@ codex mcp add origami --url http://127.0.0.1:47600/mcp
 
 Any agent that speaks MCP over HTTP can use the same address. It answers only while Origami is open.
 
+## Without the app
+
+An agent can also read one script while Origami is closed. Claude Code starts the server itself; give it the full path of your script:
+
+```sh
+claude mcp add origami-script -- /Applications/Origami.app/Contents/MacOS/origami mcp ~/Movies/trip/edit.js
+```
+
+It answers `get_guide`, `get_project`, `get_timeline`, `get_frame` and `get_comments` for that script. There is no playhead or selected clip, and it cannot answer a comment.
+
 ## Change the port
 
 When another program already uses the port, Help › Copy Agent Setup Command says "no agent can connect" and copies nothing.
