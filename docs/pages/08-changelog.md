@@ -4,6 +4,10 @@ What changed in each version of Origami. The launch screen shows the version you
 
 ## Next (not yet released)
 
+### Dec 27
+
+- An Assets tab beside the script lists the project's videos, sounds, pictures and captions, as Compact, Detailed or Gallery. Rest on one to preview it, drag it onto the timeline to use it, and Import… to copy files into the project. See [Assets](editor.html#assets).
+
 ### Dec 19
 
 - The project's name at the top left of a window opens a list of this project, the projects opened recently and Open…. Another project opens in a window of its own, and one that is already open comes to the front.

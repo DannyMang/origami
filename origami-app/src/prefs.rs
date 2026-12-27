@@ -82,6 +82,7 @@ pub struct Prefs {
     pub port: u16,
     pub keys: BTreeMap<String, String>,
     pub swatches: Vec<u32>,
+    pub assets: usize,
 }
 
 impl Default for Prefs {
@@ -123,6 +124,7 @@ impl Default for Prefs {
             port: 47600,
             keys: BTreeMap::new(),
             swatches: vec![],
+            assets: 0,
         }
     }
 }
