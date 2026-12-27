@@ -83,9 +83,9 @@ fn first(s: f64, (n, d, tb): (f64, f64, f64)) -> f64 {
     }
 }
 
-pub fn turned(c: &Clip, t: f64, fps: f64) -> (Cow<'_, Clip>, f64) {
+fn mirror(c: &Clip, fps: f64) -> (Cow<'_, Clip>, Option<f64>) {
     if !c.reverse {
-        return (Cow::Borrowed(c), t);
+        return (Cow::Borrowed(c), None);
     }
     let [from, to] = [c.start, c.end].map(|s| ((s - 1e-6) * fps).ceil());
     let flip = (from + to - 1.) / fps;
@@ -95,7 +95,12 @@ pub fn turned(c: &Clip, t: f64, fps: f64) -> (Cow<'_, Clip>, f64) {
         end: start + c.end - c.start,
         ..c.clone()
     };
-    (Cow::Owned(clip), flip - t)
+    (Cow::Owned(clip), Some(flip))
+}
+
+pub fn turned(c: &Clip, t: f64, fps: f64) -> (Cow<'_, Clip>, f64) {
+    let (c, flip) = mirror(c, fps);
+    (c, flip.map_or(t, |flip| flip - t))
 }
 
 pub fn index(c: &Clip, t: f64, fps: f64, (n, d, tb): (f64, f64, f64), dur: f64) -> i64 {
@@ -120,10 +125,10 @@ pub fn index(c: &Clip, t: f64, fps: f64, (n, d, tb): (f64, f64, f64), dur: f64) 
 }
 
 pub fn seam(c: &Clip, t: f64, fps: f64, (n, d, tb): (f64, f64, f64), dur: f64, seq: bool) -> Option<(f64, f64, f64, f64)> {
-    let shown = |p: &[&Clip], k: i64| {
+    let shown = |p: &[(&Clip, (Cow<Clip>, Option<f64>))], k: i64| {
         let at = k as f64 / fps;
-        let (c, at) = turned(p.iter().rev().find(|c| live(c, at))?, at, fps);
-        Some(index(&c, at, fps, (n, d, tb), dur))
+        let (_, (c, flip)) = p.iter().rev().find(|(c, _)| live(c, at))?;
+        Some(index(c, flip.map_or(at, |flip| flip - at), fps, (n, d, tb), dur))
     };
     let (way, into) = match c.reverse {
         true => turned(c, t - 1. / fps, fps),
@@ -142,8 +147,9 @@ pub fn seam(c: &Clip, t: f64, fps: f64, (n, d, tb): (f64, f64, f64), dur: f64, s
     } else {
         c.start + (cut(i) - 4. * d / n - a) / v
     };
+    let all = [(c, mirror(c, fps))];
     let mut was: Vec<_> = ((near * fps).floor() as i64..(c.end * fps).ceil() as i64 + 2)
-        .map(|k| (k, shown(&[c], k)))
+        .map(|k| (k, shown(&all, k)))
         .collect();
     let ends = [c.start, t].map(|s| (s * fps).round() as i64);
     was.sort_by_key(|(k, _)| ends.map(|end| (k - end).abs()).into_iter().min());
@@ -215,7 +221,8 @@ pub fn seam(c: &Clip, t: f64, fps: f64, (n, d, tb): (f64, f64, f64), dur: f64, s
                     .find(|w| w.0 == k && live(&one, k as f64 / fps))
                     .and_then(|w| w.1)
                     .filter(|_| !c.reverse);
-                if last.is_none_or(|j| reads(a, m, j)) && was.iter().all(|(k, w)| shown(&[&one, &two], *k) == *w) {
+                let both = [&one, &two].map(|c| (c, mirror(c, fps)));
+                if last.is_none_or(|j| reads(a, m, j)) && was.iter().all(|(k, w)| shown(&both, *k) == *w) {
                     return Some((m, s, by, end));
                 }
             }
