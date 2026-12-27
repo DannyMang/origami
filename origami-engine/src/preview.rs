@@ -211,7 +211,7 @@ pub fn ask(path: &str, stream: &str, show: &str) -> String {
     told(asking(path, stream, show), path)
 }
 
-const STREAMS: &str = "stream=codec_name,codec_type,has_b_frames,pix_fmt,r_frame_rate,avg_frame_rate,time_base,start_time,duration:stream_disposition=default:format=format_name,start_time";
+const STREAMS: &str = "stream=codec_name,codec_type,has_b_frames,pix_fmt,r_frame_rate,avg_frame_rate,time_base,start_time,duration:stream_disposition=default:stream_side_data=rotation:format=format_name,start_time";
 
 fn main<'a>(text: &'a str, kind: &str) -> (usize, Vec<&'a str>) {
     let mark = if kind == "video" { 9 } else { 7 };
@@ -264,6 +264,20 @@ fn flags(codec: &str, pix: &str, av1: bool) -> (&'static [&'static str], &'stati
         (_, pix) if pix.starts_with("yuva") => (&["-hwaccel", "videotoolbox"], "premultiply=inplace=1,"),
         _ => (&["-hwaccel", "videotoolbox"], ""),
     }
+}
+
+fn upright(signs: &[i64]) -> Option<&'static str> {
+    Some(match signs {
+        [1, 0, _, 0, 1, ..] => "hwdownload,format=p010le,",
+        [-1, 0, _, 0, -1, ..] => "hwdownload,format=p010le,hflip,vflip,",
+        [-1, 0, _, 0, 1, ..] => "hwdownload,format=p010le,hflip,",
+        [1, 0, _, 0, -1, ..] => "hwdownload,format=p010le,vflip,",
+        [0, 1, _, -1, 0, ..] => "hwdownload,format=p010le,transpose=clock,",
+        [0, -1, _, 1, 0, ..] => "hwdownload,format=p010le,transpose=cclock,",
+        [0, 1, _, 1, 0, ..] => "hwdownload,format=p010le,transpose=cclock_flip,",
+        [0, -1, _, -1, 0, ..] => "hwdownload,format=p010le,transpose=clock_flip,",
+        _ => return None,
+    })
 }
 
 pub fn exact(src: &str, w: usize, h: usize) -> &'static str {
@@ -338,6 +352,7 @@ pub fn probe(path: &str) -> Info {
         let mut col = || cols.next().unwrap_or_default();
         let (codec, _, late, pix, real, rate) = (col(), col(), col(), col(), col(), col());
         let (tb, first, dur) = (col().strip_prefix("1/"), col(), col());
+        let turned = cols.skip(1).any(|c| !c.is_empty());
         let (format, zero) = text.lines().last().unwrap_or_default().rsplit_once(',').unwrap_or_default();
         let (n, d) = rate.split_once('/').unwrap_or_default();
         let num = |s: &str| s.parse::<f64>().ok().filter(|n| n.is_finite()).unwrap_or(0.);
@@ -371,7 +386,16 @@ pub fn probe(path: &str) -> Info {
         };
         let clean = stamps.is_sorted_by(|a, b| a.0 < b.0);
         let early = ts || codec == "hevc" && late > 0 && clean && open(&scan(path, &stream, "%+#512"));
-        let (lead, down) = flags(codec, pix, codec == "av1" && *AV1);
+        let mut lost = text.is_empty();
+        let (lead, down) = match flags(codec, pix, codec == "av1" && *AV1) {
+            (lead, down) if turned && down.starts_with("hwdownload") => {
+                let told = ask(path, &stream, "stream_side_data=displaymatrix");
+                lost = told.is_empty();
+                let signs: Vec<i64> = told.split_whitespace().filter_map(|n| n.parse().map(i64::signum).ok()).collect();
+                upright(&signs).map_or(flags(codec, "", false), |down| (lead, down))
+            }
+            plain => plain,
+        };
         let start = first.parse().ok().filter(|f: &f64| f.is_finite()).map_or(0., |f| f - zero);
         let stamps = if ts || !vfr { vec![] } else { stamps };
         let ends = |pick: fn(f64, f64) -> f64| packets.iter().flatten().map(|s| s.0).reduce(pick);
@@ -381,7 +405,7 @@ pub fn probe(path: &str) -> Info {
         };
         let fit = lattice(&stamps, tb);
         let info = (lead, down, n, d, dur, tb, late, start, (stamps.into(), fit), early, track);
-        (info, if text.is_empty() { AGAIN } else { u32::MAX })
+        (info, if lost { AGAIN } else { u32::MAX })
     };
     once(&KNOWN, path.into(), || path.into(), make)
 }
@@ -493,7 +517,7 @@ pub fn flat(src: &str) -> String {
     } else {
         String::new()
     };
-    match told.lines().next().unwrap_or_default().split_once(',') {
+    match told.lines().next().unwrap_or_default().trim_end_matches(',').split_once(',') {
         Some(("hevc", pix)) if !pix.is_empty() => format!("format={pix},"),
         _ => String::new(),
     }
@@ -533,8 +557,8 @@ fn torn_at(src: &str, read: impl Fn(&mut Command) -> Option<Output>) -> Option<S
     let track = track(src);
     let told = read(&mut asking(src, &track, "stream=start_time,duration:format=duration"))?;
     let told = String::from_utf8_lossy(&told.stdout).into_owned();
-    let mut nums = told.split(['\n', ',']).map(|n| n.trim().parse::<f64>().ok());
-    let (first, long, whole) = (nums.next()?.unwrap_or(0.), nums.next()?, nums.next()?);
+    let mut nums = told.trim().split(['\n', ',']).map(|n| n.trim().parse::<f64>().ok());
+    let (first, long, whole) = (nums.next()?.unwrap_or(0.), nums.next()?, nums.next_back()?);
     let Some(whole) = long.or(whole).filter(|w| *w > 1.) else {
         return Some(String::new());
     };
@@ -4594,6 +4618,48 @@ mod tests {
                     &format!("settings({{ size: [64, 36] }})\nvideo('{file}').trim(2.133333, 2.4).speed(8)"),
                 );
                 crate::render(&tl, &out, &Default::default(), |_| {}).unwrap();
+            }
+        }
+    }
+
+    // a rotated or mirrored 10 bit HEVC video, as phones record HDR, shows turned in the preview, forwards, backwards,
+    // enlarged and sped up, and in its thumbnail: its top left quarter is white, the one beside it grey, the rest black
+    #[test]
+    fn rotated_deep_videos_show_upright() {
+        let dir = scratch("turned-deep");
+        let quarters = "color=black:s=640x360:r=30:d=1,geq=lum='if(lt(Y,180),if(lt(X,320),235,126),16)':cb=128:cr=128";
+        let deep = [
+            "-c:v",
+            "hevc_videotoolbox",
+            "-allow_sw",
+            "1",
+            "-profile:v",
+            "main10",
+            "-pix_fmt",
+            "p010le",
+        ];
+        film(&dir.join("flat.mp4"), quarters, &deep);
+        for (n, turn, (w, h), want) in [
+            (0, &["-display_rotation", "90"][..], (180, 320), [1, 0, 2, 0]),
+            (1, &["-display_rotation", "180"], (320, 180), [0, 0, 1, 2]),
+            (2, &["-display_rotation", "270"], (180, 320), [0, 2, 0, 1]),
+            (3, &["-display_hflip"], (320, 180), [1, 2, 0, 0]),
+            (4, &["-display_vflip"], (320, 180), [0, 0, 2, 1]),
+            (5, &["-display_rotation", "90", "-display_hflip"], (180, 320), [0, 1, 0, 2]),
+            (6, &["-display_rotation", "270", "-display_hflip"], (180, 320), [2, 0, 1, 0]),
+        ] {
+            let path = dir.join(format!("{n}.mov")).to_string_lossy().to_string();
+            let mut copy = ffmpeg();
+            copy.args(["-v", "error"]).args(turn).arg("-i").arg(dir.join("flat.mp4"));
+            assert!(origami_lang::status(copy.args(["-c", "copy", &path])).unwrap().success());
+            let lit = |px: &[u8]| [(1, 1), (3, 1), (1, 3), (3, 3)].map(|(x, y)| px[(h * y / 4 * w + w * x / 4) * 4] / 100);
+            assert_eq!(lit(&thumb(&path, 0., w, h, false).unwrap()), want, "{turn:?} thumbnail");
+            for clip in ["", ".trim(0.3, 0.9)", ".speed(2)", ".scale(1.5)"] {
+                let tl = script(&dir, &format!("settings({{ size: [{w}, {h}] }})\nvideo('{n}.mov'){clip}"));
+                let mut pv = Preview::default();
+                for t in [0., 0.1, 0.4, 0.3, 0.2, 0.1] {
+                    assert_eq!(lit(&pv.frame(&tl, t, (w, h))), want, "{turn:?} {clip} {t}");
+                }
             }
         }
     }
