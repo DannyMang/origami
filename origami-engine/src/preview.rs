@@ -426,7 +426,7 @@ pub fn warm(tl: &Timeline, from: f64) {
 }
 
 fn opens(c: &Clip) -> f64 {
-    c.src_in + c.handles.0 * c.speed
+    c.src_in + if c.reverse { c.handles.1 } else { c.handles.0 } * c.speed
 }
 
 fn aim<'a>(clips: impl Iterator<Item = &'a Clip>) {
@@ -3787,7 +3787,8 @@ mod tests {
         assert!(first.abs_diff(12 * 12) < 5, "{first}");
     }
 
-    // opening a project works out up front where every trimmed clip starts, so drawing frames never stops for it
+    // opening a project works out up front where every trimmed clip starts, so drawing frames never stops for it,
+    // also for a clip beside a dissolve, played forwards or reversed
     #[test]
     fn warming_finds_every_first_frame() {
         let file = scratch("warm").join("a.mp4");
@@ -3797,6 +3798,8 @@ mod tests {
             .map(|i| Clip {
                 start: i as f64 * 0.2,
                 src_in: 0.1 + i as f64 * 0.13,
+                reverse: i % 2 == 0,
+                handles: if i % 2 == 0 { (0., 0.05) } else { (0.05, 0.) },
                 ..footage(&path, (64, 36), (i + 1) as f64 * 0.2)
             })
             .collect();
@@ -3805,7 +3808,7 @@ mod tests {
             let lands = LANDS.lock().unwrap();
             tl.clips
                 .iter()
-                .filter(|c| lands.contains_key(&(path.clone(), c.src_in.to_bits())))
+                .filter(|c| lands.contains_key(&(path.clone(), (c.src_in + 0.05).to_bits())))
                 .count()
         };
         assert!(probe(&path).6 > 0 && found(&tl) == 0);
@@ -4247,13 +4250,7 @@ mod tests {
         }
     }
 
-    // footage at another frame rate, sped up, unevenly timed or starting after its sound keeps its frames when a dissolve
-    // is put beside it, trimmed between two of its frames too, and the export shows what the preview shows, with spare
-    // and with held frames in the dissolve
-    #[test]
-    fn frame_rates_mix_with_dissolves_and_late_videos() {
-        let _tidy = TIDY.read();
-        let dir = scratch("rates-mixed");
+    fn coded(dir: &Path, gop: &str) {
         let path = |name: &str| dir.join(name).to_string_lossy().to_string();
         let code = "geq=lum='16+10*if(lt(X,32),mod(N+1,16),floor((N+1)/16))':cb=128:cr=128";
         let uneven = ",setpts='N*3000+720*eq(mod(N,3),1)'";
@@ -4270,13 +4267,24 @@ mod tests {
             film(
                 Path::new(&base),
                 &src,
-                &[&["-c:v", "mpeg4", "-q:v", "2", "-g", "12"], more].concat(),
+                &[&["-c:v", "mpeg4", "-q:v", "2", "-sc_threshold", "1000000000", "-g", gop], more].concat(),
             );
             let late = path(&format!("late-{name}.mp4"));
             let args = ["-v", "error", "-itsoffset", "0.7", "-i", &base, "-f", "lavfi", "-i", "sine=d=5"];
             let args = [&args[..], &["-c:v", "copy", &late]].concat();
             assert!(origami_lang::status(ffmpeg().args(args)).unwrap().success());
         }
+    }
+
+    // footage at another frame rate, sped up, unevenly timed or starting after its sound keeps its frames when a dissolve
+    // is put beside it, trimmed between two of its frames too, and the export shows what the preview shows, with spare
+    // and with held frames in the dissolve
+    #[test]
+    fn frame_rates_mix_with_dissolves_and_late_videos() {
+        let _tidy = TIDY.read();
+        let dir = scratch("rates-mixed");
+        let path = |name: &str| dir.join(name).to_string_lossy().to_string();
+        coded(&dir, "12");
         let digit = |lum: u8| (lum as f64 * 219. / 255. / 10.).round() as i64;
         let read = |[a, b]: &[u8; 2]| digit(*a) + 16 * digit(*b) - 1;
         let out = path("out.mp4");
@@ -4309,6 +4317,135 @@ mod tests {
                     }
                 }
                 assert!(all.iter().all(|seen| *seen == all[0]), "{name} {fps} {a} {b}: {all:?}");
+            }
+        }
+    }
+
+    // reversed footage beside a dissolve borrows its spare frames from the other end of its trim: a `cat` of reversed
+    // clips shows the source frames of the opposite `cat` in the opposite order, at other frame rates, sped up, unevenly
+    // timed, starting after its sound, read from a copy and past either end of the file, and the export shows what the
+    // preview shows
+    #[test]
+    fn reversed_videos_dissolve_from_their_other_end() {
+        let _tidy = TIDY.read();
+        let dir = scratch("reverse-mixed");
+        coded(&dir, "288");
+        let digit = |lum: u8| (lum as f64 * 219. / 255. / 10.).round() as i64;
+        let out = dir.join("out.mp4").to_string_lossy().to_string();
+        for name in ["n24", "n60", "uneven", "late-n24", "late-n60", "late-uneven"] {
+            let mut copies = 0;
+            for (fps, a, b) in [
+                (30, "trim(1.01, 2.01)", "trim(2.51, 3.51)"),
+                (30, "trim(0.52, 2.52).speed(2)", "trim(1.03, 3.03).speed(2)"),
+                (30, "trim(0, 1)", "trim(2.9, 3.9)"),
+                (24, "trim(2.9, 3.9)", "trim(0.1, 1.1)"),
+            ] {
+                let tl = |src: &str| {
+                    let head = format!("settings({{ size: [64, 36], fps: {fps} }})\nconst v = video('{name}.mp4').mute()");
+                    script(&dir, &format!("{head}\n{src}"))
+                };
+                let fore = tl(&format!("cat(v.{b}, dissolve(0.5), v.{a})"));
+                let back = tl(&format!("cat(v.{a}.reverse(), dissolve(0.5), v.{b}.reverse())"));
+                let case = format!("{name} {fps} {a} {b}");
+                for (c, twin) in back.clips.iter().zip(fore.clips.iter().rev()) {
+                    let cell = |c: &Clip, k: i64| {
+                        let t = k as f64 / fps as f64;
+                        live(c, t).then(|| Preview::cell(c, t, fps as u32, (64, 36, [0, 0, 64, 36]), false).1)
+                    };
+                    let seen = |k: i64| Some((cell(c, k)?, cell(twin, fps * 2 - 1 - k)?));
+                    let both: Vec<_> = (0..fps * 2).filter_map(seen).collect();
+                    assert!(
+                        both.len() as i64 >= fps * 5 / 4 && both.iter().all(|(a, b)| a == b),
+                        "{case}: {both:?}"
+                    );
+                    copies += make(c, |_| true).iter().count();
+                }
+                crate::render(&back, &out, &Default::default(), |_| {}).unwrap();
+                let made: Vec<[u8; 2]> = grays(&out).chunks(64 * 36).map(|f| [16, 48].map(|x| f[18 * 64 + x])).collect();
+                let mut pv = Preview::default();
+                pv.wait = true;
+                let mut look = |tl: &Timeline, k: i64| {
+                    let px = pv.frame(tl, k as f64 / fps as f64, (64, 36));
+                    [16, 48].map(|x| px[(18 * 64 + x) * 4])
+                };
+                let shown: Vec<_> = (0..fps * 2).map(|k| look(&back, k)).collect();
+                let near = |(a, b): (&[u8; 2], &[u8; 2])| (0..2).all(|i| a[i].abs_diff(b[i]) < 5);
+                assert!(
+                    made.len() == shown.len() && made.iter().zip(&shown).all(near),
+                    "{case}: {made:?} {shown:?}"
+                );
+                for k in (0..fps * 2).filter(|k| (k - fps).abs() > fps / 4 + 1) {
+                    let want = look(&fore, fps * 2 - 1 - k);
+                    assert_eq!(shown[k as usize].map(digit), want.map(digit), "{case} {k}");
+                }
+            }
+            assert_eq!(copies > 0, name.ends_with("n60"), "{name}");
+        }
+    }
+
+    // a reversed clip shows byte for byte what a film with its frames written in the opposite order shows, late in its
+    // file or not: with keys, steps and functions, blurred along its move by an open shutter in 2d and in space, held to
+    // ten frames a second, in a merged group and beside a dissolve, and the export shows what the preview shows
+    #[test]
+    fn reversed_videos_keep_their_animation() {
+        let _tidy = TIDY.read();
+        let dir = scratch("reverse-keyed");
+        for (name, n) in [("fore", "N"), ("back", "(89-N)")] {
+            let base = dir.join(format!("{name}.mov"));
+            let src = format!("color=black:s=64x36:r=30:d=3,format=yuv420p,geq=lum='20+2*X+{n}':cb=128:cr=128");
+            film(&base, &src, &["-c:v", "ffv1", "-g", "1"]);
+            let [base, late] = [base, dir.join(format!("late-{name}.mov"))].map(|f| f.to_string_lossy().to_string());
+            let args = ["-v", "error", "-itsoffset", "0.7", "-i", &base, "-f", "lavfi", "-i", "sine=d=4"];
+            let args = [&args[..], &["-c:v", "copy", "-c:a", "pcm_s16le", &late]].concat();
+            assert!(origami_lang::status(ffmpeg().args(args)).unwrap().success());
+        }
+        let out = dir.join("out.mp4").to_string_lossy().to_string();
+        let moves = ".scale(0.5).centered().pos(keys([0, 0.2], [0.4, 0.8, 'step'], [0.9, 0.3]), t => 0.4 + t / 5).rotate(t => t * 90)";
+        let deep = ".scale(0.5).centered().depth(keys([0, 0], [0.5, 0.4], [1, -0.2])).rotateY(t => t * 50).pos(keys([0, 0.3], [0.5, 0.7, 'step']), 0.5)";
+        for late in ["", "late-"] {
+            for (shutter, scene) in [
+                (0, format!("cat(A{moves}, dissolve(0.5), B.opacity(keys([0, 1], [1, 0.4])))")),
+                (
+                    180,
+                    format!("stack(color('#304050').for(2), cat(A{moves}, dissolve(0.4), B{moves}))"),
+                ),
+                (
+                    180,
+                    format!("cat(color('#304050').for(0.5), dissolve(0.3), A{deep}, dissolve(0.5), B{deep})"),
+                ),
+                (
+                    360,
+                    format!("cat(stack(A{moves}).merge().scale(keys([0, 1], [1, 0.5])), dissolve(0.5), B{deep}.fps(10))"),
+                ),
+                (0, format!("stack(color('#304050').for(2), A{moves}.fps(10).fade(0.3))")),
+            ] {
+                let tl = |[a, b]: [&str; 2]| {
+                    let head = format!("settings({{ size: [64, 36], fps: 30, shutter: {shutter} }})");
+                    script(&dir, &format!("{head}\n{}", scene.replace('A', a).replace('B', b)))
+                };
+                let cut = |name: &str, from: f64, more: &str| format!("video('{late}{name}.mov').mute().trim({from}, {}){more}", from + 1.);
+                let [a, b] = [cut("fore", 1.5, ".reverse()"), cut("fore", 2., ".reverse()")];
+                let [c, d] = [cut("back", 0.5, ""), cut("back", 0., "")];
+                let (turned, written) = (tl([&a, &b]), tl([&c, &d]));
+                let (mut one, mut two) = (Preview::default(), Preview::default());
+                let n = (turned.duration * 30.).round() as usize;
+                let shown: Vec<_> = (0..n).map(|k| one.frame(&turned, k as f64 / 30., (64, 36))).collect();
+                let far: Vec<_> = (0..n)
+                    .filter(|k| shown[*k] != two.frame(&written, *k as f64 / 30., (64, 36)))
+                    .collect();
+                assert!(far.is_empty(), "{late} {shutter} {scene}: {far:?}");
+                crate::render(&turned, &out, &Default::default(), |_| {}).unwrap();
+                let made = grays(&out);
+                assert_eq!(made.len(), n * 64 * 36);
+                for (k, (made, shown)) in made.chunks(64 * 36).zip(&shown).enumerate() {
+                    let luma = |p: &[u8]| (p[0] as f64 * 0.0722 + p[1] as f64 * 0.7152 + p[2] as f64 * 0.2126).round();
+                    let off = made
+                        .iter()
+                        .zip(shown.chunks(4))
+                        .map(|(a, b)| (*a as f64 - luma(b)).abs())
+                        .sum::<f64>();
+                    assert!(off / 2304. < 2., "{late} {shutter} {scene} {k}: {}", off / 2304.);
+                }
             }
         }
     }

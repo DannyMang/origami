@@ -75,11 +75,11 @@ pub fn takes(c: &Clip) -> (f64, f64) {
 }
 
 pub fn between(c: &Clip) -> Clip {
-    let (footage, (start, len)) = (if c.total > 0. { c.handles.0 * c.speed } else { 0. }, cut(c));
+    let (footage, (start, len)) = (if c.reverse { c.handles.1 } else { c.handles.0 }, cut(c));
     Clip {
         start,
         end: start + len,
-        src_in: c.src_in + footage,
+        src_in: c.src_in + if c.total > 0. { footage * c.speed } else { 0. },
         handles: (0., 0.),
         ..c.clone()
     }
@@ -946,6 +946,13 @@ mod tests {
         let want = "  v.trim(3.000, 4.000).reverse(),\n  v.trim(0.000, 3.000).reverse(),\n  v.trim(5, 6),";
         assert!(got.0.contains(want), "{}", got.0);
         assert_eq!(got.1, [(0., 1.), (1., 4.), (4., 5.)]);
+        let got = run(
+            cx,
+            "cat(\n  v.trim(1, 5).reverse(),\n  dissolve(),\n  v.trim(5, 9).reverse(),\n)",
+            &[("split", 0, 1.), ("split", 2, 6.)],
+        );
+        let want = "  v.trim(4.000, 5.000).reverse(),\n  v.trim(1.000, 4.000).reverse(),\n  dissolve(),\n  v.trim(7.000, 9.000).reverse(),\n  v.trim(5.000, 7.000).reverse(),";
+        assert!(got.0.contains(want) && got.3.is_empty(), "{} {}", got.0, got.3);
         let got = run(cx, "stack(\n  a.trim(0, 6).reverse().at(1),\n  v\n)", &[("split", 0, 3.)]);
         let want = "  a.trim(4.000, 6.000).reverse().at(1),\n  a.trim(0.000, 4.000).reverse().at(3),";
         assert!(got.0.contains(want), "{}", got.0);

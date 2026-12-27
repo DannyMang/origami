@@ -734,8 +734,8 @@
   const veil = (veils, fade, from, to, seen) => fade?.some(f => f > 0) ? [...veils, [from, to, Math.min(fade[0], to - from), Math.min(fade[1], to - from), seen, fade[2]]] : veils
   const grow = (out, k, from, to, lead, tail, stop) => {
     for (const c of out.slice(k)) {
-      const l = c.start < from + 1e-9 && c.start < stop - 1e-9 ? lead : 0, r = c.end > to - 1e-9 ? Math.min(tail, Math.max(stop - c.end, 0)) : 0, h = c.handles ?? [0, 0]
-      if (c.total && l) c.in = Math.round((c.in - l * c.speed) * 1e9) / 1e9
+      const l = c.start < from + 1e-9 && c.start < stop - 1e-9 ? lead : 0, r = c.end > to - 1e-9 ? Math.min(tail, Math.max(stop - c.end, 0)) : 0, h = c.handles ?? [0, 0], spare = c.back ? r : l
+      if (c.total && spare) c.in = Math.round((c.in - spare * c.speed) * 1e9) / 1e9
       if (l || r) c.cuts ??= [c.start, c.end]
       ;[c.start, c.end, c.handles] = [c.start - l, c.end + r, [h[0] + l, h[1] + r]]
     }

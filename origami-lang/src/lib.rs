@@ -4159,6 +4159,10 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
             marks("video('v.mp4').trim(0, 1).reverse().speed(2).for(0.25)"),
             [(true, 0., 0.25, 0.5)]
         );
+        assert_eq!(
+            marks("const v = video('v.mp4')\ncat(v.trim(0.5, 1).reverse(), dissolve(0.4), v.trim(1, 2).speed(2).reverse())"),
+            [(true, 0., 0.7, 0.3), (true, 0.3, 1., 1.)]
+        );
         for (src, says) in [
             (
                 "cat(video('v.mp4'), video('v.mp4'))\n  .reverse()",

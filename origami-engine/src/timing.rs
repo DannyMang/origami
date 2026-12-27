@@ -87,12 +87,16 @@ fn mirror(c: &Clip, fps: f64) -> (Cow<'_, Clip>, Option<f64>) {
     if !c.reverse {
         return (Cow::Borrowed(c), None);
     }
-    let [from, to] = [c.start, c.end].map(|s| ((s - 1e-6) * fps).ceil());
+    let (open, close) = (c.start + c.handles.0, c.end - c.handles.1);
+    let [from, to] = [open, close].map(|s| ((s - 1e-6) * fps).ceil());
     let flip = (from + to - 1.) / fps;
-    let start = if to / fps - c.end < 5.005e-4 { from / fps } else { flip - c.end };
+    let cut = if to / fps - close < 5.005e-4 { from / fps } else { flip - close };
+    let start = cut - c.handles.1;
     let clip = Clip {
         start,
         end: start + c.end - c.start,
+        handles: (c.handles.1, c.handles.0),
+        reverse: false,
         ..c.clone()
     };
     (Cow::Owned(clip), Some(flip))

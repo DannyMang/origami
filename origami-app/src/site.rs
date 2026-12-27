@@ -355,6 +355,7 @@ mod tests {
         let def = "const v = video(\"origami-dissolve-test.mp4\")\n";
         let rows = format!("{def}cat(\n  v.trim(1, 2),\n  dissolve(),\n  text(\"b\").for(2),\n  dissolve(0.5),\n  v.trim(2, 3),\n)");
         let flat = format!("{def}cat(v.trim(1, 2), dissolve(), v.trim(2, 3))");
+        let back = format!("{def}cat(v.trim(1, 2).reverse(), dissolve(0.5), v.trim(2, 3).reverse())");
         for (src, grab, z, dt, old, new, moved) in [
             (
                 &rows,
@@ -418,6 +419,33 @@ mod tests {
                 "v.trim(2, 3)",
                 "v.trim(2, 3).shift(0.5000)",
                 vec![(1, 0.5, 0.5)],
+            ),
+            (
+                &back,
+                Grab::Left,
+                0,
+                0.25,
+                "v.trim(1, 2)",
+                "v.trim(1.000, 1.750)",
+                vec![(0, 0., -0.25), (1, -0.25, -0.25)],
+            ),
+            (
+                &back,
+                Grab::Right,
+                0,
+                0.5,
+                "v.trim(1, 2)",
+                "v.trim(0.500, 2.000)",
+                vec![(0, 0., 0.5), (1, 0.5, 0.5)],
+            ),
+            (
+                &back,
+                Grab::Left,
+                1,
+                0.25,
+                "v.trim(2, 3)",
+                "v.trim(2.000, 2.750)",
+                vec![(1, 0., -0.25)],
             ),
         ] {
             let out = drag(cx, "dissolve", src, grab, z, dt);
