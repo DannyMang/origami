@@ -2941,7 +2941,8 @@ mod tests {
     // see-through, decoded by the Mac's own decoder in 8 and 10 bits, with frame times in whole milliseconds,
     // and from the first keyframe of an AVI file; footage with close keyframes, 4:2:2 colour turned on its side
     // and a copy that is refused halfway get none, and a copy that turns out empty or cut short changes no
-    // picture, whether the clip plays or is jumped about in
+    // picture, whether the clip plays or is jumped about in; while a copy is made, the part of it that is done
+    // grows to all of it, wherever in the file the clip starts
     #[test]
     fn reversed_videos_far_between_keyframes_read_a_copy() {
         let _tidy = TIDY.read();
@@ -2997,7 +2998,15 @@ mod tests {
             let (plain, back) = (turned(file, from, ""), turned(file, from, ".reverse()"));
             let slow = ["side.mkv", "near.mp4"].contains(&file);
             assert!(slow || make(&back.clips[0], |_| false).is_none(), "{file}");
-            let copy = make(&back.clips[0], |_| true);
+            let mut done = vec![];
+            let copy = make(&back.clips[0], |part| {
+                done.push(part);
+                true
+            });
+            assert!(
+                slow || done.is_sorted() && done.last().is_some_and(|part| *part > 0.8),
+                "{file} {done:?}"
+            );
             assert_eq!(copy.is_none(), slow, "{file}");
             for size in [(64, 36), (32, 18)] {
                 let fore = frames(&plain, size);

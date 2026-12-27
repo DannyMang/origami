@@ -158,7 +158,7 @@ fn copied(cmd: &mut Command, part: &Path, mut seen: impl FnMut(&str) -> bool) ->
 }
 
 fn made(c: &Clip, mut seen: impl FnMut(f64) -> bool) -> Option<Via> {
-    let (lead, down, n, d, _, tb, _, start, (stamps, _), _, track) = probe(&c.src);
+    let (lead, down, n, d, dur, tb, _, start, (stamps, _), _, track) = probe(&c.src);
     let stream = format!("v:{track}");
     let show =
         "stream=width,height,pix_fmt,color_range,color_space,chroma_location:stream_side_data=rotation:format=format_name,start_time";
@@ -176,6 +176,7 @@ fn made(c: &Clip, mut seen: impl FnMut(f64) -> bool) -> Option<Via> {
     }
     let (first, last) = (c.src_in + start, c.src_in + start + (c.end - c.start) * c.speed);
     let (a, b) = ((first - 92. * d / n - 1.).floor().max(0.), (last + 2. * d / n + 2.).ceil());
+    let len = if dur > 0. { b.min(start + dur) } else { b } - a;
     let mut keys = asking(&c.src, &stream, "packet=flags");
     keys.args(["-read_intervals", &format!("{}%{}", zero + a, zero + b)]);
     let gap = |(top, run): (u64, u64), l: &str| match l.starts_with('K') {
@@ -200,10 +201,10 @@ fn made(c: &Clip, mut seen: impl FnMut(f64) -> bool) -> Option<Via> {
     let file = kept(key(&cmd, &c.src), "nut", |part| {
         let room = ROOM.min(free(part.parent().unwrap_or(part)) / 4) as f64;
         copied(&mut cmd, part, |line| {
-            let Some(us) = line.strip_prefix("out_time_us=") else { return true };
-            let done = us.parse::<f64>().map_or(0., |us| (us / 1e6 - zero - a) / (b - a)).clamp(0., 1.);
-            let len = part.metadata().map_or(0, |m| m.len());
-            seen(done) && len as f64 <= room * done.max(0.05)
+            let Some(count) = line.strip_prefix("frame=") else { return true };
+            let done = count.parse::<f64>().map_or(0., |count| count * d / n / len).clamp(0., 1.);
+            let size = part.metadata().map_or(0, |m| m.len());
+            seen(done) && size as f64 <= room * done.max(0.05)
         })
     });
     Some((file.ok()?, zero, a, tags))
