@@ -1,7 +1,7 @@
 use crate::{
     Asset, Origami,
     crash::home,
-    feel::{ENTER, dull, enter},
+    feel::{ENTER, SLIDE, calm, enter, out},
     land::{Carry, Chip, kind},
     peek::{Facts, Hold},
     saves::civil,
@@ -10,8 +10,9 @@ use crate::{
     view::{BAR, BG, BLUE, BORDER, DIM, RED, TEXT},
 };
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, MouseButton, MouseDownEvent, ObjectFit, PathPromptOptions, SharedString, Stateful, StyledImage,
-    Window, div, img, prelude::*, px, rgb, uniform_list,
+    Animation, AnimationExt, AnyElement, App, Bounds, ClickEvent, Context, Div, DragMoveEvent, ExternalPaths, FontWeight, MouseButton,
+    MouseDownEvent, ObjectFit, PathBuilder, PathPromptOptions, Pixels, Point, ScrollStrategy, SharedString, Stateful, StyledImage,
+    UniformListScrollHandle, Window, canvas, div, ease_in_out, img, point, prelude::*, px, relative, rgb, rgba, uniform_list,
 };
 use origami_lang::{ffprobe, literal, output};
 use std::{
@@ -26,6 +27,10 @@ const VIEWS: [&str; 3] = ["Compact", "Detailed", "Gallery"];
 const DEEP: usize = 5;
 const MOST: usize = 20_000;
 const PART: &str = ".origami-import";
+const TAKEN: &str = "the project folder already has a file with this name";
+const REST: Duration = Duration::from_millis(500);
+const FLY: Duration = Duration::from_millis(500);
+const CARDS: usize = 5;
 
 #[derive(Clone, PartialEq)]
 pub struct Item {
@@ -37,6 +42,21 @@ pub struct Item {
     long: Option<String>,
 }
 
+#[derive(Clone)]
+struct Load {
+    script: PathBuf,
+    from: PathBuf,
+    item: Item,
+}
+
+type Vetted = (Result<Option<Item>, String>, PathBuf);
+
+struct Flight {
+    since: Instant,
+    at: Point<Pixels>,
+    files: Vec<(PathBuf, PathBuf)>,
+}
+
 #[derive(Default)]
 pub struct Media {
     pub open: bool,
@@ -46,6 +66,13 @@ pub struct Media {
     taking: Option<(usize, usize)>,
     note: String,
     aim: Option<PathBuf>,
+    coming: VecDeque<Load>,
+    got: u64,
+    came: Option<(PathBuf, Instant)>,
+    over: Option<Point<Pixels>>,
+    rest: Option<Instant>,
+    flight: Option<Flight>,
+    rows: UniformListScrollHandle,
 }
 
 pub fn size(bytes: u64) -> String {
@@ -136,8 +163,12 @@ fn gather(dir: &Path, used: &[(u32, PathBuf)]) -> Vec<Item> {
         }
     }
     let mut items: Vec<Item> = found.into_values().collect();
-    items.sort_by_cached_key(|i| (i.name.to_lowercase(), i.path.clone()));
+    order(&mut items);
     items
+}
+
+fn order(items: &mut [Item]) {
+    items.sort_by_cached_key(|i| (i.name.to_lowercase(), i.path.clone()));
 }
 
 fn length(path: &Path) -> String {
@@ -155,20 +186,34 @@ fn length(path: &Path) -> String {
     })
 }
 
-fn bring(file: &Path, dir: &Path) -> Result<(), String> {
+fn missed(file: &Path, why: impl std::fmt::Display) -> String {
+    format!("{} not imported: {why}", file.file_name().unwrap_or_default().to_string_lossy())
+}
+
+fn part(to: &Path) -> PathBuf {
+    to.with_file_name(format!(".{}{PART}", to.file_name().unwrap_or_default().to_string_lossy()))
+}
+
+fn vet(file: &Path, dir: &Path) -> Result<Option<Item>, String> {
+    fs::metadata(file).map_err(|e| missed(file, e))?;
     let name = file.file_name().unwrap_or_default().to_string_lossy().to_string();
-    let failed = |why: String| format!("{name} not imported: {why}");
-    if kind(file).is_none() {
-        return Err(failed("not a video, sound, picture or .srt".into()));
-    }
+    let to = dir.join(&name);
+    let found = item(file.into(), name, false).ok_or_else(|| missed(file, "not a video, sound, picture or .srt"))?;
     let whole = |p: &Path| fs::canonicalize(p).unwrap_or(p.into());
     if whole(file).starts_with(whole(dir)) {
-        return Ok(());
+        return Ok(None);
     }
-    let (to, part) = (dir.join(&name), dir.join(format!(".{name}{PART}")));
     if to.symlink_metadata().is_ok() {
-        return Err(failed("the project folder already has a file with this name".into()));
+        return Err(missed(file, TAKEN));
     }
+    Ok(Some(Item { path: to, ..found }))
+}
+
+fn bring(file: &Path, dir: &Path) -> Result<(), String> {
+    let Some(Item { path: to, .. }) = vet(file, dir)? else {
+        return Ok(());
+    };
+    let part = part(&to);
     let copy = || {
         fs::copy(file, &part)?;
         if let Ok(at) = fs::metadata(file).and_then(|m| m.modified()) {
@@ -178,7 +223,7 @@ fn bring(file: &Path, dir: &Path) -> Result<(), String> {
     };
     copy().map_err(|e| {
         let _ = fs::remove_file(&part);
-        failed(e.to_string())
+        missed(file, e)
     })
 }
 
@@ -187,6 +232,34 @@ fn sweep(dir: &Path) {
     for left in fs::read_dir(dir).into_iter().flatten().flatten().filter(cut) {
         let _ = fs::remove_file(left.path());
     }
+}
+
+fn fill(part: f32) -> Div {
+    div()
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .left_0()
+        .w(relative(part))
+        .bg(rgba(BLUE << 8 | 0x2e))
+}
+
+fn tray() -> Div {
+    let draw = |b: Bounds<Pixels>, _, window: &mut Window, _: &mut App| {
+        for line in [
+            &[(20., 6.), (20., 25.)][..],
+            &[(12.5, 18.), (20., 25.5), (27.5, 18.)],
+            &[(7., 27.), (7., 33.), (33., 33.), (33., 27.)],
+        ] {
+            let mut path = PathBuilder::stroke(px(2.2));
+            let spots: Vec<_> = line.iter().map(|(x, y)| b.origin + point(px(*x), px(*y))).collect();
+            path.add_polygon(&spots, false);
+            if let Ok(path) = path.build() {
+                window.paint_path(path, rgb(BLUE));
+            }
+        }
+    };
+    div().size(px(40.)).child(canvas(|_, _, _| (), draw).size_full())
 }
 
 impl Origami {
@@ -198,7 +271,31 @@ impl Origami {
         self.repile(cx);
     }
 
+    fn attend(&mut self, cx: &mut Context<Self>) {
+        let m = &mut self.media;
+        if !cx.has_active_drag() && (m.over.take().is_some() | m.rest.take().is_some()) {
+            cx.notify();
+        }
+        if m.flight.as_ref().is_some_and(|f| f.since.elapsed() > FLY * 2) {
+            m.flight = None;
+        }
+        let got = m
+            .coming
+            .front()
+            .and_then(|l| fs::metadata(part(&l.item.path)).ok())
+            .map_or(m.got, |p| p.len());
+        if got != m.got {
+            m.got = got;
+            cx.notify();
+        }
+        if m.rest.is_some_and(|r| r.elapsed() > REST) {
+            m.rest = None;
+            self.pile(cx);
+        }
+    }
+
     pub fn repile(&mut self, cx: &mut Context<Self>) {
+        self.attend(cx);
         if self.media.open && (self.cursor.is_some() || self.finding.is_some() || self.saves.is_some()) {
             self.media.open = false;
             cx.notify();
@@ -210,6 +307,7 @@ impl Origami {
         (self.media.busy, self.media.seen) = (true, Some(Instant::now()));
         let (script, used) = (self.script.clone(), self.tl.files.clone());
         let was = self.media.items.clone().unwrap_or_default();
+        let before = self.media.coming.clone();
         cx.spawn(async move |this, cx| {
             let dir = script.parent().unwrap_or(&script).to_path_buf();
             let look = async move {
@@ -220,10 +318,17 @@ impl Origami {
                 }
                 items
             };
-            let items = cx.background_executor().spawn(look).await;
+            let mut items = cx.background_executor().spawn(look).await;
             let bare: Vec<PathBuf> = items.iter().filter(|i| i.long.is_none()).map(|i| i.path.clone()).collect();
             let kept = this.update(cx, |this, cx| {
                 let here = this.script == script;
+                let landed = before.iter().filter(|l| l.item.path.is_file());
+                for load in landed.chain(&this.media.coming).filter(|l| l.script == script) {
+                    if items.iter().all(|i| i.path != load.item.path) {
+                        items.push(load.item.clone());
+                    }
+                }
+                order(&mut items);
                 if here && this.media.items.as_ref() != Some(&items) {
                     this.media.items = Some(items);
                     cx.notify();
@@ -254,6 +359,8 @@ impl Origami {
         self.media = Media {
             busy: self.media.busy,
             taking: self.media.taking,
+            coming: std::mem::take(&mut self.media.coming),
+            got: self.media.got,
             ..Default::default()
         };
     }
@@ -267,45 +374,138 @@ impl Origami {
         });
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = picked.await {
-                let _ = this.update(cx, |this, cx| this.ingest(paths, cx));
+                let _ = this.update(cx, |this, cx| this.ingest(paths, None, cx));
             }
         })
         .detach();
     }
 
-    pub fn ingest(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        if self.media.taking.is_some() {
-            return;
+    pub fn beckon(&mut self, e: &DragMoveEvent<ExternalPaths>, cx: &mut Context<Self>) {
+        let on = e.bounds.contains(&e.event.position);
+        self.media.rest = on.then(|| self.media.rest.unwrap_or(Instant::now()));
+        cx.notify();
+    }
+
+    fn tempt(&mut self, paths: &[PathBuf], pane: Bounds<Pixels>, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let over = pane.contains(&at) && paths.iter().any(|p| kind(p).is_some());
+        if over != self.media.over.is_some() {
+            cx.notify();
         }
-        let (script, all) = (self.script.clone(), paths.len());
-        (self.media.taking, self.media.note) = (Some((1, all)), String::new());
+        self.media.over = over.then(|| at - pane.origin);
+        for path in paths.iter().filter(|p| over && sight(p)).take(CARDS) {
+            let name = path.to_string_lossy().to_string();
+            self.asset(format!("{name}@tile"), &name, Some(0.));
+        }
+    }
+
+    pub fn ingest(&mut self, paths: Vec<PathBuf>, at: Option<Point<Pixels>>, cx: &mut Context<Self>) {
+        let script = self.script.clone();
+        self.media.note.clear();
         cx.notify();
         cx.spawn(async move |this, cx| {
             let dir = script.parent().unwrap_or(&script).to_path_buf();
-            let mut left = vec![];
-            for (n, path) in paths.into_iter().enumerate() {
-                this.update(cx, |this, cx| {
-                    this.media.taking = Some((n + 1, all));
-                    cx.notify();
-                })?;
-                let dir = dir.clone();
-                let job = async move {
-                    if n == 0 {
-                        sweep(&dir);
-                    }
-                    bring(&path, &dir)
-                };
-                left.extend(cx.background_executor().spawn(job).await.err());
+            let near = dir.clone();
+            let look = async move { paths.into_iter().map(|p| (vet(&p, &near), p)).collect() };
+            let vetted = cx.background_executor().spawn(look).await;
+            if !this.update(cx, |this, cx| this.enlist(script, vetted, at, cx))? {
+                return Ok(());
             }
-            this.update(cx, |this, cx| {
-                (this.media.taking, this.media.seen) = (None, None);
-                if this.script == script {
-                    this.media.note = left.join(" \u{b7} ");
-                }
-                cx.notify();
-            })
+            cx.background_executor().spawn(async move { sweep(&dir) }).await;
+            while let Some(load) = this.update(cx, |this, _| this.media.coming.front().cloned())? {
+                let Load { script, from, item } = load.clone();
+                let job = async move { bring(&from, item.path.parent().unwrap_or(&script)) };
+                let failed = cx.background_executor().spawn(job).await.err();
+                this.update(cx, |this, cx| this.arrive(load, failed, cx))?;
+            }
+            anyhow::Ok(())
         })
         .detach();
+    }
+
+    fn enlist(&mut self, script: PathBuf, vetted: Vec<Vetted>, at: Option<Point<Pixels>>, cx: &mut Context<Self>) -> bool {
+        let (here, mut files) = (self.script == script, vec![]);
+        for (found, from) in vetted {
+            match found {
+                Ok(Some(item)) if self.copied(&item.path).is_none() => {
+                    files.push((item.path.clone(), from.clone()));
+                    if let Some(items) = self.media.items.as_mut().filter(|_| here) {
+                        items.push(item.clone());
+                    }
+                    let script = script.clone();
+                    self.media.coming.push_back(Load { script, from, item });
+                }
+                Ok(None) => {}
+                Ok(Some(_)) => self.grumble(here, missed(&from, TAKEN)),
+                Err(why) => self.grumble(here, why),
+            }
+        }
+        let (idle, new) = (self.media.taking.is_none(), files.len());
+        if new > 0 {
+            let (n, all) = self.media.taking.unwrap_or((1, 0));
+            self.media.taking = Some((n, all + new));
+        }
+        if let Some(items) = &mut self.media.items {
+            order(items);
+        }
+        if here && new > 0 {
+            let first = self.shown().position(|i| files.iter().any(|f| f.0 == i.path));
+            if let Some(n) = first {
+                self.media.rows.scroll_to_item(n / self.across(), ScrollStrategy::Top);
+            }
+            let since = Instant::now();
+            self.media.flight = at.filter(|_| !calm()).map(|at| Flight { since, at, files });
+        }
+        cx.notify();
+        idle && new > 0
+    }
+
+    fn grumble(&mut self, here: bool, why: String) {
+        if here {
+            let gap = if self.media.note.is_empty() { "" } else { " \u{b7} " };
+            self.media.note += &format!("{gap}{why}");
+        }
+    }
+
+    fn arrive(&mut self, load: Load, failed: Option<String>, cx: &mut Context<Self>) {
+        self.media.coming.pop_front();
+        self.media.got = 0;
+        let more = !self.media.coming.is_empty();
+        self.media.taking = self.media.taking.filter(|_| more).map(|(n, all)| (n + 1, all));
+        self.media.seen = None;
+        match failed {
+            Some(why) => {
+                let here = self.script == load.script;
+                self.grumble(here, why);
+                if let Some(items) = self.media.items.as_mut().filter(|_| here) {
+                    items.retain(|i| i.path != load.item.path);
+                }
+            }
+            None => self.media.came = Some((load.item.path, Instant::now())),
+        }
+        cx.notify();
+    }
+
+    fn copied(&self, path: &Path) -> Option<(f32, String)> {
+        let n = self.media.coming.iter().position(|l| l.item.path == path)?;
+        let done = (self.media.got as f32 / self.media.coming[n].item.size.max(1) as f32).min(1.);
+        Some(if n == 0 {
+            (done, format!("{:.0}%", (done * 100.).floor()))
+        } else {
+            (0., String::new())
+        })
+    }
+
+    fn shown(&self) -> impl Iterator<Item = &Item> {
+        let tiles = self.prefs.assets == 2;
+        self.media.items.iter().flatten().filter(move |i| !tiles || sight(&i.path))
+    }
+
+    fn across(&self) -> usize {
+        if self.prefs.assets == 2 {
+            ((self.side - 6.) / 170.).floor().max(1.) as usize
+        } else {
+            1
+        }
     }
 
     pub fn vista(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -318,7 +518,7 @@ impl Origami {
         };
         let views = VIEWS.iter().enumerate().map(|(n, label)| {
             let pick = self.tool(row(label, n == self.prefs.assets), cx, move |this, _, cx| {
-                this.prefs.assets = n;
+                (this.prefs.assets, this.media.rows) = (n, UniformListScrollHandle::new());
                 this.prefs.save();
                 this.blink(cx);
             });
@@ -358,11 +558,12 @@ impl Origami {
             place: i.place.clone(),
             top: 0.,
         };
+        let row = div().id(("asset", n)).debug_selector(move || format!("asset-{n}"));
+        if self.copied(&i.path).is_some() {
+            return row;
+        }
         let (near, shown) = (facts.clone(), i.path.file_name().unwrap_or_default().to_string_lossy().to_string());
-        div()
-            .id(("asset", n))
-            .cursor_pointer()
-            .debug_selector(move || format!("asset-{n}"))
+        row.cursor_pointer()
             .on_drag(Carry(i.path.clone()), move |_, at, _, cx| cx.new(|_| Chip(shown.clone(), at)))
             .on_hover(cx.listener(move |this, on: &bool, window, _| {
                 let top = f32::from(window.mouse_position().y) - 15.;
@@ -378,19 +579,33 @@ impl Origami {
             }))
     }
 
+    fn fresh(&self, n: usize, i: &Item, facts: Div) -> AnyElement {
+        let came = self.media.came.as_ref().is_some_and(|c| c.0 == i.path && c.1.elapsed() < SLIDE * 4);
+        enter(facts, ("came", n), SLIDE, came)
+    }
+
     fn line(&mut self, n: usize, i: &Item, cx: &mut Context<Self>) -> Div {
         let cell = |text: String, tone: u32| div().flex_none().text_size(px(12.)).text_color(rgb(tone)).child(text);
         let (detailed, long) = (self.prefs.assets == 1, i.long.clone().unwrap_or_default());
         let row = self.slab(n, i, cx).px(px(8.)).flex().items_center().rounded(px(4.));
         let row = row.hover(|s| s.bg(rgb(BAR))).when(self.regards(&i.path), |d| d.bg(rgb(BAR)));
-        let name = div().truncate().child(i.name.clone());
+        let share = self.copied(&i.path);
+        let row = row.relative().children(share.as_ref().map(|(part, _)| fill(*part).rounded(px(4.))));
+        let name = div()
+            .truncate()
+            .child(i.name.clone())
+            .when(share.is_some(), |d| d.text_color(rgb(DIM)));
         if !detailed {
-            let place = cell(i.place.clone(), DIM).w(px(130.)).truncate();
-            let row = row.h(px(30.)).gap(px(10.)).child(name.flex_1().min_w_0()).child(place);
-            let long = cell(long, DIM).w(px(40.)).text_right();
-            return div()
-                .pb(px(2.))
-                .child(row.child(long).child(cell(size(i.size), TEXT).w(px(56.)).text_right()));
+            let row = row.h(px(30.)).gap(px(10.)).child(name.flex_1().min_w_0());
+            let facts = div().flex().flex_none().gap(px(10.));
+            let facts = match share {
+                Some((_, said)) => facts.child(cell(said, TEXT)),
+                None => facts
+                    .child(cell(i.place.clone(), DIM).w(px(130.)).truncate())
+                    .child(cell(long, DIM).w(px(40.)).text_right())
+                    .child(cell(size(i.size), TEXT).w(px(56.)).text_right()),
+            };
+            return div().pb(px(2.)).child(row.child(self.fresh(n, i, facts)));
         }
         let frame = div()
             .w(px(107.))
@@ -399,55 +614,122 @@ impl Origami {
             .rounded(px(4.))
             .overflow_hidden()
             .bg(rgb(BAR));
-        let frame = frame.children(sight(&i.path).then(|| self.still(&i.path)).flatten());
+        let ready = share.is_none() && sight(&i.path);
+        let frame = frame.children(ready.then(|| self.still(&i.path)).flatten());
         let words = div().flex_1().min_w_0().flex().flex_col().gap(px(4.));
         let words = words.child(name).child(cell(i.place.clone(), DIM).truncate());
         let sums = div().flex_none().flex().flex_col().items_end().gap(px(4.));
-        let sums = sums.child(cell(long, TEXT)).child(cell(size(i.size), DIM));
-        div()
-            .pb(px(2.))
-            .child(row.h(px(76.)).gap(px(14.)).child(frame).child(words).child(sums))
+        let sums = sums.child(cell(share.map_or(long, |s| s.1), TEXT)).child(cell(size(i.size), DIM));
+        let row = row.h(px(76.)).gap(px(14.)).child(frame).child(words);
+        div().pb(px(2.)).child(row.child(self.fresh(n, i, sums)))
     }
 
     fn tile(&mut self, n: usize, i: &Item, wide: f32, cx: &mut Context<Self>) -> Stateful<Div> {
         let frame = div().h(px((wide * 0.5625).floor())).rounded(px(4.)).overflow_hidden().bg(rgb(BAR));
-        let frame = match self.playing(&i.path) {
-            Some(image) => frame.child(img(image).size_full().object_fit(ObjectFit::Cover)),
-            None => frame.children(self.still(&i.path)),
+        let frame = match (self.copied(&i.path), self.playing(&i.path)) {
+            (Some((part, said)), _) => {
+                let said = div().text_size(px(12.)).child(said);
+                frame
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(fill(part))
+                    .child(said)
+            }
+            (_, Some(image)) => frame.child(img(image).size_full().object_fit(ObjectFit::Cover)),
+            _ => frame.children(self.still(&i.path)),
         };
         let part = self
             .slab(n, i, cx)
             .w(px(wide))
+            .h(px(self.pitch(wide)))
             .flex_none()
             .flex()
             .flex_col()
-            .gap(px(4.))
-            .pb(px(18.));
+            .gap(px(4.));
         let name = i.path.file_name().unwrap_or_default().to_string_lossy().to_string();
         part.child(frame).child(div().truncate().text_size(px(12.)).child(name))
+    }
+
+    fn pitch(&self, wide: f32) -> f32 {
+        [32., 78., (wide * 0.5625).floor() + 41.5][self.prefs.assets.min(2)]
+    }
+
+    fn drift(&self) -> impl Fn(usize) -> (f32, f32) + use<> {
+        let flight = self.media.flight.as_ref();
+        let ms = flight.map_or(f32::MAX, |f| f.since.elapsed().as_secs_f32() * 1000.);
+        let new: Vec<usize> = flight
+            .into_iter()
+            .flat_map(|f| &f.files)
+            .filter_map(|f| self.shown().position(|i| i.path == f.0))
+            .collect();
+        move |n| match new.iter().position(|i| *i == n) {
+            Some(k) => (((ms - 170. - 50. * k.min(CARDS - 1) as f32) / 120.).clamp(0., 1.), 0.),
+            None => {
+                let above = new.iter().filter(|i| **i < n).count() as f32;
+                (1., above * (1. - ease_in_out((ms / 250.).min(1.))))
+            }
+        }
+    }
+
+    fn cards(&self, wide: f32) -> Vec<AnyElement> {
+        let Some(flight) = self.media.flight.as_ref().filter(|f| f.since.elapsed() < FLY) else {
+            return vec![];
+        };
+        let (across, down) = (self.across(), self.media.rows.0.borrow().base_handle.offset().y);
+        let card = |(k, (to, from)): (usize, &(PathBuf, PathBuf))| {
+            let n = self.shown().position(|i| i.path == *to)?;
+            let (x, y) = ((n % across) as f32 * (wide + 10.) + 8., (n / across) as f32 * self.pitch(wide) + 8.);
+            let (dx, dy, w, h) =
+                [(8., 7., 28., 16.), (8., 8., 107., 60.), (0., 0., wide, (wide * 0.5625).floor())][self.prefs.assets.min(2)];
+            let (start, end) = (flight.at + point(px(22.), px(14.)), point(px(x + dx), px(y + dy) + down));
+            let image = match self.assets.get(&format!("{}@tile", from.to_string_lossy())) {
+                Some(Some(Asset::Thumb(image))) => Some(img(image.clone()).size_full().object_fit(ObjectFit::Cover)),
+                _ => None,
+            };
+            let card = div().absolute().rounded(px(3.)).overflow_hidden().bg(rgb(BLUE)).children(image);
+            let fly = Animation::new(FLY);
+            Some(
+                card.with_animation(("card", k), fly, move |el, t| {
+                    let t: f32 = ((t * FLY.as_millis() as f32 - 50. * k as f32) / 280.).clamp(0., 1.);
+                    let (go, span) = (out(t), |a: f32, b: f32| px(a + (b - a) * out(t)));
+                    el.left(start.x + (end.x - start.x) * go)
+                        .top(start.y + (end.y - start.y) * go)
+                        .w(span(72., w))
+                        .h(span(42., h))
+                        .opacity(((1. - t) / 0.3).min(1.))
+                })
+                .into_any_element(),
+            )
+        };
+        flight.files.iter().take(CARDS).enumerate().filter_map(card).collect()
     }
 
     pub fn piler(&self, cx: &mut Context<Self>) -> Option<Div> {
         let m = Some(&self.media).filter(|m| m.open)?;
         let tiles = self.prefs.assets == 2;
-        let shown = |i: &&Item| !tiles || sight(&i.path);
-        let all = m.items.iter().flatten().filter(shown).count();
-        let across = if tiles { ((self.side - 6.) / 170.).floor().max(1.) } else { 1. };
-        let wide = ((self.side - 17. - 10. * (across - 1.)) / across).floor();
-        let step = across as usize;
+        let all = self.shown().count();
+        let step = self.across();
+        let wide = ((self.side - 17. - 10. * (step as f32 - 1.)) / step as f32).floor();
         let rows = uniform_list(
-            SharedString::from(format!("assets-{}-{across}", self.prefs.assets)),
+            SharedString::from(format!("assets-{}-{step}", self.prefs.assets)),
             all.div_ceil(step),
             cx.processor(move |this: &mut Self, range: std::ops::Range<usize>, _, cx| {
-                let items = this.media.items.iter().flatten().filter(|i| !tiles || sight(&i.path));
-                let seen = items.enumerate().skip(range.start * step).take(range.len() * step);
+                let drift = this.drift();
+                let seen = this.shown().enumerate().skip(range.start * step).take(range.len() * step);
                 let seen: Vec<(usize, Item)> = seen.map(|(n, i)| (n, i.clone())).collect();
                 let row = |part: &[(usize, Item)]| match tiles {
-                    true => div()
-                        .flex()
-                        .gap(px(10.))
-                        .children(part.iter().map(|(n, i)| this.tile(*n, i, wide, cx)).collect::<Vec<_>>()),
-                    false => this.line(part[0].0, &part[0].1, cx),
+                    true => div().flex().gap(px(10.)).children(
+                        part.iter()
+                            .map(|(n, i)| this.tile(*n, i, wide, cx).opacity(drift(*n).0))
+                            .collect::<Vec<_>>(),
+                    ),
+                    false => {
+                        let (seen, up) = drift(part[0].0);
+                        let line = this.line(part[0].0, &part[0].1, cx).opacity(seen);
+                        line.relative().top(px(-up * this.pitch(wide)))
+                    }
                 };
                 seen.chunks(step).map(row).collect::<Vec<_>>()
             }),
@@ -455,16 +737,26 @@ impl Origami {
         let none = match (&m.items, tiles) {
             (None, _) => "",
             (Some(items), true) if !items.is_empty() => "No videos or pictures in this project",
-            _ => "No assets in this project yet",
+            _ => "Drop files here",
         };
         let body = match all {
-            0 => div().flex_1().p(px(16.)).text_color(rgb(DIM)).child(none).into_any_element(),
-            _ => rows.flex_1().min_h_0().p(px(8.)).into_any_element(),
+            0 => {
+                let body = div().flex_1().flex().items_center().justify_center();
+                body.text_color(rgb(DIM)).child(none).into_any_element()
+            }
+            _ => rows.track_scroll(m.rows.clone()).flex_1().min_h_0().p(px(8.)).into_any_element(),
         };
         let said = div().flex_1().min_w_0().text_size(px(12.)).debug_selector(|| "assets-said".into());
         let said = match (m.taking, m.note.is_empty(), &m.items) {
-            (Some((_, 1)), ..) => said.child("importing\u{2026}"),
-            (Some((n, all)), ..) => said.child(format!("importing {n} of {all}\u{2026}")),
+            (Some((n, all)), ..) => {
+                let done = m
+                    .coming
+                    .front()
+                    .and_then(|l| self.copied(&l.item.path))
+                    .map_or(String::new(), |s| s.1);
+                let which = if all == 1 { String::new() } else { format!(" {n} of {all}") };
+                said.child(format!("importing{which}\u{2026} {done}"))
+            }
             (_, false, _) => said.text_color(rgb(RED)).line_clamp(2).child(m.note.clone()),
             (.., Some(items)) => {
                 let bytes = items.iter().map(|i| i.size).sum();
@@ -472,7 +764,7 @@ impl Origami {
             }
             _ => said,
         };
-        let import = dull(button("Import\u{2026}", false), m.taking.is_some())
+        let import = button("Import\u{2026}", false)
             .h(px(28.))
             .px(px(12.))
             .flex_none()
@@ -494,9 +786,38 @@ impl Origami {
             .bg(rgb(BG))
             .debug_selector(|| "assets".into());
         let pane = pane
+            .relative()
+            .overflow_hidden()
+            .on_drag_move(cx.listener(|this, e: &DragMoveEvent<ExternalPaths>, _, cx| {
+                let paths = e.drag(cx).paths().to_vec();
+                this.tempt(&paths, e.bounds, e.event.position, cx);
+            }))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                let at = this.media.over.take();
+                this.ingest(paths.paths().to_vec(), at, cx);
+            }))
             .on_mouse_down(MouseButton::Left, shut)
             .on_mouse_down(MouseButton::Right, Self::aimed(cx, None));
-        Some(pane.child(body).child(foot))
+        let zone = m.over.filter(|_| cx.has_active_drag()).map(|_| {
+            let zone = div()
+                .absolute()
+                .inset(px(10.))
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(12.));
+            let zone = zone
+                .rounded(px(8.))
+                .border_2()
+                .border_dashed()
+                .border_color(rgb(BLUE))
+                .bg(rgba(BLUE << 8 | 0x14));
+            let words = div().text_size(px(18.)).font_weight(FontWeight::SEMIBOLD).child("Drop files here");
+            let zone = zone.debug_selector(|| "drop".into()).child(tray()).child(words);
+            enter(div().absolute().inset_0().bg(rgba(BG << 8 | 0xd1)).child(zone), "drop", ENTER, true)
+        });
+        Some(pane.child(body).child(foot).children(self.cards(wide)).children(zone))
     }
 }
 
@@ -504,7 +825,7 @@ impl Origami {
 mod tests {
     use super::*;
     use crate::tests::{film, scratch, shown};
-    use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, point};
+    use gpui::{Entity, FileDropEvent, Modifiers, TestAppContext, VisualTestContext, point};
 
     fn names(items: &[Item]) -> Vec<&str> {
         items.iter().map(|i| i.name.as_str()).collect()
@@ -668,7 +989,7 @@ mod tests {
         until(&view, cx, "the video never played", &|o| o.playing(&film).is_some());
         to(cx, off);
         until(&view, cx, "the video never stopped", &|o| o.peek.is_none());
-        view.update(cx, |o, cx| o.ingest(vec![away.join("new.mp4")], cx));
+        view.update(cx, |o, cx| o.ingest(vec![away.join("new.mp4")], None, cx));
         until(&view, cx, "the file was never imported", &|o| long(o, 1) == Some("0:03".into()));
         assert!(dir.join("new.mp4").is_file() && view.update(cx, |o, _| o.media.taking.is_none()));
         cx.simulate_keystrokes("escape");
@@ -719,5 +1040,96 @@ mod tests {
         click(cx, "tab-assets", MouseButton::Left, 1);
         view.update(cx, |o, cx| o.open(path.clone(), cx));
         assert!(!view.update(cx, |o, _| open(o)));
+    }
+
+    // files held over the tab open it after a rest, files over the list show the drop box until they leave,
+    // and dropped files are copied in; ones of another kind are named in the footer
+    #[gpui::test]
+    fn files_drop_in(cx: &mut TestAppContext) {
+        let (dir, away) = (scratch("assets-drop"), scratch("assets-drop-away"));
+        fs::write(dir.join("edit.js"), "color(\"#203040\").for(1)\n").unwrap();
+        film(&away.join("one.mp4"), "testsrc2=s=64x36:r=30:d=1", &["-an"]);
+        film(&away.join("two.mp4"), "testsrc2=s=64x36:r=30:d=2", &["-an"]);
+        fs::write(away.join("n.pdf"), "x").unwrap();
+        let path = dir.join("edit.js");
+        let (view, cx) = shown(cx, true, |o, cx| o.open(path, cx));
+        until(&view, cx, "the script never loaded", &|o| o.tl.duration > 0.);
+        let position = cx.debug_bounds("tab-assets").unwrap().center();
+        let paths = ExternalPaths::default();
+        cx.simulate_event(FileDropEvent::Entered { position, paths });
+        cx.simulate_event(FileDropEvent::Pending { position });
+        assert!(view.update(cx, |o, _| o.media.rest.is_some() && !o.media.open));
+        until(&view, cx, "resting never opened the tab", &|o| o.media.open);
+        let pane = cx.debug_bounds("assets").unwrap();
+        let films = [away.join("one.mp4"), away.join("two.mp4"), away.join("n.pdf")];
+        view.update(cx, |o, cx| {
+            o.tempt(&films[2..], pane, pane.center(), cx);
+            assert!(o.media.over.is_none());
+            o.tempt(&films, pane, pane.center(), cx);
+        });
+        cx.run_until_parked();
+        let zone = cx.debug_bounds("drop").unwrap();
+        assert!(pane.contains(&zone.origin) && zone.size.width > pane.size.width - px(24.));
+        view.update(cx, |o, cx| o.ingest(films.to_vec(), Some(pane.center() - pane.origin), cx));
+        cx.simulate_event(FileDropEvent::Exited);
+        until(&view, cx, "the files never came", &|o| {
+            o.media
+                .items
+                .as_ref()
+                .is_some_and(|i| i.len() == 2 && i.iter().all(|i| i.long.is_some()))
+                && o.media.taking.is_none()
+        });
+        view.update(cx, |o, _| {
+            assert!(o.media.over.is_none() && o.media.coming.is_empty());
+            assert!(o.media.note.starts_with("n.pdf not imported"), "{}", o.media.note);
+        });
+        assert!(dir.join("one.mp4").is_file() && dir.join("two.mp4").is_file());
+    }
+
+    // a file on its way has a row at once, in every view, which says how much of it is copied and survives a rescan;
+    // more files wait behind it, a name on its way is taken, and a failed one leaves the list
+    #[gpui::test]
+    fn rows_tell_how_far(cx: &mut TestAppContext) {
+        let (dir, away) = (scratch("assets-far"), scratch("assets-far-away"));
+        fs::write(dir.join("edit.js"), "color(\"#203040\").for(1)\n").unwrap();
+        fs::write(dir.join("z.png"), "x").unwrap();
+        for name in ["a.mp4", "b.mp4"] {
+            fs::write(away.join(name), [0; 1000]).unwrap();
+        }
+        let path = dir.join("edit.js");
+        let (view, cx) = shown(cx, true, |o, cx| o.open(path.clone(), cx));
+        until(&view, cx, "the script never loaded", &|o| o.tl.duration > 0.);
+        click(cx, "tab-assets", MouseButton::Left, 1);
+        until(&view, cx, "the list never came", &|o| o.media.items.is_some());
+        let look = |name: &str| (vet(&away.join(name), &dir), away.join(name));
+        let (a, b) = (dir.join("a.mp4"), dir.join("b.mp4"));
+        view.update(cx, |o, cx| {
+            let at = Some(point(px(100.), px(100.)));
+            assert!(o.enlist(path.clone(), vec![look("a.mp4")], at, cx));
+            assert!(!o.enlist(path.clone(), vec![look("b.mp4"), look("a.mp4")], at, cx));
+            assert_eq!(o.media.taking, Some((1, 2)));
+            assert!(o.media.note.contains("a.mp4 not imported"));
+            assert_eq!(names(o.media.items.as_ref().unwrap()), ["a.mp4", "b.mp4", "z.png"]);
+        });
+        fs::write(part(&a), [0; 420]).unwrap();
+        until(&view, cx, "the row never moved on", &|o| o.media.got == 420);
+        for n in 0..3 {
+            view.update(cx, |o, cx| {
+                assert_eq!(o.copied(&a), Some((0.42, "42%".into())));
+                assert_eq!(o.copied(&b), Some((0., String::new())));
+                (o.prefs.assets, o.media.seen) = (n, None);
+                cx.notify();
+            });
+            until(&view, cx, "the list was never read again", &|o| {
+                o.media.seen.is_some() && !o.media.busy
+            });
+            view.update(cx, |o, _| assert_eq!(o.media.items.as_ref().unwrap().len(), 3));
+        }
+        view.update(cx, |o, cx| {
+            let load = o.media.coming[0].clone();
+            o.arrive(load, Some("a.mp4 not imported: full".into()), cx);
+            assert_eq!(names(o.media.items.as_ref().unwrap()), ["b.mp4", "z.png"]);
+            assert_eq!((o.media.taking, o.copied(&b)), (Some((2, 2)), Some((0., "0%".into()))));
+        });
     }
 }

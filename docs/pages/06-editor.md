@@ -114,7 +114,9 @@ The Assets tab beside the script lists the project's media: every video, sound, 
 - **Use one.** Drag it onto the timeline and let go where it should start, as with a file from Finder.
 - **Preview.** Rest the pointer on a row for a card with the picture, which plays, and the file's length, picture size and file size. Double-click to keep the card open, and again, or Esc, to close it.
 - **Views.** Right-click for Compact, with one line for each file, Detailed, with a picture, or Gallery, with only the videos and pictures. In Gallery the video under the pointer plays without sound.
-- **Import…** copies files from anywhere on this Mac into the project's folder. The originals stay where they are. A file whose name is already taken in the folder is not imported.
+- **Drop files in.** Drag files from Finder onto the list and let go anywhere in the dashed box. If the script is showing, hold them over the Assets tab and it opens.
+- **Import…** picks files in a dialog instead. Either way they are copied into the project's folder and the originals stay where they are. A file whose name is already taken in the folder is not imported, and neither is a folder.
+- **Progress.** A file being copied is in the list at once, with a bar and how much of it is copied. It can be used when the bar is gone. More files can be added meanwhile, and wait their turn.
 - **Show in Finder** is in the right-click menu of a file. To remove a file from the project, move it to the Trash there.
 
 Hidden files and `node_modules` are left out, folders are read 5 deep, and a script kept directly in your home folder lists only the files beside it.
