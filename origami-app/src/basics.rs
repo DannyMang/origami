@@ -335,6 +335,7 @@ fn exports_from_the_dialog(cx: &mut TestAppContext) {
     let _one = crate::ship::tests::ONE.lock();
     let dir = folder("export");
     let _ = fs::remove_file(crash::kept(&dir.join("edit.js"), "export"));
+    let _ = fs::remove_file(crash::kept(&dir.join("edit.js"), "rounds"));
     film(
         &dir.join("v.mp4"),
         "testsrc2=s=64x36:r=30:d=2",
@@ -347,6 +348,8 @@ fn exports_from_the_dialog(cx: &mut TestAppContext) {
     let out = dir.join(dir.file_name().unwrap()).with_extension("mp4");
     let done = until(&view, cx, |o| o.export.is_none() && o.note.starts_with("exported "));
     assert!(done && out.is_file(), "{}", view.update(cx, |o, _| o.note.clone()));
+    let side = fs::read_to_string(format!("{}.origami.json", out.display())).unwrap_or_default();
+    assert!(side.contains("\"round\": 1") && side.contains("\"fps\": 30.0"), "{side}");
     let asked = [
         "-v",
         "error",

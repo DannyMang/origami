@@ -95,8 +95,8 @@ fn killed_renders_leave_nothing() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-// an ffprobe that never answers while a finished film is checked costs ten seconds and not the export, and
-// ends with a render that is force quit
+// an ffprobe that never answers while a finished film is checked costs ten seconds and not the export or the note
+// about another film that is cut short, and ends with a render that is force quit
 #[test]
 fn stuck_checks_keep_the_export() {
     let dir = env::temp_dir().join(format!("origami-engine-stuck-{}", process::id()));
@@ -105,19 +105,34 @@ fn stuck_checks_keep_the_export() {
     let real = origami_lang::ffprobe().get_program().to_string_lossy().into_owned();
     let made = origami_lang::status(
         origami_lang::ffmpeg()
-            .args(["-v", "error", "-f", "lavfi", "-i", "testsrc=s=64x36:r=30:d=3"])
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=s=64x36:r=30:d=8",
+                "-movflags",
+                "+faststart",
+            ])
             .arg(dir.join("a.mp4")),
     );
     assert!(made.unwrap().success());
+    let whole = fs::read(dir.join("a.mp4")).unwrap();
+    fs::write(dir.join("cut.mp4"), &whole[..whole.len() * 3 / 5]).unwrap();
     let (slow, asked) = (dir.join("tools/ffprobe"), dir.join("asked"));
     let hang = format!("echo $$ > '{}'; exec sleep 60", asked.display());
     fs::write(
         &slow,
-        format!("#!/bin/sh\ncase \"$*\" in *dts_time*) {hang} ;; esac\nexec '{real}' \"$@\"\n"),
+        format!("#!/bin/sh\ncase \"$*\" in *dts_time*a.mp4*) {hang} ;; esac\nexec '{real}' \"$@\"\n"),
     )
     .unwrap();
     fs::set_permissions(&slow, fs::Permissions::from_mode(0o755)).unwrap();
-    fs::write(dir.join("edit.js"), "settings({ size: [64, 36] })\nvideo('a.mp4')").unwrap();
+    fs::write(
+        dir.join("edit.js"),
+        "settings({ size: [64, 36] })\ncat(video('a.mp4'), video('cut.mp4').trim(0, 8))",
+    )
+    .unwrap();
     let path = format!("{}:{}", dir.join("tools").display(), env::var("PATH").unwrap_or_default());
     let run = || {
         let _ = fs::remove_file(&asked);
@@ -145,7 +160,10 @@ fn stuck_checks_keep_the_export() {
     let done = run().wait_with_output().unwrap();
     let said = String::from_utf8_lossy(&done.stderr).into_owned();
     assert!(
-        done.status.success() && !said.contains("line ") && dir.join("out.mp4").exists(),
+        done.status.success()
+            && said.matches("line ").count() == 1
+            && said.contains("line 2: cut.mp4 stops at ")
+            && dir.join("out.mp4").exists(),
         "{said}"
     );
     assert!(gone() && since.elapsed() < Duration::from_secs(20));

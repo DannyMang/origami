@@ -1,14 +1,18 @@
 use crate::{
     crash,
-    view::{BAR, BLUE, BORDER, DIM, INK, MUTED, TEXT},
+    view::{BAR, BLUE, BORDER, DIM, INK, LIFT, MUTED, TEXT},
 };
 use gpui::{
     Animation, AnimationExt, AnyElement, App, Div, ElementId, MouseButton, MouseDownEvent, SharedString, Stateful, Window, div,
-    ease_in_out, prelude::*, px, rgb,
+    ease_in_out, prelude::*, px, rgb, rgba,
 };
 use std::{
     process::Command,
-    sync::LazyLock,
+    sync::{
+        LazyLock,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    },
+    thread,
     time::{Duration, Instant},
 };
 
@@ -16,19 +20,58 @@ pub const SLIDE: Duration = Duration::from_millis(150);
 pub const ENTER: Duration = Duration::from_millis(150);
 pub const DIALOG: Duration = Duration::from_millis(200);
 
+pub const TIP: Duration = Duration::from_millis(450);
+
+#[derive(Default)]
+pub struct Tip {
+    on: Option<(String, Instant)>,
+    left: Option<Instant>,
+    told: bool,
+}
+
+impl Tip {
+    pub fn over(&mut self, name: &str, on: bool) {
+        let now = Instant::now();
+        let shown = self.on.as_ref().is_some_and(|o| o.1.elapsed() >= TIP);
+        if on {
+            let warm = shown || self.left.is_some_and(|l| l.elapsed() < SLIDE);
+            let since = now.checked_sub(TIP).filter(|_| warm).unwrap_or(now);
+            (self.on, self.told) = (Some((name.into(), since)), false);
+        } else if self.on.as_ref().is_some_and(|o| o.0 == name) {
+            (self.on, self.left) = (None, shown.then_some(now));
+        }
+    }
+
+    pub fn shows(&self) -> Option<&str> {
+        self.on.as_ref().filter(|o| o.1.elapsed() >= TIP).map(|o| o.0.as_str())
+    }
+
+    pub fn due(&mut self) -> bool {
+        let due = self.shows().is_some() && !self.told;
+        self.told |= due;
+        due
+    }
+}
+
 pub type Moved = Option<(&'static str, usize, Instant)>;
 pub type Hit = Box<dyn Fn(&MouseDownEvent, &mut Window, &mut App)>;
 
-static CALM: LazyLock<bool> = LazyLock::new(|| {
+static CALM: LazyLock<AtomicBool> = LazyLock::new(|| still().into());
+
+fn still() -> bool {
     let asked = ["read", "com.apple.universalaccess", "reduceMotion"];
     !cfg!(test) && crash::reply(Command::new("/usr/bin/defaults").args(asked)) == "1"
-});
-
-pub fn calm() -> bool {
-    *CALM
 }
 
-fn out(t: f32) -> f32 {
+pub fn calm() -> bool {
+    CALM.load(Relaxed)
+}
+
+pub fn heed() {
+    thread::spawn(|| CALM.store(still(), Relaxed));
+}
+
+pub fn out(t: f32) -> f32 {
     1. - (1. - t).powi(3)
 }
 
@@ -79,9 +122,30 @@ fn word(label: &str, sub: Option<String>, on: bool, live: bool) -> Div {
         .children(sub.map(|s| div().text_size(px(11.)).text_color(rgb(DIM)).child(s)))
 }
 
+pub fn dull(el: Stateful<Div>, off: bool) -> Stateful<Div> {
+    el.when(off, |d| {
+        d.cursor_default()
+            .opacity(0.5)
+            .active(|s| s.opacity(0.5))
+            .child(div().absolute().inset_0().occlude())
+    })
+}
+
+pub fn sheen(radius: f32) -> Div {
+    div().absolute().inset_0().rounded(px(radius)).hover(|s| s.bg(rgba(LIFT)))
+}
+
+pub fn lit(el: Stateful<Div>, on: bool) -> Stateful<Div> {
+    let wash = || div().absolute().inset_0().rounded(px(4.)).bg(rgba(BLUE << 8 | 0x40));
+    el.when(on, |d| d.relative().child(wash()))
+}
+
 pub fn chip(label: &str) -> Stateful<Div> {
     press(
-        word(label, None, true, true).bg(rgb(BAR)).cursor_pointer(),
+        word(label, None, true, true)
+            .bg(rgb(BAR))
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(BORDER))),
         SharedString::from(label.to_string()),
     )
 }
@@ -141,4 +205,29 @@ pub fn enter(el: Div, id: impl Into<ElementId>, time: Duration, soft: bool) -> A
 
 pub fn press(el: Div, id: impl Into<ElementId>) -> Stateful<Div> {
     el.id(id).active(|s| s.opacity(0.7))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // the first hover tip waits, is announced once, and the next one shows at once while the pointer keeps moving
+    #[test]
+    fn tips_wait_once() {
+        let mut tip = Tip::default();
+        tip.over("a", true);
+        assert!(tip.shows().is_none() && !tip.due());
+        tip.on.as_mut().unwrap().1 -= TIP;
+        assert!(tip.shows() == Some("a") && tip.due() && !tip.due());
+        tip.over("a", false);
+        assert_eq!(tip.shows(), None);
+        tip.over("b", true);
+        assert_eq!(tip.shows(), Some("b"));
+        tip.over("a", false);
+        assert_eq!(tip.shows(), Some("b"));
+        tip.over("b", false);
+        tip.left = None;
+        tip.over("a", true);
+        assert_eq!(tip.shows(), None);
+    }
 }

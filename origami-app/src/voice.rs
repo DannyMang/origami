@@ -8,7 +8,7 @@ use crate::{
     tune::blank,
     view::{BG, BORDER, DIM, GREEN, RED, TEXT, wave},
 };
-use gpui::{Context, Div, deferred, div, prelude::*, px, relative, rgb, rgba};
+use gpui::{Context, Div, Stateful, deferred, div, prelude::*, px, relative, rgb, rgba};
 use origami_engine::{Mic, inputs};
 use std::{fs, path::Path};
 
@@ -209,7 +209,7 @@ impl Origami {
         };
     }
 
-    pub fn recorder(&self, cx: &mut Context<Self>) -> Div {
+    pub fn recorder(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let on = self.take.is_some();
         let dot = div().size(px(8.)).rounded(px(if on { 1. } else { 4. })).bg(rgb(RED));
         let ring = div()
@@ -225,7 +225,7 @@ impl Origami {
         self.tool(ring, cx, |t, _, _| t.record())
     }
 
-    pub fn mic(&self, cx: &mut Context<Self>) -> Div {
+    pub fn mic(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let heard = self.take.as_ref().and_then(|t| t.mic.as_ref());
         let level = heard.and_then(|m| m.peaks().last().copied()).unwrap_or(0.);
         let ink = rgb(if self.take.is_some() { RED } else { DIM });
@@ -266,9 +266,9 @@ impl Origami {
             })
             .when(on, |d| d.text_color(rgb(TEXT)))
         };
-        let mut items: Vec<Div> = self.mics.iter().enumerate().map(pick).collect();
+        let mut items: Vec<Stateful<Div>> = self.mics.iter().enumerate().map(pick).collect();
         if items.is_empty() {
-            items.push(div().px(px(8.)).text_color(rgb(DIM)).child("no microphone found"));
+            items.push(div().id("none").px(px(8.)).text_color(rgb(DIM)).child("no microphone found"));
         }
         let open = |t: &mut Self| (t.mics, t.menu) = (inputs(), if t.shut == "mic" { "" } else { "mic" });
         self.tool(

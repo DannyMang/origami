@@ -293,9 +293,19 @@ Leave notes on the picture for a coding agent to act on.
 2. Click the spot you mean. Origami pauses and pins a comment there at the playhead.
 3. Type it. Enter or a click elsewhere keeps it, Esc drops it.
 
-The speech bubble beside the gear shows how many comments are not done yet and lists them all, each with its time. Click one to go to its frame, where its pin and words show on the picture while paused. The circle checks a comment off, or opens it again, and the cross deletes it, which cmd+z does not undo. A checked-off comment leaves the picture: click it in the list to see it there again, until your next click.
+The speech bubble beside the gear shows how many comments are not done yet and lists them all, each with its time. Click one to go to its frame, where its pin and words show on the picture while paused. The circle verifies a comment, or opens it again, and the cross deletes it, which cmd+z does not undo. A verified comment leaves the picture: click it in the list to see it there again, until your next click.
 
-An agent that made the change checks the comment off itself: see [Agents](using-an-agent.html#comments).
+An agent that made the change answers the comment with a few words, shown beside it. It cannot verify it: see [Agents](using-an-agent.html#comments).
+
+**Comments follow their clip.** A comment belongs to the clip under its spot, not to a time. When you or an agent move, trim or retime that clip, or add lines above it, the comment moves to where that moment of the clip plays now. When the clip is deleted the comment stays in the list, marked unplaced, at its last time.
+
+**Review rounds.** Each export starts a round. Origami keeps the script as it was, as a version named like `round 2 · trip.mp4` in [History](#history), and writes `trip.mp4.origami.json` beside the video. That file holds a hash of the script, the round, and the frame rate, length and size of the export; importing notes reads it, and the video plays without it.
+
+At the next export, every open comment whose clip's lines changed since the last round turns to a half-filled circle: changed, waiting for you to look. Click the circle to verify it, or ↺ to open it again. The round's row in History lists its comments with their state and the lines that changed.
+
+**Notes from a review tool.** File › Import Notes… reads comments made on one of your exports: a Frame.io comment CSV, any CSV with a time or timecode column and a comment column, a DaVinci Resolve marker EDL, or FCPXML markers. Each lands on the shot playing at its time in that export and follows it into the script as it is now. Timecodes that start at 01:00:00:00 are read from zero.
+
+In a terminal, `origami notes import review.csv edit.js` does the same, and `origami notes export edit.js --format csv` (or `edl`, `fcpxml`) writes your comments for another tool.
 
 Comments are kept on your Mac by the script's path, not in the script. Moving or renaming the project leaves them behind.
 

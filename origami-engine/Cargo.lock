@@ -1126,6 +1126,7 @@ dependencies = [
  "fontdue",
  "lru",
  "origami-lang",
+ "serde",
  "serde_json",
  "ttf-parser",
 ]

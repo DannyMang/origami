@@ -1,10 +1,12 @@
 use crate::{
-    Origami, pulse,
+    Origami,
+    feel::lit,
+    pulse,
     stage::{rest, share},
-    view::{BLUE, TEXT},
+    view::TEXT,
     voice::placed,
 };
-use gpui::{Context, Div, FontWeight, Pixels, Point, prelude::*, px, rgb, rgba};
+use gpui::{Context, Div, FontWeight, Pixels, Point, Stateful, prelude::*, px, rgb};
 
 const WORD: &str = "text";
 
@@ -42,11 +44,12 @@ impl Origami {
         self.sketch(cx);
     }
 
-    pub fn typer(&self, cx: &mut Context<Self>) -> Div {
-        self.tool("T", cx, |t, _, _| t.pen())
+    pub fn typer(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let tool = self
+            .tool("T", cx, |t, _, _| t.pen())
             .text_size(px(15.))
-            .font_weight(FontWeight::BOLD)
-            .when(self.pen, |d| d.bg(rgba(BLUE << 8 | 0x40)).text_color(rgb(TEXT)))
+            .font_weight(FontWeight::BOLD);
+        lit(tool.when(self.pen, |d| d.text_color(rgb(TEXT))), self.pen)
     }
 }
 

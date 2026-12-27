@@ -1,8 +1,10 @@
 use crate::{
-    Origami, crash, journal,
+    Origami, crash,
+    feel::press,
+    journal,
     menu::menus,
     release::VERSION,
-    view::{BAR, DIM, TEXT},
+    view::{BAR, BORDER, DIM, TEXT},
 };
 use gpui::{Context, Div, MouseButton, div, prelude::*, px, rgb};
 use origami_engine::{Opts, sized};
@@ -204,10 +206,11 @@ impl Origami {
 
     pub fn consent(&self, cx: &mut Context<Self>) -> Option<Div> {
         let pick = |label: &'static str, yes: bool| {
-            div()
+            press(div(), label)
                 .px_2()
                 .rounded(px(3.))
                 .bg(rgb(BAR))
+                .hover(|s| s.bg(rgb(BORDER)))
                 .text_color(rgb(TEXT))
                 .cursor_pointer()
                 .child(label)
@@ -224,7 +227,7 @@ impl Origami {
                 .text_color(rgb(DIM))
                 .child("Help improve Origami? Send anonymous usage and crash reports.")
                 .child(
-                    div()
+                    press(div(), "sent")
                         .underline()
                         .cursor_pointer()
                         .hover(|s| s.text_color(rgb(TEXT)))

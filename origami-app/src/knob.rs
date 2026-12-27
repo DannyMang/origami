@@ -427,7 +427,7 @@ impl Origami {
         Some((
             x,
             if y + self.row() + tall > h - 28. {
-                y - tall
+                (y - tall).max(8.)
             } else {
                 y + self.row()
             },
@@ -759,6 +759,7 @@ impl Origami {
         });
         Some(
             card()
+                .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
                 .absolute()
                 .left(px(x))
                 .top(px(y))

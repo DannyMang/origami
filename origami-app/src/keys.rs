@@ -72,8 +72,11 @@ impl Origami {
 
     pub fn key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
-        self.keyed = true;
+        (self.keyed, self.hover) = (true, None);
         let key = &e.keystroke;
+        if self.doubt.is_some() {
+            return self.waver(key, cx);
+        }
         if self.desk.is_some() {
             return self.steer(key, cx);
         }
@@ -114,12 +117,12 @@ impl Origami {
         if self.full && !(shown || key.modifiers.platform && key.key == "s") {
             return;
         }
-        if k == "escape" && self.peek.is_some() {
-            self.blink(cx);
-            return cx.notify();
-        }
         if k == "escape" && !["", "font"].contains(&self.menu) {
             self.menu = "";
+            return cx.notify();
+        }
+        if k == "escape" && self.peek.is_some() {
+            self.blink(cx);
             return cx.notify();
         }
         if self.narrow(&k, key.modifiers.platform, window) {
@@ -380,7 +383,7 @@ impl Origami {
                 self.prefs.save();
             }
             "help" => self.help = !self.help,
-            "history" if arg == "clear" => self.purge(window, cx),
+            "history" if arg == "clear" => self.purge(cx),
             "history" => self.saves = self.versions(Some(0)),
             "ir" => {
                 let room = dir.join(".origami");
@@ -445,6 +448,60 @@ mod tests {
                 assert_eq!(o.menu, "", "{menu}");
             });
         }
+    }
+
+    // one dialog opens at a time, over closed menus, and never out of sight behind full screen
+    #[gpui::test]
+    fn dialogs_open_one_at_a_time(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = crate::tests::window(cx, "stacked", "stack(color('#203040').for(1))");
+        view.update_in(cx, |o, window, cx| {
+            (o.menu, o.full) = ("clip", true);
+            o.ask();
+            o.create();
+            assert!(o.ship.is_some() && o.begin.is_none() && o.menu.is_empty());
+            o.tick(window, cx);
+            assert!(!o.full);
+            o.tuning(cx);
+            assert!(o.desk.is_none());
+        });
+    }
+
+    // a suggestion can be picked with the mouse
+    #[gpui::test]
+    fn suggestions_take_a_click(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = crate::tests::window(cx, "offered", "color('#203040').for(1)");
+        view.update(cx, |o, cx| {
+            o.lines.push("clip.te".into());
+            (o.mouse, o.cursor) = (true, Some((1, 7)));
+            o.suggest("e");
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let at = cx.debug_bounds("offer-0").unwrap().center();
+        cx.simulate_click(at, gpui::Modifiers::default());
+        let (line, open) = view.update(cx, |o, _| (o.lines[1].clone(), !o.offers.1.is_empty()));
+        assert!(line.starts_with("clip.temperature") && !open, "{line}");
+    }
+
+    // the sliders on a keyframe's card follow the pointer while it is still over the card
+    #[gpui::test]
+    fn key_sliders_follow_over_the_card(cx: &mut gpui::TestAppContext) {
+        let src = "color('#203040').for(4)\n  .opacity(keys([0, 2], [0.2, 0.8]))";
+        let (view, cx) = crate::tests::window(cx, "key-card", src);
+        view.update(cx, |o, cx| {
+            let z = o.tl.clips[0].z;
+            (o.motion, o.sel, o.key) = (true, Some(z), Some((z, "opacity", 1)));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let card = cx.debug_bounds("key-card").unwrap().origin;
+        let on = |x: f32| card + gpui::point(gpui::px(x), gpui::px(40.));
+        cx.simulate_mouse_down(on(180.), gpui::MouseButton::Left, gpui::Modifiers::default());
+        let was = view.update(cx, |o, _| o.lines.clone());
+        cx.simulate_mouse_move(on(210.), gpui::MouseButton::Left, gpui::Modifiers::default());
+        assert_ne!(view.update(cx, |o, _| o.lines.clone()), was);
+        cx.simulate_mouse_up(on(210.), gpui::MouseButton::Left, gpui::Modifiers::default());
+        assert!(view.update(cx, |o, _| o.slip.is_none()));
     }
 
     // escape takes the text cursor out of the code while a change from disk still waits for an answer
@@ -519,26 +576,30 @@ mod tests {
         fs::write(dir.join("export.sh"), "mine").unwrap();
         let tl = origami_lang::eval(&dir.join("edit.js"), false, origami_engine::footprint).unwrap();
         let (view, cx) = crate::tests::shown(cx, false, |app, _| (app.script, app.tl) = (dir.join("edit.js"), Arc::new(tl)));
-        let run = |cx: &mut gpui::VisualTestContext, cmd: &str, answer: &str| {
+        let run = |cx: &mut gpui::VisualTestContext, cmd: &str, answer: &'static str| {
             view.update_in(cx, |o, window, cx| {
                 o.export = None;
                 o.run(cmd, window, cx)
             });
-            let asked = cx.pending_prompt().map(|p| p.0);
-            if asked.is_some() {
+            let said = crate::doubt::tests::asked(&view, cx).map(|p| p.0);
+            if said.is_some() {
+                crate::doubt::tests::answer(&view, cx, answer);
+            }
+            let warned = cx.pending_prompt().map(|p| p.0);
+            if warned.is_some() {
                 cx.simulate_prompt_answer(answer);
             }
             cx.run_until_parked();
             let job = view.update(cx, |o, _| o.export.as_ref().map(|j| j.lock().unwrap().0.clone()));
-            (asked, job)
+            (said.or(warned), job)
         };
         let exists = |name: &str| Some(format!("\u{201c}{name}\u{201d} already exists"));
-        assert_eq!(run(cx, "export take.mp4", "Cancel"), (exists("take.mp4"), None));
+        assert_eq!(run(cx, "export take.mp4", "doubt-Cancel"), (exists("take.mp4"), None));
         let both = format!("exported {}", dir.join("take 2.mp4").display());
-        assert_eq!(run(cx, "export take.mp4", "Keep Both"), (exists("take.mp4"), Some(both)));
-        assert_eq!(run(cx, "export --dry-run", "Cancel"), (exists("export.sh"), None));
+        assert_eq!(run(cx, "export take.mp4", "doubt-Keep Both"), (exists("take.mp4"), Some(both)));
+        assert_eq!(run(cx, "export --dry-run", "doubt-Cancel"), (exists("export.sh"), None));
         assert_eq!(fs::read_to_string(dir.join("export.sh")).unwrap(), "mine");
-        run(cx, "export --dry-run", "Replace");
+        run(cx, "export --dry-run", "doubt-Replace");
         assert!(fs::read_to_string(dir.join("export.sh")).unwrap().starts_with("ffmpeg "));
         assert_eq!(run(cx, "export new.mp4", "Cancel").0, None);
         assert!(dir.join("new.mp4").exists() && fs::read(dir.join("take.mp4")).unwrap() == b"footage");
