@@ -711,7 +711,8 @@ mod tests {
     }
 
     // the film of a model beside dissolves counts its values from the cut and holds the first and the last of them
-    // outside the cuts, sharp under motion blur, and its own time in the file runs on from before the cut
+    // outside the cuts, sharp under motion blur, seen by the camera and by a lamp alike, and its own time in the file runs
+    // on from before the cut
     #[test]
     fn the_film_holds_outside_the_cuts() {
         let marks = vec![-20., 40.];
@@ -723,7 +724,12 @@ mod tests {
             pos: (Some(Val::Frames(0, (0..24).map(|i| i as f32 / 24.).collect(), marks)), None),
             ..clip("model", r#","depth":0"#)
         };
-        let mut tl = timeline(24, (1920, 1080), 3., vec![model.clone()]);
+        let spot = Clip {
+            end: 3.,
+            lamp: "spot".into(),
+            ..clip("light", r#","depth":-1"#)
+        };
+        let mut tl = timeline(24, (1920, 1080), 3., vec![model.clone(), spot]);
         tl.shutter = 180.;
         assert_eq!([12., 24., 47., 59.].map(|f| still(&tl, &model, f / 24.).1), [0, 12, 35, 47]);
         let job = &job(&tl, &model);
@@ -732,6 +738,25 @@ mod tests {
         assert!((0..12).all(|k| now(k) == now(12)) && (36..49).all(|k| now(k) == now(35)));
         assert!((13..35).all(|k| from(k) != now(k) && now(k) != to(k) && now(k) != now(k + 1)));
         assert_eq!([0, 12, 24].map(|k| job["times"][k].as_f64().unwrap()), [0.5, 1., 1.5]);
+        let lit = |k: usize| &job["lights"][0]["views"][k];
+        assert!((0..12).all(|k| lit(k) == lit(12)) && (36..49).all(|k| lit(k) == lit(35)));
+        assert!((12..35).all(|k| lit(k) != lit(k + 1)));
+    }
+
+    // inside a dissolve a model's motion blur stops where the camera of its own side jumps, not where the other one does
+    #[test]
+    fn films_blur_up_to_their_own_cameras_jump() {
+        let dir = scratch("model-jump");
+        fs::write(dir.join("case.glb"), "x").unwrap();
+        let tl = script(
+            &dir,
+            "settings({ size: [64, 36], fps: 30, shutter: 180 })
+const cam = camera().pos(t => t < 54.03 / 30 ? 0.5 : 0.2, 0.5)
+cat(stack(cam, model('case.glb').depth(0)).for(2), dissolve(), stack(camera(), color('#000')).for(2))",
+        );
+        let job = job(&tl, tl.clips.iter().find(|c| c.kind == Kind::Model).unwrap());
+        let [now, from, to] = ["views", "from", "to"].map(|side| job[side].as_array().unwrap());
+        assert!(now[54] != now[55] && now == from && now == to);
     }
 
     // a model between dissolves has a film of its own, not that of a model that plays at the same times without them,

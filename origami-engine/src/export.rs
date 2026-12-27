@@ -1892,6 +1892,27 @@ stack(color('#000000'), video('w.mp4').scale(0.8).pos(-0.5, 0), video('w.mp4').s
         }
     }
 
+    // inside a dissolve a clip is blurred for the jumps of its own side's camera: where that camera jumps while the shutter
+    // is open the clip shows in both places, each as strong as without the dissolve
+    #[test]
+    fn dissolves_blur_by_their_own_cameras_jumps() {
+        let dir = scratch("dissolve-jump");
+        let shot = |mix: &str| {
+            let a =
+                "camera().pos(t => t < 54.03 / 30 ? 0.5 : 0.2, 0.5), color('#000'), rect(16, 40, { color: '#fff' }).centered().depth(0)";
+            let head = "settings({ size: [160, 90], fps: 30, shutter: 180 })";
+            let src = format!("{head}\ncat(stack({a}).for(2), {mix}stack(camera(), color('#000')).for(2))");
+            Preview::default().frame(&script(&dir, &src), 1.8, (160, 90))
+        };
+        let (plain, mixed) = (shot(""), shot("dissolve(), "));
+        let row = |px: &[u8]| -> Vec<f64> { (0..160).map(|x| px[(45 * 160 + x) * 4] as f64).collect() };
+        let (plain, mixed) = (row(&plain), row(&mixed));
+        let (old, new) = (80, (81..160).rev().find(|x| plain[*x] > 0.).unwrap() - 8);
+        assert!(plain[old] > 0. && new > 100, "{plain:?}");
+        let part = |row: &[f64]| row[new] / (row[old] + row[new]);
+        assert!((part(&plain) - part(&mixed)).abs() < 0.02, "{plain:?} {mixed:?}");
+    }
+
     // a file whose picture starts after its sound dissolves with the same pictures as one whose picture starts at
     // once, with spare pictures beside the cut and with its first and its last one held, and a photo beside it holds
     // still; the export shows what the preview shows
@@ -3181,8 +3202,8 @@ file tone.mov
 
     // the sound of a reversed video beside a dissolve borrows from the other end of its trim, in the export and in
     // playback: a click lands where it does without the dissolve or in the spare sound, also in a file whose picture
-    // starts after its sound and in one that plays its second track, and where the file has no more sound it fades out
-    // before the silence and in after it
+    // starts after its sound, played as a video or as a sound, and in one that plays its second track, and where the file
+    // has no more sound it fades out before the silence and in after it
     #[test]
     fn reversed_sound_dissolves_from_its_other_end() {
         let _tidy = TIDY.read();
@@ -3235,6 +3256,10 @@ file tone.mov
                     "cat(color('#000').for(1), dissolve(0.5), V.trim(0.2, 1.8).speed(2).reverse())",
                     1799,
                 ),
+                (
+                    "cat(V.trim(0.05, 1.9).speed(2).reverse(), dissolve(0.3), color('#000').for(2))",
+                    849,
+                ),
             ] {
                 let tl = tl(&scene.replace('V', &format!("video('{file}')")));
                 render(&tl, &out, &Opts::default(), |_| {}).unwrap();
@@ -3249,6 +3274,10 @@ file tone.mov
                 );
             }
         }
+        let sound = tl("stack(color('#000').for(2), sound('late.mov').reverse())");
+        render(&sound, &out, &Opts::default(), |_| {}).unwrap();
+        let made = clicks(heard(own(&["-i", &out, "-f", "f32le", "-ar", "48000", "-ac", "2", "-"])));
+        assert_eq!((made, clicks(heard(audio_args(&sound, 0., 48000, 1.)))), (vec![1797], vec![1797]));
         let step = |all: &[f32]| all.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0f32, f32::max);
         let hum = heard(audio_args(&tl("video('hum.mov').reverse()"), 0., 48000, 1.));
         let tone = step(&hum[4800..91200]);

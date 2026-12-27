@@ -3833,32 +3833,41 @@ mod tests {
     }
 
     // opening a project works out up front where every trimmed clip starts, so drawing frames never stops for it,
-    // also for a clip beside a dissolve, played forwards or reversed
+    // also for a clip beside a dissolve, played forwards or reversed, and in a file whose picture starts after its sound
     #[test]
     fn warming_finds_every_first_frame() {
-        let file = scratch("warm").join("a.mp4");
+        let dir = scratch("warm");
+        let [file, late] = ["a.mp4", "late.mp4"].map(|f| dir.join(f));
         film(&file, "testsrc=s=64x36:r=30:d=2", &["-bf", "2"]);
-        let path = file.to_string_lossy().into_owned();
-        let clips: Vec<Clip> = (0..6)
-            .map(|i| Clip {
-                start: i as f64 * 0.2,
-                src_in: 0.1 + i as f64 * 0.13,
-                reverse: i % 2 == 0,
-                handles: if i % 2 == 0 { (0., 0.05) } else { (0.05, 0.) },
-                ..footage(&path, (64, 36), (i + 1) as f64 * 0.2)
-            })
-            .collect();
-        let tl = timeline(30, (64, 36), 1.2, clips);
-        let found = |tl: &Timeline| {
-            let lands = LANDS.lock().unwrap();
-            tl.clips
-                .iter()
-                .filter(|c| lands.contains_key(&(path.clone(), (c.src_in + 0.05).to_bits())))
-                .count()
-        };
-        assert!(probe(&path).6 > 0 && found(&tl) == 0);
-        warm(&tl, 0.);
-        assert_eq!(found(&tl), 6);
+        let [file, late] = [file, late].map(|f| f.to_string_lossy().into_owned());
+        let args = ["-v", "error", "-itsoffset", "0.7", "-i", &file, "-f", "lavfi", "-i", "sine=d=2.7"];
+        assert!(
+            origami_lang::status(ffmpeg().args(args).args(["-c:v", "copy", &late]))
+                .unwrap()
+                .success()
+        );
+        for path in [file, late] {
+            let clips: Vec<Clip> = (0..6)
+                .map(|i| Clip {
+                    start: i as f64 * 0.2,
+                    src_in: 0.1 + i as f64 * 0.13,
+                    reverse: i % 2 == 0,
+                    handles: if i % 2 == 0 { (0., 0.05) } else { (0.05, 0.) },
+                    ..footage(&path, (64, 36), (i + 1) as f64 * 0.2)
+                })
+                .collect();
+            let tl = timeline(30, (64, 36), 1.2, clips);
+            let found = |tl: &Timeline| {
+                let lands = LANDS.lock().unwrap();
+                tl.clips
+                    .iter()
+                    .filter(|c| lands.contains_key(&(path.clone(), (c.src_in + 0.05 + shift(&path)).to_bits())))
+                    .count()
+            };
+            assert!(probe(&path).6 > 0 && (shift(&path) > 0.5) == path.ends_with("late.mp4") && found(&tl) == 0);
+            warm(&tl, 0.);
+            assert_eq!(found(&tl), 6, "{path}");
+        }
     }
 
     // before a frame is drawn, the clips on screen and the next cut are prepared together,
