@@ -1,6 +1,6 @@
 use crate::{
     Origami, agent, crash,
-    feel::{ENTER, Hit, Moved, SLIDE, calm, chip, enter, group, knob, mix},
+    feel::{ENTER, Hit, Moved, SLIDE, calm, chip, dull, enter, group, knob, mix, press},
     keys::named,
     menu, plug,
     prefs::{COMMANDS, Prefs, TAKEN, caps, chord, chorded, file},
@@ -12,7 +12,7 @@ use crate::{
 };
 use gpui::{
     Animation, AnimationExt, App, Bounds, ClipboardItem, Context, Div, FontWeight, Keystroke, MouseButton, MouseDownEvent, PathBuilder,
-    PathPromptOptions, Pixels, PromptLevel, Stateful, Window, canvas, deferred, div, point, prelude::*, px, rgb, rgba,
+    PathPromptOptions, Pixels, SharedString, Stateful, Window, canvas, deferred, div, ease_in_out, point, prelude::*, px, rgb, rgba,
 };
 use origami_engine::{Preview, forget, inputs, outputs, remembered};
 use std::{fs, path::PathBuf, time::Instant};
@@ -43,6 +43,7 @@ pub struct Page {
     pub hearing: Option<&'static str>,
     pub clash: Option<(&'static str, String, &'static str)>,
     said: &'static str,
+    copied: bool,
     pub port: Option<String>,
     open: &'static str,
     devices: Vec<String>,
@@ -159,19 +160,23 @@ fn picks<T: Copy + PartialEq + 'static>(
     )
 }
 
-fn stepper(shown: String, cx: &Context<Origami>, f: fn(&mut Prefs, f32)) -> Div {
+fn stepper(name: &str, shown: String, p: &Prefs, cx: &Context<Origami>, f: fn(&mut Prefs, f32)) -> Div {
     let end = |label: &'static str, by: f32| {
-        div()
-            .w(px(30.))
-            .h(px(28.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_color(rgb(MUTED))
-            .cursor_pointer()
-            .hover(|s| s.text_color(rgb(TEXT)))
-            .child(label)
-            .on_mouse_down(MouseButton::Left, set(cx, None, move |p| f(p, by)))
+        let mut next = p.clone();
+        f(&mut next, by);
+        dull(
+            press(div(), SharedString::from(format!("{name} {label}"))).cursor_pointer(),
+            next == *p,
+        )
+        .w(px(30.))
+        .h(px(28.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_color(rgb(MUTED))
+        .when(next != *p, |d| d.hover(|s| s.text_color(rgb(TEXT))))
+        .child(label)
+        .on_mouse_down(MouseButton::Left, set(cx, None, move |p| f(p, by)))
     };
     let value = div().min_w(px(44.)).h(px(28.)).px_2().flex().items_center().justify_center();
     card()
@@ -224,6 +229,10 @@ fn line((_, label, hint, control): Row) -> Div {
 
 impl Origami {
     pub fn tuning(&mut self, cx: &mut Context<Self>) {
+        if self.desk.is_none() && !self.usher() {
+            return;
+        }
+        (self.hint, self.hover) = (Default::default(), None);
         self.desk = match self.desk.take() {
             Some(_) => None,
             None => {
@@ -354,20 +363,13 @@ impl Origami {
         .detach();
     }
 
-    fn confirm(&mut self, (ask, cost): (&str, &str), window: &mut Window, cx: &mut Context<Self>, then: fn(&mut Self, &mut Context<Self>)) {
-        let answer = window.prompt(PromptLevel::Warning, ask, Some(cost), &["Remove", "Cancel"], cx);
-        cx.spawn(async move |this, cx| {
-            if answer.await == Ok(0) {
-                let _ = this.update(cx, |this, cx| {
-                    then(this, cx);
-                    if let Some(page) = &mut this.desk {
-                        page.held = weigh();
-                    }
-                    cx.notify();
-                });
+    fn confirm(&mut self, (ask, cost): (&str, &str), then: fn(&mut Self, &mut Context<Self>)) {
+        self.mull(ask, cost, &["Remove"], move |this, _, cx| {
+            then(this, cx);
+            if let Some(page) = &mut this.desk {
+                page.held = weigh();
             }
-        })
-        .detach();
+        });
     }
 
     fn clear(&mut self, cx: &mut Context<Self>) {
@@ -390,7 +392,7 @@ impl Origami {
         self.tuned(cx);
     }
 
-    fn device(&self, page: &Page, id: &'static str, now: &str, cx: &Context<Self>, f: fn(&mut Prefs, String)) -> Div {
+    fn device(&self, page: &Page, id: &'static str, now: &str, cx: &Context<Self>, f: fn(&mut Prefs, String)) -> Stateful<Div> {
         let name = |n: &str| {
             if n.is_empty() {
                 "System default".to_string()
@@ -400,7 +402,7 @@ impl Origami {
         };
         let option = |n: String| {
             let to = n.clone();
-            div()
+            press(div(), SharedString::from(n.clone()))
                 .h(px(26.))
                 .px(px(8.))
                 .flex()
@@ -419,10 +421,11 @@ impl Origami {
             page.open = if page.open == id { "" } else { id };
             page.devices = if id == "mic" { inputs() } else { outputs() };
         };
-        field(name(now))
+        press(field(name(now)), id)
             .w(px(240.))
             .justify_between()
             .cursor_pointer()
+            .hover(|s| s.border_color(rgb(DIM)))
             .child(div().text_color(rgb(MUTED)).child("\u{25be}"))
             .on_mouse_down(MouseButton::Left, turn(cx, open))
             .children((page.open == id).then(|| deferred(enter(list.occlude().children(all.map(option)), id, ENTER, true))))
@@ -488,12 +491,12 @@ impl Origami {
         let get = (!plug.busy && (update || plug.have.is_none()))
             .then(|| act(if update { "Update" } else { "Download" }, |this, _, cx| this.fetch(cx)).debug_selector(|| "get".into()));
         let rid = (!plug.busy && plug.have.is_some()).then(|| {
-            act("Remove\u{2026}", |this, window, cx| {
+            act("Remove\u{2026}", |this, _, _| {
                 let ask = (
                     "Remove the 3D objects plugin?",
                     "model() clips stop drawing until it is downloaded again.",
                 );
-                this.confirm(ask, window, cx, Self::unplug)
+                this.confirm(ask, Self::unplug)
             })
             .text_color(rgb(RED))
             .debug_selector(|| "drop".into())
@@ -515,7 +518,7 @@ impl Origami {
                 "Where the New project dialog starts.",
                 pair(
                     field(folder).w(px(220.)).text_color(rgb(MUTED)),
-                    act("Choose\u{2026}", |this, _, cx| this.point(true, cx, |p, dir| p.folder = dir)),
+                    act("Choose\u{2026}", |this, _, cx| this.point(true, cx, |p, dir| p.folder = dir)).id("folder"),
                 ),
             ),
             picks(
@@ -544,13 +547,8 @@ impl Origami {
                         this.prefs.save();
                         cx.reveal_path(&file());
                     }),
-                    act("Reset all settings\u{2026}", |this, window, cx| {
-                        this.confirm(
-                            ("Put every setting and shortcut back to its default?", LOST),
-                            window,
-                            cx,
-                            Self::defaults,
-                        )
+                    act("Reset all settings\u{2026}", |this, _, _| {
+                        this.confirm(("Put every setting and shortcut back to its default?", LOST), Self::defaults)
                     })
                     .text_color(rgb(RED)),
                 ),
@@ -567,7 +565,9 @@ impl Origami {
                 1,
                 "Font size",
                 "9 to 28. The Bigger and Smaller code text shortcuts change it too.",
-                stepper(format!("{}", p.font), cx, |p, by| p.font = (p.font + by).clamp(9., 28.)),
+                stepper("Font size", format!("{}", p.font), p, cx, |p, by| {
+                    p.font = (p.font + by).clamp(9., 28.)
+                }),
             ),
             picks(
                 at,
@@ -626,7 +626,7 @@ impl Origami {
                 2,
                 "New text clip length",
                 "How long text from the type tool and the + menu, and pictures dropped on the timeline, stay on screen.",
-                stepper(format!("{} s", p.text), cx, |p, by| {
+                stepper("New text clip length", format!("{} s", p.text), p, cx, |p, by| {
                     p.text = (p.text + by as f64 / 2.).clamp(0.5, 60.)
                 }),
             ),
@@ -674,13 +674,13 @@ impl Origami {
                 4,
                 "Output device",
                 "",
-                self.device(page, "out", &p.output, cx, |p, name| p.output = name),
+                div().child(self.device(page, "out", &p.output, cx, |p, name| p.output = name)),
             ),
             (
                 4,
                 "Microphone",
                 "Used for voiceover takes.",
-                self.device(page, "mic", &p.mic, cx, |p, name| p.mic = name),
+                div().child(self.device(page, "mic", &p.mic, cx, |p, name| p.mic = name)),
             ),
             picks(at, 5, "Format", "", p.codec, &codecs, |p, codec| p.codec = codec),
             picks(at, 5, "Quality", "", p.grade, &GRADES, |p, grade| p.grade = grade),
@@ -736,8 +736,8 @@ impl Origami {
                         1 => format!("{} in 1 project", size(page.held.1)),
                         n => format!("{} in {n} projects", size(page.held.1)),
                     }),
-                    act("Clear all\u{2026}", |this, window, cx| {
-                        this.confirm(("Remove every project's saved versions?", LOST), window, cx, Self::clear)
+                    act("Clear all\u{2026}", |this, _, _| {
+                        this.confirm(("Remove every project's saved versions?", LOST), Self::clear)
                     })
                     .text_color(rgb(RED)),
                 ),
@@ -799,8 +799,11 @@ impl Origami {
         let row = || div().py(px(14.)).border_b_1().border_color(rgb(LINE));
         let copy = cx.listener(|this, _: &MouseDownEvent, _, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(agent::link()));
-            this.note = "copied: paste it in a terminal to connect Claude Code".into();
+            if let Some(page) = &mut this.desk {
+                page.copied = true;
+            }
             cx.stop_propagation();
+            cx.notify();
         });
         let command = card()
             .h(px(36.))
@@ -812,7 +815,7 @@ impl Origami {
             .gap(px(12.))
             .bg(rgb(INK))
             .child(div().text_size(px(12.)).child(agent::link()))
-            .child(chip("Copy").on_mouse_down(MouseButton::Left, copy));
+            .child(chip(if page.copied { "Copied" } else { "Copy" }).on_mouse_down(MouseButton::Left, copy));
         vec![
             row().flex().flex_col().gap(px(8.)).children(callers),
             row().flex().items_center().justify_between().gap(px(24.)).child(words).child(port),
@@ -862,8 +865,17 @@ impl Origami {
             .items_center()
             .child(dot)
             .child(div().flex_1().child(label))
-            .children((changed && default != key).then(|| quiet("Reset").mr(px(14.)).on_mouse_down(MouseButton::Left, undo)))
-            .child(slot.cursor_pointer().on_mouse_down(MouseButton::Left, hear));
+            .children((changed && default != key).then(|| {
+                press(quiet("Reset"), SharedString::from(format!("reset {id}")))
+                    .mr(px(14.))
+                    .on_mouse_down(MouseButton::Left, undo)
+            }))
+            .child(
+                press(slot, SharedString::from(format!("hear {id}")))
+                    .cursor_pointer()
+                    .hover(|s| s.opacity(0.85))
+                    .on_mouse_down(MouseButton::Left, hear),
+            );
         let Some((_, new, by)) = page.clash.as_ref().filter(|c| c.0 == id) else {
             return row.border_b_1().border_color(rgb(LINE));
         };
@@ -890,7 +902,13 @@ impl Origami {
         };
         let (take, then) = (took(None), other.filter(|_| !fixed).map(|_| took(other)));
         let after = format!("Use here, then set {}", by.trim_end_matches('\u{2026}'));
-        let plain = |label: &'static str| div().text_color(rgb(MUTED)).cursor_pointer().child(label);
+        let plain = |label: &'static str| {
+            press(div(), label)
+                .text_color(rgb(MUTED))
+                .cursor_pointer()
+                .hover(|s| s.text_color(rgb(TEXT)))
+                .child(label)
+        };
         let answer = div()
             .h(px(36.))
             .px(px(12.))
@@ -976,7 +994,7 @@ impl Origami {
         } else {
             "Reset this page"
         });
-        let undo = undo.on_mouse_down(MouseButton::Left, set(cx, None, move |p| restore(p, pane)));
+        let undo = press(undo, "undo").on_mouse_down(MouseButton::Left, set(cx, None, move |p| restore(p, pane)));
         let head = div()
             .flex()
             .items_end()
@@ -999,16 +1017,16 @@ impl Origami {
             let over = cx.listener(move |this, over: &bool, _, cx| {
                 if let Some(page) = &mut this.desk {
                     let now = Some((i, Instant::now()));
+                    let full = page.warm.is_some_and(|w| w.1.elapsed() >= SLIDE);
                     (page.warm, page.cool) = if *over {
                         (now, page.cool)
                     } else {
-                        (page.warm.filter(|w| w.0 != i), now)
+                        (page.warm.filter(|w| w.0 != i), now.filter(|_| full))
                     };
                 }
                 cx.notify();
             });
             let item = div()
-                .id(("nav", i))
                 .h(px(30.))
                 .px(px(10.))
                 .flex()
@@ -1020,33 +1038,31 @@ impl Origami {
                 .text_color(rgb(if on { TEXT } else { MUTED }))
                 .when(on, |d| d.bg(rgb(BAR)).font_weight(FontWeight::MEDIUM))
                 .when(calm() && !on, |d| d.hover(|s| s.bg(rgba(BAR << 8 | 0x80)).text_color(rgb(TEXT))))
-                .on_hover(over)
                 .child(name.0)
-                .children(count)
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _, _, cx| {
-                        if let Some(page) = &mut this.desk {
-                            (page.pane, page.query, page.open, page.port, page.clash, page.hearing) =
-                                (i, String::new(), "", None, None, None)
-                        }
-                        if i == PLUGINS {
-                            this.stock(true, cx);
-                        }
-                        cx.stop_propagation();
-                        cx.notify();
-                    }),
-                );
-            let lit = |d: Stateful<Div>, t: f32| d.bg(rgba(BAR << 8 | (t * 128.) as u32)).text_color(rgb(mix(MUTED, TEXT, t)));
-            let fade = Animation::new(SLIDE);
+                .children(count);
+            let row = press(div(), ("nav", i)).flex_none().cursor_pointer().on_hover(over).on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    if let Some(page) = &mut this.desk {
+                        (page.pane, page.query, page.open, page.port, page.clash, page.hearing) = (i, String::new(), "", None, None, None)
+                    }
+                    if i == PLUGINS {
+                        this.stock(true, cx);
+                    }
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            );
+            let lit = |d: Div, t: f32| d.bg(rgba(BAR << 8 | (t * 128.) as u32)).text_color(rgb(mix(MUTED, TEXT, t)));
+            let fade = Animation::new(SLIDE).with_easing(ease_in_out);
             let leaving = page.cool.filter(|c| c.0 == i && c.1.elapsed() < SLIDE * 2);
-            match (on || calm(), page.warm.filter(|w| w.0 == i), leaving) {
+            row.child(match (on || calm(), page.warm.filter(|w| w.0 == i), leaving) {
                 (false, Some(_), _) => item.with_animation(("warm", i), fade, lit).into_any_element(),
                 (false, None, Some(_)) => item
                     .with_animation(("cool", i), fade, move |d, t| lit(d, 1. - t))
                     .into_any_element(),
                 _ => item.into_any_element(),
-            }
+            })
         };
         let search = card()
             .h(px(30.))
@@ -1056,10 +1072,11 @@ impl Origami {
             .flex_none()
             .items_center()
             .bg(rgb(BG))
+            .cursor_text()
             .children(searching.then(|| page.query.clone()))
             .child(div().w(px(1.)).h(px(14.)).bg(rgb(BLUE)))
             .children((!searching).then(|| div().text_color(rgb(DIM)).child("Search settings")));
-        let back = div()
+        let back = press(div(), "back")
             .h(px(24.))
             .px(px(8.))
             .flex()

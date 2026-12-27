@@ -280,9 +280,12 @@ mod tests {
         };
         show(cx, Some("0.1.0"));
         click(cx, "drop");
-        assert_eq!(cx.pending_prompt().map(|p| p.0), Some("Remove the 3D objects plugin?".into()));
+        assert_eq!(
+            crate::doubt::tests::asked(&view, cx).map(|p| p.0),
+            Some("Remove the 3D objects plugin?".into())
+        );
         assert!(place().exists());
-        cx.simulate_prompt_answer("Remove");
+        crate::doubt::tests::answer(&view, cx, "doubt-Remove");
         cx.run_until_parked();
         assert!(!place().exists());
         show(cx, None);

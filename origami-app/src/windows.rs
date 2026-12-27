@@ -1,6 +1,6 @@
 use crate::{
     Origami,
-    feel::{ENTER, enter},
+    feel::{ENTER, enter, press},
     journal, menu, mouse,
     prefs::Prefs,
     pulse, release,
@@ -8,8 +8,8 @@ use crate::{
     view::{BORDER, TEXT, card},
 };
 use gpui::{
-    AnyWindowHandle, App, AppContext, Bounds, Context, Div, MouseButton, MouseDownEvent, Pixels, TitlebarOptions, Window, WindowBounds,
-    WindowOptions, deferred, div, point, prelude::*, px, rgb, size,
+    AnyWindowHandle, App, AppContext, Bounds, Context, Div, MouseButton, MouseDownEvent, Pixels, Stateful, TitlebarOptions, Window,
+    WindowBounds, WindowOptions, deferred, div, point, prelude::*, px, rgb, size,
 };
 use std::{
     future::{Future, poll_fn},
@@ -193,7 +193,7 @@ impl Origami {
         });
     }
 
-    pub fn projects(&self, cx: &mut Context<Self>) -> Div {
+    pub fn projects(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let heading = |s: &str| hint(s).px(px(8.)).pt(px(6.)).pb(px(2.));
         let line = |p: &Path| {
             let (name, held) = label(p);
@@ -208,13 +208,15 @@ impl Origami {
                 .child(held)
         };
         let here = div().h(px(26.)).px(px(8.)).flex().items_center().child(line(&self.script));
-        let others: Vec<Div> = self
+        let others: Vec<_> = self
             .recent
             .iter()
             .filter(|p| **p != self.script && p.exists())
-            .map(|p| {
+            .enumerate()
+            .map(|(n, p)| {
                 let path = p.clone();
                 self.tool(line(p), cx, move |t, window, cx| t.travel(path.clone(), window, cx))
+                    .id(("recent", n))
             })
             .collect();
         let list = card()
@@ -242,7 +244,7 @@ impl Origami {
         let flip = |t: &mut Self, _: &MouseDownEvent, _: &mut Window, _: &mut Context<Self>| {
             t.menu = if t.shut == "projects" { "" } else { "projects" }
         };
-        div()
+        press(div(), "projects")
             .h(px(26.))
             .px(px(8.))
             .flex()

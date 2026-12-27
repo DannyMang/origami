@@ -1,4 +1,8 @@
-use crate::{Origami, menu::place};
+use crate::{
+    Origami,
+    feel::{calm, out},
+    menu::place,
+};
 use gpui::{App, Context, Pixels, Point, Window};
 use std::{mem, time::Instant};
 
@@ -238,7 +242,11 @@ impl Origami {
 
     pub fn lit(&self) -> Option<(f32, usize, usize)> {
         let (since, row, rows) = self.glow?;
-        let left = 1. - since.elapsed().as_secs_f32() / 2.;
+        let secs = since.elapsed().as_secs_f32();
+        let left = match calm() {
+            true => (secs < 2.) as u8 as f32,
+            false => 1. - out(((secs - 1.8) / 0.2).clamp(0., 1.)),
+        };
         (left > 0.).then_some((left, row, rows))
     }
 
@@ -284,6 +292,32 @@ impl Origami {
 
     pub fn place(&mut self, at: Point<Pixels>, window: &Window) {
         self.cursor = Some(self.spot(at, window));
+    }
+
+    pub fn creep(&mut self, window: &Window) -> bool {
+        if self.picking.is_none() || self.chosen().is_none() {
+            return false;
+        }
+        let (at, size) = (window.mouse_position(), window.viewport_size());
+        let (x, y) = (f32::from(at.x) - f32::from(size.width) + self.side, f32::from(at.y));
+        let past = |v: f32, low: f32, high: f32| ((v - high).max(0.) - (low - v).max(0.)).clamp(-60., 60.) * 0.35;
+        let (across, down) = (
+            past(x, self.gutter(), self.side - 24.),
+            past(y, self.head(), f32::from(size.height) - 28.),
+        );
+        let end = self.lines[self.spot(at, window).0].chars().count() as f32 * self.glyph();
+        let before = (self.left, self.top);
+        if across < 0. || end > self.left + self.side - self.gutter() - 24. {
+            self.sway(-across);
+        }
+        if down != 0. {
+            self.roll(-down / self.row());
+        }
+        let moved = before != (self.left, self.top);
+        if moved {
+            self.place(at, window);
+        }
+        moved
     }
 
     pub fn widen(&mut self, clicks: usize) {

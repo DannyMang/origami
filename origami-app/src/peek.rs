@@ -1,13 +1,14 @@
 use crate::{
     Asset, Origami, bitmap,
+    feel::{ENTER, enter, press},
     keys::stamp,
     knob::groove,
-    view::{BG, BLUE, BORDER, DIM, GREEN, TEXT, card},
+    view::{BG, BLUE, BORDER, DIM, GREEN, INK, TEXT, card},
     voice::defined,
 };
 use gpui::{
-    App, Bounds, Context, Div, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, PathBuilder, Pixels, RenderImage, StyledImage,
-    Window, canvas, div, img, point, prelude::*, px, rgb, rgba,
+    AnyElement, App, Bounds, Context, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, PathBuilder, Pixels, RenderImage,
+    StyledImage, Window, canvas, div, img, point, prelude::*, px, rgb, rgba,
 };
 use origami_engine::{Player, Preview, footprint};
 use origami_lang::{Clip, Kind, Timeline};
@@ -170,7 +171,7 @@ impl Origami {
         Some((
             (w - self.side + self.gutter()).min(w - WIDE - 26.),
             if y + self.row() + tall > h - 28. {
-                y - tall
+                (y - tall).max(8.)
             } else {
                 y + self.row()
             },
@@ -189,7 +190,7 @@ impl Origami {
         }
     }
 
-    pub fn peep(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
+    pub fn peep(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (left, top) = self.perch(window)?;
         let c = self.peek.as_ref()?.tl.clips.first()?.clone();
         let mut bars: Vec<f32> = match self.asset(c.src.clone(), &c.src, None).filter(|_| !c.video) {
@@ -228,11 +229,12 @@ impl Origami {
             (true, None) => div().h(px(156.)).bg(rgb(BG)),
             _ => div().h(px(56.)).child(canvas(|_, _, _| (), wave).size_full()),
         };
-        let play = div()
+        let play = press(div(), "peek-press")
             .size(px(24.))
             .flex_none()
             .rounded_full()
             .bg(rgb(BORDER))
+            .hover(|s| s.bg(rgb(DIM)).text_color(rgb(INK)))
             .flex()
             .items_center()
             .justify_center()
@@ -257,45 +259,45 @@ impl Origami {
             true => format!("{}\u{d7}{}{}", c.w, c.h, if c.audio { " \u{b7} sound" } else { "" }),
             false => c.src.rsplit('/').next().unwrap_or_default().to_string(),
         };
-        Some(
-            card()
-                .absolute()
-                .left(px(left))
-                .top(px(top))
-                .w(px(WIDE + 22.))
-                .p(px(10.))
-                .flex()
-                .flex_col()
-                .gap_2()
-                .text_size(px(12.))
-                .text_color(rgb(TEXT))
-                .occlude()
-                .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, window, cx| {
-                    if this.eyeing {
-                        this.scan(e.position.x, window);
-                        cx.notify();
-                    }
-                }))
-                .on_mouse_up(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
-                        this.release();
-                        cx.notify();
-                    }),
-                )
-                .child(media.rounded(px(3.)).overflow_hidden())
-                .child(bar)
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(play)
-                        .child(format!("{} / {}", stamp(p.t), stamp(p.tl.duration)))
-                        .child(div().flex_1())
-                        .child(div().text_color(rgb(DIM)).whitespace_nowrap().child(about)),
-                ),
-        )
+        let shown = card()
+            .absolute()
+            .left(px(left))
+            .top(px(top))
+            .w(px(WIDE + 22.))
+            .p(px(10.))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .text_size(px(12.))
+            .text_color(rgb(TEXT))
+            .occlude()
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.menu = ""))
+            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, window, cx| {
+                if this.eyeing {
+                    this.scan(e.position.x, window);
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.release();
+                    cx.notify();
+                }),
+            )
+            .child(media.rounded(px(3.)).overflow_hidden())
+            .child(bar)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(play)
+                    .child(format!("{} / {}", stamp(p.t), stamp(p.tl.duration)))
+                    .child(div().flex_1())
+                    .child(div().text_color(rgb(DIM)).whitespace_nowrap().child(about)),
+            );
+        Some(enter(div().absolute().top_0().left_0().child(shown), "peek-enter", ENTER, true))
     }
 }
 

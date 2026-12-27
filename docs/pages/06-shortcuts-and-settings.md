@@ -147,7 +147,7 @@ The menu bar shows each item's shortcut beside it.
 | Menu | Items |
 |---|---|
 | Origami | About Origami, Check for Updates…, Settings…, Share Usage and Crash Reports, Hide Origami, Hide Others, Quit Origami |
-| File | New, Open…, Open Recent, Save, History…, Export…, Close Window |
+| File | New, Open…, Open Recent, Save, History…, Export…, Import Notes…, Close Window |
 | Edit | Undo, Redo, Cut, Copy, Paste, Duplicate, Select All, Find |
 | View | Full-screen Preview, Bigger Text, Smaller Text, Actual Size, Fold, Unfold |
 | Window | Minimize, Zoom |

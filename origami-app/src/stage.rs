@@ -5,7 +5,11 @@ use crate::{
     view::{INK, TEXT},
 };
 use gpui::{Bounds, PathBuilder, Pixels, Point, Window, point, px, quad, rgb, size};
-use origami_engine::{Look, corners, place, seat};
+use origami_engine::{
+    Look, corners,
+    notes::{inside, within},
+    place, seat,
+};
 use origami_lang::{Clip, Kind, Val};
 
 type Quad = ((f64, f64), (f64, f64), f64);
@@ -34,19 +38,6 @@ pub fn share(sheet: Bounds<Pixels>, at: Point<Pixels>) -> (f64, f64) {
         part(at.x, sheet.origin.x, sheet.size.width),
         part(at.y, sheet.origin.y, sheet.size.height),
     )
-}
-
-fn inside(((cx, cy), (w, h), deg): Quad, (x, y): (f64, f64)) -> bool {
-    let ((sin, cos), (dx, dy)) = (deg.to_radians().sin_cos(), (x - cx, y - cy));
-    (dx * cos + dy * sin).abs() <= w / 2. && (dy * cos - dx * sin).abs() <= h / 2.
-}
-
-fn within(q: [(f64, f64); 4], (x, y): (f64, f64)) -> bool {
-    let side = |i: usize| {
-        let (a, b) = (q[i], q[(i + 1) % 4]);
-        (b.0 - a.0) * (y - a.1) - (b.1 - a.1) * (x - a.0) >= 0.
-    };
-    (1..4).all(|i| side(i) == side(0))
 }
 
 pub fn rest(from: f64, by: f64, wide: f64) -> f64 {

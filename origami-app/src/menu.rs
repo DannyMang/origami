@@ -1,5 +1,7 @@
 use crate::{
-    Origami, agent, journal, mouse,
+    Origami, agent,
+    feel::heed,
+    journal, mouse,
     prefs::{COMMANDS, Prefs},
     pulse,
     release::{Update, VERSION, back, latest},
@@ -21,8 +23,27 @@ use std::{
 actions!(
     origami,
     [
-        About, Updates, Settings, Hide, HideOthers, Quit, New, Open, Export, History, Close, Minimize, Zoom, FullScreen, Docs, WhatsNew,
-        Share, Connect, Report, Reveal
+        About,
+        Updates,
+        Settings,
+        Hide,
+        HideOthers,
+        Quit,
+        New,
+        Open,
+        Export,
+        History,
+        Close,
+        Minimize,
+        Zoom,
+        FullScreen,
+        Docs,
+        WhatsNew,
+        Share,
+        Connect,
+        Report,
+        Reveal,
+        ImportNotes
     ]
 );
 
@@ -137,6 +158,7 @@ pub fn menus(recent: &[PathBuf]) -> Vec<Menu> {
                 key("Save", "cmd-s"),
                 MenuItem::action("History\u{2026}", History),
                 MenuItem::action("Export\u{2026}", Export),
+                MenuItem::action("Import Notes\u{2026}", ImportNotes),
                 MenuItem::separator(),
                 MenuItem::action("Close Window", Close),
             ],
@@ -213,6 +235,12 @@ pub fn bind(cx: &mut App, prefs: &Prefs) {
 
 pub fn install(cx: &mut App) {
     bind(cx, &Prefs::default());
+    cx.intercept_keystrokes(|_, window, cx| {
+        if let Some(Some(view)) = window.root::<Origami>() {
+            view.update(cx, |this, _| this.keyed = true);
+        }
+    })
+    .detach();
     cx.on_action(|_: &Hide, cx| cx.hide());
     cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
     cx.on_action(|_: &Docs, cx| cx.open_url(DOCS));
@@ -327,6 +355,7 @@ impl Origami {
                         this.ask();
                         cx.notify();
                     }))
+                    .on_action(cx.listener(|this, _: &ImportNotes, window, cx| this.gather(window, cx)))
                     .on_action(cx.listener(|this, _: &History, _, cx| {
                         this.history(Some(0));
                         cx.notify();
@@ -492,6 +521,7 @@ impl Origami {
     }
 
     pub fn woke(&mut self, cx: &mut Context<Self>) {
+        heed();
         let mut disk = Prefs::load();
         (disk.window, disk.spot, disk.side, disk.dock) = (self.prefs.window, self.prefs.spot, self.prefs.side, self.prefs.dock);
         if disk != self.prefs {

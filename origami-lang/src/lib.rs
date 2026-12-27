@@ -188,14 +188,15 @@ fn scan(path: &Path, prev: Option<&Media>, relock: bool, rel: &str) -> Result<Me
             &output(
                 ffprobe()
                     .args(["-v", "error", "-of", "json", "-show_entries"])
-                    .arg("format=duration,start_time:stream=codec_type,codec_name,width,height,start_time:stream_side_data=rotation:stream_disposition=default")
+                    .arg("format=duration,start_time:stream=codec_type,codec_name,width,height,start_time:stream_side_data=rotation:stream_disposition=default,attached_pic")
                     .args(named)
                     .arg(path),
             )?
             .stdout,
         )?,
     };
-    let streams = v["streams"].as_array().cloned().unwrap_or_default();
+    let mut streams = v["streams"].as_array().cloned().unwrap_or_default();
+    streams.retain(|s| s["disposition"]["attached_pic"] != 1);
     let has = |t| streams.iter().any(|s| s["codec_type"] == t);
     let kind = if has("video") { "video" } else { "audio" };
     let same: Vec<_> = streams.iter().filter(|s| s["codec_type"] == kind).collect();
@@ -587,10 +588,10 @@ fn method(rest: &str) -> bool {
 fn tag(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
     let mut text = |i| arg(args, i, cx);
     let (src, made, bare, called) = (text(0)?, text(1)?, text(2)?, text(3)?);
-    let (mut out, mut line, mut from, mut quote, mut own) = (String::new(), 1, 0, None, BTreeMap::new());
+    let (mut out, mut line, mut row, mut from, mut quote, mut own) = (String::new(), 1, 0, 0, None, BTreeMap::new());
     for (i, c) in src.match_indices(['(', '\n', '"', '\'', '`']) {
         match (quote, c) {
-            (_, "\n") => (line, quote) = (line + 1, quote.filter(|q| *q == "`")),
+            (_, "\n") => (line, row, quote) = (line + 1, i + 1, quote.filter(|q| *q == "`")),
             (Some(q), _) if q == c && !src[..i].ends_with('\\') => quote = None,
             (None, "\"" | "'" | "`") => quote = Some(c),
             _ => {}
@@ -607,12 +608,13 @@ fn tag(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
             out += &format!("__m({line},\"{name}\",{}", &src[end..i]);
             from = i + 1;
         } else if !on && (known(&made) || known(&bare)) && !declared(&src[..at]) && !method(&src[i..]) {
+            let col = src[row..at].chars().count() + 1;
             if *own.entry(name).or_insert_with(|| bound(&src, name)) {
                 out += &src[from..at];
-                out += &format!("__at({name}, {line}){}", &src[end..i]);
+                out += &format!("__at({name}, \"{line}:{col}\"){}", &src[end..i]);
             } else {
                 out += &src[from..i];
-                out += &format!("[{line}]");
+                out += &format!("[\"{line}:{col}\"]");
             }
             from = i;
         }
@@ -1363,6 +1365,10 @@ fn ask(script: &Path, relock: bool, src: Option<&str>, measure: Measure) -> Resu
 
 pub fn eval(script: &Path, relock: bool, measure: Measure) -> Result<Timeline> {
     ask(script, relock, None, measure)
+}
+
+pub fn sha(data: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(data))
 }
 
 pub fn peek(script: &Path, src: &str, measure: Measure) -> Result<Timeline> {
@@ -2149,6 +2155,14 @@ const k = [[0.1, 123456789.123, 'overshootOut'], [0.6, 0, 'overshootOut'], [0.9,
 const f = keys(...k), all = __ramp(k, 4, 240, 60, [1 / 3])
 if (!all.every((v, i) => Object.is(v, f(i / 60 - 1 / 3, 4)))) throw new Error('eased keys differ')
 text('a')");
+    }
+    // each clip records the column where its call starts, so two clips made on one line can be told apart
+    #[test]
+    fn clips_record_their_column() {
+        let t =
+            tl("const a = text(\"h\u{e9}\"), b = rect(4, 4)\nstack(a, b,\n    color(\"#000\").for(2), stack(text(\"x\").for(1)).merge())");
+        let at: Vec<(u32, u32, u32)> = t.clips.iter().map(|c| (c.home, c.col, c.line)).collect();
+        assert_eq!(at, [(1, 11, 1), (1, 27, 1), (3, 5, 3), (0, 0, 3), (3, 33, 3)]);
     }
 
     // a bezier() ease worked out natively, alone or for all keys at once, gives the very same numbers as the
@@ -3756,6 +3770,38 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
             fails(&dir, src.replace("i.png", "none.png").as_str()),
             "line 4: image(\"none.png\") points to a file that does not exist"
         );
+    }
+
+    // a song with cover art is a sound with no picture
+    #[test]
+    fn cover_art_is_not_a_video() {
+        let dir = scratch("cover");
+        let (tone, art) = (["-f", "lavfi", "-i", "sine=d=1"], ["-f", "lavfi", "-i", "color=red:s=64x64"]);
+        let pinned = [
+            "-frames:v",
+            "1",
+            "-map",
+            "0:a",
+            "-map",
+            "1:v",
+            "-c:v",
+            "mjpeg",
+            "-disposition:v",
+            "attached_pic",
+        ];
+        let made = status(
+            ffmpeg()
+                .args(["-v", "error", "-y"])
+                .args(tone)
+                .args(art)
+                .args(pinned)
+                .arg(dir.join("song.mp3")),
+        );
+        assert!(made.unwrap().success());
+        run(&dir, "sound('song.mp3')").unwrap();
+        let lock: Lock = serde_json::from_str(&fs::read_to_string(dir.join("origami.lock")).unwrap()).unwrap();
+        let song = &lock["song.mp3"];
+        assert_eq!((song.video, song.audio, song.w, song.h), (false, true, 0, 0));
     }
 
     // scripts in one folder share its lock file: each keeps what the others recorded, so a file that changed is still

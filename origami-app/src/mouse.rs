@@ -798,6 +798,52 @@ mod tests {
         assert_eq!(seen, [Some((0, 2)), None, Some((1, 4)), None, Some((0, 2)), None]);
     }
 
+    // a selection dragged to an edge of the code keeps scrolling while the mouse is held still, faster further out,
+    // stops where the text ends, scrolls back the other way, and ends on release
+    #[gpui::test]
+    fn selections_scroll_at_the_edges(cx: &mut gpui::TestAppContext) {
+        use gpui::{Modifiers, MouseButton::Left, point};
+        let long = format!("// {}", "wide ".repeat(60));
+        let src = format!("{long}\nstack(color(\"#203040\").for(4))\n{}", "// row\n".repeat(120));
+        let (view, cx) = window(cx, "creep", &src);
+        cx.run_until_parked();
+        let (w, h, side, x, y, row) = view.update_in(cx, |o, window, _| {
+            let size = window.viewport_size();
+            let (w, h) = (f32::from(size.width), f32::from(size.height));
+            (w, h, o.side, w - o.side + o.gutter(), o.head(), o.row())
+        });
+        let m = Modifiers::default();
+        let hold = |cx: &mut gpui::VisualTestContext, x: f32, y: f32, ticks: usize| {
+            cx.simulate_mouse_move(point(px(x), px(y)), Some(Left), m);
+            for _ in 0..ticks {
+                view.update_in(cx, |o, window, cx| o.tick(window, cx));
+            }
+            view.update(cx, |o, _| (o.left, o.top, o.cursor.unwrap()))
+        };
+        cx.simulate_mouse_down(point(px(x + 30.), px(y + row / 2.)), Left, m);
+        assert_eq!(hold(cx, x + 90., y + row / 2., 5).0, 0.);
+        let slow = hold(cx, w - 16., y + row / 2., 10);
+        let fast = hold(cx, w - 1., y + row / 2., 10);
+        assert!(
+            slow.0 > 0. && fast.0 - slow.0 > slow.0 * 2. && fast.2.1 > slow.2.1,
+            "{slow:?} {fast:?}"
+        );
+        let end = hold(cx, w - 1., y + row / 2., 2000);
+        assert_eq!(end.2, (0, long.chars().count()));
+        assert_eq!(hold(cx, w - 1., y + row / 2., 5), end);
+        assert_eq!(hold(cx, w - side + 2., y + row / 2., 2000).0, 0.);
+        assert_eq!(hold(cx, w - 1., y + row * 2.5, 20).0, 0.);
+        let low = hold(cx, x + 60., h - 4., 40);
+        assert!(low.1 > 3. && low.2.0 > 10, "{low:?}");
+        assert_eq!(hold(cx, x + 60., y - 20., 2000).1, 0.);
+        let last = hold(cx, x + 60., h - 4., 10);
+        cx.simulate_mouse_up(point(px(x + 60.), px(h - 4.)), Left, m);
+        for _ in 0..10 {
+            view.update_in(cx, |o, window, cx| o.tick(window, cx));
+        }
+        assert_eq!(view.update(cx, |o, _| (o.left, o.top, o.cursor.unwrap())), last);
+    }
+
     // clicking in the code while search is open sends typing to the code,
     // and cmd+f sends typing back to the search bar
     #[gpui::test]

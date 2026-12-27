@@ -211,6 +211,22 @@ pub fn live(c: &Clip, t: f64) -> bool {
     c.start <= t + 1e-6 && t + 1e-6 < c.end
 }
 
+pub fn cut(c: &Clip) -> (f64, f64) {
+    (c.start + c.handles.0, c.end - c.start - c.handles.0 - c.handles.1)
+}
+
+pub fn between(c: &Clip) -> Clip {
+    let (footage, (start, len)) = (if c.reverse { c.handles.1 } else { c.handles.0 }, cut(c));
+    let timed = matches!(c.kind, Kind::Video | Kind::Sound);
+    Clip {
+        start,
+        end: start + len,
+        src_in: c.src_in + if timed { footage * c.speed } else { 0. },
+        handles: (0., 0.),
+        ..c.clone()
+    }
+}
+
 pub fn opens(c: &Clip, fps: f64) -> f64 {
     ((c.start + c.handles.0) * fps + 1e-6).round()
 }
