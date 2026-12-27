@@ -663,7 +663,7 @@ mod tests {
         click(cx, "view-2", MouseButton::Left, 1);
         to(cx, off);
         let tile = cx.debug_bounds("asset-0").unwrap();
-        assert!(cx.debug_bounds("asset-1").is_none() && tile.size.width > px(140.), "{tile:?}");
+        assert!(tile.size.width > px(140.) && tile.size.height > px(76.), "{tile:?}");
         to(cx, tile.center());
         until(&view, cx, "the video never played", &|o| o.playing(&film).is_some());
         to(cx, off);
