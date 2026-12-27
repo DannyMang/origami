@@ -1123,6 +1123,10 @@ impl Preview {
         }
     }
 
+    fn via(&self, c: &Clip, key: &Key, begin: bool) -> Option<Via> {
+        (c.reverse && !self.once && key.0 == c.src).then(|| copy(c, begin)).flatten()
+    }
+
     pub fn ready(&mut self, tl: &Timeline, t: f64, (pw, ph): (usize, usize)) -> bool {
         let (k, shown) = (pw as f64 / tl.size.0 as f64, |c: &&Clip| {
             c.kind == Kind::Video && c.video && live(c, t)
@@ -1140,7 +1144,8 @@ impl Preview {
                     && self.lap(&key, i) == 0
                     && self.onward(&key, i).is_none()
                 {
-                    self.decoder(&key, i, i, rate, None);
+                    let via = self.via(c, &key, false);
+                    self.decoder(&key, i, i, rate, via.as_ref());
                 }
             }
         }
@@ -1546,9 +1551,7 @@ impl Preview {
                     let (key, i, rate) = Self::cell(c, t, fps, (tw, th, cut), *fast);
                     self.renew(&key.0);
                     let back = if c.reverse { self.fore } else { self.back };
-                    let via = (c.reverse && !self.once && key.0 == c.src)
-                        .then(|| copy(c, back || self.live))
-                        .flatten();
+                    let via = self.via(c, &key, back || self.live);
                     Some(((key.clone(), i), self.video(key, i, rate, back, via.as_ref())?))
                 })?;
                 let base = format!("{key:?}|{i}");
@@ -2707,8 +2710,9 @@ impl Preview {
         let next = tl.clips.iter().filter(soon).map(|c| c.start).fold(f64::MAX, f64::min);
         for c in tl.clips.iter().filter(soon).filter(|c| c.start == next) {
             let (key, first, rate) = Self::cell(c, c.start, tl.fps, seen(c, (pw, ph), k), self.fast);
+            let via = self.via(c, &key, false);
             if !self.frames.contains(&(key.clone(), first))
-                && self.decoder(&key, first, first, rate, None).is_some()
+                && self.decoder(&key, first, first, rate, via.as_ref()).is_some()
                 && let Some((_, d)) = self.decoders.last_mut()
                 && d.feed.is_none()
             {
