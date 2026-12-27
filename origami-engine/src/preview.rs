@@ -34,7 +34,7 @@ use std::{
         fd::{AsRawFd, OwnedFd},
         unix::net::UnixStream,
     },
-    path::Path,
+    path::{Path, PathBuf},
     process::{Child, Command, Output, Stdio},
     ptr,
     sync::{
@@ -910,6 +910,7 @@ struct Decoder {
     out: Option<UnixStream>,
     next: i64,
     end: i64,
+    copy: Option<PathBuf>,
     feed: Option<(Receiver<Vec<u8>>, Sender<Vec<u8>>, bool)>,
 }
 
@@ -1147,10 +1148,11 @@ impl Preview {
         }
     }
 
-    fn near(&self, key: &Key, k: i64) -> Option<usize> {
+    fn near(&self, key: &Key, k: i64, via: Option<&Via>) -> Option<usize> {
+        let same = |d: &Decoder| d.copy.is_none() || d.copy.as_ref() == via.map(|v| &v.0);
         self.decoders
             .iter()
-            .position(|(o, d)| o == key && d.next <= k && k <= d.next + reach(&key.0) && k < d.end)
+            .position(|(o, d)| o == key && same(d) && d.next <= k && k <= d.next + reach(&key.0) && k < d.end)
     }
 
     fn onward(&self, key: &Key, k: i64) -> Option<usize> {
@@ -1159,7 +1161,7 @@ impl Preview {
             .decoders
             .iter()
             .enumerate()
-            .filter(|(_, (o, d))| o == key && d.next <= k)
+            .filter(|(_, (o, d))| o == key && d.copy.is_none() && d.next <= k)
             .map(|(i, (_, d))| (i, d.next))
             .max_by_key(|&(_, next)| next)
             .filter(|&(_, next)| k > next + reach && self.shown <= 2)?;
@@ -1253,13 +1255,13 @@ impl Preview {
         let mut all = true;
         for c in tl.clips.iter().filter(shown) {
             let (key, i, rate) = Self::cell(c, t, tl.fps, seen(c, (pw, ph), k), false);
-            if !self.frames.contains(&(key.clone(), i)) && self.near(&key, i).is_none() {
+            let via = self.via(c, &key, false);
+            if !self.frames.contains(&(key.clone(), i)) && self.near(&key, i, via.as_ref()).is_none() {
                 all = false;
                 if (t != self.at || self.decoders.iter().all(|(o, _)| o.0 != key.0))
                     && self.lap(&key, i) == 0
                     && self.onward(&key, i).is_none()
                 {
-                    let via = self.via(c, &key, false);
                     self.decoder(&key, i, i, rate, via.as_ref());
                 }
             }
@@ -1301,7 +1303,7 @@ impl Preview {
     }
 
     fn decoder(&mut self, key: &Key, k: i64, from: i64, (n, d): (f64, f64), via: Option<&Via>) -> Option<()> {
-        let found = match self.near(key, k) {
+        let found = match self.near(key, k, via) {
             Some(i) => self.decoders.remove(i),
             None => {
                 let (lead, down, .., tb, _, start, (stamps, _), _, track) = probe(&key.0);
@@ -1399,6 +1401,7 @@ impl Preview {
                         out: Some(ours),
                         next: from,
                         end,
+                        copy: via.map(|via| via.0.clone()),
                         feed: None,
                     },
                 )
@@ -1452,7 +1455,7 @@ impl Preview {
         while low > 0 && k - low < block && self.frames.contains(&(key.clone(), low - 1)) {
             low -= 1;
         }
-        if low == 0 || self.frames.contains(&(key.clone(), low - 1)) || self.near(key, low - 1).is_some() {
+        if low == 0 || self.frames.contains(&(key.clone(), low - 1)) || self.near(key, low - 1, via).is_some() {
             return;
         }
         let from = (low - reach(&key.0).min(block)).max(0);
