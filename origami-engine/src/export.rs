@@ -363,7 +363,7 @@ fn graph(
             }
             (None, Kind::Image) if video => ins.extend(own(&[&["-protocol_whitelist", "file"], literal(&c.src), &["-i", &c.src]].concat())),
             (None, Kind::Video | Kind::Sound) if part.is_none() && heard(c) => {
-                let file = reversed(&c.src, &sound(c)).map_or_else(|_| PathBuf::new(), |kept| kept.0);
+                let file = reversed(&c.src, &sound(c)).map_or_else(|_| "/dev/zero".into(), |kept| kept.0);
                 let (at, span) = ((skip * c.speed).to_string(), (len * c.speed).to_string());
                 let raw = ["-ss", &at, "-t", &span, "-f", "f32le", "-ar", "48000", "-ac", "2", "-i"];
                 ins.extend(own(&[&raw[..], &[&file.to_string_lossy()]].concat()));
@@ -2300,7 +2300,8 @@ file tone.mov
     // a reversed sound, and the sound of a reversed video, is heard backwards in the export and in playback, also
     // when playback starts inside the clip: a click 0.2 seconds into a 2 second clip lands 0.2 seconds before its
     // end, at half that with speed 2, and a clip cut short keeps the start of the backwards play; a muted
-    // reversed sound is never turned round, and the others are turned round once however often they play
+    // reversed sound is never turned round, and the others are turned round once however often they play; in
+    // playback a sound whose file broke is silent and the others are heard
     #[test]
     fn reversed_sound_plays_backwards() {
         let _tidy = TIDY.read();
@@ -2355,6 +2356,11 @@ file tone.mov
         assert_eq!(clicks(audio_args(&tl, 0., 48000, 1.)), [797, 1797, 1947]);
         assert_eq!(clicks(audio_args(&tl, 0., 48000, 1.)), [797, 1797, 1947]);
         assert_eq!(kept(), 6);
+        fs::copy(dir.join("c.wav"), dir.join("lost.wav")).unwrap();
+        let tl = script(&dir, "stack(sound('lost.wav').reverse(), sound('c.wav').reverse())");
+        fs::write(dir.join("lost.wav"), "").unwrap();
+        assert_eq!(clicks(audio_args(&tl, 0., 48000, 1.)), [1797]);
+        assert_eq!(clicks(audio_args(&tl, 1., 48000, 1.)), [797]);
     }
 
     // an image named like a%d.png shows that very file in the export, the preview and the thumbnail
