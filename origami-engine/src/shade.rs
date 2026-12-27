@@ -259,7 +259,7 @@ impl Lamp {
     }
 
     pub fn sheds(&self, sheets: &[Sheet], e: &Eye, mid: (f64, f64)) -> Sheds {
-        let (lod, casts) = (self.soft.max(1.).log2().round(), |s: &(usize, &Sheet)| {
+        let (lod, casts) = (self.soft.max(1.).log2().round().min(63.), |s: &(usize, &Sheet)| {
             s.1.casts && s.1.depth.is_none()
         });
         let ends: Ends = sheets

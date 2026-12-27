@@ -956,7 +956,7 @@ stack(color('#0000ff'), rect(64, 36, {{ color: '#ffffff' }}).depth(0.5), model('
         assert!(matches!(film(&next, &next.clips[1]), Film::Rendering(..)) && begun(&dir, 2));
         assert!(!alive(&pids()[0]) && alive(&pids()[1]));
         halt();
-        thread::sleep(Duration::from_millis(200));
+        until(|| !alive(&pids()[1]));
         assert!(!alive(&pids()[1]) && JOBS.lock().unwrap().values().all(|j| j.state != Film::Rendering(0, 4)));
         drop(TURN.lock());
         let whole = |p: PathBuf| p.extension().is_some_and(|e| e == "mov" || e == "mkv");

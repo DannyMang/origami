@@ -70,14 +70,17 @@ fn feeds(tl: &Timeline, t: f64, rate: u32, speed: f64) -> Vec<(Vec<String>, u64)
 }
 
 fn spawn(args: &[String]) -> io::Result<Child> {
-    start(
+    let child = start(
         ffmpeg()
             .args(["-v", "error"])
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null()),
-    )
+    )?;
+    #[cfg(test)]
+    tests::MADE.with_borrow_mut(|made| made.push(child.id().to_string()));
+    Ok(child)
 }
 
 fn pour(feeds: Vec<(ChildStdout, u64)>, mut take: impl FnMut(&[u8]) -> bool) {
@@ -213,12 +216,10 @@ impl Drop for Player {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::{film, scratch, script};
-    use std::{
-        collections::HashSet,
-        fs,
-        process::{self, Command},
-    };
+    use crate::tests::{film, scratch, script, until};
+    use std::{cell::RefCell, collections::HashSet, fs, process::Command};
+
+    thread_local!(pub static MADE: RefCell<Vec<String>> = const { RefCell::new(vec![]) });
 
     fn heard(step: u64, late: impl Fn(u64) -> f64, secs: f64, every: f64, mut see: impl FnMut(f64, f64, u64)) {
         let (from, mut mark, mut next) = (Instant::now(), (0, 0, None), 0);
@@ -313,29 +314,19 @@ mod tests {
         let dir = scratch("refused");
         film(&dir.join("a.wav"), "anullsrc=r=48000:cl=stereo", &["-t", "3"]);
         let tl = script(&dir, "sound('a.wav')");
-        let dead = || {
-            let all = Command::new("ps")
-                .args(["-axo", "ppid=,stat=,pid=,ucomm="])
-                .output()
-                .unwrap()
-                .stdout;
-            let (all, mine) = (String::from_utf8_lossy(&all).into_owned(), format!("{} Z", process::id()));
-            let rows = all.lines().map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "));
-            rows.filter(|r| r.starts_with(&mine) && r.ends_with("ffmpeg")).collect::<Vec<_>>()
-        };
         let Ok(Plan(dev, _, feeds, t, speed)) = Player::plan(&tl, 0., 1.) else {
             return;
         };
-        let before = dead();
         if Player::new(Plan(dev, cpal::SampleRate(3_000_000), feeds, t, speed)).is_ok() {
             return;
         }
-        thread::sleep(Duration::from_secs(1));
-        let left = |_| {
-            thread::sleep(Duration::from_millis(100));
-            dead().iter().any(|p| !before.contains(p))
+        let made = MADE.take();
+        let left = || {
+            let told = Command::new("ps").args(["-o", "pid=,stat=", "-p", &made.join(",")]).output();
+            String::from_utf8(told.unwrap().stdout).unwrap()
         };
-        assert!(!(0..20).all(left), "before {before:?}, now {:?}", dead());
+        until(|| left().is_empty());
+        assert!(!made.is_empty() && left().is_empty(), "{made:?} left {:?}", left());
     }
 
     // playback starts on the sounds heard first and hands over to the whole mix sample for sample, unless a sound file is gone

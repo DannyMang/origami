@@ -228,6 +228,7 @@ fn halved(px: &[u8], w: usize, straight: bool, y: usize, pairs: &mut [[Vec<u8>; 
     }
 }
 
+#[inline(always)]
 fn lay(d: &mut [u8], sum: [f64; 4], a: f64, mul: bool) {
     let (under, back) = (1. - sum[3] * a, 255. - d[3] as f64);
     for i in 0..3 {
@@ -238,11 +239,11 @@ fn lay(d: &mut [u8], sum: [f64; 4], a: f64, mul: bool) {
     d[3] = (d[3] as f64 + back * sum[3] * a) as u8;
 }
 
-pub fn wider(top: &mut Vec<(usize, usize)>, more: Vec<(usize, usize)>) {
+pub fn wider(top: &mut Vec<(usize, usize)>, more: &[(usize, usize)]) {
     if top.is_empty() {
-        return *top = more;
+        return *top = more.to_vec();
     }
-    for (a, b) in top.iter_mut().zip(more) {
+    for (a, &b) in top.iter_mut().zip(more) {
         *a = match (a.1 > a.0, b.1 > b.0) {
             (false, _) => b,
             (_, false) => *a,
@@ -343,7 +344,7 @@ pub fn blit(
     mul: bool,
     part: [usize; 4],
 ) -> [usize; 4] {
-    under(out, size, src, from, k, deg, at, a, mul, part, &[], None)
+    under(out, size, src, from, k, deg, at, a, mul, part, &[], &[], None)
 }
 
 pub fn under(
@@ -358,6 +359,7 @@ pub fn under(
     mul: bool,
     part: [usize; 4],
     skip: &[(usize, usize)],
+    own: &[(usize, usize)],
     small: Option<Small>,
 ) -> [usize; 4] {
     if !(k > 0. && a > 0.) || out.is_empty() {
@@ -416,6 +418,41 @@ pub fn under(
     };
     let first = cols.first().filter(|_| k == 1. && cols.iter().all(|u| u.fract() == 0.));
     let lay = |d: &mut [u8], sum: [f64; 4]| lay(d, sum, a, mul);
+    let copy = |d: &mut [u8], s: &[u8]| {
+        for (d, s) in d.chunks_exact_mut(4).zip(s.chunks_exact(4)) {
+            match s[3] {
+                0 => {}
+                255 if a == 1. && !mul => d.copy_from_slice(s),
+                _ => {
+                    let m = s[3] as f64 / 255.;
+                    lay(d, [s[0] as f64 * m, s[1] as f64 * m, s[2] as f64 * m, m]);
+                }
+            }
+        }
+    };
+    let dots = |row: &mut [u8], lo: usize, hi: usize, dy: f64, flat: f64| {
+        let (mut x, mut gap) = (lo, 0);
+        while x < hi {
+            let (u, v) = match cols.get(x - x0) {
+                Some(&u) => (u, flat),
+                None => uv(x as f64 + 0.5 - cx, dy),
+            };
+            let (sum, d) = (fx::taps(src, part, u, v), &mut row[x * 4..x * 4 + 4]);
+            x += 1;
+            if sum[3] == 0. {
+                gap += 1;
+                if gap > 3 {
+                    x += clear(x, u, v);
+                }
+                continue;
+            }
+            gap = 0;
+            match a == 1. && !mul && sum[3] == 1. {
+                true => d.copy_from_slice(&[sum[0] as u8, sum[1] as u8, sum[2] as u8, 255]),
+                false => lay(d, sum),
+            }
+        }
+    };
     let paint = |from: usize, rows: &mut [u8]| {
         for (y, row) in (y0 + from / (pw * 4)..).zip(rows.chunks_exact_mut(pw * 4)) {
             let dy = y as f64 + 0.5 - cy;
@@ -426,6 +463,7 @@ pub fn under(
                 inked(flat).unwrap_or((x0, x0))
             };
             let ((s0, s1), left) = (skip.get(y).copied().unwrap_or_default(), lo);
+            let (o0, o1) = own.get(y).copied().filter(|_| !cols.is_empty()).unwrap_or_default();
             for (lo, hi) in [(lo, hi.min(s0)), (lo.max(s1), hi)] {
                 if let Some(s) = &small {
                     let v = uv(left as f64 + 0.5 - cx, dy);
@@ -441,37 +479,21 @@ pub fn under(
                     if lo < hi && (0..part[3] as i64).contains(&sy) {
                         let s = &src[(sy as usize * part[2] + (lo - left) as usize) * 4..];
                         let d = &mut row[lo as usize * 4..hi as usize * 4];
-                        for (d, s) in d.chunks_exact_mut(4).zip(s.chunks_exact(4)) {
-                            match s[3] {
-                                0 => {}
-                                255 if a == 1. && !mul => d.copy_from_slice(s),
-                                _ => {
-                                    let m = s[3] as f64 / 255.;
-                                    lay(d, [s[0] as f64 * m, s[1] as f64 * m, s[2] as f64 * m, m]);
-                                }
-                            }
-                        }
+                        copy(d, s);
                     }
                     continue;
                 }
-                let (mut x, mut gap) = (lo, 0);
-                while x < hi {
-                    let (u, v) = match cols.get(x - x0) {
-                        Some(&u) => (u, flat),
-                        None => uv(x as f64 + 0.5 - cx, dy),
-                    };
-                    let (sum, d) = (fx::taps(src, part, u, v), &mut row[x * 4..x * 4 + 4]);
-                    x += 1;
-                    if sum[3] == 0. {
-                        gap += 1;
-                        if gap > 3 {
-                            x += clear(x, u, v);
-                        }
-                        continue;
-                    }
-                    gap = 0;
-                    lay(d, sum);
+                let from = lo.max(o0).min(hi);
+                let (mut x, to) = (from, hi.min(o1).max(from));
+                dots(row, lo, from, dy, flat);
+                while x < to {
+                    dots(row, x, x + 1, dy, flat);
+                    let (ink, f) = (*row[x * 4..].first_chunk::<4>().unwrap(), cols[x - x0] - cols[x - x0].floor());
+                    let n = cols[x + 1 - x0..to - x0].iter().take_while(|c| **c - c.floor() == f).count();
+                    row[x * 4 + 4..(x + 1 + n) * 4].as_chunks_mut().0.fill(ink);
+                    x += n + 1;
                 }
+                dots(row, to, hi, dy, flat);
             }
         }
     };
@@ -509,6 +531,33 @@ pub fn lift(px: &[u8], from: [usize; 4], to: [usize; 4]) -> Vec<u8> {
     for y in y0..y1 {
         let row = &px[((y - from[1]) * fw + x0 - from[0]) * 4..][..(x1 - x0) * 4];
         out[((y - to[1]) * tw + x0 - to[0]) * 4..][..row.len()].copy_from_slice(row);
+    }
+    out
+}
+
+pub fn rolled(px: &[u8]) -> Option<Vec<u8>> {
+    let (mut out, mut rest) = (vec![], px.as_chunks::<4>().0);
+    while let Some(&ink) = rest.first() {
+        if out.len() * 8 > px.len() {
+            return None;
+        }
+        let n = match rest.first_chunk::<256>() {
+            Some(run) if *run == [ink; 256] => 256,
+            _ => rest.iter().take(256).take_while(|p| **p == ink).count(),
+        };
+        out.extend(ink);
+        out.push((n - 1) as u8);
+        rest = &rest[n..];
+    }
+    Some(out)
+}
+
+pub fn unrolled(runs: &[u8], mut out: Vec<u8>) -> Vec<u8> {
+    let mut rest = out.as_chunks_mut::<4>().0;
+    for [b, g, r, a, more] in runs.as_chunks().0 {
+        let (run, left) = rest.split_at_mut(*more as usize + 1);
+        run.fill([*b, *g, *r, *a]);
+        rest = left;
     }
     out
 }
@@ -584,11 +633,31 @@ pub fn shows(m: &[u8], (luma, flip): (bool, bool)) -> f64 {
     (if flip { 255. - key } else { key }) / 255.
 }
 
+pub fn keyed(px: &[u8], w: usize, area: [usize; 4], luma: bool) -> Vec<u8> {
+    if luma {
+        return lift(px, [0, 0, w, px.len() / 4 / w], area);
+    }
+    let [x0, y0, x1, y1] = area;
+    let mut out = Vec::with_capacity((x1 - x0) * (y1 - y0));
+    for y in y0..y1 {
+        out.extend(px[(y * w + x0) * 4..(y * w + x1) * 4].as_chunks::<4>().0.iter().map(|p| p[3]));
+    }
+    out
+}
+
+pub fn shown(px: &[u8], i: usize, how: (bool, bool)) -> f64 {
+    match how.0 {
+        true => shows(&px[i * 4..][..4], how),
+        false => shows(&[0, 0, 0, px[i]], how),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    // what lies under a solid shape is left out where that shape covers it, and no byte changes
+    // what lies under a solid shape is left out where that shape covers it, the shape itself is filled there
+    // without being resampled, and no byte changes
     #[test]
     fn covered_pixels_are_left_out() {
         let disc = |n: usize, ink: [u8; 3]| -> Vec<u8> {
@@ -623,9 +692,24 @@ mod tests {
                     n % 7 == 0,
                     [0, 0, 90, 90],
                     skip,
+                    &[],
                     Small::new(&low, (90, 90), &mut levels, k),
                 );
-                blit(&mut out, (128, 128), src, (60, 60), 1., 0., at(11), 1., false, part);
+                under(
+                    &mut out,
+                    (128, 128),
+                    src,
+                    (60, 60),
+                    1.,
+                    0.,
+                    at(11),
+                    1.,
+                    false,
+                    part,
+                    &[],
+                    skip,
+                    None,
+                );
                 out
             };
             assert_eq!(draw(&cover), draw(&[]), "{n}");
@@ -659,6 +743,22 @@ mod tests {
         assert_eq!([at(&far, 0, 0), at(&far, 2, 1), at(&far, 3, 2)], [110, 220, 220]);
         let tiny = nudge(&px, 4, (0.5, 0.25));
         assert_eq!([at(&tiny, 0, 0), at(&tiny, 3, 2)], [30, 220]);
+    }
+
+    // an opaque picture moved by a fraction of a pixel at full opacity gets the bytes that blending each pixel gives
+    #[test]
+    fn opaque_pixels_are_written_as_blended() {
+        let src: Vec<u8> = (0..40 * 30).flat_map(|i| [i as u8 * 7, (i / 40) as u8 * 9, 90, 255]).collect();
+        for (cx, cy) in [(32.25, 24.5), (31.7, 23.3), (32.5, 24.), (30.123, 25.877)] {
+            let mut out = [50, 60, 70, 200].repeat(64 * 48);
+            let mut want = out.clone();
+            blit(&mut out, (64, 48), &src, (40, 30), 1., 0., (cx, cy), 1., false, [0, 0, 40, 30]);
+            for (i, d) in want.chunks_exact_mut(4).enumerate() {
+                let (u, v) = ((i % 64) as f64 + 0.5 - cx + 20. - 0.5, (i / 64) as f64 + 0.5 - cy + 15. - 0.5);
+                lay(d, fx::taps(&src, [0, 0, 40, 30], u, v), 1., false);
+            }
+            assert!(out == want && out[(24 * 64 + 32) * 4 + 3] == 255, "{cx} {cy}");
+        }
     }
 
     // a layer with see-through edges, turned or not, near or far, small or big, looks the same whether or not its empty edges are skipped
@@ -740,6 +840,7 @@ mod tests {
                 1.,
                 false,
                 [0, 0, w, h],
+                &[],
                 &[],
                 small,
             );
