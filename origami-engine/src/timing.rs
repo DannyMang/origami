@@ -507,7 +507,7 @@ mod tests {
                 }
             }
         }
-        assert!(cut > 20000 && refused * 200 < cut, "{cut} {refused}");
+        assert!(cut > 20000 && refused <= 12, "{cut} {refused}");
     }
 
     // footage with an uneven frame rate shows the same frame in the preview as in the export, and when its frames
