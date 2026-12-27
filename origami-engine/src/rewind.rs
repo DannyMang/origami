@@ -21,14 +21,15 @@ use std::{
         atomic::{AtomicBool, Ordering::Relaxed},
     },
     thread,
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 unsafe extern "C" {
-    fn statfs(path: *const c_char, out: *mut [u64; 271]) -> i32;
+    fn statvfs(path: *const c_char, out: *mut [u64; 8]) -> i32;
 }
 
-pub type Via = (PathBuf, f64, f64, Vec<String>);
+pub type Via = (PathBuf, f64, f64, Vec<String>, Arc<File>);
+type Kept = (PathBuf, Arc<File>);
 
 const ROOM: u64 = 16 << 30;
 const FAR: u64 = 224;
@@ -47,7 +48,7 @@ const PIX: [&str; 12] = [
     "yuva444p",
 ];
 static BUSY: AtomicBool = AtomicBool::new(false);
-static COPIES: LazyLock<Mutex<HashMap<String, Option<Via>>>> = LazyLock::new(Mutex::default);
+static COPIES: LazyLock<Mutex<HashMap<String, (Option<Via>, Instant)>>> = LazyLock::new(Mutex::default);
 static TURNS: LazyLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = LazyLock::new(Mutex::default);
 
 fn flip(plain: &Path, part: &Path) -> io::Result<()> {
@@ -63,22 +64,22 @@ fn flip(plain: &Path, part: &Path) -> io::Result<()> {
 }
 
 fn free(dir: &Path) -> u64 {
-    let (at, mut disk) = (CString::new(dir.as_os_str().as_bytes()).unwrap_or_default(), [0u64; 271]);
-    match unsafe { statfs(at.as_ptr(), &mut disk) } {
-        0 => (disk[0] as u32 as u64).saturating_mul(disk[3]),
+    let (at, mut disk) = (CString::new(dir.as_os_str().as_bytes()).unwrap_or_default(), [0u64; 8]);
+    match unsafe { statvfs(at.as_ptr(), &mut disk) } {
+        0 => (disk[3] as u32 as u64).saturating_mul(disk[1]),
         _ => 0,
     }
 }
 
-fn evict(dir: &Path, kept: &Path) {
-    let day = Duration::from_secs(86400);
+fn fits(dir: &Path, part: &Path, size: u64, most: u64) -> bool {
+    let old = |at: SystemTime, secs| at.elapsed().is_ok_and(|d| d > Duration::from_secs(secs));
     let aged = |p: PathBuf| {
-        let m = p.metadata().ok()?;
-        let left = p.file_name()?.to_str()?.starts_with('.') && m.modified().ok()?.elapsed().ok()? > day;
+        let (m, busy) = (p.metadata().ok()?, p.file_name()?.to_str()?.starts_with('.'));
+        let left = busy && old(m.modified().ok()?, 86400);
         if left {
             let _ = fs::remove_file(&p);
         }
-        Some((m.accessed().ok()?, m.len(), p)).filter(|_| !left)
+        Some((m.accessed().ok()?, m.len(), p, busy)).filter(|_| !left)
     };
     let mut all: Vec<_> = fs::read_dir(dir)
         .into_iter()
@@ -86,36 +87,56 @@ fn evict(dir: &Path, kept: &Path) {
         .flatten()
         .filter_map(|e| aged(e.path()))
         .collect();
-    let mut held: u64 = all.iter().map(|f| f.1).sum();
     all.sort();
-    let room = ROOM.min(free(dir).saturating_add(held) / 4);
-    let idle = |at: &SystemTime| at.elapsed().is_ok_and(|d| d > Duration::from_secs(3600));
-    for (_, len, p) in all.into_iter().filter(|f| f.2 != kept && idle(&f.0)) {
-        if held > room {
+    let held: u64 = all.iter().map(|f| f.1).sum();
+    let room = most.min(free(dir).saturating_add(held) / 4);
+    let mut rest: u64 = all.iter().filter(|f| f.2 != part).map(|f| f.1).sum();
+    COPIES
+        .lock()
+        .unwrap()
+        .retain(|_, (via, at)| via.is_none() || at.elapsed() < Duration::from_secs(60));
+    for (at, len, p, _) in all.into_iter().filter(|f| !f.3) {
+        let idle = old(at, if p.extension().is_some_and(|x| x == "nut") { 60 } else { 3600 });
+        if rest + size > room
+            && size <= room
+            && idle
+            && let Ok(f) = File::open(&p)
+            && f.try_lock().is_ok()
+        {
             let _ = fs::remove_file(p);
-            held -= len;
+            rest -= len;
         }
+    }
+    rest + size <= room
+}
+
+fn hold(file: &Path) -> io::Result<Arc<File>> {
+    let f = File::open(file)?;
+    f.lock_shared()?;
+    f.set_times(FileTimes::new().set_accessed(SystemTime::now()))?;
+    match file.is_file() {
+        true => Ok(f.into()),
+        false => Err(io::ErrorKind::NotFound.into()),
     }
 }
 
-fn kept(key: Option<String>, kind: &str, make: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<PathBuf> {
+fn kept(key: Option<String>, kind: &str, make: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<Kept> {
     let mut h = DefaultHasher::new();
     key.ok_or(io::ErrorKind::NotFound)?.hash(&mut h);
     let (dir, name) = (backs(), format!("{:016x}", h.finish()));
     let out = dir.join(format!("{name}.{kind}"));
     let turn = TURNS.lock().unwrap().entry(out.clone()).or_default().clone();
     let _turn = turn.lock().unwrap();
-    if let Ok(f) = File::open(&out) {
-        let _ = f.set_times(FileTimes::new().set_accessed(SystemTime::now()));
-        return Ok(out);
+    if let Ok(f) = hold(&out) {
+        return Ok((out, f));
     }
     DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
     let part = dir.join(format!(".{name}.{}.{kind}", process::id()));
-    let made = make(&part).and_then(|_| fs::rename(&part, &out));
+    let made = make(&part)
+        .and_then(|_| hold(&part))
+        .and_then(|f| fs::rename(&part, &out).map(|_| f));
     let _ = fs::remove_file(&part);
-    made?;
-    evict(&dir, &out);
-    Ok(out)
+    Ok((out, made?))
 }
 
 fn run(cmd: &mut Command) -> io::Result<()> {
@@ -125,12 +146,15 @@ fn run(cmd: &mut Command) -> io::Result<()> {
     }
 }
 
-pub fn reversed(src: &str, args: &[String]) -> io::Result<PathBuf> {
+pub fn reversed(src: &str, args: &[String]) -> io::Result<Kept> {
     let mut cmd = ffmpeg();
     cmd.args(["-v", "error", "-nostdin"]).args(args);
     kept(key(&cmd, src), "pcm", |part| {
         let plain = part.with_extension("plain");
-        let made = run(cmd.args(["-f", "f32le", "-y"]).arg(&plain)).and_then(|_| flip(&plain, part));
+        let made = run(cmd.args(["-f", "f32le", "-y"]).arg(&plain)).and_then(|_| {
+            fits(&backs(), part, plain.metadata()?.len(), ROOM);
+            flip(&plain, part)
+        });
         let _ = fs::remove_file(&plain);
         made
     })
@@ -198,16 +222,16 @@ fn made(c: &Clip, mut seen: impl FnMut(f64) -> bool) -> Option<Via> {
     let mut cmd = ffmpeg();
     cmd.args(["-v", "error", "-nostats", "-xerror", "-copyts"]).args(lead).args(read);
     cmd.args(write.split(' ')).args(&tags);
-    let file = kept(key(&cmd, &c.src), "nut", |part| {
-        let room = ROOM.min(free(part.parent().unwrap_or(part)) / 4) as f64;
+    let made = kept(key(&cmd, &c.src), "nut", |part| {
         copied(&mut cmd, part, |line| {
             let Some(count) = line.strip_prefix("frame=") else { return true };
             let done = count.parse::<f64>().map_or(0., |count| count * d / n / len).clamp(0., 1.);
             let size = part.metadata().map_or(0, |m| m.len());
-            seen(done) && size as f64 <= room * done.max(0.05)
+            seen(done) && fits(&backs(), part, (size as f64 / done.max(0.05)) as u64, ROOM)
         })
     });
-    Some((file.ok()?, zero, a, tags))
+    let (file, held) = made.ok()?;
+    Some((file, zero, a, tags, held))
 }
 
 fn name(c: &Clip) -> Option<String> {
@@ -222,15 +246,17 @@ pub fn make(c: &Clip, mut seen: impl FnMut(f64) -> bool) -> Option<Via> {
         on
     });
     if on {
-        COPIES.lock().unwrap().insert(name, via.clone());
+        COPIES.lock().unwrap().insert(name, (via.clone(), Instant::now()));
     }
     via
 }
 
 pub fn copy(c: &Clip, begin: bool) -> Option<Via> {
-    let known = COPIES.lock().unwrap().get(&name(c)?).cloned();
-    if let Some(via) = known.filter(|via| via.as_ref().is_none_or(|v| v.0.is_file())) {
-        return via;
+    if let Some((via, at)) = COPIES.lock().unwrap().get_mut(&name(c)?)
+        && via.as_ref().is_none_or(|v| v.0.is_file())
+    {
+        *at = Instant::now();
+        return via.clone();
     }
     if begin && !BUSY.swap(true, Relaxed) {
         let c = c.clone();
@@ -253,7 +279,7 @@ mod tests {
 
     // four seconds of sound, more than one chunk, come back sample for sample in the opposite order with left
     // and right kept in place; asking again returns the same file without making it anew, a changed range
-    // makes another, and clearing the media cache removes them
+    // makes another, and clearing the media cache removes them but not a file that is still being made
     #[test]
     fn sound_is_turned_round_once() {
         let _tidy = TIDY.write();
@@ -264,18 +290,53 @@ mod tests {
         let plain = output(ffmpeg().args(["-v", "error"]).args(args("0")).args(["-f", "f32le", "-"]))
             .unwrap()
             .stdout;
-        let file = reversed(&src, &args("0")).unwrap();
+        let file = reversed(&src, &args("0")).unwrap().0;
         let (back, made) = (fs::read(&file).unwrap(), file.metadata().unwrap().modified().unwrap());
         assert_eq!(plain.len(), 4 * 48000 * 8);
         assert!(back.chunks(8).eq(plain.rchunks(8)));
-        assert_eq!(reversed(&src, &args("0")).unwrap(), file);
+        assert_eq!(reversed(&src, &args("0")).unwrap().0, file);
         assert_eq!(file.metadata().unwrap().modified().unwrap(), made);
-        let part = reversed(&src, &args("1")).unwrap();
+        let part = reversed(&src, &args("1")).unwrap().0;
         assert!(part != file && part.metadata().unwrap().len() == 3 * 48000 * 8);
         let whole = |e: fs::DirEntry| !e.file_name().to_string_lossy().starts_with('.');
         assert!(fs::read_dir(backs()).unwrap().flatten().all(whole));
         assert!(remembered() >= 7 * 48000 * 8);
+        let half = backs().join(".half.1.nut");
+        fs::write(&half, "").unwrap();
         forget();
-        assert!(!file.exists() && !part.exists());
+        assert!(!file.exists() && !part.exists() && half.exists());
+        fs::remove_file(half).unwrap();
+    }
+
+    // the folder of reversed copies holds no more than its limit however fast copies are made: room for a new one
+    // comes from the files nobody reads, oldest first, and one that is being read or still being made stays, even
+    // when it was last opened hours ago; without enough such files the new copy does not fit, and one
+    // too big for the whole folder removes nothing
+    #[test]
+    fn copies_stay_within_their_limit() {
+        let dir = scratch("room");
+        let put = |name: &str, hours: u64| {
+            let (file, at) = (dir.join(name), SystemTime::now() - Duration::from_secs(hours * 3600));
+            fs::write(&file, [0; 100]).unwrap();
+            File::open(&file)
+                .unwrap()
+                .set_times(FileTimes::new().set_accessed(at).set_modified(at))
+                .unwrap();
+            file
+        };
+        let part = put(".new.1.nut", 0);
+        let [read, old, new, other] = [put("a.nut", 5), put("b.nut", 4), put("c.nut", 3), put(".d.2.nut", 2)];
+        let held = File::open(&read).unwrap();
+        held.lock_shared().unwrap();
+        let there = || [&read, &old, &new, &other, &part].map(|f| f.exists());
+        assert!(fits(&dir, &part, 100, 500) && there() == [true; 5]);
+        assert!(!fits(&dir, &part, 501, 500) && there() == [true; 5]);
+        assert!(fits(&dir, &part, 101, 500) && there() == [true, false, true, true, true]);
+        assert!(!fits(&dir, &part, 301, 500) && there() == [true, false, false, true, true]);
+        held.unlock().unwrap();
+        assert!(fits(&dir, &part, 301, 500) && there() == [false, false, false, true, true]);
+        assert!(!fits(&dir, &part, free(&dir), u64::MAX) && free(&dir) > 1 << 20);
+        put("just.nut", 0);
+        assert!(!fits(&dir, &part, 350, 500) && fits(&dir, &part, 300, 500));
     }
 }

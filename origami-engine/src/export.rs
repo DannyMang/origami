@@ -363,7 +363,7 @@ fn graph(
             }
             (None, Kind::Image) if video => ins.extend(own(&[&["-protocol_whitelist", "file"], literal(&c.src), &["-i", &c.src]].concat())),
             (None, Kind::Video | Kind::Sound) if part.is_none() && heard(c) => {
-                let file = reversed(&c.src, &sound(c)).unwrap_or_default();
+                let file = reversed(&c.src, &sound(c)).map_or_else(|_| PathBuf::new(), |kept| kept.0);
                 let (at, span) = ((skip * c.speed).to_string(), (len * c.speed).to_string());
                 let raw = ["-ss", &at, "-t", &span, "-f", "f32le", "-ar", "48000", "-ac", "2", "-i"];
                 ins.extend(own(&[&raw[..], &[&file.to_string_lossy()]].concat()));
@@ -788,19 +788,21 @@ pub fn render(tl: &Timeline, out: &str, o: &Opts, mut progress: impl FnMut(f64))
         );
     }
     guard(tl, out)?;
+    let mut held = vec![];
     for c in tl.clips.iter().filter(|c| o.audio && heard(c)) {
         let why = |e| anyhow!("line {}: the sound of {} could not be reversed: {e}", c.line, c.name());
-        reversed(&c.src, &sound(c)).map_err(why)?;
+        held.push(reversed(&c.src, &sound(c)).map_err(why)?.1);
     }
     CEASED.set(false);
     let (turned, mut done) = (|c: &&Clip| backward(c) && c.start < to && c.end > from, 0.);
     let many = tl.clips.iter().filter(turned).count() as f64;
     for (i, c) in tl.clips.iter().filter(turned).enumerate() {
-        make(c, |part| {
+        let copy = make(c, |part| {
             done = 0.3 * (i as f64 + part) / many;
             progress(done);
             !CEASED.get()
         });
+        held.extend(copy.map(|via| via.4));
         if CEASED.get() {
             bail!("stopped while a reversed video was being copied");
         }

@@ -1205,7 +1205,7 @@ impl Preview {
                 }
                 let via = via.filter(|via| at >= via.2);
                 let (file, lead, down, track, (seek, cut)) = match via {
-                    Some((file, zero, _, tags)) => {
+                    Some((file, zero, _, tags, _)) => {
                         let at = if tb > 0. { ((at + zero) * tb).round() / tb } else { at + zero };
                         let (at, down) = (at.to_string(), if down.starts_with("hwdownload") { "" } else { down });
                         let seek = ["-seek_timestamp", "1", "-ss", &at].map(String::from).into_iter();

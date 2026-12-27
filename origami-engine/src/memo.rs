@@ -108,7 +108,8 @@ pub fn remembered() -> u64 {
 pub fn forget() {
     MEMO.lock().unwrap().clear();
     let _ = fs::remove_file(file());
-    made().chain(turned()).for_each(|f| drop(fs::remove_file(f)));
+    let whole = |f: &PathBuf| !f.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'));
+    made().chain(turned().filter(whole)).for_each(|f| drop(fs::remove_file(f)));
 }
 
 pub fn store() {
