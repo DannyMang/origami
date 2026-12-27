@@ -160,7 +160,8 @@ fn copied(cmd: &mut Command, part: &Path, mut seen: impl FnMut(&str) -> bool) ->
 fn made(c: &Clip, mut seen: impl FnMut(f64) -> bool) -> Option<Via> {
     let (lead, down, n, d, _, tb, _, start, stamps, _, track) = probe(&c.src);
     let stream = format!("v:{track}");
-    let show = "stream=width,height,pix_fmt,color_range,color_space,chroma_location:format=format_name,start_time";
+    let show =
+        "stream=width,height,pix_fmt,color_range,color_space,chroma_location:stream_side_data=rotation:format=format_name,start_time";
     let text = ask(&c.src, &stream, show);
     let (kind, zero) = text.lines().last()?.rsplit_once(',')?;
     let zero: f64 = zero.parse().ok()?;
@@ -168,8 +169,9 @@ fn made(c: &Clip, mut seen: impl FnMut(f64) -> bool) -> Option<Via> {
     let area = cols.next()?.parse::<u64>().ok()? * cols.next()?.parse::<u64>().ok()?;
     let (pix, range, space, spot) = (cols.next()?, cols.next()?, cols.next()?, cols.next()?);
     let (pix, range) = (pix.replace("yuvj", "yuv"), if pix.starts_with("yuvj") { "pc" } else { range });
+    let side = pix.contains("422") && cols.next().is_some_and(|turn| !turn.is_empty());
     let close = stamps.windows(2).any(|w| w[1].0 - w[0].0 < tb * 1e-3);
-    if !PIX.contains(&pix.as_str()) || n <= 0. || zero < 0. || close || matches!(kind, "flv" | "mpegts" | "mpeg") {
+    if !PIX.contains(&pix.as_str()) || n <= 0. || zero < 0. || close || side || matches!(kind, "flv" | "mpegts" | "mpeg") {
         return None;
     }
     let (first, last) = (c.src_in + start, c.src_in + start + (c.end - c.start) * c.speed);
@@ -189,10 +191,11 @@ fn made(c: &Clip, mut seen: impl FnMut(f64) -> bool) -> Option<Via> {
     let pre = if down.starts_with("hwdownload") { down } else { "" };
     let (from, span) = (a.to_string(), (b - a).to_string());
     let (map, chain) = (format!("0:{stream}"), format!("{pre}format={pix}"));
-    let read = ["-copyts", "-ss", &from, "-t", &span, "-i", &c.src, "-map", &map, "-vf", &chain];
+    let read = ["-ss", &from, "-t", &span, "-i", &c.src, "-map", &map, "-vf", &chain];
+    let read = if a > 0. { &read[..] } else { &read[2..] };
     let write = "-c:v ffv1 -g 1 -slices 16 -slicecrc 0 -enc_time_base demux -fps_mode passthrough -progress pipe:1 -f nut -y";
     let mut cmd = ffmpeg();
-    cmd.args(["-v", "error", "-nostats", "-xerror"]).args(lead).args(read);
+    cmd.args(["-v", "error", "-nostats", "-xerror", "-copyts"]).args(lead).args(read);
     cmd.args(write.split(' ')).args(&tags);
     let file = kept(key(&cmd, &c.src), "nut", |part| {
         let room = ROOM.min(free(part.parent().unwrap_or(part)) / 4) as f64;

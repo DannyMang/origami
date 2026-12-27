@@ -1197,7 +1197,8 @@ impl Preview {
                 let via = via.filter(|via| at >= via.2);
                 let (file, lead, down, track, (seek, cut)) = match via {
                     Some((file, zero, _, tags)) => {
-                        let (at, down) = ((at + zero).to_string(), if down.starts_with("hwdownload") { "" } else { down });
+                        let at = if tb > 0. { ((at + zero) * tb).round() / tb } else { at + zero };
+                        let (at, down) = (at.to_string(), if down.starts_with("hwdownload") { "" } else { down });
                         let seek = ["-seek_timestamp", "1", "-ss", &at].map(String::from).into_iter();
                         let seek = seek.chain(tags.iter().cloned()).collect();
                         (file.to_string_lossy().into_owned(), &[][..], down, 0, (seek, String::new()))
@@ -2928,9 +2929,10 @@ mod tests {
     // a reversed video whose keyframes are seconds apart is read from a copy in which every frame is a keyframe,
     // and shows byte for byte the pictures of the plain clip in the opposite order, at the file's size and at
     // half of it: with B-frames and full-range colour, starting late in its file, with uneven frame times,
-    // see-through, and decoded by the Mac's own decoder in 8 and 10 bits; footage with close keyframes and a
-    // copy that is refused halfway get none, and a copy that turns out empty
-    // or cut short changes no picture, whether the clip plays or is jumped about in
+    // see-through, decoded by the Mac's own decoder in 8 and 10 bits, with frame times in whole milliseconds,
+    // and from the first keyframe of an AVI file; footage with close keyframes, 4:2:2 colour turned on its side
+    // and a copy that is refused halfway get none, and a copy that turns out empty or cut short changes no
+    // picture, whether the clip plays or is jumped about in
     #[test]
     fn reversed_videos_far_between_keyframes_read_a_copy() {
         let _tidy = TIDY.read();
@@ -2954,27 +2956,46 @@ mod tests {
         let deep = "-c:v hevc_videotoolbox -allow_sw 1 -profile:v main10 -pix_fmt p010le -b:v 4M -g 288 -tag:v hvc1 -color_range pc";
         made("deep.mov", src, deep);
         made("hard.mov", src, "-c:v hevc_videotoolbox -allow_sw 1 -b:v 4M -g 288 -tag:v hvc1");
+        made("coarse.mkv", src, "-c:v mpeg4 -q:v 2 -g 288");
+        made("old.avi", src, "-c:v mpeg4 -q:v 2 -g 288 -bf 2");
+        made("wide.mkv", src, "-c:v ffv1 -g 288 -level 1 -pix_fmt yuv422p");
+        let wide = dir.join("wide.mkv").to_string_lossy().to_string();
+        let side = [&["-display_rotation", "90", "-i", &wide][..], &words("-map 1:v -c copy")].concat();
+        film(&dir.join("side.mkv"), src, &side);
         made("near.mp4", src, "-c:v mpeg4 -q:v 2 -g 12");
-        let turned = |file: &str, turn: &str| {
-            let text = format!("settings({{ size: [64, 36], fps: 24 }})\nvideo('{file}').trim(8, 10){turn}");
+        let turned = |file: &str, from: usize, turn: &str| {
+            let cut = format!("trim({from} / 24, {} / 24){turn}", from + 96);
+            let text = format!("settings({{ size: [64, 36], fps: 24 }})\nvideo('{file}').{cut}");
             script(&dir, &text)
         };
         let frames = |tl: &Timeline, size: (usize, usize)| {
             let mut pv = Preview::default();
             pv.wait = true;
-            (0..48).map(|k| pv.frame(tl, k as f64 / 24., size)).collect::<Vec<_>>()
+            (0..96).map(|k| pv.frame(tl, k as f64 / 24., size)).collect::<Vec<_>>()
         };
-        for file in ["far.mp4", "late.mp4", "uneven.mp4", "clear.mkv", "deep.mov", "hard.mov", "near.mp4"] {
-            let (plain, back) = (turned(file, ""), turned(file, ".reverse()"));
-            assert!(file == "near.mp4" || make(&back.clips[0], |_| false).is_none(), "{file}");
+        for (file, from) in [
+            ("far.mp4", 180),
+            ("late.mp4", 180),
+            ("uneven.mp4", 180),
+            ("clear.mkv", 180),
+            ("deep.mov", 180),
+            ("hard.mov", 180),
+            ("coarse.mkv", 145),
+            ("old.avi", 97),
+            ("side.mkv", 180),
+            ("near.mp4", 180),
+        ] {
+            let (plain, back) = (turned(file, from, ""), turned(file, from, ".reverse()"));
+            let slow = ["side.mkv", "near.mp4"].contains(&file);
+            assert!(slow || make(&back.clips[0], |_| false).is_none(), "{file}");
             let copy = make(&back.clips[0], |_| true);
-            assert_eq!(copy.is_some(), file != "near.mp4", "{file}");
+            assert_eq!(copy.is_none(), slow, "{file}");
             for size in [(64, 36), (32, 18)] {
                 let fore = frames(&plain, size);
                 assert!(frames(&back, size).iter().rev().eq(&fore), "{file} {size:?}");
                 let mut pv = Preview::default();
-                let mut same = |k: usize| pv.frame(&back, k as f64 / 24., size) == fore[47 - k];
-                assert!([5, 40, 1, 23, 6, 30].into_iter().all(&mut same), "{file} {size:?}");
+                let mut same = |k: usize| pv.frame(&back, k as f64 / 24., size) == fore[95 - k];
+                assert!([5, 80, 1, 40, 23, 6, 60].into_iter().all(&mut same), "{file} {size:?}");
             }
             if let Some(copy) = copy.filter(|_| file == "far.mp4") {
                 let data = fs::read(&copy.0).unwrap();
