@@ -16,6 +16,7 @@ What changed in each version of Origami. The launch screen shows the version you
 - A 3D clip that turns through edge-on is blurred smoothly on that frame. Before, it showed separate steps.
 - Many small 3D clips that fly fast with motion blur on, or clips outside the frame whose shadow is not seen, no longer make the whole scene be drawn more often. The edges of larger moving clips can look very slightly different.
 - The fade of a picture made with `image` steps at the project's frame rate in an export, as in the preview. Before, an export at 30 fps repeated one level every six frames.
+- The fade of a video whose frame rate or speed differs from the project's steps once per output frame in an export, as in the preview. Before, it stepped with the source's frames: on a clip at half speed every level showed twice.
 - A picture, text or shape that ends between two frames stays for its last frame in an export, as in the preview. Before, that frame was missing, which showed as a black flash at a cut between two pictures.
 - An export with a solid colour filling the frame under other clips has square pixels. Before, some players showed a 1920x1080 film squeezed to 1080x1080, and a 1080x1920 one stretched to 1920x1920.
 
