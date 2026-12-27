@@ -6,6 +6,7 @@ Writing the same method twice on one clip:
 
 - `speed`, `volume`, `scale` and `opacity` multiply: `.speed(2).speed(2)` is four times as fast. A muted clip stays silent.
 - `shift` adds up, and each [effect](#effects) is applied again.
+- A second [`reverse`](#reverse) cancels the first.
 - For most others the last call wins. A second [loop](#loop) can repeat the first, and a second [matte](arranging.html#matte) is an error.
 
 The colour methods are on [Color](color.html), and the 3D ones on [3D](space.html).
@@ -67,6 +68,28 @@ Range: 0.001 to 1000. A speed outside it is an error on the clip's line.
 
 ```origami
 video("clips/waterfall.mp4").trim(0, 6).speed(2)
+```
+
+## reverse
+
+Plays the clip backwards: the same part of the video or sound, last frame first. The clip keeps its place and its length. A video's sound plays backwards with it; add `mute()` to drop it.
+
+- `trim` and `speed` choose the part and its pace as before, wherever `reverse` is written in the chain: `clip.trim(2, 5).reverse()` and `clip.reverse().trim(2, 5)` both play from 5 seconds back to 2.
+- A reversed clip that is cut short loses the end of what it plays, as a forward clip does. `clip.trim(0, 10).reverse().for(4)` plays from 10 seconds back to 6, and so does the clip when its `stack` or `cat` ends after 4 seconds, or when a `for` after `loop` cuts its last repeat.
+- Only the footage turns round. Keys, fades and effects still run forwards, and with [`fps`](#fps) the steps still count from the clip's start.
+- With [`loop`](#loop), every repeat plays backwards.
+- Text, shapes and images look the same either way.
+- A `stack`, a `cat`, a merged group and a `model` stop the script with an error on the line. Reverse the clips inside, and write the clips of a `cat` in the opposite order.
+- The first time a reversed sound plays or exports, Origami turns it round into a file in its cache, about 23 MB for each minute, and uses that file from then on.
+- A video can only be read from a keyframe on, so stepping back through one whose keyframes are far apart is slow. When they are more than 224 frames apart, or more than about 110 at 4K, as in many screen recordings, Origami first copies the part that plays into its cache with every frame a keyframe. That takes from 0.5 GB for each minute of clean 1080p to 9 GB for grainy 4K. The preview reads the file itself until the copy is ready, and an export waits for it.
+- Some videos get no copy: MPEG-TS, MPEG and FLV files, damaged files, unusual colour formats, 4:2:2 footage that is turned on its side, and any video whose copy would not fit. The clip looks the same and only takes longer.
+- No video is copied once these files together would pass 16 GB, or a quarter of the space there would be without them if that is less. Origami makes room by removing copies that no preview or export is using, and sounds it has not used for an hour, oldest first. Clearing the media cache in Settings removes them all.
+- A reversed video usually takes two to six times as long to export as the same clip forwards, and up to 1 GB more memory at 4K. The first export also makes the copy, and later ones are quicker: a 4K minute took about five times as long as forwards the first time and up to four times after that. For a small video the copy can cost more time than it saves. With far-apart keyframes and no copy it can take ten times as long or more.
+
+On the timeline a reversed clip shows its pictures and its waveform in the order they play, and dragging an edge trims the part of the source that plays there.
+
+```origami
+video("clips/waterfall.mp4").trim(0, 3).reverse()
 ```
 
 ## fps

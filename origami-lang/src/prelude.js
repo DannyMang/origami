@@ -227,6 +227,11 @@
       const pace = s >= 1e-3 && s <= 1e3 ? null : d.pace ?? lined(d.speed === 1 ? wide : `speed(${x}) on a clip already at speed ${d.speed} makes ${s}: speeds multiply, and take 0.001 to 1000 in all`)
       return { ...d, speed: s, pace }
     },
+    reverse: d => {
+      must(!d.kids, 'reverse plays one clip backwards, not a stack or cat: reverse the clips inside, and write the clips of a cat in the opposite order')
+      must(d.kind !== 'model', 'reverse is for a video or a sound, not a model')
+      return { ...d, back: !d.back }
+    },
     volume: (d, x) => {
       must(x >= 0, 'volume takes a number from 0 to 1000: 0 is silent, 1 leaves it as it is')
       return { ...d, gain: d.gain * x }
@@ -389,10 +394,10 @@
   for (const k of tints) tone[k] = (d, o) => grade(d, { [k]: [o.hue ?? 0, fit(`${k} amount`, o.amount ?? 0, 0, 1)] })
   Object.assign(ops, tone)
   const deep = ['speed', 'volume', 'mute', 'fade', 'scale', 'pos', 'centered', 'opacity', 'rotate', 'depth', 'rotateX', 'rotateY', 'parent', 'casts', 'accepts', 'shown', 'each', 'blend', 'fps', 'matte', 'lens', 'blur', 'levels', 'noise', 'fractal', 'roughen', 'displace', ...Object.keys(tone)]
-  const loud = ['volume', 'mute'], heard = ['trim', 'for', 'at', 'shift', 'speed', 'volume', 'mute', 'fade', 'loop']
+  const loud = ['volume', 'mute'], heard = ['trim', 'for', 'at', 'shift', 'speed', 'reverse', 'volume', 'mute', 'fade', 'loop']
   const nums = new Set(['speed', 'volume', 'loop', 'fps', 'sharpen', ...dials])
   const called = Object.keys(ops).join(' ')
-  const takes = { __proto__: null, mute: 0, centered: 0, merge: 0, trim: 2, fade: 4, pos: 2, follow: 2, light: 2, each: 2, matte: 2, noise: 2, look: 2, curve: 2, wheel: 2, duotone: 2, aim: 3, levels: 3 }
+  const takes = { __proto__: null, mute: 0, centered: 0, merge: 0, reverse: 0, trim: 2, fade: 4, pos: 2, follow: 2, light: 2, each: 2, matte: 2, noise: 2, look: 2, curve: 2, wheel: 2, duotone: 2, aim: 3, levels: 3 }
   const moved = { __proto__: null, rotateZ: 'rotate', rotation: 'rotate', orientation: 'rotateX and rotateY', position: 'pos', pointAt: 'aim', lookAt: 'aim', orbit: 'aim, with the camera parented to a turning empty()', shadow: 'casts', mask: 'matte' }
   const gone = { __proto__: null, substr: 'slice' }, peek = eval
   const methods = v => {
@@ -745,8 +750,8 @@
       stop = ends(d, t, stop)
       veils = veil(veils, d.whole, t, upto(t + d.loop * n, stop), true)
       for (let i = 0; i < d.loop && t + i * n < stop - 1e-9; i++) {
-        const s = t + i * n
-        out.push({ __proto__: base, ...d, start: s, end: upto(t + (i + 1) * n, stop), into, veils, matte: cut(d, s, upto(n, stop - s), out) })
+        const s = t + i * n, end = upto(t + (i + 1) * n, stop), lost = d.back ? (d.out == null ? n : (d.out - d.in) / d.speed) - (end - s) : 0
+        out.push({ __proto__: base, ...d, in: lost > 1e-9 ? d.in + lost * d.speed : d.in, start: s, end, into, veils, matte: cut(d, s, upto(n, stop - s), out) })
       }
       return
     }
@@ -962,7 +967,7 @@
     const dash = c.dash?.map(v => sample(c, v)), focus = c.focus == null ? undefined : sample(c, c.focus, deep), aim = c.aim?.map(v => sample(c, v, deep))
     if (kid && !within) return
     return {
-      line: c.line, kind: c.kind, src: unless(c.src, ''), w: unless(c.kind === 'group' ? W[0] : c.w ?? 0, 0), h: unless(c.kind === 'group' ? W[1] : c.h ?? 0, 0), id: unless(c.id, 0), into: unless(c.into, 0), start: unless(o.start, 0), end: o.end, src_in: unless(c.in, 0), speed: unless(c.speed, 1), z: unless(z, 0),
+      line: c.line, kind: c.kind, src: unless(c.src, ''), w: unless(c.kind === 'group' ? W[0] : c.w ?? 0, 0), h: unless(c.kind === 'group' ? W[1] : c.h ?? 0, 0), id: unless(c.id, 0), into: unless(c.into, 0), start: unless(o.start, 0), end: o.end, src_in: unless(c.in, 0), speed: unless(c.speed, 1), reverse: c.back || undefined, z: unless(z, 0),
       scale: unless(scale, 1), pos, gain: unless(c.gain, 1), fade: zeros(c.fade.slice(0, 2).map(f => Math.min(f, c.end - c.start))), bend: c.fade[2], veils: dims(o, false), dissolves: dims(o, true), handles: c.handles, label: c.label, home: unless(c.home, 0), total: unless(c.total ?? 0, 0),
       video: unless(c.video, true), audio: unless(c.audio, false), size: unless(c.fov ? 18 * W[1] / W[0] / Math.tan(c.fov / 2) : c.size ?? (c.kind === 'text' ? Math.min(...W) * 44 / 1080 : 0), 0), color: unless(c.color ?? '', ''), font: unless(c.font ?? '', ''), face: c.face, grade: c.grade,
       radius: unless(c.radius ?? 0, 0), ends: zeros(c.ends ?? [0, 0, 0, 0]), background: unless(c.background ?? '', ''), align: unless(c.align ?? '', ''), wrap: unless((c.wrap ?? 0) * W[0], 0),

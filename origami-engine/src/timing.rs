@@ -1,6 +1,6 @@
 use crate::place::live;
 use origami_lang::Clip;
-use std::f64::consts::TAU;
+use std::{borrow::Cow, f64::consts::TAU};
 
 pub fn us(s: f64) -> f64 {
     let us = (s * 1e6).round();
@@ -83,6 +83,26 @@ fn first(s: f64, (n, d, tb): (f64, f64, f64)) -> f64 {
     }
 }
 
+fn mirror(c: &Clip, fps: f64) -> (Cow<'_, Clip>, Option<f64>) {
+    if !c.reverse {
+        return (Cow::Borrowed(c), None);
+    }
+    let [from, to] = [c.start, c.end].map(|s| ((s - 1e-6) * fps).ceil());
+    let flip = (from + to - 1.) / fps;
+    let start = if to / fps - c.end < 5.005e-4 { from / fps } else { flip - c.end };
+    let clip = Clip {
+        start,
+        end: start + c.end - c.start,
+        ..c.clone()
+    };
+    (Cow::Owned(clip), Some(flip))
+}
+
+pub fn turned(c: &Clip, t: f64, fps: f64) -> (Cow<'_, Clip>, f64) {
+    let (c, flip) = mirror(c, fps);
+    (c, flip.map_or(t, |flip| flip - t))
+}
+
 pub fn index(c: &Clip, t: f64, fps: f64, (n, d, tb): (f64, f64, f64), dur: f64) -> i64 {
     let (rate, per) = (n / d, tb * d / n);
     let frames = if dur > 0. { (dur * rate + 1e-3).round().max(1.) } else { f64::MAX };
@@ -106,16 +126,39 @@ pub fn index(c: &Clip, t: f64, fps: f64, (n, d, tb): (f64, f64, f64), dur: f64) 
 }
 
 pub fn seam(c: &Clip, t: f64, fps: f64, (n, d, tb): (f64, f64, f64), dur: f64, seq: bool) -> Option<(f64, f64, f64, f64)> {
-    let at = |c: &Clip, t: f64| index(c, t, fps, (n, d, tb), dur);
-    let shown = |p: &[&Clip], k: i64| p.iter().rev().find(|c| live(c, k as f64 / fps)).map(|c| at(c, k as f64 / fps));
-    let (a, v, i, first) = (c.src_in, c.speed, at(c, t), |s: f64| first(s, (n, d, tb)) as i64);
+    let shown = |p: &[(&Clip, (Cow<Clip>, Option<f64>))], k: i64| {
+        let at = k as f64 / fps;
+        let (_, (c, flip)) = p.iter().rev().find(|(c, _)| live(c, at))?;
+        Some(index(c, flip.map_or(at, |flip| flip - at), fps, (n, d, tb), dur))
+    };
+    let (way, into) = match c.reverse {
+        true => turned(c, t - 1. / fps, fps),
+        false => (Cow::Borrowed(c), t),
+    };
+    let (a, v, i) = (c.src_in, c.speed, index(&way, into, fps, (n, d, tb), dur));
+    let first = |s: f64| first(s, (n, d, tb)) as i64;
     let (b, cut) = (a + (c.end - c.start) * v, |f: i64| a + (f - first(a)) as f64 * d / n);
-    let span = ((c.start + (cut(i) - 4. * d / n - a) / v) * fps).floor() as i64..(c.end * fps).ceil() as i64 + 2;
-    let was: Vec<_> = span.clone().map(|k| shown(&[c], k)).collect();
+    let on = |s: f64| onset(s, fps) - s < 1e-6;
+    let slip = |f: i64| match c.reverse && on(way.start) && !on(way.start + (cut(f) - a) / v) {
+        true => v / fps,
+        false => 0.,
+    };
+    let near = if c.reverse {
+        c.start
+    } else {
+        c.start + (cut(i) - 4. * d / n - a) / v
+    };
+    let all = [(c, mirror(c, fps))];
+    let mut was: Vec<_> = ((near * fps).floor() as i64..(c.end * fps).ceil() as i64 + 2)
+        .map(|k| (k, shown(&all, k)))
+        .collect();
+    let ends = [c.start, t].map(|s| (s * fps).round() as i64);
+    was.sort_by_key(|(k, _)| ends.map(|end| (k - end).abs()).into_iter().min());
     let read = |v: f64| serde_json::from_str(&v.to_string()).unwrap_or(v);
     let edge = if tb > 0. { 0.6 / tb } else { 1e-4 };
     let reads = |from: f64, to: f64, j: i64| (j - first(from)) as f64 * d / n + edge <= to - from;
-    let tail = was.iter().rev().find_map(|w| *w).filter(|j| reads(a, b, *j));
+    let tail = was.iter().filter(|_| !c.reverse).max_by_key(|(k, w)| (w.is_some(), *k));
+    let tail = tail.and_then(|w| w.1).filter(|j| reads(a, b, *j));
     let tiers: [&[i64]; 7] = [&[i, i + 1], &[i + 2], &[i - 1], &[i + 3], &[i - 2], &[i + 4], &[i - 3]];
     let order = tiers
         .into_iter()
@@ -126,7 +169,7 @@ pub fn seam(c: &Clip, t: f64, fps: f64, (n, d, tb): (f64, f64, f64), dur: f64, s
         let grid = |v: f64| (v * k).round() / k;
         let flat = |v: f64| (grid(v) - v).abs() < 1e-9;
         for &f in near {
-            let mid = (cut(f) * k).round() as i64;
+            let (mid, slip) = ((cut(f) * k).round() as i64, (slip(f) * k).round() as i64);
             let fit = |mut s: i64| {
                 while first(s as f64 / k) > f {
                     s -= 1;
@@ -136,8 +179,8 @@ pub fn seam(c: &Clip, t: f64, fps: f64, (n, d, tb): (f64, f64, f64), dur: f64, s
                 }
                 s
             };
-            let mut tries: Vec<_> = (mid - reach..=mid + reach).map(|m| (m, fit(m))).collect();
-            tries.sort_by_key(|(m, s)| ((m - s).abs(), (m - mid).abs()));
+            let mut tries: Vec<_> = (mid - reach..=mid + reach).map(|m| (m + slip, fit(m))).collect();
+            tries.sort_by_key(|(m, s)| ((m - slip - s).abs(), (m - slip - mid).abs()));
             for (m, s) in tries.into_iter().map(|(m, s)| (m as f64 / k, s as f64 / k)) {
                 let by = if seq { (m - a) / v } else { grid((m - a) / v) };
                 let end = s + (b - a) - by * v;
@@ -158,23 +201,29 @@ pub fn seam(c: &Clip, t: f64, fps: f64, (n, d, tb): (f64, f64, f64), dur: f64, s
                 if m - a < 0.04 - 1e-9 || end - s < 0.04 - 1e-9 || (stop == c.end) != whole || !cuts {
                     continue;
                 }
-                let one = Clip {
-                    end: read(c.start + (m - a) / v),
-                    ..c.clone()
+                let by = match (c.reverse, seq) {
+                    (false, _) => by,
+                    (true, true) => (end - s) / v,
+                    (true, false) => ((c.end - c.start - by) * 1e6).round() / 1e6,
                 };
-                let two = Clip {
-                    start: read(x),
-                    end: stop,
-                    src_in: s,
-                    ..c.clone()
+                let halves = match c.reverse {
+                    true => [(s, c.start, c.start + (end - s) / v), (a, c.start + by, c.start + by + (m - a) / v)],
+                    false => [(a, c.start, c.start + (m - a) / v), (s, x, stop)],
                 };
+                let [one, two] = halves.map(|(src_in, start, end)| Clip {
+                    start: read(start),
+                    end: read(end),
+                    src_in,
+                    ..c.clone()
+                });
                 let k = ((one.end.min(two.start) - 1e-6) * fps).ceil() as i64 - 1;
                 let last = was
-                    .get((k - span.start) as usize)
-                    .copied()
-                    .flatten()
-                    .filter(|_| live(&one, k as f64 / fps));
-                if last.is_none_or(|j| reads(a, m, j)) && span.clone().zip(&was).all(|(k, w)| shown(&[&one, &two], k) == *w) {
+                    .iter()
+                    .find(|w| w.0 == k && live(&one, k as f64 / fps))
+                    .and_then(|w| w.1)
+                    .filter(|_| !c.reverse);
+                let both = [&one, &two].map(|c| (c, mirror(c, fps)));
+                if last.is_none_or(|j| reads(a, m, j)) && was.iter().all(|(k, w)| shown(&both, *k) == *w) {
                     return Some((m, s, by, end));
                 }
             }
@@ -389,6 +438,78 @@ mod tests {
             };
             assert_eq!(seam(&c, k / 60., 60., (25., 1., 12800.), 0., true).unwrap().0, at);
         }
+    }
+
+    // splitting a reversed clip leaves every frame as it was: the first half takes the later part of the source.
+    // the cut lands within four frames of the playhead or six of the source, for footage at the project's rate and
+    // at others, at any speed, start and length, and the few places where no cut keeps every frame are refused
+    #[test]
+    fn reversed_seams_keep_every_frame() {
+        let rates = [
+            (30000., 1001., 30000.),
+            (30., 1., 15360.),
+            (25., 1., 12800.),
+            (24., 1., 12288.),
+            (60., 1., 15360.),
+        ];
+        let clips = [
+            (1., 0., 0., 3.),
+            (1., 0.5, 1., 2.),
+            (2., 0.1, 0., 3.),
+            (0.5, 0., 0.5, 2.),
+            (1., 0.51, 0.7, 2.9),
+            (1.5, 0.2, 1.234, 2.),
+            (1., 0.021, 0.05, 2.517),
+            (2., 0.063, 0.15, 2.5),
+            (1., 0., 0., 120.),
+        ];
+        let (mut cut, mut refused) = (0, 0);
+        for (rate, fps, seq) in rates
+            .into_iter()
+            .flat_map(|rate| [24., 25., 30., 60.].map(|fps| (rate, fps)))
+            .flat_map(|(rate, fps)| [true, false].map(|seq| (rate, fps, seq)))
+        {
+            for (speed, src_in, start, len) in clips {
+                let c = Clip {
+                    start,
+                    end: start + len,
+                    src_in,
+                    speed,
+                    reverse: true,
+                    ..clip("video", "")
+                };
+                let shown = |p: &[&Clip], k: usize| {
+                    let at = k as f64 / fps;
+                    let (c, at) = turned(p.iter().rev().find(|c| live(c, at))?, at, fps);
+                    Some(index(&c, at, fps, rate, 0.))
+                };
+                for k in ((start * fps) as usize + 3..(c.end * fps) as usize - 2).step_by((len / 3.) as usize + 1) {
+                    let Some((m, s, by, end)) = seam(&c, k as f64 / fps, fps, rate, 0., seq) else {
+                        refused += 1;
+                        continue;
+                    };
+                    let one = Clip {
+                        src_in: s,
+                        end: start + (end - s) / speed,
+                        ..c.clone()
+                    };
+                    let two = Clip {
+                        start: start + by,
+                        end: start + by + (m - src_in) / speed,
+                        ..c.clone()
+                    };
+                    cut += 1;
+                    assert!(
+                        (0..(c.end * fps) as usize + 2).all(|j| shown(&[&one, &two], j) == shown(&[&c], j)),
+                        "{rate:?} {fps} {speed} {k}"
+                    );
+                    let off = (two.start - k as f64 / fps).abs();
+                    let far = off * fps > 4. && off * speed * rate.0 / rate.1 > 6.;
+                    assert!(!far, "{rate:?} {fps} {speed} {k} {off}");
+                }
+            }
+        }
+        assert!(cut > 20000 && refused <= 12, "{cut} {refused}");
     }
 
     // footage with an uneven frame rate shows the same frame in the preview as in the export, and when its frames

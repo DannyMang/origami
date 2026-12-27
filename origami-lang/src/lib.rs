@@ -4115,7 +4115,7 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
         for (src, says) in [
             (
                 "sound('a.wav')\n  .opacity(0.5)",
-                "line 2: a is a sound, with no picture for opacity: a sound takes trim, for, at, shift, speed, volume, mute, fade, loop",
+                "line 2: a is a sound, with no picture for opacity: a sound takes trim, for, at, shift, speed, reverse, volume, mute, fade, loop",
             ),
             ("sound('a.wav').scale(2)", "line 1: a is a sound, with no picture for scale"),
             ("sound('a.wav').pos(0.1, 0.2)", "line 1: a is a sound, with no picture for pos"),
@@ -4131,6 +4131,46 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
         }
         let both = "stack(video('v.mp4').trim(0, 1), sound('a.wav').trim(0, 1).fade(0.2).volume(0.5).speed(2).loop(2).at(0.5).shift(0.1))";
         assert!(run(&dir, &format!("{both}.opacity(0.5).scale(0.5).blur(2).saturation(50).for(1)")).is_ok());
+    }
+
+    // reverse marks a video or a sound to play backwards without moving or trimming it, wherever it is written
+    // in the chain, a second reverse cancels the first and every repeat of a loop is marked; a reversed clip cut
+    // short by for, by its group or as the last repeat keeps the start of what it would have played, so the later
+    // part of its source; a stack, a cat or a merged group refuses it on its line
+    #[test]
+    fn reverse_marks_one_clip() {
+        let dir = media("reverse");
+        let marks = |src: &str| {
+            let t = run(&dir, src).unwrap();
+            t.clips.iter().map(|c| (c.reverse, c.start, c.end, c.src_in)).collect::<Vec<_>>()
+        };
+        assert_eq!(marks("video('v.mp4').trim(0.5, 1.5).reverse()"), [(true, 0., 1., 0.5)]);
+        assert_eq!(marks("video('v.mp4').reverse().trim(0.5, 1.5).speed(2)"), [(true, 0., 0.5, 0.5)]);
+        assert_eq!(marks("video('v.mp4').trim(0.5, 1.5).reverse().reverse()"), [(false, 0., 1., 0.5)]);
+        assert_eq!(marks("sound('a.wav').reverse().loop(2)"), [(true, 0., 2., 0.), (true, 2., 4., 0.)]);
+        assert_eq!(marks("stack(video('v.mp4'), text('x').reverse())")[1], (true, 0., 2., 0.));
+        assert_eq!(marks("video('v.mp4').reverse().for(0.5)"), [(true, 0., 0.5, 1.5)]);
+        assert_eq!(marks("stack(video('v.mp4').reverse()).for(1)"), [(true, 0., 1., 1.)]);
+        assert_eq!(
+            marks("video('v.mp4').trim(0, 2).reverse().loop(3).for(5)"),
+            [(true, 0., 2., 0.), (true, 2., 4., 0.), (true, 4., 5., 1.)]
+        );
+        assert_eq!(
+            marks("video('v.mp4').trim(0, 1).reverse().speed(2).for(0.25)"),
+            [(true, 0., 0.25, 0.5)]
+        );
+        for (src, says) in [
+            (
+                "cat(video('v.mp4'), video('v.mp4'))\n  .reverse()",
+                "line 2: reverse plays one clip backwards, not a stack or cat: reverse the clips inside",
+            ),
+            (
+                "stack(video('v.mp4')).merge().reverse()",
+                "line 1: reverse plays one clip backwards, not a stack or cat",
+            ),
+        ] {
+            assert!(fails(&dir, src).starts_with(says), "{src}: {}", fails(&dir, src));
+        }
     }
 
     // an option whose name is misspelt or does not exist, such as colour for color, is refused on its
@@ -5479,6 +5519,10 @@ cat(a, model('room.gltf', { animation: 'Run' }).trim(1, 4).speed(2), model('case
                 "line 1: model() reads .glb, .gltf, .fbx and .obj files: export this one from Blender as glTF",
             ),
             ("model('case.glb', { unit: 0 })", "line 1: unit takes a number above 0"),
+            (
+                "model('case.glb').reverse()",
+                "line 1: reverse is for a video or a sound, not a model",
+            ),
             ("model('case.glb', { animation: 3 })", "line 1: animation takes the name"),
             (
                 "const m = model('case.glb')\nm.$.light = '/etc/hosts'\nm",

@@ -327,11 +327,13 @@ impl Origami {
 
     fn cuts(&self, c: &Clip, seq: bool) -> Option<(f64, f64, f64, f64)> {
         let (a, b) = (c.src_in, c.src_in + (c.end - c.start) * c.speed);
-        let m = ((a + (self.t - c.start) * c.speed) * 1e3).round() / 1e3;
+        let past = if c.reverse { c.end - self.t } else { self.t - c.start };
+        let m = ((a + past * c.speed) * 1e3).round() / 1e3;
+        let by = if c.reverse { b - m } else { m - a } / c.speed;
         let inside = c.start < self.t && self.t < c.end;
         match c.kind {
             Kind::Video if inside => Preview::seam(c, self.t, self.tl.fps, seq),
-            Kind::Sound if inside => Some((m, m, ((m - a) / c.speed * 1e3).round() / 1e3, b)),
+            Kind::Sound if inside => Some((m, m, (by * 1e3).round() / 1e3, b)),
             _ => None,
         }
         .filter(|(m, s, _, end)| m - a >= 0.04 - 1e-9 && end - s >= 0.04 - 1e-9)
@@ -396,7 +398,12 @@ impl Origami {
             });
         }
         let Some((m, s, by, end)) = self.cuts(&c, seq) else {
-            return self.note = "put the playhead inside the clip to split it".into();
+            let turned = c.reverse && c.start < self.t && self.t < c.end;
+            return self.note = match turned {
+                true => "a reversed clip can't be split here, move the playhead a little and split again",
+                false => "put the playhead inside the clip to split it",
+            }
+            .into();
         };
         if link(&item, n, "for").is_some() {
             return self.note = format!("{} is held with .for( ), edit the script to split it", c.label);
@@ -406,9 +413,11 @@ impl Origami {
         }
         let open = places(end) > 3 && (end - c.total).abs() < 1e-9;
         let tail = if open { exact(s) } else { format!("{}, {}", exact(s), exact(end)) };
+        let head = format!("{}, {}", exact(c.src_in), exact(m));
+        let (one, two) = if c.reverse { (tail, head) } else { (head, tail) };
         self.echo(&c, spot, by, "split", |first, next| {
-            set(next, n, "trim", |_| tail.clone());
-            set(first, n, "trim", |_| format!("{}, {}", exact(c.src_in), exact(m)));
+            set(next, n, "trim", |_| two.clone());
+            set(first, n, "trim", |_| one.clone());
         });
         let at = c.start + by;
         if self.note.is_empty() && ((at - self.t) * self.tl.fps as f64).abs() >= 1. {
@@ -496,9 +505,9 @@ impl Origami {
             let line = div().flex_1().flex().justify_between().gap_4().child(label).child(hint);
             self.tool(line, cx, move |t, _, cx| f(t, cx))
         };
+        let within = c.start < self.t && self.t < c.end && matches!(c.kind, Kind::Video | Kind::Sound);
         let items = vec![
-            row("Split at playhead", "S", cx, |t, _| t.split())
-                .when(self.cuts(c, true).is_none() && self.part(c).is_none(), |d| d.text_color(rgb(DIM))),
+            row("Split at playhead", "S", cx, |t, _| t.split()).when(!within && self.part(c).is_none(), |d| d.text_color(rgb(DIM))),
             row("Cut", "\u{2318}X", cx, |t, cx| t.copy(true, cx)),
             row("Copy", "\u{2318}C", cx, |t, cx| t.copy(false, cx)),
             row("Paste at playhead", "\u{2318}V", cx, |t, cx| t.lay(cx)),
@@ -933,6 +942,16 @@ mod tests {
         );
         assert_eq!(got.1, [(0., 1.), (1., 4.), (4., 5.)]);
         assert_eq!(got.3, "split at 0:01.00, the nearest cut that keeps every frame");
+        let got = run(cx, "cat(\n  v.trim(0, 4).reverse(),\n  v.trim(5, 6),\n)", &[("split", 0, 1.)]);
+        let want = "  v.trim(3.000, 4.000).reverse(),\n  v.trim(0.000, 3.000).reverse(),\n  v.trim(5, 6),";
+        assert!(got.0.contains(want), "{}", got.0);
+        assert_eq!(got.1, [(0., 1.), (1., 4.), (4., 5.)]);
+        let got = run(cx, "stack(\n  a.trim(0, 6).reverse().at(1),\n  v\n)", &[("split", 0, 3.)]);
+        let want = "  a.trim(4.000, 6.000).reverse().at(1),\n  a.trim(0.000, 4.000).reverse().at(3),";
+        assert!(got.0.contains(want), "{}", got.0);
+        let back = "stack(\n  a.trim(0, 6).reverse().at(1),\n  v\n)";
+        let moved = "a reversed clip can't be split here, move the playhead a little and split again";
+        same(run(cx, back, &[("split", 0, 1.02)]), back, moved);
         let bare = "cat(\n  v.trim(0, 2),\n  v\n)";
         let got = run(cx, bare, &[("split", 1, 6.)]);
         assert_eq!(
@@ -1208,7 +1227,8 @@ mod tests {
         assert_eq!(view.update(cx, |o, _| o.lines[4].clone()), "    v.trims(0, 4),");
     }
 
-    // footage can be split where the first piece is exactly 0.04 seconds of it, the shortest a split may leave
+    // footage can be split where a piece is exactly 0.04 seconds of it, the shortest a split may leave: the first
+    // piece, and either piece of a reversed clip
     #[gpui::test]
     fn splits_leave_the_shortest_piece(cx: &mut TestAppContext) {
         let (view, cx) = open(cx, "shortest");
@@ -1238,6 +1258,21 @@ mod tests {
                 assert_eq!((o.lines.join("\n"), o.note.as_str()), (code(cut), ""));
             });
             assert_eq!(sync(&view, cx).len(), z as usize + 2);
+        }
+        let code = |item: &str| format!("settings({{ fps: 25 }})\nconst w = video(\"w.mp4\")\ncat(\n  {item}\n)");
+        for (frame, cut) in [
+            (1., "w.trim(3.160, 3.200).reverse(),\n  w.trim(0.200, 3.160).reverse()"),
+            (74., "w.trim(0.240, 3.200).reverse(),\n  w.trim(0.200, 0.240).reverse()"),
+        ] {
+            let whole = code("w.trim(0.2, 3.2).reverse()");
+            view.update(cx, |o, _| o.lines = whole.lines().map(String::from).collect());
+            sync(&view, cx);
+            view.update(cx, |o, _| {
+                (o.t, o.sel) = (frame / 25., Some(0));
+                o.split();
+                assert_eq!((o.lines.join("\n"), o.note.as_str()), (code(cut), ""));
+            });
+            assert_eq!(sync(&view, cx).len(), 2);
         }
     }
 

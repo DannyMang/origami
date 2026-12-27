@@ -219,6 +219,8 @@ impl Origami {
         let (media, by) = (matches!(c.kind, Kind::Video | Kind::Sound), format!("{dt:.4}"));
         let mut edits = match grab {
             Grab::Move => vec![("shift", by)],
+            Grab::Left if media && c.reverse => vec![("trim", trim(a, b - d))],
+            Grab::Right if media && c.reverse => vec![("trim", trim((a - d).min(b - 0.04), b))],
             Grab::Left if media => vec![("trim", trim((a + d).min(b - 0.04), b))],
             Grab::Right if media => vec![("trim", trim(a, b + d))],
             Grab::Right => vec![("for", last(len + dt))],
@@ -1089,6 +1091,25 @@ mod tests {
             });
             assert_eq!(line, format!("{src}.trim(0.000, 0.040)"));
         }
+    }
+
+    // on a reversed clip the left edge trims the end of its source and the right edge the start
+    #[gpui::test]
+    fn reversed_edges_trim_the_other_end(cx: &mut gpui::TestAppContext) {
+        let tone = env::temp_dir().join("origami-turn-test.wav");
+        film(&tone, "sine=d=1", &[]);
+        let src = "sound(\"origami-turn-test.wav\").trim(0.2, 0.8).reverse()";
+        let (view, cx) = window(cx, "turn", src);
+        let lines = [Grab::Left, Grab::Right].map(|grab| {
+            view.update(cx, |o, _| {
+                let c = o.tl.clips[0].clone();
+                o.lines = vec![src.into()];
+                o.reshape(&grab, &c, 0.1);
+                o.lines[0].clone()
+            })
+        });
+        let trimmed = |trim: &str| format!("sound(\"origami-turn-test.wav\").trim({trim}).reverse()");
+        assert_eq!(lines, [trimmed("0.200, 0.700"), trimmed("0.100, 0.800")]);
     }
 
     // dragging a clip's left edge past its right edge stops just before it, and the right edge stays put

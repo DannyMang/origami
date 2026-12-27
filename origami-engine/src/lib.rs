@@ -11,6 +11,7 @@ mod model;
 mod pixels;
 mod place;
 mod preview;
+mod rewind;
 mod shade;
 mod shape;
 mod space;

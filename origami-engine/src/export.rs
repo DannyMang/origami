@@ -6,6 +6,7 @@ use crate::{
     grade,
     lut::{Lut, bands},
     model::{self, wait},
+    rewind::{make, reversed},
     shape, text, timing,
 };
 use anyhow::{Result, anyhow, bail};
@@ -78,7 +79,7 @@ fn span(tl: &Timeline, o: &Opts) -> (f64, f64) {
 }
 
 static ROOMS: AtomicUsize = AtomicUsize::new(0);
-static LIVE: Mutex<Vec<(u32, String, PathBuf)>> = Mutex::new(vec![]);
+pub(crate) static LIVE: Mutex<Vec<(u32, String, PathBuf)>> = Mutex::new(vec![]);
 thread_local! {
     pub(crate) static CEASED: Cell<bool> = const { Cell::new(false) };
 }
@@ -99,7 +100,7 @@ pub fn halt() {
     }
 }
 
-fn tether(pid: u32, part: &str, dir: &Path) -> Option<Child> {
+pub(crate) fn tether(pid: u32, part: &str, dir: &Path) -> Option<Child> {
     start(
         Command::new("/bin/sh")
             .args([
@@ -150,17 +151,60 @@ pub(crate) fn synced(late: f64, speed: f64) -> String {
     format!("asetpts='st(3,PTS-{start}-{short});{slide};{place};st(1,ld(1)+NB_SAMPLES);ld(3)'")
 }
 
+fn backward(c: &Clip) -> bool {
+    c.reverse && c.kind == Kind::Video && c.video
+}
+
+fn heard(c: &Clip) -> bool {
+    c.reverse && c.audio && c.gain > 0.
+}
+
+fn sound(c: &Clip) -> Vec<String> {
+    let (len, slack, whole) = ((c.end - c.start) * c.speed, lead(&c.src), c.src_in < head(&c.src));
+    let lead = if whole { c.src_in } else { slack.min(c.src_in) };
+    let (seek, trim) = match slack > 0. || whole {
+        true => (c.src_in - lead, format!("atrim=start={}:duration={len},", lead - 2e-5)),
+        false => (c.src_in, String::new()),
+    };
+    let chain = format!(
+        "{trim}{},aresample={FILL},apad=whole_dur={len},atrim=duration={len},volume='if(eq(nb_channels,1),sqrt(2),1)',aresample=48000,aformat=channel_layouts=stereo",
+        synced(if trim.is_empty() { 0. } else { lead }, c.speed)
+    );
+    let seek = if whole { vec![] } else { own(&["-ss", &seek.to_string()]) };
+    let read = (len + lead + slack).to_string();
+    let rest = [
+        "-t",
+        &read,
+        "-protocol_whitelist",
+        "file",
+        "-i",
+        &c.src,
+        "-vn",
+        "-af",
+        &chain,
+        "-ar",
+        "48000",
+        "-ac",
+        "2",
+    ];
+    [seek, own(&rest)].concat()
+}
+
 fn piped(tl: &Timeline, o: &Opts) -> bool {
     let many = tl.clips.iter().filter(|c| c.video).count() > 64;
-    many || span(tl, o) != (0., tl.duration) || !tl.clips.iter().all(|c| plain(c) && c.opacity == Val::Fixed(1.))
+    let plain = |c: &Clip| plain(c) && c.opacity == Val::Fixed(1.) && !backward(c);
+    many || span(tl, o) != (0., tl.duration) || !tl.clips.iter().all(plain)
 }
 
 pub(crate) fn hold(tl: &Timeline, (w, h): (usize, usize), k: f64) -> usize {
-    let mut ends = vec![];
+    let (mut ends, mut back) = (vec![], 0);
     for c in tl.clips.iter().filter(|c| matches!(c.kind, Kind::Video | Kind::Model) && c.video) {
         let (tw, th, ..) = place(c, (w as f64, h as f64), k);
         let len = (tw as usize * th as usize * if c.kind == Kind::Model { 6 } else { 4 }) as i64;
         ends.extend([(c.start, len), (c.end, -len)]);
+        if backward(c) {
+            back = back.max(len as usize * 64);
+        }
     }
     ends.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     let peak = ends.iter().scan(0, |s, e| {
@@ -169,7 +213,7 @@ pub(crate) fn hold(tl: &Timeline, (w, h): (usize, usize), k: f64) -> usize {
     });
     let peak = peak.fold(0, i64::max);
     let most = ends.iter().map(|e| e.1).fold(0, i64::max);
-    ((peak + most) as usize).min((peak as usize).max(1 << 26))
+    ((peak + most) as usize).min((peak as usize).max(1 << 26)) + back.min(1 << 30)
 }
 
 fn us(s: &str) -> i64 {
@@ -341,6 +385,12 @@ fn graph(
                     &["-i", &c.src],
                 ]
                 .concat()))
+            }
+            (None, Kind::Video | Kind::Sound) if part.is_none() && heard(c) => {
+                let file = reversed(&c.src, &sound(c)).map_or_else(|_| "/dev/zero".into(), |kept| kept.0);
+                let (at, span) = ((skip * c.speed).to_string(), (len * c.speed).to_string());
+                let raw = ["-ss", &at, "-t", &span, "-f", "f32le", "-ar", "48000", "-ac", "2", "-i"];
+                ins.extend(own(&[&raw[..], &[&file.to_string_lossy()]].concat()));
             }
             (None, Kind::Video | Kind::Sound) if video && c.video || part.is_none() && c.audio && c.gain > 0. => {
                 if video && c.video && run.is_none_or(|r| r.0[0] == i) {
@@ -781,7 +831,26 @@ pub fn render(tl: &Timeline, out: &str, o: &Opts, mut progress: impl FnMut(f64))
         );
     }
     guard(tl, out)?;
+    let mut held = vec![];
+    for c in tl.clips.iter().filter(|c| o.audio && heard(c)) {
+        let why = |e| anyhow!("line {}: the sound of {} could not be reversed: {e}", c.line, c.name());
+        held.push(reversed(&c.src, &sound(c)).map_err(why)?.1);
+    }
     CEASED.set(false);
+    let (turned, mut done) = (|c: &&Clip| backward(c) && c.start < to && c.end > from, 0.);
+    let many = tl.clips.iter().filter(turned).count() as f64;
+    for (i, c) in tl.clips.iter().filter(turned).enumerate() {
+        let copy = make(c, |part| {
+            done = 0.3 * (i as f64 + part) / many;
+            progress(done);
+            !CEASED.get()
+        });
+        held.extend(copy.map(|via| via.4));
+        if CEASED.get() {
+            bail!("stopped while a reversed video was being copied");
+        }
+    }
+    let mut progress = |part: f64| progress(done + (1. - done) * part);
     let mut films = 0.;
     wait(tl, (from, to), |k, n| {
         films = n as f64 * 8. / (n as f64 * 8. + (to - from) * tl.fps as f64);
@@ -795,7 +864,8 @@ pub fn render(tl: &Timeline, out: &str, o: &Opts, mut progress: impl FnMut(f64))
         .filter(|c| c.kind == Kind::Video && c.video && c.start < to && c.end > from)
     {
         let (_, end, _) = used.entry(c.src.clone()).or_insert_with(|| (c.line, 0., mark(&c.src)));
-        *end = end.max(c.src_in + (c.end.min(to) - c.start) * c.speed);
+        let till = if c.reverse { c.end } else { c.end.min(to) };
+        *end = end.max(c.src_in + (till - c.start) * c.speed);
     }
     let (dir, mut salt, calm) = (room(), [0; 8], lost());
     fs::File::open("/dev/urandom")?.read_exact(&mut salt)?;
@@ -2903,6 +2973,160 @@ file tone.mov
             fs::copy(&whole, &film_at).unwrap();
             assert_eq!(render(&tl, &out, &Opts::default(), |_| {}).unwrap(), [""; 0]);
         }
+    }
+
+    // a reversed video shows its frames in the exact opposite order, in the preview and in an export alike: for
+    // 24 and 60 frames a second footage in a 30 frames a second project, trimmed and sped up, and in every repeat
+    // of a loop; with fps its steps still count from the clip's start, and two reverses change nothing; a clip
+    // cut short by for or by its group shows the start of the whole backwards play; a file with B-frames played
+    // back from its last frame, one with uneven frame times and a trim past the file's end mirror too, and a clip
+    // that starts between two project frames is turned round in time: it ends as far into a frame as its mirror starts
+    #[test]
+    fn reversed_videos_mirror_their_frames() {
+        let _tidy = TIDY.read();
+        let dir = scratch("reverse");
+        for rate in [24, 60] {
+            let lum = "16+8*if(lt(X,32),mod(N,12),floor(N/12))";
+            let src = format!("color=black:s=64x36:r={rate}:d=2,format=yuv420p,geq=lum='{lum}':cb=128:cr=128");
+            film(&dir.join(format!("c{rate}.mp4")), &src, &["-c:v", "mpeg4", "-q:v", "2", "-g", "12"]);
+        }
+        let read = |px: &[u8], by: usize| {
+            let digit = |x: usize| (px[(18 * 64 + x) * by] as f64 * 219. / 255. / 8.).round() as i64;
+            digit(16) + 12 * digit(48)
+        };
+        let out = dir.join("out.mp4").to_string_lossy().to_string();
+        let frames = |clip: &str| {
+            let tl = script(&dir, &format!("settings({{ size: [64, 36], fps: 30 }})\n{clip}"));
+            let (n, mut pv) = ((tl.duration * 30.).round() as usize, Preview::default());
+            let shown: Vec<i64> = (0..n).map(|k| read(&pv.frame(&tl, k as f64 / 30., (64, 36)), 4)).collect();
+            render(&tl, &out, &Opts::default(), |_| {}).unwrap();
+            let made: Vec<i64> = grays(&out).chunks(64 * 36).map(|f| read(f, 1)).collect();
+            assert_eq!(shown, made, "{clip}");
+            shown
+        };
+        let turned = |clip: &str| {
+            let (mut plain, back) = (frames(clip), frames(&format!("{clip}.reverse()")));
+            plain.reverse();
+            assert_eq!(plain, back, "{clip}");
+            back
+        };
+        let slow = turned("video('c24.mp4')");
+        assert_eq!((&slow[..6], slow[59]), (&[47, 46, 45, 44, 44, 43][..], 0));
+        assert_eq!(turned("video('c60.mp4')")[..4], [118, 116, 114, 112]);
+        turned("video('c60.mp4').trim(0.5, 1.5).speed(2)");
+        turned("video('c24.mp4').trim(0.25, 1.75).speed(0.5)");
+        let twice = frames("video('c24.mp4').trim(0, 1).reverse().loop(2)");
+        assert_eq!(twice[..30], twice[30..]);
+        assert_eq!(frames("video('c24.mp4').reverse().reverse()"), frames("video('c24.mp4')"));
+        let stepped = frames("video('c60.mp4').trim(0, 1).fps(10).reverse()");
+        assert_eq!(stepped[..7], [58, 58, 58, 52, 52, 52, 46]);
+        assert_eq!(frames("video('c24.mp4').reverse().for(1)"), slow[..30]);
+        assert_eq!(frames("stack(video('c24.mp4').reverse()).for(1)"), slow[..30]);
+        let cut = frames("video('c24.mp4').trim(0, 1).reverse().loop(2).for(1.5)");
+        assert_eq!((&cut[..30], &cut[30..]), (&twice[..30], &twice[..15]));
+        let lum = "16+8*if(lt(X,32),mod(N,12),floor(N/12))";
+        let src = format!("color=black:s=64x36:r=24:d=2,format=yuv420p,geq=lum='{lum}':cb=128:cr=128");
+        let hard = ["-c:v", "h264_videotoolbox", "-allow_sw", "1", "-b:v", "4M", "-bf", "3", "-g", "24"];
+        film(&dir.join("b24.mp4"), &src, &hard);
+        let deep = turned("video('b24.mp4')");
+        assert_eq!((deep[0], deep[59]), (47, 0));
+        let uneven = format!("{},setpts='10*N+4*mod(N,3)'", src.replace("r=24:d=2", "r=240:d=0.2"));
+        film(
+            &dir.join("u24.mp4"),
+            &uneven,
+            &["-c:v", "mpeg4", "-q:v", "2", "-g", "12", "-fps_mode", "passthrough"],
+        );
+        turned("video('u24.mp4').trim(0, 1.9)");
+        turned("video('c24.mp4').trim(1, 2.5)");
+        film(
+            &dir.join("f24.mp4"),
+            &uneven.replace("4*mod", "mod"),
+            &["-c:v", "mpeg4", "-q:v", "2", "-g", "12", "-fps_mode", "passthrough"],
+        );
+        let fits = ["c24", "f24", "u24"].map(|f| probe(&dir.join(format!("{f}.mp4")).to_string_lossy()).8.1.is_some());
+        assert_eq!(fits, [false, true, false]);
+        for (file, speed) in ["c24", "f24", "u24"].into_iter().flat_map(|f| [0.5, 1., 2.].map(|v| (f, v))) {
+            for (from, at) in [("0", 0.), ("0.5", 0.5), ("0.316333", 0.317)] {
+                let clip = format!("stack(color('#000').for(3), video('{file}.mp4').trim(0.5, 1.5).speed({speed})");
+                let (mut plain, back) = (
+                    frames(&format!("{clip}.at({from}))")),
+                    frames(&format!("{clip}.reverse().at({at}))")),
+                );
+                let from = (at * 30_f64).ceil() as usize;
+                plain[from..from + (30. / speed) as usize].reverse();
+                assert_eq!(plain, back, "{clip}");
+            }
+        }
+        let offset = |clip: &str| frames(&format!("stack(color('#000').for(2.1), video('c24.mp4'){clip})"));
+        let (mut plain, back) = (offset(".at(0.016333)"), offset(".reverse().at(0.017)"));
+        plain[1..61].reverse();
+        assert_eq!(plain, back);
+    }
+
+    // a reversed sound, and the sound of a reversed video, is heard backwards in the export and in playback, also
+    // when playback starts inside the clip: a click 0.2 seconds into a 2 second clip lands 0.2 seconds before its
+    // end, at half that with speed 2, and a clip cut short keeps the start of the backwards play; a muted
+    // reversed sound is never turned round, and the others are turned round once however often they play; in
+    // playback a sound whose file broke is silent and the others are heard
+    #[test]
+    fn reversed_sound_plays_backwards() {
+        let _tidy = TIDY.read();
+        let dir = scratch("reverse-sound");
+        let click = "aevalsrc='if(between(t,0.2,0.203),0.9,0)':s=48000:d=2";
+        film(&dir.join("c.wav"), click, &[]);
+        film(
+            &dir.join("b.wav"),
+            "aevalsrc='if(between(t,0.2,0.22),0.9*sin(6283*t),0)':s=48000:d=2",
+            &[],
+        );
+        let sound = ["-f", "lavfi", "-i", click, "-c:a", "pcm_s16le"];
+        film(&dir.join("av.mov"), "color=gray:s=64x36:r=30:d=2", &sound);
+        let clicks = |args: Vec<String>| {
+            let pcm = origami_lang::output(ffmpeg().args(["-v", "error"]).args(args)).unwrap().stdout;
+            let samples = pcm.chunks_exact(8).map(|s| f32::from_le_bytes(s[..4].try_into().unwrap()));
+            let loud: Vec<usize> = samples.enumerate().filter(|s| s.1.abs() > 0.3).map(|s| s.0).collect();
+            let starts = loud.iter().enumerate().filter(|(j, i)| *j == 0 || **i - loud[j - 1] > 4800);
+            starts.map(|(_, i)| (*i as f64 / 48.).round() as i64).collect::<Vec<_>>()
+        };
+        let out = dir.join("out.mp4").to_string_lossy().to_string();
+        let muted = "sound('c.wav').trim(0.5, 2).reverse().loop(2).volume(0), sound('c.wav').reverse()";
+        for (clip, at, slack) in [
+            ("sound('c.wav').reverse()", 1797, 1),
+            ("video('av.mov').reverse()", 1797, 1),
+            ("sound('c.wav').trim(0.1, 1.1).reverse().at(0.5)", 1397, 1),
+            ("sound('c.wav').reverse().reverse()", 200, 1),
+            ("sound('b.wav').speed(2).reverse()", 890, 10),
+            ("sound('c.wav').reverse().for(1.9)", 1797, 1),
+            ("stack(sound('c.wav').reverse()).for(1.9)", 1797, 1),
+            (muted, 1797, 1),
+        ] {
+            let tl = script(
+                &dir,
+                &format!("settings({{ size: [64, 36] }})\nstack(color('#000').for(2), {clip})"),
+            );
+            render(&tl, &out, &Opts::default(), |_| {}).unwrap();
+            let made = clicks(own(&["-i", &out, "-f", "f32le", "-ar", "48000", "-ac", "2", "-"]));
+            let played = clicks(audio_args(&tl, 0., 48000, 1.));
+            let late = clicks(audio_args(&tl, 1., 48000, 1.));
+            let near = |heard: &[i64], want: i64| heard.len() == 1 && (heard[0] - want).abs() <= slack;
+            assert!(
+                near(&made, at) && near(&played, at) && (at < 1000 || near(&late, at - 1000)),
+                "{clip}: {made:?} {played:?} {late:?}"
+            );
+        }
+        let sound = |e: &fs::DirEntry| e.path().extension().is_some_and(|x| x == "pcm");
+        let kept = || fs::read_dir(crate::memo::backs()).unwrap().flatten().filter(sound).count();
+        assert_eq!(kept(), 5);
+        let both = "sound('c.wav').trim(0, 1).reverse().loop(2), sound('c.wav').reverse().at(0.15)";
+        let tl = script(&dir, &format!("stack(color('#000').for(2.1), {both})"));
+        assert_eq!(clicks(audio_args(&tl, 0., 48000, 1.)), [797, 1797, 1947]);
+        assert_eq!(clicks(audio_args(&tl, 0., 48000, 1.)), [797, 1797, 1947]);
+        assert_eq!(kept(), 6);
+        fs::copy(dir.join("c.wav"), dir.join("lost.wav")).unwrap();
+        let tl = script(&dir, "stack(sound('lost.wav').reverse(), sound('c.wav').reverse())");
+        fs::write(dir.join("lost.wav"), "").unwrap();
+        assert_eq!(clicks(audio_args(&tl, 0., 48000, 1.)), [1797]);
+        assert_eq!(clicks(audio_args(&tl, 1., 48000, 1.)), [797]);
     }
 
     // an image named like a%d.png shows that very file in the export, the preview and the thumbnail
