@@ -255,12 +255,14 @@ fn eased(x: f64, heard: bool) -> f64 {
 }
 
 pub fn sounding(c: &Clip) -> impl Iterator<Item = (f64, f64, f64, f64)> {
-    let (first, last) = (
-        (-c.src_in / c.speed).max(0.),
-        if c.total > 0. { (c.total - c.src_in) / c.speed } else { f64::MAX },
-    );
+    let first = -c.src_in / c.speed;
+    let last = if c.total > 0. { (c.total - c.src_in) / c.speed } else { f64::MAX };
+    let (first, last) = match (c.reverse, c.end - c.start) {
+        (true, len) => (len - last, if first > 0. { len - first } else { f64::MAX }),
+        _ => (first, last),
+    };
     c.dissolves.iter().map(move |v| {
-        let (from, to) = (v.0.max(first), v.1.min(last));
+        let (from, to) = (v.0.max(first.max(0.)), v.1.min(last));
         let (a, b) = (v.0 + v.2 - from, to - (v.1 - v.3));
         (from, to, a.clamp(0., v.2), b.clamp(0., v.3))
     })

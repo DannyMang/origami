@@ -160,18 +160,20 @@ fn heard(c: &Clip) -> bool {
 }
 
 fn sound(c: &Clip) -> Vec<String> {
-    let (len, slack, whole) = ((c.end - c.start) * c.speed, lead(&c.src), c.src_in < head(&c.src));
-    let lead = if whole { c.src_in } else { slack.min(c.src_in) };
+    let (from, quiet) = (c.src_in.max(0.) + shift(&c.src), (-c.src_in).max(0.));
+    let (len, slack, whole) = ((c.end - c.start) * c.speed - quiet, lead(&c.src), from < head(&c.src));
+    let lead = if whole { from } else { slack.min(from) };
     let (seek, trim) = match slack > 0. || whole {
-        true => (c.src_in - lead, format!("atrim=start={}:duration={len},", lead - 2e-5)),
-        false => (c.src_in, String::new()),
+        true => (from - lead, format!("atrim=start={}:duration={len},", lead - 2e-5)),
+        false => (from, String::new()),
     };
     let chain = format!(
-        "{trim}{},aresample={FILL},apad=whole_dur={len},atrim=duration={len},volume='if(eq(nb_channels,1),sqrt(2),1)',aresample=48000,aformat=channel_layouts=stereo",
-        synced(if trim.is_empty() { 0. } else { lead }, c.speed)
+        "{trim}{},aresample={FILL},apad=whole_dur={len},atrim=duration={len},volume='if(eq(nb_channels,1),sqrt(2),1)',aresample=48000,aformat=channel_layouts=stereo,adelay={}S:all=1",
+        synced(if trim.is_empty() { 0. } else { lead }, c.speed),
+        (quiet * 48000.).round()
     );
     let seek = if whole { vec![] } else { own(&["-ss", &seek.to_string()]) };
-    let read = (len + lead + slack).to_string();
+    let (read, track) = ((len + lead + slack).to_string(), format!("0:{}", voice(&c.src)));
     let rest = [
         "-t",
         &read,
@@ -179,7 +181,8 @@ fn sound(c: &Clip) -> Vec<String> {
         "file",
         "-i",
         &c.src,
-        "-vn",
+        "-map",
+        &track,
         "-af",
         &chain,
         "-ar",
@@ -353,7 +356,7 @@ fn graph(
     );
     for (i, c) in tl.clips.iter().enumerate().filter(|(_, c)| c.end > from && seen(c)) {
         let (skip, run) = (skip(c), runs.iter().find(|r| r.0.contains(&i)));
-        let quiet = (-c.src_in / c.speed - skip).max(0.);
+        let quiet = if c.reverse { 0. } else { (-c.src_in / c.speed - skip).max(0.) };
         let (len, on) = (
             c.end - c.start - skip - quiet,
             format!("enable='gte(t+1e-6,{})*lt(t+1e-6,{})'", c.start, c.end),
@@ -577,7 +580,7 @@ fn graph(
             };
             let mut s = format!(
                 "[{n}:{}]{trim}{},{pace}volume='{}*if(eq(nb_channels,1),sqrt(2),1)',aresample={rate},aformat=channel_layouts=stereo",
-                voice(&c.src),
+                if c.reverse { "a:0".into() } else { voice(&c.src) },
                 synced(late, c.speed),
                 c.gain
             );
@@ -3070,8 +3073,19 @@ file tone.mov
     // playback a sound whose file broke is silent and the others are heard
     #[test]
     fn reversed_sound_plays_backwards() {
-        let _tidy = TIDY.read();
+        let _tidy = TIDY.write();
         let dir = scratch("reverse-sound");
+        let sound = |e: &fs::DirEntry| e.path().extension().is_some_and(|x| x == "pcm");
+        let held = || {
+            fs::read_dir(crate::memo::backs())
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter(sound)
+                .count()
+        };
+        let were = held();
+        let kept = || held() - were;
         let click = "aevalsrc='if(between(t,0.2,0.203),0.9,0)':s=48000:d=2";
         film(&dir.join("c.wav"), click, &[]);
         film(
@@ -3114,8 +3128,6 @@ file tone.mov
                 "{clip}: {made:?} {played:?} {late:?}"
             );
         }
-        let sound = |e: &fs::DirEntry| e.path().extension().is_some_and(|x| x == "pcm");
-        let kept = || fs::read_dir(crate::memo::backs()).unwrap().flatten().filter(sound).count();
         assert_eq!(kept(), 5);
         let both = "sound('c.wav').trim(0, 1).reverse().loop(2), sound('c.wav').reverse().at(0.15)";
         let tl = script(&dir, &format!("stack(color('#000').for(2.1), {both})"));
@@ -3127,6 +3139,95 @@ file tone.mov
         fs::write(dir.join("lost.wav"), "").unwrap();
         assert_eq!(clicks(audio_args(&tl, 0., 48000, 1.)), [1797]);
         assert_eq!(clicks(audio_args(&tl, 1., 48000, 1.)), [797]);
+    }
+
+    // the sound of a reversed video beside a dissolve borrows from the other end of its trim, in the export and in
+    // playback: a click lands where it does without the dissolve or in the spare sound, also in a file whose picture
+    // starts after its sound and in one that plays its second track, and where the file has no more sound it fades out
+    // before the silence and in after it
+    #[test]
+    fn reversed_sound_dissolves_from_its_other_end() {
+        let _tidy = TIDY.read();
+        let dir = scratch("reverse-mix-sound");
+        let click = |at: f64| format!("aevalsrc='if(between(t,{at},{at}+0.003),0.9,0)':s=48000:d=4");
+        let gray = "color=gray:s=64x36:r=30:d=2";
+        film(
+            &dir.join("av.mov"),
+            gray,
+            &["-f", "lavfi", "-i", &click(0.2), "-t", "2", "-c:a", "pcm_s16le"],
+        );
+        let base = dir.join("av.mov").to_string_lossy().to_string();
+        let made = |name: &str, args: &[&str]| {
+            let out = dir.join(name).to_string_lossy().to_string();
+            let args = [&["-v", "error"], args, &["-c:v", "copy", "-c:a", "pcm_s16le", "-y", &out]].concat();
+            assert!(status(ffmpeg().args(args)).unwrap().success());
+        };
+        let map = ["-map", "0:v", "-map", "1:a"];
+        let late = ["-itsoffset", "0.7", "-i", &base, "-f", "lavfi", "-t", "2.7", "-i", &click(0.9)];
+        made("late.mov", &[&late[..], &map].concat());
+        let two = [
+            "-i", &base, "-f", "lavfi", "-t", "2", "-i", "sine", "-map", "0:v", "-map", "1:a", "-map", "0:a",
+        ];
+        made(
+            "two.mov",
+            &[&two[..], &["-disposition:a:0", "0", "-disposition:a:1", "default"]].concat(),
+        );
+        let hum = ["-i", &base, "-f", "lavfi", "-t", "2", "-i", "aevalsrc=0.5*cos(2764.6*t):s=48000"];
+        made("hum.mov", &[&hum[..], &map].concat());
+        let heard = |args: Vec<String>| -> Vec<f32> {
+            let pcm = origami_lang::output(ffmpeg().args(["-v", "error"]).args(args)).unwrap().stdout;
+            pcm.chunks_exact(8)
+                .map(|s| f32::from_le_bytes(s[..4].try_into().unwrap()))
+                .collect()
+        };
+        let tl = |src: &str| script(&dir, &format!("settings({{ size: [64, 36] }})\n{src}"));
+        let out = dir.join("out.mp4").to_string_lossy().to_string();
+        let clicks = |all: Vec<f32>| {
+            let loud: Vec<usize> = all.iter().enumerate().filter(|s| s.1.abs() > 0.3).map(|s| s.0).collect();
+            let starts = loud.iter().enumerate().filter(|(j, i)| *j == 0 || **i - loud[j - 1] > 4800);
+            starts.map(|(_, i)| (*i as f64 / 48.).round() as i64).collect::<Vec<_>>()
+        };
+        for file in ["av.mov", "late.mov", "two.mov"] {
+            for (scene, at) in [
+                ("cat(V.trim(0.1, 1.1).reverse(), dissolve(0.5), color('#000').for(2))", 897),
+                ("cat(V.trim(0.25, 1.25).reverse(), dissolve(0.5), color('#000').for(2))", 1047),
+                ("cat(color('#000').for(1), dissolve(0.5), V.trim(0.15, 1.15).reverse())", 1947),
+                ("cat(color('#000').for(1), dissolve(0.5), V.trim(0.1, 1.9).reverse())", 2697),
+                (
+                    "cat(color('#000').for(1), dissolve(0.5), V.trim(0.2, 1.8).speed(2).reverse())",
+                    1799,
+                ),
+            ] {
+                let tl = tl(&scene.replace('V', &format!("video('{file}')")));
+                render(&tl, &out, &Opts::default(), |_| {}).unwrap();
+                let made = clicks(heard(own(&["-i", &out, "-f", "f32le", "-ar", "48000", "-ac", "2", "-"])));
+                let played = clicks(heard(audio_args(&tl, 0., 48000, 1.)));
+                let late = clicks(heard(audio_args(&tl, 0.8, 48000, 1.)));
+                let slack = if scene.contains("speed") { 25 } else { 1 };
+                let near = |heard: &[i64], want: i64| heard.len() == 1 && (heard[0] - want).abs() <= slack;
+                assert!(
+                    near(&made, at) && near(&played, at) && near(&late, at - 800),
+                    "{file} {scene}: {made:?} {played:?} {late:?}"
+                );
+            }
+        }
+        let step = |all: &[f32]| all.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0f32, f32::max);
+        let hum = heard(audio_args(&tl("video('hum.mov').reverse()"), 0., 48000, 1.));
+        let tone = step(&hum[4800..91200]);
+        for (scene, on, off) in [
+            ("cat(V.trim(0.1, 1.1).reverse(), dissolve(0.5), color('#000').for(2))", 9600, 52800),
+            ("cat(color('#000').for(1), dissolve(0.5), V.trim(0.9, 1.9).reverse())", 43200, 91200),
+        ] {
+            let all = heard(audio_args(&tl(&scene.replace('V', "video('hum.mov')")), 0., 48000, 1.));
+            let loud = all.iter().map(|s| s.abs()).fold(0f32, f32::max);
+            assert!(
+                loud > 0.4 && step(&all[9600..91200]) <= tone * 1.05,
+                "{scene}: {} {tone}",
+                step(&all[9600..91200])
+            );
+            let quiet = if on > 9600 { &all[..on - 48] } else { &all[off + 48..] };
+            assert!(quiet.iter().all(|s| s.abs() < 1e-3), "{scene}");
+        }
     }
 
     // an image named like a%d.png shows that very file in the export, the preview and the thumbnail
