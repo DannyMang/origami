@@ -16,7 +16,7 @@ Origami reads H.264, HEVC, AV1, ProRes, VP9, GIF and more: [Supported formats](s
 
 A file whose picture starts more than 25 ms after its sound begins at its first picture, as in Premiere Pro. The sound before that picture is not played, the clip is as long as the rest of the file, and [trim](methods.html#trim) times count from that picture. `sound` of such a file is cut the same way.
 
-A clip at another frame rate than the project's, or sped up or slowed, shows on each frame of the video the source frame that is on screen at that frame's time, in the preview and in the export. A recording whose frames come a little early or late, as from a phone, a webcam or a browser, is shown as if they came at its average rate. When its frames fit no steady rate, they keep their real times, to the nearest frame of the video.
+A clip at another frame rate than the project's, or sped up or slowed, shows on each frame of the video the source frame that is on screen at that frame's time, in the preview and in the export. When about one source frame passes on each frame of the video, as with footage at the project's own rate or within 1 % of it, each source frame goes to the nearest frame of the video instead. A recording whose frames come a little early or late, as from a phone, a webcam or a browser, is shown as if they came at its average rate. When its frames fit no steady rate, they keep their real times, to the nearest frame of the video.
 
 ## sound
 

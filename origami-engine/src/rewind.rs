@@ -427,7 +427,8 @@ mod tests {
 
     // an export keeps the copy it made for as long as it holds on to it, also when it last opened it hours ago;
     // once the export is over the copy stays while a preview shows it, and an hour later another window's copy
-    // may take its place, after which the preview goes on from the video itself with the same pictures
+    // may take its place, after which the preview goes on from the video itself with the same pictures; until then
+    // the preview may read on and make the copy new again, so it is aged until it goes
     #[test]
     fn only_exports_hold_on_to_copies() {
         let _tidy = TIDY.write();
@@ -461,8 +462,11 @@ mod tests {
         let want: Vec<_> = (0..48).map(|k| show(&plain, k, &mut fore)).collect();
         for k in 0..48 {
             if k == 20 {
-                age();
-                assert!(tidied() && copy(c, false).is_none());
+                let gone = (0..100).any(|_| {
+                    age();
+                    tidied()
+                });
+                assert!(gone && copy(c, false).is_none());
             }
             assert!(show(&back, k, &mut pv) == want[47 - k], "{k}");
         }

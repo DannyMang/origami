@@ -3475,6 +3475,28 @@ mod tests {
         }
     }
 
+    // while only a decoder of a reversed clip's copy is open, a clip that reads the video itself and one that reads
+    // another copy find none to share, and the clip it was opened for does; a decoder of the video serves them all
+    #[test]
+    fn copies_are_read_only_by_their_own_clips() {
+        let _tidy = TIDY.read();
+        let dir = scratch("own");
+        let far = "-c:v mpeg4 -q:v 2 -g 288".split(' ').collect::<Vec<_>>();
+        film(&dir.join("far.mkv"), "testsrc2=s=64x36:r=24:d=12", &far);
+        let text =
+            "settings({ size: [64, 36], fps: 24 })\nconst v = video('far.mkv')\ncat(v.trim(7, 9).reverse(), v.trim(8, 10).reverse())";
+        let tl = script(&dir, text);
+        let [mine, other] = [0, 1].map(|i| make(&tl.clips[i], |_| true).unwrap());
+        assert_ne!(mine.0, other.0);
+        let (key, _, rate) = Preview::cell(&tl.clips[0], 0., 24, (64, 36, [0, 0, 64, 36]), false);
+        for (from, found) in [(Some(&mine), [false, true, false]), (None, [true; 3])] {
+            let mut pv = Preview::default();
+            pv.decoder(&key, 200, 200, rate, from).unwrap();
+            let near = [None, Some(&mine), Some(&other)].map(|via| pv.near(&key, 200, via).is_some());
+            assert_eq!(near, found);
+        }
+    }
+
     // stepping backwards through many videos at once shows the same pictures as playing forwards,
     // without reopening the videos on every step
     #[test]
@@ -4293,7 +4315,12 @@ mod tests {
             "cat(video('n30.mp4').trim(0, 0.5), video('n2997.avi'))",
         );
         for (clip, first, last) in [
-            ("video('n24.mp4')", &[0, 0, 1, 2, 3, 4, 4, 5][..], &[43, 44, 44, 45, 46, 47][..]),
+            (
+                &format!("{white}video('n30.mp4').at(0.075))")[..],
+                &[373, 373, 373, 1, 2, 3, 4, 5, 6, 7][..],
+                &[][..],
+            ),
+            ("video('n24.mp4')", &[0, 0, 1, 2, 3, 4, 4, 5], &[43, 44, 44, 45, 46, 47]),
             ("video('n60.mp4')", &[0, 2, 4, 6, 8, 10, 12, 14], &[108, 110, 112, 114, 116, 118]),
             (
                 "video('n30.mp4').trim(0.2, 1.4).speed(4)",
@@ -4310,8 +4337,8 @@ mod tests {
             ("video('n24.avi')", &[0, 0, 1, 2, 3, 4, 4, 5], &[43, 44, 44, 45, 46, 47]),
             ("video('n30.avi')", &[0, 1, 2, 3, 4, 5, 6, 7], &[54, 55, 56, 57, 58, 59]),
             ("video('n30.mov')", &[0, 1, 2, 3, 4, 5, 6, 7], &[54, 55, 56, 57, 58, 59]),
-            ("video('n2997.avi')", &[0, 0, 1, 2, 3, 4, 5, 6], &[53, 54, 55, 56, 57, 58]),
-            ("video('m2997.mkv')", &[0, 0, 1, 2, 3, 4, 5, 6], &[53, 54, 55, 56, 57, 58]),
+            ("video('n2997.avi')", &[0, 1, 2, 3, 4, 5, 6, 7], &[54, 55, 56, 57, 58, 59]),
+            ("video('m2997.mkv')", &[0, 1, 2, 3, 4, 5, 6, 7], &[54, 55, 56, 57, 58, 59]),
             ("video('n24.avi').speed(2)", &[0, 1, 3, 4, 6, 8, 9, 11], &[38, 40, 41, 43, 44, 46]),
             ("video('n24.avi').speed(5)", &[0, 4, 8, 12, 16, 20, 24, 28], &[32, 36, 40, 44]),
             ("video('n2997.avi').speed(2)", &[0, 1, 3, 5, 7, 9, 11, 13], &[]),
@@ -4324,7 +4351,7 @@ mod tests {
             ),
             (
                 &format!("{white}video('n2997.avi').at(0.1))"),
-                &[373, 373, 373, 0, 0, 1, 2, 3, 4, 5],
+                &[373, 373, 373, 0, 1, 2, 3, 4, 5, 6],
                 &[],
             ),
             (
@@ -4350,7 +4377,7 @@ mod tests {
             let shown = |k| read(&Preview::default().frame(&tl, k as f64 / 30., (64, 36)), 4);
             assert_eq!((&made[..first.len()], &made[made.len() - last.len()..]), (first, last), "{clip}");
             assert_eq!(made, (0..made.len()).map(shown).collect::<Vec<_>>(), "{clip}");
-            assert!(clip != join || made[12..18] == [12, 13, 14, 0, 0, 1], "{made:?}");
+            assert!(clip != join || made[12..18] == [12, 13, 14, 0, 1, 2], "{made:?}");
         }
         film(
             &dir.join("g25.gif"),
@@ -4384,6 +4411,9 @@ mod tests {
         for (name, rate, times, more) in [
             ("n24", "24", "", &[][..]),
             ("n25", "25", "", &[]),
+            ("n30", "30", "", &[]),
+            ("n2997", "30000/1001", "", &[]),
+            ("avi", "30000/1001", "", &["-f", "avi"]),
             ("n60", "60", "", &[]),
             ("uneven", "90000", uneven, &clock),
         ] {
@@ -4402,9 +4432,10 @@ mod tests {
         }
     }
 
-    // footage at another frame rate, sped up, unevenly timed or starting after its sound keeps its frames when a dissolve
-    // is put beside it, trimmed between two of its frames too, and the export shows what the preview shows, with spare
-    // and with held frames in the dissolve
+    // footage at any frame rate, sped up, unevenly timed, in an AVI or starting after its sound keeps its frames when a
+    // dissolve is put beside it, trimmed between two of its frames and cut between two of the project's too, and the
+    // export shows what the preview shows, with spare and with held frames in the dissolve; an AVI's trim starts on the
+    // nearest frame, so it is compared with itself only
     #[test]
     fn frame_rates_mix_with_dissolves_and_late_videos() {
         let _tidy = TIDY.read();
@@ -4414,15 +4445,20 @@ mod tests {
         let digit = |lum: u8| (lum as f64 * 219. / 255. / 10.).round() as i64;
         let read = |[a, b]: &[u8; 2]| digit(*a) + 16 * digit(*b) - 1;
         let out = path("out.mp4");
-        for name in ["n24", "n25", "n60", "uneven"] {
+        for name in ["n24", "n25", "n30", "n2997", "avi", "n60", "uneven"] {
             for (fps, a, b) in [
                 (30, "v.trim(1.01, 2.01)", "v.trim(2.51, 3.51)"),
                 (30, "v.trim(0.52, 2.52).speed(2)", "v.trim(1.03, 3.03).speed(2)"),
                 (30, "v.trim(2.9, 3.9)", "v.trim(0, 1)"),
+                (30, "v.trim(1.01, 2.025)", "v.trim(2.51, 3.51)"),
                 (24, "v.trim(1.01, 2.01)", "v.trim(2.51, 3.51)"),
             ] {
+                if name == "avi" && fps == 24 {
+                    continue;
+                }
                 let mut all: Vec<Vec<i64>> = vec![];
-                for file in [name.to_string(), format!("late-{name}")] {
+                let files = [name.to_string(), format!("late-{name}")];
+                for file in files.iter().take(if name == "avi" { 1 } else { 2 }) {
                     let mixed = fps * 3 / 4 - 1..fps * 5 / 4 + 1;
                     for mix in ["", "dissolve(0.5), "] {
                         let head = format!("settings({{ size: [64, 36], fps: {fps} }})\nconst v = video('{file}.mp4').mute()");
@@ -4458,7 +4494,19 @@ mod tests {
         coded(&dir, "288");
         let digit = |lum: u8| (lum as f64 * 219. / 255. / 10.).round() as i64;
         let out = dir.join("out.mp4").to_string_lossy().to_string();
-        for name in ["n24", "n60", "uneven", "late-n24", "late-n60", "late-uneven"] {
+        for name in [
+            "n24",
+            "n30",
+            "n2997",
+            "avi",
+            "n60",
+            "uneven",
+            "late-n24",
+            "late-n30",
+            "late-n2997",
+            "late-n60",
+            "late-uneven",
+        ] {
             let mut copies = 0;
             for (fps, a, b) in [
                 (30, "trim(1.01, 2.01)", "trim(2.51, 3.51)"),

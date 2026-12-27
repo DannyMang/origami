@@ -11,20 +11,38 @@ fn ticks(s: f64, tb: f64) -> f64 {
     (us(s) * tb / 1e6).round()
 }
 
-pub fn onset(start: f64, fps: f64) -> f64 {
+fn onset(start: f64, fps: f64) -> f64 {
     ((start - 1e-6) * fps).ceil() / fps
 }
 
+pub fn own(gap: f64) -> bool {
+    (gap - 1.).abs() <= 0.01
+}
+
 pub fn paced(stamps: &[(f64, bool)], fit: Option<(f64, f64)>, frame: f64) -> Option<(f64, f64)> {
-    let near = |gap: f64| (gap / frame - 1.).abs() <= 0.01;
-    fit.filter(|(len, _)| !near(*len) && !near((stamps[stamps.len() - 1].0 - stamps[0].0) / (stamps.len() - 1) as f64))
+    fit.filter(|(len, _)| !own(len / frame) && !own((stamps[stamps.len() - 1].0 - stamps[0].0) / (stamps.len() - 1) as f64 / frame))
+}
+
+fn coarse(speed: f64, fps: f64, (n, d, tb): (f64, f64, f64)) -> bool {
+    tb * d / n < 2. && own(fps * d / n / speed)
+}
+
+pub fn fine(speed: f64, fps: f64, (n, d, tb): (f64, f64, f64)) -> f64 {
+    match coarse(speed, fps, (n, d, tb)) {
+        true => n * (1e4 / n).log2().ceil().max(0.).exp2(),
+        false => tb,
+    }
 }
 
 pub fn nearest(start: f64, speed: f64, fps: f64, (n, d, tb): (f64, f64, f64), fit: Option<(f64, f64)>) -> (f64, f64) {
     match fit {
-        Some(_) => (onset(start, fps) / (1. / tb), 0.),
-        None => (start / (1. / tb), (tb / fps * (1. - fps * d / n / speed).max(0.) / 2.).floor()),
+        Some(_) => ((start * fps + 1e-6).round() / fps, 0.),
+        None => (start, (tb / fps * (1. - fps * d / n / speed).max(0.) / 2.).floor()),
     }
+}
+
+fn land(past: f64, speed: f64, fps: f64, tb: f64, (start, shift): (f64, f64)) -> i64 {
+    (((past / speed + start / (1. / tb) + 1e-6).floor() - shift) * fps / tb).round() as i64
 }
 
 pub fn lattice(stamps: &[(f64, bool)], tb: f64) -> Option<(f64, f64)> {
@@ -107,7 +125,12 @@ pub fn turned(c: &Clip, t: f64, fps: f64) -> (Cow<'_, Clip>, f64) {
     (c, flip.map_or(t, |flip| flip - t))
 }
 
+fn clock(c: &Clip, fps: f64, (n, d, tb): (f64, f64, f64)) -> f64 {
+    if tb == 0. && own(fps * d / n / c.speed) { n / d } else { tb }
+}
+
 pub fn index(c: &Clip, t: f64, fps: f64, (n, d, tb): (f64, f64, f64), dur: f64) -> i64 {
+    let tb = clock(c, fps, (n, d, tb));
     let (rate, per) = (n / d, tb * d / n);
     let frames = if dur > 0. { (dur * rate + 1e-3).round().max(1.) } else { f64::MAX };
     let (step, at, first) = (
@@ -122,9 +145,18 @@ pub fn index(c: &Clip, t: f64, fps: f64, (n, d, tb): (f64, f64, f64), dur: f64) 
     };
     let last = last.min(frames - first) - 1.;
     let low = if c.handles.0 > 0. { -first } else { 0. };
+    let tb = fine(c.speed, fps, (n, d, tb));
+    let (own, per, from) = (own(step), tb * d / n, nearest(c.start, c.speed, fps, (n, d, tb), None));
+    let tick = |i: f64| match own {
+        true => land(((first + i) * per).round() - (first * per).round(), c.speed, fps, tb, from),
+        false => due(i * (d / n), c, fps),
+    };
     let (k, mut i) = ((t * fps).round() as i64, (at / step - 3.).floor().max(low));
-    while due((i + 1.) * (d / n), c, fps) <= k {
+    while tick(i + 1.) <= k {
         i += 1.;
+    }
+    while own && i > low && tick(i - 1.) == k {
+        i -= 1.;
     }
     (first + i.min(last).max(low)) as i64
 }
@@ -140,6 +172,7 @@ pub fn seam(c: &Clip, t: f64, fps: f64, (n, d, tb): (f64, f64, f64), dur: f64, s
         false => (Cow::Borrowed(c), t),
     };
     let (a, v, i) = (c.src_in, c.speed, index(&way, into, fps, (n, d, tb), dur));
+    let tb = clock(c, fps, (n, d, tb));
     let first = |s: f64| first(s, (n, d, tb)) as i64;
     let (b, cut) = (a + (c.end - c.start) * v, |f: i64| a + (f - first(a)) as f64 * d / n);
     let on = |s: f64| onset(s, fps) - s < 1e-6;
@@ -159,7 +192,11 @@ pub fn seam(c: &Clip, t: f64, fps: f64, (n, d, tb): (f64, f64, f64), dur: f64, s
     let ends = [c.start, t].map(|s| (s * fps).round() as i64);
     was.sort_by_key(|(k, _)| ends.map(|end| (k - end).abs()).into_iter().min());
     let read = |v: f64| serde_json::from_str(&v.to_string()).unwrap_or(v);
-    let edge = if tb > 0. { 0.6 / tb } else { 1e-4 };
+    let (edge, most) = match tb > 0. {
+        true if coarse(v, fps, (n, d, tb)) => (0.5 / tb + 1e-6, 500),
+        true => (0.6 / tb, i64::MAX),
+        false => (1e-4, i64::MAX),
+    };
     let reads = |from: f64, to: f64, j: i64| (j - first(from)) as f64 * d / n + edge <= to - from;
     let tail = was.iter().filter(|_| !c.reverse).max_by_key(|(k, w)| (w.is_some(), *k));
     let tail = tail.and_then(|w| w.1).filter(|j| reads(a, b, *j));
@@ -167,9 +204,14 @@ pub fn seam(c: &Clip, t: f64, fps: f64, (n, d, tb): (f64, f64, f64), dur: f64, s
     let order = tiers
         .into_iter()
         .flat_map(|near| (3..7).flat_map(move |p| [true, false].map(|whole| (near, p, whole))));
+    let mut odd = 0;
     for (near, p, whole) in order {
         let k = 10f64.powi(p);
-        let reach = if p == 3 { (d / n * k) as i64 + 3 } else { (edge * k) as i64 + 10 };
+        let reach = if p == 3 {
+            (d / n * k) as i64 + 3
+        } else {
+            ((edge * k) as i64 + 10).min(most)
+        };
         let grid = |v: f64| (v * k).round() / k;
         let flat = |v: f64| (grid(v) - v).abs() < 1e-9;
         for &f in near {
@@ -227,8 +269,12 @@ pub fn seam(c: &Clip, t: f64, fps: f64, (n, d, tb): (f64, f64, f64), dur: f64, s
                     .and_then(|w| w.1)
                     .filter(|_| !c.reverse);
                 let both = [&one, &two].map(|c| (c, mirror(c, fps)));
-                if last.is_none_or(|j| reads(a, m, j)) && was.iter().all(|(k, w)| shown(&both, *k) == *w) {
-                    return Some((m, s, by, end));
+                let same = |(k, w): &(i64, Option<i64>)| shown(&both, *k) == *w;
+                if last.is_none_or(|j| reads(a, m, j)) && same(&was[odd]) {
+                    match was.iter().position(|w| !same(w)) {
+                        Some(i) => odd = i,
+                        None => return Some((m, s, by, end)),
+                    }
                 }
             }
         }
@@ -250,8 +296,8 @@ pub fn stamp(c: &Clip, t: f64, fps: f64, rate: (f64, f64, f64), stamps: &[(f64, 
             kept.partition_point(|p| tick(p) <= k).max(1) - 1
         }
         None => {
-            let (start, shift) = nearest(c.start, c.speed, fps, rate, fit);
-            let tick = |p: &(f64, bool)| ((((p.0 - from) / c.speed + start + 1e-6).floor() - shift) * fps / tb).round() as i64;
+            let start = nearest(c.start, c.speed, fps, rate, fit);
+            let tick = |p: &(f64, bool)| land(p.0 - from, c.speed, fps, tb, start);
             kept.partition_point(|p| tick(p) < k)
                 .min(kept.partition_point(|p| tick(p) <= k).max(1) - 1)
         }
@@ -267,7 +313,7 @@ mod tests {
     // the preview shows the same frame of a video as the export does, for trimmed, sped-up and slowed clips,
     // for footage whose frame rate differs from the project's and for files timed in milliseconds, once a frame or
     // on an unknown clock, at any speed and start, and each frame is the source frame on screen at its time, counted
-    // from the clip's first
+    // from the clip's first, or the nearest one when about one source frame passes on each frame of the video
     #[test]
     fn frames_match_export() {
         let held = |(start, end, src_in, speed): (f64, f64, f64, f64), fps: f64, rate: (f64, f64, f64), dur: f64, frames: &[i64]| {
@@ -285,11 +331,12 @@ mod tests {
         };
         let see = |span, fps, rate, frames: &[i64]| held(span, fps, rate, 0., frames);
         let (film, thirty, day) = ((30000., 1001., 30000.), (30., 1., 15360.), (24., 1., 12288.));
+        assert_eq!(see((5.975, 7.975, 0., 1.), 30., thirty, &[180, 181, 182]), [1, 2, 3]);
         assert_eq!(
             see((0., 40., 0., 1.), 30., film, &[0, 1, 499, 500, 501, 1199]),
-            [0, 0, 498, 499, 500, 1197]
+            [0, 1, 499, 499, 500, 1198]
         );
-        assert_eq!(see((2., 3.666, 4.334, 1.), 30., film, &[60, 61, 109]), [130, 130, 178]);
+        assert_eq!(see((2., 3.666, 4.334, 1.), 30., film, &[60, 61, 109]), [130, 131, 179]);
         assert_eq!(see((3.666, 4.166, 1.5, 2.), 30., film, &[110, 111, 124]), [45, 47, 73]);
         assert_eq!(
             see((4.166, 6.166, 3., 0.5), 30., film, &[125, 126, 127, 183, 184]),
@@ -334,7 +381,12 @@ mod tests {
         assert_eq!(see((0.12, 0.42, 0., 5.), 30., (24., 1., 24.), &[4, 5, 6, 7, 8]), [1, 5, 9, 13, 17]);
         assert_eq!(see((0., 1., 0., 2.), 30., (30000., 1001., 0.), &[0, 1, 2, 3]), [0, 1, 3, 5]);
         assert_eq!(see((0., 1.2, 0., 5.), 30., (30., 1., 1000.), &[0, 1, 2, 3]), [0, 5, 10, 15]);
-        assert_eq!(see((0., 2., 0., 1.), 30., (30000., 1001., 1000.), &[0, 1, 2, 3]), [0, 0, 1, 2]);
+        assert_eq!(see((0., 2., 0., 1.), 30., (30000., 1001., 1000.), &[0, 1, 2, 3]), [0, 1, 2, 3]);
+        assert_eq!(see((0.2, 0.7, 0.18018, 1.), 30., (30000., 1001., 0.), &[6, 7, 8]), [5, 6, 7]);
+        assert_eq!(
+            see((0.215, 3.215, 0., 1.), 30., (30000., 1001., 0.), &[7, 55, 56, 57]),
+            [1, 49, 49, 50]
+        );
     }
 
     // splitting a clip in two leaves every frame of the video looking exactly as it did before the split
@@ -346,6 +398,7 @@ mod tests {
             (25., 1., 12800.),
             (24., 1., 12288.),
             (60., 1., 15360.),
+            (30000., 1001., 0.),
         ];
         let read = |v: f64| serde_json::from_str::<f64>(&v.to_string()).unwrap();
         let (mut changed, mut longer, mut refused, mut early) = (vec![], vec![], vec![], vec![]);
@@ -416,7 +469,9 @@ mod tests {
                     let alone = |j: &usize| live(&now[1], *j as f64 / fps) && !live(&now[2], *j as f64 / fps);
                     let lead = (src_in * rate.0 / rate.1 - 1e-6).ceil() as i64;
                     let cut = |j: usize| {
-                        (index(&now[1], j as f64 / fps, fps, rate, 0.) - lead) as f64 * rate.1 / rate.0 + 0.6 / rate.2 > m - src_in
+                        (index(&now[1], j as f64 / fps, fps, rate, 0.) - lead) as f64 * rate.1 / rate.0
+                            + if rate.2 > 0. { 0.6 / rate.2 } else { 1e-4 }
+                            > m - src_in
                     };
                     held += (0..(next.end * fps) as usize).filter(alone).filter(|j| cut(*j)).count();
                     let written = [m, s, end, if seq { 0. } else { by }];
@@ -429,8 +484,11 @@ mod tests {
             refused.push(no);
             early.push(held);
         }
-        assert_eq!((changed, early), (vec![0; 20], vec![0; 20]));
-        assert_eq!(longer, [11, 42, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 30, 0, 1, 0, 0, 0, 0]);
+        assert_eq!((changed, early), (vec![0; 24], vec![0; 24]));
+        assert_eq!(
+            longer,
+            [11, 42, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 30, 0, 1, 0, 0, 0, 0, 11, 42, 0, 0]
+        );
         assert_eq!(refused.iter().sum::<usize>(), 0);
         for (speed, src_in, start, k, at) in [(1.5, 0.2, 0., 1., 0.24), (2., 0.063, 0.15, 10., 0.103)] {
             let c = Clip {
@@ -551,6 +609,7 @@ mod tests {
         let late = &late[..];
         assert_eq!(shown(late, (0., 2., 0., 1.), 30., &[0, 1, 2, 3, 4, 5]), [0, 1, 2, 3, 4, 5]);
         assert_eq!(shown(late, (0.05, 2.05, 0., 1.), 30., &[2, 3, 4, 5]), [0, 1, 2, 3]);
+        assert_eq!(shown(late, (0.075, 2.075, 0., 1.), 30., &[3, 4, 5]), [1, 2, 3]);
         assert_eq!(shown(late, (0., 1., 0., 2.), 30., &[0, 1, 2, 3]), [0, 2, 4, 6]);
         let rough = |step: i64, odd: i64| -> Vec<_> {
             let off = |n: i64| 15 * ((n * 7919 + odd / 2) % odd - odd / 2);

@@ -485,8 +485,7 @@ fn graph(
                 false => {
                     let (ox, oy) = (x.rem_euclid(2.), y.rem_euclid(2.));
                     let (at, fps) = (c.start + skip, tl.fps as f64);
-                    let on_grid = ((at * fps).round() / fps - at).abs() < 1e-6;
-                    let (flat, pad, fine, to, grid, soon, even) = match c.kind {
+                    let (flat, pad, fine, to, grid, soon, once) = match c.kind {
                         Kind::Video => {
                             let held = format!("trim=duration={},tpad=stop=2:stop_mode=clone,", len * c.speed);
                             let fine = match lut.is_some() || mask.is_some() || ox + oy > 0. {
@@ -496,23 +495,29 @@ fn graph(
                             let (fr, fd, tb) = rate(&c.src, fps);
                             let (stamps, fit) = Path::new(&c.src).is_file().then(|| probe(&c.src).8).unwrap_or_default();
                             let pace = timing::paced(&stamps, fit, tb * c.speed / fps);
-                            let near = (!stamps.is_empty() && pace.is_none()).then(|| timing::nearest(at, c.speed, fps, (fr, fd, tb), fit));
                             let per = fr / fd * c.speed / fps;
-                            let even = per == 1. && on_grid;
-                            let once = near.is_some() || stamps.is_empty() && even && c.speed == 1.;
+                            let (own, tick) = match stamps.is_empty() {
+                                true => (timing::own(1. / per), timing::fine(c.speed, fps, (fr, fd, tb))),
+                                false => (pace.is_none(), tb),
+                            };
+                            let once = own && tick == tb;
+                            let (at, lag) = match own {
+                                true => timing::nearest(at, c.speed, fps, (fr, fd, tick), fit),
+                                false => (at, 0.),
+                            };
                             let up = !once && tb < fps;
                             let to = match once {
-                                true => {
-                                    let from = near.map_or(format!("{at}/TB"), |(from, _)| from.to_string());
-                                    format!("floor((PTS-STARTPTS)/{}+{from}+1e-6)", c.speed)
-                                }
+                                true => format!("floor((PTS-STARTPTS)/{}+{at}/TB+1e-6)", c.speed),
                                 false => {
                                     let (step, lean) = match pace {
                                         None => (fd / fr, 0.),
                                         Some(fit) => (fit.0 / tb, timing::lean(&stamps, c.src_in + skip * c.speed + shift(&c.src), tb, fit)),
                                     };
                                     let past = format!("round((PTS-STARTPTS)*TB/{step}+{lean})*{step}/{}", c.speed);
-                                    format!("ceil(({past}+{at}-1e-6)*{fps})/{fps}/TB+1e-6")
+                                    match own {
+                                        true => format!("round((floor(({past}+{at})*{tick}+1e-6)-{lag})*{fps}/{tick})/{fps}/TB+1e-6"),
+                                        false => format!("ceil(({past}+{at}-1e-6)*{fps})/{fps}/TB+1e-6"),
+                                    }
                                 }
                             };
                             let lift = match up {
@@ -520,14 +525,13 @@ fn graph(
                                 false => String::new(),
                             };
                             let pad = format!("tpad=stop=-1:stop_mode=clone,{held}{lift}");
-                            let grid = match (once, near) {
-                                (false, _) => format!(",fps={}:round=up", tl.fps),
-                                (_, Some((_, shift))) if shift > 0. => format!(",setpts=PTS-{shift}"),
-                                _ => String::new(),
+                            let grid = match once {
+                                true => format!(",setpts=PTS-{lag}"),
+                                false => format!(",fps={}:round=up", tl.fps),
                             };
-                            (flat(&c.src), pad, fine, to, grid, !once && (per > 1. || up), once || even)
+                            (flat(&c.src), pad, fine, to, grid, !once && (per > 1. || up), once)
                         }
-                        _ => (String::new(), String::new(), "", format!("(PTS-STARTPTS)/1+{at}/TB+1e-6"), String::new(), false, on_grid),
+                        _ => (String::new(), String::new(), "", format!("(PTS-STARTPTS)/1+{at}/TB+1e-6"), String::new(), false, true),
                     };
                     let [left, top, wide, high] = crate::place::part(c, (tw, th, x, y), (size.0 as usize, size.1 as usize));
                     let input = match (run, c.kind) {
@@ -565,7 +569,7 @@ fn graph(
                     if c.fade.1 > 0. {
                         fades += &format!(",fade=out:st={}:d={}:alpha=1", c.end - c.fade.1, c.fade.1);
                     }
-                    s += &match (soon, even) {
+                    s += &match (soon, once) {
                         (true, _) => fades,
                         (_, true) => fades + &grid,
                         _ => grid + &fades,
@@ -3132,7 +3136,7 @@ file tone.mov
     }
 
     // a reversed video shows its frames in the exact opposite order, in the preview and in an export alike: for
-    // 24 and 60 frames a second footage in a 30 frames a second project, trimmed and sped up, and in every repeat
+    // 24, 30 and 60 frames a second footage in a 30 frames a second project, trimmed and sped up, and in every repeat
     // of a loop; with fps its steps still count from the clip's start, and two reverses change nothing; a clip
     // cut short by for or by its group shows the start of the whole backwards play; a file with B-frames played
     // back from its last frame, one with uneven frame times and a trim past the file's end mirror too, and a clip
@@ -3141,7 +3145,7 @@ file tone.mov
     fn reversed_videos_mirror_their_frames() {
         let _tidy = TIDY.read();
         let dir = scratch("reverse");
-        for rate in [24, 60] {
+        for rate in [24, 30, 60] {
             let lum = "16+8*if(lt(X,32),mod(N,12),floor(N/12))";
             let src = format!("color=black:s=64x36:r={rate}:d=2,format=yuv420p,geq=lum='{lum}':cb=128:cr=128");
             film(&dir.join(format!("c{rate}.mp4")), &src, &["-c:v", "mpeg4", "-q:v", "2", "-g", "12"]);
@@ -3201,7 +3205,7 @@ file tone.mov
         );
         let fits = ["c24", "f24", "u24"].map(|f| probe(&dir.join(format!("{f}.mp4")).to_string_lossy()).8.1.is_some());
         assert_eq!(fits, [false, true, false]);
-        for (file, speed) in ["c24", "f24", "u24"].into_iter().flat_map(|f| [0.5, 1., 2.].map(|v| (f, v))) {
+        for (file, speed) in ["c24", "c30", "f24", "u24"].into_iter().flat_map(|f| [0.5, 1., 2.].map(|v| (f, v))) {
             for (from, at) in [("0", 0.), ("0.5", 0.5), ("0.316333", 0.317)] {
                 let clip = format!("stack(color('#000').for(3), video('{file}.mp4').trim(0.5, 1.5).speed({speed})");
                 let (mut plain, back) = (
