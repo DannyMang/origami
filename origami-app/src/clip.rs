@@ -334,7 +334,7 @@ impl Origami {
             Kind::Sound if inside => Some((m, m, ((m - a) / c.speed * 1e3).round() / 1e3, b)),
             _ => None,
         }
-        .filter(|(m, s, _, end)| m - a >= 0.04 && end - s >= 0.04)
+        .filter(|(m, s, _, end)| m - a >= 0.04 - 1e-9 && end - s >= 0.04 - 1e-9)
     }
 
     fn part(&self, c: &Clip) -> Option<f64> {
@@ -1206,6 +1206,39 @@ mod tests {
         assert_eq!(view.update(cx, |o, _| o.lines.clone()), lines);
         cx.simulate_keystrokes("s");
         assert_eq!(view.update(cx, |o, _| o.lines[4].clone()), "    v.trims(0, 4),");
+    }
+
+    // footage can be split where the first piece is exactly 0.04 seconds of it, the shortest a split may leave
+    #[gpui::test]
+    fn splits_leave_the_shortest_piece(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, "shortest");
+        let dir = view.update(cx, |o, _| o.script.parent().unwrap().to_path_buf());
+        crate::tests::film(&dir.join("w.mp4"), "color=black:s=64x64:r=25:d=10", &[]);
+        for (z, frame, whole, cut) in [
+            (
+                0,
+                1.,
+                "w.trim(0.2, 3.95).speed(1.5)",
+                "w.trim(0.200, 0.240).speed(1.5),\n  w.trim(0.240, 3.950).speed(1.5)",
+            ),
+            (
+                1,
+                10.,
+                "w.trim(0.063, 5.063).speed(2)",
+                "w.trim(0.063, 0.103).speed(2),\n  w.trim(0.103, 5.063).speed(2)",
+            ),
+        ] {
+            let lead = if z == 0 { "" } else { "  color(\"#fff\").for(0.15),\n" };
+            let code = |item: &str| format!("settings({{ fps: 60 }})\nconst w = video(\"w.mp4\")\ncat(\n{lead}  {item}\n)");
+            view.update(cx, |o, _| o.lines = code(whole).lines().map(String::from).collect());
+            sync(&view, cx);
+            view.update(cx, |o, _| {
+                (o.t, o.sel) = (frame / 60., Some(z));
+                o.split();
+                assert_eq!((o.lines.join("\n"), o.note.as_str()), (code(cut), ""));
+            });
+            assert_eq!(sync(&view, cx).len(), z as usize + 2);
+        }
     }
 
     // splitting a clip that starts half a frame in puts the cut on the frame under the playhead

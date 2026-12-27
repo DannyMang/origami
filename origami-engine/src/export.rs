@@ -428,26 +428,59 @@ fn graph(
                 }
                 false => {
                     let (ox, oy) = (x.rem_euclid(2.), y.rem_euclid(2.));
-                    let (flat, pad, pace, fine, lag) = match c.kind {
+                    let (at, fps) = (c.start + skip, tl.fps as f64);
+                    let on_grid = ((at * fps).round() / fps - at).abs() < 1e-6;
+                    let (flat, pad, fine, to, grid, soon, even) = match c.kind {
                         Kind::Video => {
                             let held = format!("trim=duration={},tpad=stop=2:stop_mode=clone,", len * c.speed);
                             let fine = match lut.is_some() || mask.is_some() || ox + oy > 0. {
                                 true => exact(&c.src, tw as usize, th as usize),
                                 false => "",
                             };
-                            let lag = timing::lag(c.speed, tl.fps as f64, rate(&c.src, tl.fps as f64));
-                            (flat(&c.src), format!("tpad=stop=-1:stop_mode=clone,{held}"), c.speed, fine, lag)
+                            let (fr, fd, tb) = rate(&c.src, fps);
+                            let (stamps, fit) = Path::new(&c.src).is_file().then(|| probe(&c.src).8).unwrap_or_default();
+                            let pace = timing::paced(&stamps, fit, tb * c.speed / fps);
+                            let near = (!stamps.is_empty() && pace.is_none()).then(|| timing::nearest(at, c.speed, fps, (fr, fd, tb), fit));
+                            let per = fr / fd * c.speed / fps;
+                            let even = per == 1. && on_grid;
+                            let once = near.is_some() || stamps.is_empty() && even && c.speed == 1.;
+                            let up = !once && tb < fps;
+                            let to = match once {
+                                true => {
+                                    let from = near.map_or(format!("{at}/TB"), |(from, _)| from.to_string());
+                                    format!("floor((PTS-STARTPTS)/{}+{from}+1e-6)", c.speed)
+                                }
+                                false => {
+                                    let (step, lean) = match pace {
+                                        None => (fd / fr, 0.),
+                                        Some(fit) => (fit.0 / tb, timing::lean(&stamps, c.src_in + skip * c.speed + shift(&c.src), tb, fit)),
+                                    };
+                                    let past = format!("round((PTS-STARTPTS)*TB/{step}+{lean})*{step}/{}", c.speed);
+                                    format!("ceil(({past}+{at}-1e-6)*{fps})/{fps}/TB+1e-6")
+                                }
+                            };
+                            let lift = match up {
+                                true => format!("fps={},", fps * (8. * tb.max(fr / fd) / fps).ceil()),
+                                false => String::new(),
+                            };
+                            let pad = format!("tpad=stop=-1:stop_mode=clone,{held}{lift}");
+                            let grid = match (once, near) {
+                                (false, _) => format!(",fps={}:round=up", tl.fps),
+                                (_, Some((_, shift))) if shift > 0. => format!(",setpts=PTS-{shift}"),
+                                _ => String::new(),
+                            };
+                            (flat(&c.src), pad, fine, to, grid, !once && (per > 1. || up), once || even)
                         }
-                        _ => (String::new(), String::new(), 1., "", 0),
+                        _ => (String::new(), String::new(), "", format!("(PTS-STARTPTS)/1+{at}/TB+1e-6"), String::new(), false, on_grid),
                     };
-                    let at = c.start + skip;
                     let [left, top, wide, high] = crate::place::part(c, (tw, th, x, y), (size.0 as usize, size.1 as usize));
                     let input = match (run, c.kind) {
                         (Some(_), _) => format!("[x{i}]"),
                         (_, Kind::Video) => format!("[{n}:{}]", track(&c.src)),
                         _ => format!("[{n}:v]"),
                     };
-                    let mut s = format!("{input}{flat}{pick}{pad}setpts=(PTS-STARTPTS)/{pace}+{at}/TB+1e-6,scale={tw}:{th}{fine}");
+                    let early = if soon { &grid } else { "" };
+                    let mut s = format!("{input}{flat}{pick}{pad}setpts={to}{early},scale={tw}:{th}{fine}");
                     if [left, top, wide, high] != [0, 0, tw as usize, th as usize] {
                         s += &format!(",crop={wide}:{high}:{left}:{top}:exact=1");
                     }
@@ -469,15 +502,18 @@ fn graph(
                     if c.kind != Kind::Video {
                         s += &format!(",tpad=stop=-1:stop_mode=clone,trim=duration={}", len + 2. / tl.fps as f64);
                     }
+                    let mut fades = String::new();
                     if c.fade.0 > 0. {
-                        s += &format!(",fade=in:st={}:d={}:alpha=1", c.start, c.fade.0);
+                        fades += &format!(",fade=in:st={}:d={}:alpha=1", c.start, c.fade.0);
                     }
                     if c.fade.1 > 0. {
-                        s += &format!(",fade=out:st={}:d={}:alpha=1", c.end - c.fade.1, c.fade.1);
+                        fades += &format!(",fade=out:st={}:d={}:alpha=1", c.end - c.fade.1, c.fade.1);
                     }
-                    if lag > 0 {
-                        s += &format!(",setpts=PTS-{lag}");
-                    }
+                    s += &match (soon, even) {
+                        (true, _) => fades,
+                        (_, true) => fades + &grid,
+                        _ => grid + &fades,
+                    };
                     let (x, y) = (x - ox + left as f64, y - oy + top as f64);
                     format!("{s}[c{i}];[b{b0}][c{i}]overlay={x}:{y}:eof_action=pass:{on}[b{}]", b0 + 1)
                 }
@@ -914,6 +950,17 @@ mod tests {
         ];
         let said = origami_lang::output(origami_lang::ffprobe().args(args)).unwrap().stdout;
         String::from_utf8_lossy(&said).trim().to_string()
+    }
+
+    // a clip with more frames than the project shows has the spare ones dropped before it is resized
+    #[test]
+    fn spare_frames_are_dropped_before_resizing() {
+        let _tidy = TIDY.read();
+        let dir = scratch("spare");
+        film(&dir.join("fast.mp4"), "color=black:s=64x36:r=60:d=1", &[]);
+        let tl = script(&dir, "settings({ size: [32, 18], fps: 30 })\nvideo('fast.mp4')");
+        let (_, made) = graph(&tl, true, None, 0., &dir, (1., (32, 18)));
+        assert!(made.contains(",fps=30:round=up,scale=32:18"), "{made}");
     }
 
     // extreme speeds, overlong fades and invisible layers export fine, two exports at once do not clash,

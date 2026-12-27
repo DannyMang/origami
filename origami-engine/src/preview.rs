@@ -17,7 +17,7 @@ use crate::{
     shape,
     space::{Eye, Flat, Look, ahead, eye, flip, framed, frustum, inverse, mul, plane, pose, sharp, travel, window},
     text::{self, Glyph, rgba},
-    timing::{index, seam, stamp, us},
+    timing::{index, lattice, seam, stamp, us},
 };
 use lru::LruCache;
 use origami_lang::{Clip, Fx, Kind, Timeline, Val, ffmpeg, ffprobe, literal, output, picture, start, watch};
@@ -78,7 +78,7 @@ type Info = (
     f64,
     i64,
     f64,
-    Arc<[(f64, bool)]>,
+    (Arc<[(f64, bool)]>, Option<(f64, f64)>),
     bool,
     usize,
 );
@@ -341,8 +341,16 @@ pub fn probe(path: &str) -> Info {
         let (n, d) = rate.split_once('/').unwrap_or_default();
         let num = |s: &str| s.parse::<f64>().ok().filter(|n| n.is_finite()).unwrap_or(0.);
         let (n, d, tb, zero) = (num(n), num(d), tb.map_or(0., num), num(zero));
-        let (ts, vfr, flv) = (matches!(format, "mpegts" | "mpeg"), real != rate && tb > 0., format == "flv");
+        let odd = [1., 1.001].iter().all(|ntsc| (n / d * ntsc - (n / d * ntsc).round()).abs() > 1e-3);
         let stream = format!("v:{track}");
+        let steady = || {
+            let mut head = scan(path, &stream, "%+#512");
+            head.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let on = |(i, p): (usize, &(f64, bool))| (p.0 - head[0].0 - i as f64 * tb * d / n).abs() <= 1.;
+            head.len() == 512 && head[..496].iter().enumerate().all(on)
+        };
+        let (ts, flv) = (matches!(format, "mpegts" | "mpeg"), format == "flv");
+        let vfr = tb > 0. && n > 0. && (real != rate || odd && (ts || flv || !steady()));
         let packets: Vec<Option<(f64, bool)>> = match ts || vfr || flv {
             true => ask(path, &stream, "packet=pts,flags")
                 .lines()
@@ -370,7 +378,8 @@ pub fn probe(path: &str) -> Info {
             (true, Some(a), Some(b)) if tb > 0. && n > 0. => (b - a) / tb + d / n,
             _ => num(dur),
         };
-        let info = (lead, down, n, d, dur, tb, late, start, stamps.into(), early, track);
+        let fit = lattice(&stamps, tb);
+        let info = (lead, down, n, d, dur, tb, late, start, (stamps.into(), fit), early, track);
         (info, if text.is_empty() { AGAIN } else { u32::MAX })
     };
     once(&KNOWN, path.into(), || path.into(), make)
@@ -415,11 +424,15 @@ pub fn warm(tl: &Timeline, from: f64) {
     aim(tl.clips.iter().filter(|c| c.end > from));
 }
 
+fn opens(c: &Clip) -> f64 {
+    c.src_in + c.handles.0 * c.speed
+}
+
 fn aim<'a>(clips: impl Iterator<Item = &'a Clip>) {
     let mut seeks: Vec<(String, f64, f64)> = clips
         .filter(|c| c.kind == Kind::Video && Path::new(&c.src).is_file())
         .filter_map(|c| match probe(&c.src) {
-            (.., late, start, _, false, _) if late > 0 => Some((c.src.clone(), c.src_in.max(0.) + shift(&c.src), start)),
+            (.., late, start, _, false, _) if late > 0 => Some((c.src.clone(), opens(c) + shift(&c.src), start)),
             _ => None,
         })
         .filter(|(src, at, _)| !LANDS.lock().unwrap().contains_key(&(src.clone(), at.to_bits())))
@@ -1049,42 +1062,29 @@ impl Preview {
     }
 
     fn cell(c: &Clip, t: f64, fps: u32, (tw, th, cut): (usize, usize, [usize; 4]), fast: bool) -> (Key, i64, (f64, f64)) {
-        if c.src_in < 0. {
-            let start = c.start - c.src_in / c.speed;
-            let played = Clip {
-                start,
-                src_in: 0.,
-                ..c.clone()
-            };
-            return Self::cell(&played, t.max(start), fps, (tw, th, cut), fast);
-        }
         let (lrf, fps) = (Path::new(&c.src).with_extension("LRF"), fps as f64);
         let src = if fast && lrf.is_file() {
             lrf.to_string_lossy().into()
         } else {
             c.src.clone()
         };
-        let ((n, d, tb), (.., late, start, stamps, ts, _)) = (rate(&src, fps), probe(&src));
-        let off = shift(&src);
+        let ((n, d, tb), (.., late, start, (stamps, fit), ts, _)) = (rate(&src, fps), probe(&src));
+        let (off, from) = (shift(&src), opens(c));
         let src_in = match (late > 0 && !ts, stamps.is_empty()) {
-            (true, true) => ((lands(&src, c.src_in + off, start) - start) * n / d).round() * d / n,
-            (true, false) => lands(&src, c.src_in + off, start) - start,
-            _ if start == off => c.src_in,
-            _ => (us(c.src_in) - start * 1e6).round().max(0.) / 1e6,
+            (true, true) => ((lands(&src, from + off, start) - start) * n / d).round() * d / n,
+            (true, false) => lands(&src, from + off, start) - start,
+            _ if start == off => from,
+            _ => (us(from) - start * 1e6).round().max(0.) / 1e6,
+        };
+        let from = |src_in| Clip {
+            start: c.start + c.handles.0,
+            src_in,
+            ..c.clone()
         };
         let i = match stamps.is_empty() {
-            true if src_in == c.src_in => index(c, t, fps, (n, d, tb), probe(&c.src).4),
-            true => index(&Clip { src_in, ..c.clone() }, t, fps, (n, d, tb), probe(&c.src).4),
-            false => stamp(
-                &Clip {
-                    src_in: src_in + off,
-                    ..c.clone()
-                },
-                t,
-                fps,
-                (n, d, tb),
-                &stamps,
-            ),
+            true if src_in == c.src_in && c.handles.0 == 0. => index(c, t, fps, (n, d, tb), probe(&c.src).4),
+            true => index(&from(src_in), t, fps, (n, d, tb), probe(&c.src).4),
+            false => stamp(&from(src_in + off), t, fps, (n, d, tb), &stamps, fit),
         };
         ((src, tw, th, cut), i, (n, d))
     }
@@ -1295,7 +1295,7 @@ impl Preview {
         let found = match self.near(key, k) {
             Some(i) => self.decoders.remove(i),
             None => {
-                let (lead, down, .., tb, _, start, stamps, _, track) = probe(&key.0);
+                let (lead, down, .., tb, _, start, (stamps, _), _, track) = probe(&key.0);
                 let (at, pick) = match stamps.is_empty() {
                     false => {
                         let k = stamps.iter().take(from as usize + 1).rposition(|s| s.1).unwrap_or(0);
@@ -3856,6 +3856,320 @@ mod tests {
                 let shown = |k| frame(Preview::default().frame(&tl, k as f64 / 30., (64, 36))[(18 * 64 + 32) * 4]);
                 assert_eq!(made[..first.len()], first[..], "{name} {from}");
                 assert_eq!(made, (0..made.len()).map(shown).collect::<Vec<_>>(), "{name} {from}");
+            }
+        }
+    }
+
+    // a fade on footage at another frame rate than the project's is as deep on each frame of the export as in the preview
+    #[test]
+    fn fades_step_once_a_frame() {
+        let _tidy = TIDY.read();
+        let dir = scratch("fade-rate");
+        film(&dir.join("black.mp4"), "color=black:s=64x36:r=24:d=2", &[]);
+        let src = "settings({ size: [64, 36], fps: 30 })\nstack(color('#fff').for(2), video('black.mp4').fade(0.5, 0.5))";
+        let (tl, out) = (script(&dir, src), dir.join("out.mp4").to_string_lossy().to_string());
+        crate::render(&tl, &out, &Default::default(), |_| {}).unwrap();
+        let made: Vec<i32> = grays(&out).chunks(64 * 36).map(|f| f[18 * 64 + 32] as i32).collect();
+        let shown = |k| Preview::default().frame(&tl, k as f64 / 30., (64, 36))[(18 * 64 + 32) * 4] as i32;
+        let far: Vec<_> = (0..made.len()).filter(|k| (made[*k] - shown(*k)).abs() > 3).collect();
+        assert!(made[1] < 250 && far.is_empty(), "{far:?} {made:?}");
+    }
+
+    // a recording at about the project's frame rate whose frames come a few milliseconds early or late, or with one
+    // missing now and then, shows each of its frames once and in order, in the preview and in the export, and at
+    // another rate or speed it steps as evenly as footage with steady frame times would, however rough its times
+    // are and after a pause in the recording
+    #[test]
+    fn uneven_recordings_show_every_frame() {
+        let _tidy = TIDY.read();
+        let dir = scratch("uneven");
+        let path = |name: &str| dir.join(name).to_string_lossy().to_string();
+        let code = "geq=lum='16+10*if(lt(X,32),mod(N+1,16),floor((N+1)/16))':cb=128:cr=128";
+        let late = "N*3000+720*eq(mod(N,3),1)";
+        let lost = "N*3000+3000*floor(N/20)+90*(mod(N*7919+3,7)-3)";
+        let gap = "N*3600+3600*gte(N,10)";
+        let fast = "trunc(N*1500+300+270*sin(N*2.4))";
+        let rough = "N*3000+90*(mod(N*7919+12,25)-12)";
+        let paused = "N*3000+720*eq(mod(N,3),1)+180000*gte(N,12)";
+        let drift = "trunc(N*3000+N*N*3+900*sin(N*N))";
+        let harsh = "trunc(N*3000+1500+1080*sin(N*N))";
+        for (name, times) in [
+            ("late.mp4", late),
+            ("lost.mp4", lost),
+            ("gap.mp4", gap),
+            ("fast.mp4", fast),
+            ("rough.mp4", rough),
+            ("paused.mp4", paused),
+            ("drift.mp4", drift),
+            ("harsh.mp4", harsh),
+        ] {
+            let src = format!("color=black:s=64x36:r=90000:d=1,format=yuv420p,{code},setpts='{times}'");
+            let clock = ["-fps_mode", "passthrough", "-frames:v", "60", "-video_track_timescale", "90000"];
+            film(
+                Path::new(&path(name)),
+                &src,
+                &[&["-c:v", "mpeg4", "-q:v", "2", "-g", "12"], &clock[..]].concat(),
+            );
+        }
+        for (from, to) in [("late.mp4", "web.mkv"), ("harsh.mp4", "harsh.mkv")] {
+            let args = ["-v", "error", "-i", &path(from), "-c", "copy", &path(to)];
+            assert!(origami_lang::status(ffmpeg().args(args)).unwrap().success());
+        }
+        let digit = |lum: u8| (lum as f64 * 219. / 255. / 10.).round() as i64;
+        let read = |px: &[u8], step: usize| digit(px[(18 * 64 + 16) * step]) + 16 * digit(px[(18 * 64 + 48) * step]) - 1;
+        let out = path("out.mp4");
+        for (clip, held) in [
+            ("video('late.mp4')", 0),
+            ("video('web.mkv')", 0),
+            ("video('lost.mp4')", 2),
+            ("stack(color('#fff').for(3), video('late.mp4').at(0.05))", 0),
+        ] {
+            let tl = script(&dir, &format!("settings({{ size: [64, 36], fps: 30 }})\n{clip}"));
+            crate::render(&tl, &out, &Default::default(), |_| {}).unwrap();
+            let made: Vec<i64> = grays(&out).chunks(64 * 36).map(|f| read(f, 1)).collect();
+            let shown = |k| read(&Preview::default().frame(&tl, k as f64 / 30., (64, 36)), 4);
+            let from = made.iter().position(|n| *n == 0).unwrap();
+            let steps: Vec<i64> = made[from..from + 56].windows(2).map(|w| w[1] - w[0]).collect();
+            assert!(steps.iter().all(|s| *s == 0 || *s == 1), "{clip} {made:?}");
+            assert_eq!(steps.iter().filter(|s| **s == 0).count(), held, "{clip} {made:?}");
+            assert_eq!(made, (0..made.len()).map(shown).collect::<Vec<_>>(), "{clip}");
+        }
+        for (fps, clip, first) in [
+            (30, "video('late.mp4').speed(2)", &[0, 2, 4, 6, 8, 10, 12, 14][..]),
+            (30, "video('gap.mp4')", &[0, 0, 1, 2, 3, 4, 5, 5, 6, 7, 8, 9, 9, 9, 10]),
+            (24, "video('web.mkv')", &[0, 1, 2, 3, 5, 6, 7, 8, 10]),
+            (
+                24,
+                "video('lost.mp4')",
+                &[0, 1, 2, 3, 5, 6, 7, 8, 10, 11, 12, 13, 15, 16, 17, 18, 19, 20],
+            ),
+            (30, "video('fast.mp4')", &[0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20]),
+            (30, "video('rough.mp4').speed(2)", &[0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20]),
+            (24, "video('paused.mp4')", &[0, 1, 2, 3, 5, 6, 7, 8, 10, 11, 11, 11]),
+            (24, "video('drift.mp4')", &[0, 1, 3, 4, 5, 6, 7, 8, 10, 11, 12, 14, 15, 16, 17, 19]),
+            (
+                30,
+                "video('drift.mp4').speed(2)",
+                &[0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 21, 23, 25, 27, 29],
+            ),
+            (24, "video('harsh.mp4')", &[0, 1, 2, 3, 5, 6, 7, 8, 10, 11, 12, 13]),
+            (30, "video('harsh.mp4').speed(2)", &[0, 2, 4, 6, 8, 10, 12, 14]),
+            (24, "video('harsh.mkv')", &[0, 1, 3, 4, 5, 7, 7, 8, 10, 11, 13, 14, 15, 17]),
+        ] {
+            let tl = script(&dir, &format!("settings({{ size: [64, 36], fps: {fps} }})\n{clip}"));
+            crate::render(&tl, &out, &Default::default(), |_| {}).unwrap();
+            let made: Vec<i64> = grays(&out).chunks(64 * 36).map(|f| read(f, 1)).collect();
+            let shown = |k| read(&Preview::default().frame(&tl, k as f64 / fps as f64, (64, 36)), 4);
+            assert_eq!(&made[..first.len()], first, "{clip}");
+            assert_eq!(made, (0..made.len()).map(shown).collect::<Vec<_>>(), "{clip}");
+        }
+        let look = "vignette({ amount: -5, midpoint: 0, roundness: 0, feather: 40 })";
+        let tl = script(&dir, &format!("settings({{ size: [64, 36], fps: 24 }})\nvideo('drift.mp4').{look}"));
+        crate::render(&tl, &out, &Default::default(), |_| {}).unwrap();
+        assert!(grays(&out)[0] < 4);
+    }
+
+    // a video whose rate is neither whole nor a TV rate is read frame by frame when its first 512 frames stray from
+    // that rate or it has fewer, and is taken as steady when they keep it, with B-frames or without
+    #[test]
+    fn odd_rates_are_read_frame_by_frame() {
+        let _tidy = TIDY.read();
+        let dir = scratch("odd-rates");
+        let rough = "setts=pts='PTS+if(eq(mod(N,3),1),20,0)':dts=PTS";
+        for (name, rate, len, more, read) in [
+            ("30.mp4", "30", 2, &["-video_track_timescale", "15360"][..], false),
+            ("2997.mp4", "2997/100", 2, &["-video_track_timescale", "2997"], false),
+            ("short.mp4", "25/2", 2, &["-video_track_timescale", "12800"], true),
+            ("long.mp4", "25/2", 60, &["-video_track_timescale", "12800"], false),
+            ("deep.mp4", "2398/100", 30, &["-video_track_timescale", "2398", "-bf", "3"], false),
+            ("rough.mkv", "25/2", 60, &["-bf", "0", "-bsf:v", rough], true),
+        ] {
+            let file = dir.join(name);
+            film(&file, &format!("color=black:s=64x36:r={rate}:d={len}"), more);
+            assert_eq!(!probe(&file.to_string_lossy()).8.0.is_empty(), read, "{name}");
+        }
+    }
+
+    // footage at another frame rate than the project's, sped up or slowed, in a file whose clock ticks once a frame,
+    // in milliseconds or in a GIF, shows the source frame that is on screen at each output frame's time, in the preview
+    // and in the export, and a clip that starts between two ticks of its file's clock is there from its first frame
+    #[test]
+    fn frames_follow_the_clock() {
+        let _tidy = TIDY.read();
+        let dir = scratch("clock");
+        for (name, rate, clock) in [
+            ("n24.mp4", "24", &[][..]),
+            ("n30.mp4", "30", &[]),
+            ("n60.mp4", "60", &[]),
+            ("n24.avi", "24", &[]),
+            ("n30.avi", "30", &[]),
+            ("n2997.avi", "30000/1001", &[]),
+            ("n30.mov", "30", &["-video_track_timescale", "30"]),
+            ("m30.mkv", "30", &[]),
+            ("m60.mkv", "60", &[]),
+            ("m2997.mkv", "30000/1001", &[]),
+        ] {
+            let code = "geq=lum='16+10*if(lt(X,32),mod(N+1,16),floor((N+1)/16))':cb=128:cr=128";
+            let src = format!("color=black:s=64x36:r={rate}:d=2,format=yuv420p,{code}");
+            film(
+                &dir.join(name),
+                &src,
+                &[&["-c:v", "mpeg4", "-q:v", "2", "-g", "12"], clock].concat(),
+            );
+        }
+        let digit = |lum: u8| (lum as f64 * 219. / 255. / 10.).round() as i64;
+        let read = |px: &[u8], step: usize| digit(px[(18 * 64 + 16) * step]) + 16 * digit(px[(18 * 64 + 48) * step]) - 1;
+        let out = dir.join("out.mp4").to_string_lossy().to_string();
+        let (white, join) = (
+            "stack(color('#fff').for(3), ",
+            "cat(video('n30.mp4').trim(0, 0.5), video('n2997.avi'))",
+        );
+        for (clip, first, last) in [
+            ("video('n24.mp4')", &[0, 0, 1, 2, 3, 4, 4, 5][..], &[43, 44, 44, 45, 46, 47][..]),
+            ("video('n60.mp4')", &[0, 2, 4, 6, 8, 10, 12, 14], &[108, 110, 112, 114, 116, 118]),
+            (
+                "video('n30.mp4').trim(0.2, 1.4).speed(4)",
+                &[6, 10, 14, 18, 22, 26, 30, 34],
+                &[18, 22, 26, 30, 34, 38],
+            ),
+            (
+                "video('n30.mp4').trim(0, 1).speed(0.5)",
+                &[0, 0, 1, 1, 2, 2, 3, 3],
+                &[27, 27, 28, 28, 29, 29],
+            ),
+            ("video('n24.mp4').speed(2)", &[0, 1, 3, 4, 6, 8, 9, 11], &[38, 40, 41, 43, 44, 46]),
+            ("video('n24.mp4').speed(0.5)", &[0, 0, 0, 1, 1, 2, 2, 2], &[45, 46, 46, 46, 47, 47]),
+            ("video('n24.avi')", &[0, 0, 1, 2, 3, 4, 4, 5], &[43, 44, 44, 45, 46, 47]),
+            ("video('n30.avi')", &[0, 1, 2, 3, 4, 5, 6, 7], &[54, 55, 56, 57, 58, 59]),
+            ("video('n30.mov')", &[0, 1, 2, 3, 4, 5, 6, 7], &[54, 55, 56, 57, 58, 59]),
+            ("video('n2997.avi')", &[0, 0, 1, 2, 3, 4, 5, 6], &[53, 54, 55, 56, 57, 58]),
+            ("video('m2997.mkv')", &[0, 0, 1, 2, 3, 4, 5, 6], &[53, 54, 55, 56, 57, 58]),
+            ("video('n24.avi').speed(2)", &[0, 1, 3, 4, 6, 8, 9, 11], &[38, 40, 41, 43, 44, 46]),
+            ("video('n24.avi').speed(5)", &[0, 4, 8, 12, 16, 20, 24, 28], &[32, 36, 40, 44]),
+            ("video('n2997.avi').speed(2)", &[0, 1, 3, 5, 7, 9, 11, 13], &[]),
+            ("video('m30.mkv').speed(5)", &[0, 5, 10, 15, 20, 25, 30, 35], &[40, 45, 50, 55]),
+            ("video('m60.mkv').speed(4)", &[0, 8, 16, 24, 32, 40, 48, 56], &[]),
+            (
+                &format!("{white}video('n24.avi').at(0.1))"),
+                &[373, 373, 373, 0, 0, 1, 2, 3, 4, 4],
+                &[],
+            ),
+            (
+                &format!("{white}video('n2997.avi').at(0.1))"),
+                &[373, 373, 373, 0, 0, 1, 2, 3, 4, 5],
+                &[],
+            ),
+            (
+                &format!("{white}video('n24.avi').trim(0, 1.5).speed(5).at(0.12))"),
+                &[373, 373, 373, 373, 1, 5, 9, 13, 17],
+                &[],
+            ),
+            (
+                &format!("{white}video('n30.mp4').speed(2).at(0.066667))"),
+                &[373, 373, 0, 2, 4, 6, 8, 10],
+                &[],
+            ),
+            (
+                &format!("{white}video('n24.mp4').at(0.066667))"),
+                &[373, 373, 0, 0, 1, 2, 3, 4, 4, 5],
+                &[],
+            ),
+            (join, &[], &[]),
+        ] {
+            let tl = script(&dir, &format!("settings({{ size: [64, 36], fps: 30 }})\n{clip}"));
+            crate::render(&tl, &out, &Default::default(), |_| {}).unwrap();
+            let made: Vec<i64> = grays(&out).chunks(64 * 36).map(|f| read(f, 1)).collect();
+            let shown = |k| read(&Preview::default().frame(&tl, k as f64 / 30., (64, 36)), 4);
+            assert_eq!((&made[..first.len()], &made[made.len() - last.len()..]), (first, last), "{clip}");
+            assert_eq!(made, (0..made.len()).map(shown).collect::<Vec<_>>(), "{clip}");
+            assert!(clip != join || made[12..18] == [12, 13, 14, 0, 0, 1], "{made:?}");
+        }
+        film(
+            &dir.join("g25.gif"),
+            "color=black:s=64x36:r=25:d=2,format=gray,geq=lum='255*eq(X,N)'",
+            &[],
+        );
+        let lit = |px: &[u8], step: usize| (0..64).max_by_key(|x| px[(18 * 64 + x) * step]).unwrap();
+        for (fps, clip, from, first) in [
+            (30, "video('g25.gif')", 0, [0, 0, 1, 2, 3, 4, 5, 5]),
+            (
+                60,
+                "stack(color('#fff').for(3), video('g25.gif').at(0.05))",
+                3,
+                [0, 0, 0, 1, 1, 2, 2, 2],
+            ),
+        ] {
+            let tl = script(&dir, &format!("settings({{ size: [64, 36], fps: {fps} }})\n{clip}"));
+            crate::render(&tl, &out, &Default::default(), |_| {}).unwrap();
+            let made: Vec<usize> = grays(&out).chunks(64 * 36).map(|f| lit(f, 1)).collect();
+            let shown = |k| lit(&Preview::default().frame(&tl, k as f64 / fps as f64, (64, 36)), 4);
+            assert_eq!(made[from..from + 8], first, "{clip}");
+            assert_eq!(made, (0..made.len()).map(shown).collect::<Vec<_>>(), "{clip}");
+        }
+    }
+
+    // footage at another frame rate, sped up, unevenly timed or starting after its sound keeps its frames when a dissolve
+    // is put beside it, trimmed between two of its frames too, and the export shows what the preview shows, with spare
+    // and with held frames in the dissolve
+    #[test]
+    fn frame_rates_mix_with_dissolves_and_late_videos() {
+        let _tidy = TIDY.read();
+        let dir = scratch("rates-mixed");
+        let path = |name: &str| dir.join(name).to_string_lossy().to_string();
+        let code = "geq=lum='16+10*if(lt(X,32),mod(N+1,16),floor((N+1)/16))':cb=128:cr=128";
+        let uneven = ",setpts='N*3000+720*eq(mod(N,3),1)'";
+        let clock = ["-fps_mode", "passthrough", "-frames:v", "120", "-video_track_timescale", "90000"];
+        for (name, rate, times, more) in [
+            ("n24", "24", "", &[][..]),
+            ("n25", "25", "", &[]),
+            ("n60", "60", "", &[]),
+            ("uneven", "90000", uneven, &clock),
+        ] {
+            let len = if name == "uneven" { 1 } else { 4 };
+            let src = format!("color=black:s=64x36:r={rate}:d={len},format=yuv420p,{code}{times}");
+            let base = path(&format!("{name}.mp4"));
+            film(
+                Path::new(&base),
+                &src,
+                &[&["-c:v", "mpeg4", "-q:v", "2", "-g", "12"], more].concat(),
+            );
+            let late = path(&format!("late-{name}.mp4"));
+            let args = ["-v", "error", "-itsoffset", "0.7", "-i", &base, "-f", "lavfi", "-i", "sine=d=5"];
+            let args = [&args[..], &["-c:v", "copy", &late]].concat();
+            assert!(origami_lang::status(ffmpeg().args(args)).unwrap().success());
+        }
+        let digit = |lum: u8| (lum as f64 * 219. / 255. / 10.).round() as i64;
+        let read = |[a, b]: &[u8; 2]| digit(*a) + 16 * digit(*b) - 1;
+        let out = path("out.mp4");
+        for name in ["n24", "n25", "n60", "uneven"] {
+            for (fps, a, b) in [
+                (30, "v.trim(1.01, 2.01)", "v.trim(2.51, 3.51)"),
+                (30, "v.trim(0.52, 2.52).speed(2)", "v.trim(1.03, 3.03).speed(2)"),
+                (30, "v.trim(2.9, 3.9)", "v.trim(0, 1)"),
+                (24, "v.trim(1.01, 2.01)", "v.trim(2.51, 3.51)"),
+            ] {
+                let mut all: Vec<Vec<i64>> = vec![];
+                for file in [name.to_string(), format!("late-{name}")] {
+                    let mixed = fps * 3 / 4 - 1..fps * 5 / 4 + 1;
+                    for mix in ["", "dissolve(0.5), "] {
+                        let head = format!("settings({{ size: [64, 36], fps: {fps} }})\nconst v = video('{file}.mp4').mute()");
+                        let tl = script(&dir, &format!("{head}\ncat({a}, {mix}{b})"));
+                        crate::render(&tl, &out, &Default::default(), |_| {}).unwrap();
+                        let made: Vec<[u8; 2]> = grays(&out).chunks(64 * 36).map(|f| [16, 48].map(|x| f[18 * 64 + x])).collect();
+                        let mut pv = Preview::default();
+                        let shown: Vec<[u8; 2]> = (0..fps * 2)
+                            .map(|k| pv.frame(&tl, k as f64 / fps as f64, (64, 36)))
+                            .map(|px| [16, 48].map(|x| px[(18 * 64 + x) * 4]))
+                            .collect();
+                        let near = |(a, b): (&[u8; 2], &[u8; 2])| (0..2).all(|i| a[i].abs_diff(b[i]) < 5);
+                        assert_eq!(made.len(), shown.len());
+                        let far: Vec<_> = (0..made.len()).filter(|k| !near((&made[*k], &shown[*k]))).collect();
+                        assert!(far.is_empty(), "{file} {fps} {a} {mix}{b}: {far:?} {made:?} {shown:?}");
+                        let outside = (0..shown.len()).filter(|k| !mixed.contains(&(*k as i32)));
+                        all.push(outside.map(|k| read(&shown[k])).collect());
+                    }
+                }
+                assert!(all.iter().all(|seen| *seen == all[0]), "{name} {fps} {a} {b}: {all:?}");
             }
         }
     }
