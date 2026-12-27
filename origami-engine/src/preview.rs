@@ -7,7 +7,8 @@ use crate::{
     model::{Film, SIDE, deep, lights, lit, look, shade, view},
     pixels::{KEPT, Level, Small, blit, crop, halvings, join, lift, meet, nudge, shows, solid, spin, straight, under, wider, wipe},
     place::{
-        alpha, drifts, frozen, grown, held, inky, live, nth, part, place, plain, seat, stays, steady, unmoved, unseen, values, within,
+        alpha, drifts, frozen, grown, held, inky, live, nth, opens, part, place, plain, seat, stays, steady, unmoved, unseen, values,
+        within,
     },
     shade::{Lamp, Lens, Map, Sheds, Up, inked, up},
     shape,
@@ -2380,9 +2381,14 @@ impl Preview {
         let sides = maps.iter().map(|n| (name(&shade(&file, *n)), (SIDE, SIDE)));
         let sides: Vec<(String, (usize, usize))> = [(name(&deep(&file)), size)].into_iter().chain(sides).collect();
         self.filmed.extend(sides.iter().map(|s| s.0.clone()).chain([name(&file)]));
+        let fps = tl.fps as f64;
+        let first = opens(c, fps);
+        let t = (first + nth(c, t, fps)) / fps;
         let mut flat = Clip {
             kind: Kind::Video,
             src: name(&file),
+            start: first / fps,
+            step: 0.,
             w: 0,
             h: 0,
             src_in: 0.,
