@@ -344,7 +344,7 @@ mod tests {
     }
 
     // clips beside a dissolve trim, lengthen and move from the cuts the script names, not from the frames the dissolve
-    // borrows, written one to a line or all on one
+    // borrows, written one to a line or all on one, also when their file does not state its length
     #[gpui::test]
     fn dissolved_clips_edit_from_their_cuts(cx: &mut TestAppContext) {
         film(
@@ -352,6 +352,21 @@ mod tests {
             "color=black:s=64x36:r=30:d=4",
             &[],
         );
+        let piped = [
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=black:s=64x36:r=30:d=4",
+            "-fflags",
+            "+bitexact",
+            "-f",
+            "matroska",
+            "-",
+        ];
+        let piped = origami_lang::output(origami_lang::ffmpeg().args(piped)).unwrap().stdout;
+        fs::write(env::temp_dir().join("origami-dissolve-test.mkv"), piped).unwrap();
         let def = "const v = video(\"origami-dissolve-test.mp4\")\n";
         let rows = format!("{def}cat(\n  v.trim(1, 2),\n  dissolve(),\n  text(\"b\").for(2),\n  dissolve(0.5),\n  v.trim(2, 3),\n)");
         let flat = format!("{def}cat(v.trim(1, 2), dissolve(), v.trim(2, 3))");
@@ -448,9 +463,11 @@ mod tests {
                 vec![(1, 0., -0.25)],
             ),
         ] {
-            let out = drag(cx, "dissolve", src, grab, z, dt);
-            assert_eq!((out.0, out.2.as_str()), (src.replacen(old, new, 1), ""));
-            assert_eq!(out.1, moved, "{new}");
+            for src in [src, &src.replace(".mp4", ".mkv")] {
+                let out = drag(cx, "dissolve", src, grab.clone(), z, dt);
+                assert_eq!((out.0, out.2.as_str()), (src.replacen(old, new, 1), ""));
+                assert_eq!(out.1, moved, "{new}");
+            }
         }
     }
 
