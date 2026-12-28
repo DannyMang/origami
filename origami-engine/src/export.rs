@@ -809,9 +809,13 @@ fn stops(used: Used) -> Vec<String> {
 pub fn render(tl: &Timeline, out: &str, o: &Opts, mut progress: impl FnMut(f64)) -> Result<Vec<String>> {
     let made = encode(tl, out, o, false, &mut progress);
     let hard = coding(o, sized(tl, o).1).0 == "h264_videotoolbox";
-    let refused = |e: &str| e.contains("Error while opening encoder") || e.contains("video frame to the encoder");
+    let gone = [
+        "Error while opening encoder",
+        "video frame to the encoder",
+        "ffmpeg made no progress",
+    ];
     match made {
-        Err(e) if hard && refused(&format!("{e:#}")) => encode(tl, out, o, true, progress),
+        Err(e) if hard && gone.iter().any(|why| format!("{e:#}").contains(why)) => encode(tl, out, o, true, progress),
         made => made,
     }
 }
@@ -2378,6 +2382,24 @@ stack(color('#000000'), video('w.mp4').scale(0.8).pos(-0.5, 0), video('w.mp4').s
         let out = dir.join("out.mp4").to_string_lossy().to_string();
         let e = render(&tl, &out, &Opts::default(), |_| {}).unwrap_err().to_string();
         assert_eq!(e, format!("export of {out} stopped: ffmpeg made no progress for 5 seconds"));
+    }
+
+    // an export whose hardware encoder freezes comes out in software
+    #[test]
+    fn a_frozen_encoder_is_replaced() {
+        let _tidy = TIDY.read();
+        let dir = scratch("frozen");
+        film(&dir.join("a.mp4"), "testsrc2=s=640x360:r=30:d=10", &["-c:v", "mpeg4", "-q:v", "2"]);
+        let tl = script(&dir, "settings({ size: [640, 360] })\nvideo('a.mp4')");
+        let out = dir.join("out.mp4").to_string_lossy().to_string();
+        thread::scope(|s| {
+            let made = s.spawn(|| render(&tl, &out, &Opts::default(), |_| {}));
+            let hard = format!("{}.*h264_videotoolbox.*-q:v", dir.to_string_lossy());
+            let freeze = || status(Command::new("pkill").args(["-STOP", "-f", &hard])).unwrap().success();
+            until(|| made.is_finished() || freeze());
+            made.join().unwrap().unwrap();
+        });
+        assert_eq!(told(&out, "codec_name,nb_frames"), "h264,300");
     }
 
     // an export stuck at one moment is cancelled with an error, while a slow but steady one finishes
