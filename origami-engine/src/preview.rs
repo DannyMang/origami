@@ -312,7 +312,7 @@ pub fn known(src: &str) -> bool {
 
 fn soft(path: &str) -> bool {
     KNOWN.lock().unwrap().get_mut(path).is_some_and(|(info, _)| {
-        let hard = info.0.contains(&"av1");
+        let hard = info.0.contains(&"av1") || info.0.contains(&"videotoolbox_vld");
         if hard {
             (info.0, info.1) = (&[], "");
         }
@@ -4826,6 +4826,45 @@ mod tests {
                     assert_eq!(lit(&pv.frame(&tl, t, (w, h))), want, "{turn:?} {clip} {t}");
                 }
             }
+        }
+    }
+
+    // when the hardware stops reading a 10 bit HEVC video, upright or rotated, the preview and the thumbnail go on in
+    // software with the same pictures
+    #[test]
+    fn deep_videos_go_on_without_hardware() {
+        let dir = scratch("deep-soft");
+        let deep = "-c:v hevc_videotoolbox -allow_sw 1 -profile:v main10 -pix_fmt p010le -b:v 4M -tag:v hvc1";
+        film(
+            &dir.join("0.mov"),
+            "testsrc2=s=64x36:r=30:d=1",
+            &deep.split(' ').collect::<Vec<_>>(),
+        );
+        let flat = dir.join("0.mov").to_string_lossy().to_string();
+        let args = ["-v", "error", "-display_rotation", "180", "-i", &flat, "-c", "copy"];
+        assert!(
+            origami_lang::status(ffmpeg().args(args).arg(dir.join("180.mov")))
+                .unwrap()
+                .success()
+        );
+        for name in ["0.mov", "180.mov"] {
+            let src = dir.join(name).to_string_lossy().to_string();
+            let tl = timeline(30, (64, 36), 1., vec![footage(&src, (64, 36), 1.)]);
+            let shown = || {
+                let mut pv = Preview::default();
+                (0..30).map(|k| pv.frame(&tl, k as f64 / 30., (64, 36))).collect::<Vec<_>>()
+            };
+            let small = || thumb(&src, 0., 64, 36, false).unwrap();
+            let want = (shown(), small());
+            let fail = || KNOWN.lock().unwrap().get_mut(&src).unwrap().0.0 = &["-no_such_option", "videotoolbox_vld"];
+            fail();
+            let played = shown();
+            let wrong: Vec<usize> = (0..30).filter(|k| played[*k] != want.0[*k]).collect();
+            assert!(wrong.is_empty() && probe(&src).0.is_empty(), "{name} {wrong:?}");
+            KNOWN.lock().unwrap().remove(&src);
+            probe(&src);
+            fail();
+            assert!(small() == want.1, "{name}");
         }
     }
 
