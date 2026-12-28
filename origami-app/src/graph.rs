@@ -4,13 +4,12 @@ use crate::{
     feel::lit,
     knob::{TRACK, rail},
     motion::{ATTRS, EASES, Form, Key, Pull, Row, bend, curve, handle, secs},
-    scene::{FOOT, LEAD, lozenge, option, tick, title, track},
+    scene::{FOOT, LEAD, lozenge, option, stroke, tick, title, track},
     ship::hint,
     view::{BAR, BLUE, DIM, GREEN, MUTED, ORANGE, PANEL, PURPLE, RED, RULER, TEXT, card},
 };
 use gpui::{
-    App, Bounds, Context, Div, MouseButton, MouseMoveEvent, PathBuilder, Pixels, Window, canvas, div, fill, point, prelude::*, px,
-    relative, rgb, size,
+    App, Bounds, Context, Div, MouseButton, MouseMoveEvent, Pixels, Window, canvas, div, fill, point, prelude::*, px, relative, rgb, size,
 };
 use origami_lang::Clip;
 
@@ -115,15 +114,13 @@ impl Origami {
                 window.paint_quad(fill(line, rgb(BAR)));
             }
             for (samples, keys, ink, picked) in &curves {
-                let mut line = PathBuilder::stroke(px(1.5));
-                line.move_to(at(0., samples.first().map_or(0., |v| *v as f64)));
-                for (i, v) in samples.iter().enumerate() {
-                    line.line_to(at(i as f64 / fps, *v as f64));
-                }
-                line.line_to(at(len, samples.last().map_or(0., |v| *v as f64)));
-                if let Ok(line) = line.build() {
-                    window.paint_path(line, rgb(*ink));
-                }
+                stroke(window, 1.5, rgb(*ink), |line| {
+                    line.move_to(at(0., samples.first().map_or(0., |v| *v as f64)));
+                    for (i, v) in samples.iter().enumerate() {
+                        line.line_to(at(i as f64 / fps, *v as f64));
+                    }
+                    line.line_to(at(len, samples.last().map_or(0., |v| *v as f64)));
+                });
                 for (i, &(t, v)) in keys.iter().enumerate() {
                     let on = *picked == Some(i);
                     lozenge(window, at(t, v), if on { 6.5 } else { 5. }, *ink, true);
@@ -133,12 +130,10 @@ impl Origami {
                 }
             }
             for &(key, arm) in &links {
-                let mut line = PathBuilder::stroke(px(1.));
-                line.move_to(at(key.0, key.1));
-                line.line_to(at(arm.0, arm.1));
-                if let Ok(line) = line.build() {
-                    window.paint_path(line, rgb(TEXT));
-                }
+                stroke(window, 1., rgb(TEXT), |line| {
+                    line.move_to(at(key.0, key.1));
+                    line.line_to(at(arm.0, arm.1));
+                });
             }
         };
         let places = if rise < 1. { 2 } else { 0 };

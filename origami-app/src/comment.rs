@@ -4,6 +4,7 @@ use crate::{
     feel::{ENTER, enter, lit, press},
     keys::stamp,
     menu::place,
+    scene::stroke,
     shelf::now,
     stage::share,
     view::{BAR, BLUE, DIM, GREEN, MUTED, ORANGE, TEXT, card},
@@ -29,26 +30,20 @@ pub fn read(script: &Path) -> Vec<Comment> {
 fn bubble(color: u32) -> Div {
     let draw = move |b: Bounds<Pixels>, _, window: &mut Window, _: &mut App| {
         let at = |x: f32, y: f32| b.origin + point(px(x), px(y));
-        let mut line = PathBuilder::stroke(px(1.2));
-        line.add_polygon(
-            &[
-                at(2.5, 1.5),
-                at(11.5, 1.5),
-                at(13., 3.),
-                at(13., 8.5),
-                at(11.5, 10.),
-                at(6.5, 10.),
-                at(3.5, 12.8),
-                at(3.8, 10.),
-                at(2.5, 10.),
-                at(1., 8.5),
-                at(1., 3.),
-            ],
-            true,
-        );
-        if let Ok(line) = line.build() {
-            window.paint_path(line, rgb(color));
-        }
+        let edge = [
+            at(2.5, 1.5),
+            at(11.5, 1.5),
+            at(13., 3.),
+            at(13., 8.5),
+            at(11.5, 10.),
+            at(6.5, 10.),
+            at(3.5, 12.8),
+            at(3.8, 10.),
+            at(2.5, 10.),
+            at(1., 8.5),
+            at(1., 3.),
+        ];
+        stroke(window, 1.2, rgb(color), |line| line.add_polygon(&edge, true));
     };
     div().size(px(14.)).child(canvas(|_, _, _| (), draw).size_full())
 }

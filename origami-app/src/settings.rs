@@ -6,13 +6,13 @@ use crate::{
     prefs::{COMMANDS, Prefs, TAKEN, caps, chord, chorded, file},
     pulse,
     release::newer,
-    scene::LINE,
+    scene::{LINE, stroke},
     ship::{CODECS, GRADES, SIZES, button, hint, home, quiet},
     view::{BAR, BG, BLUE, BORDER, DIM, GREEN, INK, MUTED, ORANGE, PANEL, RED, TEXT, card, footer, header},
 };
 use gpui::{
-    Animation, AnimationExt, App, Bounds, ClipboardItem, Context, Div, FontWeight, Keystroke, MouseButton, MouseDownEvent, PathBuilder,
-    Pixels, SharedString, Stateful, Window, canvas, deferred, div, ease_in_out, point, prelude::*, px, rgb, rgba,
+    Animation, AnimationExt, App, Bounds, ClipboardItem, Context, Div, FontWeight, Keystroke, MouseButton, MouseDownEvent, Pixels,
+    SharedString, Stateful, Window, canvas, deferred, div, ease_in_out, point, prelude::*, px, rgb, rgba,
 };
 use origami_engine::{Preview, forget, inputs, outputs, remembered};
 use std::{fs, path::PathBuf, time::Instant};
@@ -63,11 +63,7 @@ pub fn gear() -> Div {
         let rim = (0..32).map(|i| at((i as f32 - 0.5) * step, if i % 4 < 2 { r } else { r * 0.72 }));
         let hub = (0..16).map(|i| at(i as f32 * step * 2., r * 0.3));
         for ring in [rim.collect::<Vec<_>>(), hub.collect()] {
-            let mut line = PathBuilder::stroke(px(1.2));
-            line.add_polygon(&ring, true);
-            if let Ok(line) = line.build() {
-                window.paint_path(line, rgb(MUTED));
-            }
+            stroke(window, 1.2, rgb(MUTED), |line| line.add_polygon(&ring, true));
         }
     };
     div()
