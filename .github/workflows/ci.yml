@@ -42,7 +42,7 @@ jobs:
         run: |
           cargo fmt --check --manifest-path origami-engine/Cargo.toml
           cargo build --release --locked --manifest-path origami-engine/Cargo.toml
-          cargo test --release --locked --manifest-path origami-engine/Cargo.toml
+          cargo test --release --locked --manifest-path origami-engine/Cargo.toml -- --skip preview:: --skip rewind:: --skip timing::
       - name: origami-app
         run: |
           cargo fmt --check --manifest-path origami-app/Cargo.toml
@@ -60,6 +60,34 @@ jobs:
           name: Origami-${{ matrix.os }}
           path: dist/Origami.dmg
           if-no-files-found: error
+
+  preview:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      RUSTFLAGS: -Dwarnings
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: brew install ffmpeg
+      - run: rustup toolchain install
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: cargo-${{ matrix.os }}-${{ hashFiles('origami-*/Cargo.lock') }}
+          restore-keys: cargo-${{ matrix.os }}-
+      - name: origami-engine preview
+        run: |
+          cargo test --release --locked --manifest-path origami-engine/Cargo.toml --lib -- preview:: rewind:: timing::
 
   plugin:
     runs-on: macos-15
