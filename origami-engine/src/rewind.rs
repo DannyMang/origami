@@ -1,9 +1,9 @@
 use crate::{
     export::{LIVE, tether},
     memo::{backs, key},
-    preview::{ask, asking, probe, soft, told},
+    preview::{ask, asking, hard, probe, soft, told},
 };
-use origami_lang::{Clip, ffmpeg, start, status};
+use origami_lang::{Clip, Watch, ffmpeg, start, status, watch};
 use std::{
     collections::HashMap,
     ffi::{CString, c_char},
@@ -163,24 +163,31 @@ pub fn reversed(src: &str, args: &[String]) -> io::Result<Kept> {
     })
 }
 
-fn copied(cmd: &mut Command, part: &Path, mut seen: impl FnMut(&str) -> bool) -> io::Result<()> {
+fn copied(cmd: &mut Command, part: &Path, hard: bool, mut seen: impl FnMut(&str) -> bool) -> io::Result<()> {
     let mut child = start(cmd.arg(part).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()))?;
     let (pid, name) = (child.id(), part.to_string_lossy().into_owned());
     LIVE.lock().unwrap().push((pid, name.clone(), PathBuf::new()));
-    let tie = tether(pid, &name, Path::new(""));
+    let (tie, still, mut last) = (tether(pid, &name, Path::new("")), hard.then(|| watch(pid)), String::new());
     let told = child.stdout.take().into_iter().flat_map(|out| BufReader::new(out).lines());
-    let whole = told.map_while(Result::ok).all(|line| seen(&line));
+    let whole = told.map_while(Result::ok).all(|line| {
+        if line.starts_with("frame=") && line != last {
+            still.iter().for_each(Watch::beat);
+            last.clone_from(&line);
+        }
+        seen(&line)
+    });
     if !whole {
         let _ = child.kill();
     }
     let done = child.wait();
+    let stuck = still.is_some_and(|w| w.stopped());
     LIVE.lock().unwrap().retain(|l| l.0 != pid);
     if let Some(mut t) = tie {
         let _ = (t.kill(), t.wait());
     }
     match (whole, done?.code()) {
         (true, Some(0)) => Ok(()),
-        (true, Some(_)) => Err(io::Error::other("ffmpeg could not copy it")),
+        (true, code) if code.is_some() || stuck => Err(io::Error::other("ffmpeg could not copy it")),
         _ => Err(io::ErrorKind::Interrupted.into()),
     }
 }
@@ -227,7 +234,7 @@ fn made(c: &Clip, seen: &mut dyn FnMut(f64) -> bool) -> Option<Via> {
     cmd.args(["-v", "error", "-nostats", "-xerror", "-copyts"]).args(lead).args(read);
     cmd.args(write.split(' ')).args(&tags);
     let made = kept(key(&cmd, &c.src), "nut", |part| {
-        copied(&mut cmd, part, |line| {
+        copied(&mut cmd, part, hard(lead), |line| {
             let Some(count) = line.strip_prefix("frame=") else { return true };
             let done = count.parse::<f64>().map_or(0., |count| count * d / n / len).clamp(0., 1.);
             let size = part.metadata().map_or(0, |m| m.len());

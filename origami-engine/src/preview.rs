@@ -310,9 +310,13 @@ pub fn known(src: &str) -> bool {
     KNOWN.lock().unwrap().contains_key(src)
 }
 
+pub fn hard(lead: &[&str]) -> bool {
+    lead.contains(&"av1") || lead.contains(&"videotoolbox_vld")
+}
+
 pub fn soft(path: &str) -> bool {
     KNOWN.lock().unwrap().get_mut(path).is_some_and(|(info, _)| {
-        let hard = info.0.contains(&"av1") || info.0.contains(&"videotoolbox_vld");
+        let hard = hard(info.0);
         if hard {
             (info.0, info.1) = (&[], "");
         }
@@ -4839,6 +4843,7 @@ mod tests {
     // software with the same pictures, and a reversed one still gets its copy
     #[test]
     fn deep_videos_go_on_without_hardware() {
+        let _tidy = TIDY.read();
         let dir = scratch("deep-soft");
         let deep = "-c:v hevc_videotoolbox -allow_sw 1 -profile:v main10 -pix_fmt p010le -b:v 4M -tag:v hvc1";
         film(
@@ -4887,6 +4892,31 @@ mod tests {
         KNOWN.lock().unwrap().get_mut(&src).unwrap().0.0 = &["-no_such_option", "videotoolbox_vld"];
         assert!(make(&back.clips[0], |_| true).is_some());
         assert!(probe(&src).0.is_empty());
+        let next = script(
+            &dir,
+            "settings({ size: [64, 36], fps: 24 })\nvideo('long.mov').trim(5, 8).reverse()",
+        );
+        KNOWN.lock().unwrap().remove(&src);
+        probe(&src);
+        KNOWN.lock().unwrap().get_mut(&src).unwrap().0.0 = &[
+            "-readrate",
+            "0.5",
+            "-hwaccel",
+            "videotoolbox",
+            "-hwaccel_output_format",
+            "videotoolbox_vld",
+        ];
+        thread::scope(|s| {
+            let made = s.spawn(|| make(&next.clips[0], |_| true).is_some());
+            let tell = |how: &str| {
+                let copy = Command::new("pkill").args([how, "-f", &format!("{src}.*ffv1")]).status();
+                copy.unwrap().success()
+            };
+            until(|| made.is_finished() || tell("-STOP"));
+            until(|| made.is_finished());
+            tell("-CONT");
+            assert!(made.join().unwrap() && probe(&src).0.is_empty());
+        });
     }
 
     // an flv film shows and sounds from its first frame to its last in the preview and in an export, both

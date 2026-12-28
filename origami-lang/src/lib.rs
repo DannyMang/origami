@@ -50,7 +50,7 @@ use std::{
     thread,
     time::{Duration, Instant, UNIX_EPOCH},
 };
-pub use tool::{NEEDS, ffmpeg, ffprobe, heavy, info, literal, lost, missing, output, plugin, prefer, start, status, stop, watch};
+pub use tool::{NEEDS, Watch, ffmpeg, ffprobe, heavy, info, literal, lost, missing, output, plugin, prefer, start, status, stop, watch};
 pub use trust::{UNTRUSTED, trusted};
 
 #[derive(Default, Clone, PartialEq, Serialize, Deserialize)]
