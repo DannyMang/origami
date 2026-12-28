@@ -239,7 +239,7 @@ impl Origami {
             .children((!others.is_empty()).then(|| heading("Recent Projects")))
             .children(others)
             .child(div().h(px(1.)).my_1().bg(rgb(BORDER)))
-            .child(self.tool("Open\u{2026}", cx, |t, window, cx| t.browse(window, cx, Self::travel)));
+            .child(self.tool("Open\u{2026}", cx, |t, window, cx| t.browse(false, None, window, cx, Self::travel)));
         let shown = (self.menu == "projects").then(|| deferred(enter(list, "projects", ENTER, true)));
         let flip = |t: &mut Self, _: &MouseDownEvent, _: &mut Window, _: &mut Context<Self>| {
             t.menu = if t.shut == "projects" { "" } else { "projects" }

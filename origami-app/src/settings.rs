@@ -12,7 +12,7 @@ use crate::{
 };
 use gpui::{
     Animation, AnimationExt, App, Bounds, ClipboardItem, Context, Div, FontWeight, Keystroke, MouseButton, MouseDownEvent, PathBuilder,
-    PathPromptOptions, Pixels, SharedString, Stateful, Window, canvas, deferred, div, ease_in_out, point, prelude::*, px, rgb, rgba,
+    Pixels, SharedString, Stateful, Window, canvas, deferred, div, ease_in_out, point, prelude::*, px, rgb, rgba,
 };
 use origami_engine::{Preview, forget, inputs, outputs, remembered};
 use std::{fs, path::PathBuf, time::Instant};
@@ -342,25 +342,11 @@ impl Origami {
         self.tuned(cx);
     }
 
-    fn point(&mut self, dirs: bool, cx: &mut Context<Self>, f: fn(&mut Prefs, String)) {
-        let options = PathPromptOptions {
-            files: !dirs,
-            directories: dirs,
-            multiple: false,
-            prompt: None,
-        };
-        let picked = cx.prompt_for_paths(options);
-        cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(mut paths))) = picked.await
-                && let Some(path) = paths.pop()
-            {
-                let _ = this.update(cx, |this, cx| {
-                    f(&mut this.prefs, path.to_string_lossy().to_string());
-                    this.tuned(cx);
-                });
-            }
-        })
-        .detach();
+    fn point(&mut self, dirs: bool, window: &mut Window, cx: &mut Context<Self>, f: fn(&mut Prefs, String)) {
+        self.browse(dirs, None, window, cx, move |this, path, _, cx| {
+            f(&mut this.prefs, path.to_string_lossy().to_string());
+            this.tuned(cx);
+        });
     }
 
     fn confirm(&mut self, (ask, cost): (&str, &str), then: fn(&mut Self, &mut Context<Self>)) {
@@ -518,7 +504,10 @@ impl Origami {
                 "Where the New project dialog starts.",
                 pair(
                     field(folder).w(px(220.)).text_color(rgb(MUTED)),
-                    act("Choose\u{2026}", |this, _, cx| this.point(true, cx, |p, dir| p.folder = dir)).id("folder"),
+                    act("Choose\u{2026}", |this, window, cx| {
+                        this.point(true, window, cx, |p, dir| p.folder = dir)
+                    })
+                    .id("folder"),
                 ),
             ),
             picks(
@@ -693,7 +682,9 @@ impl Origami {
                 pair(
                     field(tool).w(px(220.)).text_color(rgb(MUTED)),
                     match p.ffmpeg.is_empty() {
-                        true => act("Choose\u{2026}", |this, _, cx| this.point(false, cx, |p, tool| p.ffmpeg = tool)),
+                        true => act("Choose\u{2026}", |this, window, cx| {
+                            this.point(false, window, cx, |p, tool| p.ffmpeg = tool)
+                        }),
                         false => act("Use default", |this, _, cx| {
                             this.prefs.ffmpeg.clear();
                             this.tuned(cx);

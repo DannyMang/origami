@@ -9,8 +9,8 @@ use crate::{
     view::{BAR, BLUE, DIM, GREEN, MUTED, ORANGE, TEXT, card},
 };
 use gpui::{
-    App, Bounds, Context, Div, Keystroke, MouseButton, MouseExitEvent, PathBuilder, PathPromptOptions, Pixels, Point, Stateful, Window,
-    canvas, deferred, div, point, prelude::*, px, rgb,
+    App, Bounds, Context, Div, Keystroke, MouseButton, MouseExitEvent, PathBuilder, Pixels, Point, Stateful, Window, canvas, deferred, div,
+    point, prelude::*, px, rgb,
 };
 pub use origami_engine::notes::Note as Comment;
 use origami_engine::{
@@ -234,23 +234,6 @@ impl Origami {
             shelf.put(text.clone(), Some(format!("round {n} \u{b7} {name}")));
         }
         (n, text)
-    }
-
-    pub fn gather(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Import".into()),
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            if let Ok(Ok(Some(mut paths))) = picked.await
-                && let Some(file) = paths.pop()
-            {
-                let _ = this.update(cx, |this, cx| this.take(file, cx));
-            }
-        })
-        .detach();
     }
 
     pub fn take(&mut self, file: PathBuf, cx: &mut Context<Self>) {

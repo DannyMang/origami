@@ -10,7 +10,7 @@ use crate::{
 };
 use gpui::{
     Action, App, Bounds, ClipboardItem, Context, Div, ElementInputHandler, KeyBinding, KeyDownEvent, Keystroke, Menu, MenuItem, OsAction,
-    PathPromptOptions, Pixels, PromptButton, PromptLevel, Window, actions, canvas, div, prelude::*, px, rgb, size,
+    PathPromptOptions, Pixels, PromptButton, PromptLevel, SharedString, Window, actions, canvas, div, prelude::*, px, rgb, size,
 };
 use std::{
     env,
@@ -75,8 +75,6 @@ const CHORDS: [&str; 14] = [
 pub const STARTER: &str = "stack(\n  cat(\n    color(\"ffffff\").for(5),\n  ),\n)\n";
 
 pub static ARRIVED: Mutex<Option<PathBuf>> = Mutex::new(None);
-
-type Then = fn(&mut Origami, PathBuf, &mut Window, &mut Context<Origami>);
 
 pub fn readable(path: &Path, window: &mut Window, cx: &mut App) -> Option<PathBuf> {
     let read = fs::canonicalize(path)
@@ -283,7 +281,9 @@ pub fn install(cx: &mut App) {
         this.create();
         cx.notify();
     });
-    route(cx, |this, _: &Open, window, cx| this.browse(window, cx, Origami::switch));
+    route(cx, |this, _: &Open, window, cx| {
+        this.browse(false, None, window, cx, Origami::switch)
+    });
     route(cx, |this, Reopen(path): &Reopen, window, cx| this.switch(path.clone(), window, cx));
 }
 
@@ -355,7 +355,9 @@ impl Origami {
                         this.ask();
                         cx.notify();
                     }))
-                    .on_action(cx.listener(|this, _: &ImportNotes, window, cx| this.gather(window, cx)))
+                    .on_action(cx.listener(|this, _: &ImportNotes, window, cx| {
+                        this.browse(false, Some("Import".into()), window, cx, |this, file, _, cx| this.take(file, cx))
+                    }))
                     .on_action(cx.listener(|this, _: &History, _, cx| {
                         this.history(Some(0));
                         cx.notify();
@@ -409,12 +411,19 @@ impl Origami {
         .detach();
     }
 
-    pub fn browse(&mut self, window: &mut Window, cx: &mut Context<Self>, then: Then) {
+    pub fn browse(
+        &mut self,
+        dirs: bool,
+        prompt: Option<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, PathBuf, &mut Window, &mut Context<Self>) + 'static,
+    ) {
         let options = PathPromptOptions {
-            files: true,
-            directories: false,
+            files: !dirs,
+            directories: dirs,
             multiple: false,
-            prompt: None,
+            prompt,
         };
         let picked = cx.prompt_for_paths(options);
         cx.spawn_in(window, async move |this, cx| {
