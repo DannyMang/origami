@@ -7,6 +7,20 @@ What changed in each version of Origami. The launch screen shows the version you
 ### Dec 27
 
 - An Assets tab beside the script lists the project's videos, sounds, pictures and captions, as Compact, Detailed or Gallery. Rest on one to preview it, drag it onto the timeline to use it, and drop files from Finder on the list, or use Import…, to copy them into the project. Each file shows how much of it is copied. See [Assets](editor.html#assets).
+- A comment belongs to the clip under its spot and follows it when the clip is moved, trimmed or retimed, or when lines are added above it. When the clip is deleted, the comment stays in the list at its last time, marked unplaced. See [Comments](editor.html#comments).
+- Each export starts a review round. Origami keeps the script as it was, as a version named like `round 2 · trip.mp4` in History, and writes `trip.mp4.origami.json` beside the video. At the next export, an open comment whose clip's lines changed since the last round is marked as changed, for you to verify or open again.
+- An agent answers a comment with a few words, shown beside it, and the comment stays open until you verify it. Before, the agent checked the comment off itself.
+- File › Import Notes… reads comments made on one of your exports: a Frame.io comment CSV, any CSV with a time and a comment column, a DaVinci Resolve marker EDL or FCPXML markers. Each lands on the clip that played at its time in that export. `origami notes import` does the same in a terminal, and `origami notes export` writes your comments as CSV, EDL or FCPXML.
+- `origami mcp <script>` gives an agent the guide, project, timeline, frames and comments of one script while Origami is closed. See [Without the app](using-an-agent.html#without-the-app).
+- Removing all saved versions or the 3D plugin, resetting all settings and exporting over a video that already exists ask in a dialog inside the window. Return and Escape cancel, and only a click on the button acts.
+- Code suggestions can be clicked, menus scroll when the window is short, hover tips stay inside the window, and selecting code with the pointer past an edge of the code keeps scrolling.
+- A song with cover art loads as a sound. Before, it was taken for a video.
+- A file with several sound tracks plays the one marked as its default, in the preview, the waveform and the export. Before, it always played the first.
+- Exporting a project twice gives sound of the same length. Before, up to 30 ms of silence at the end could be missing from one of them.
+- A clip cut from the end of a video whose picture starts after its sound exports the frames the preview shows. Before, the export showed earlier ones.
+- An export notes a damaged video also when the check of another video in the project never finishes.
+- A font file replaced while Origami is open shows in the next export, also when no frame was drawn in between.
+- Faster exports, with the same picture: a merged group is drawn once while everything in it holds still, a text is measured once instead of on every frame, and plain 3D shapes the camera cannot see are not drawn. 500 lines of scrolling code export with about 40% of the work, and a flight over a low-poly terrain with about half the work and under half the memory. A 10-minute export with 300 sounds takes under half the work.
 
 ### Dec 19
 
@@ -51,6 +65,10 @@ What changed in each version of Origami. The launch screen shows the version you
 - Closing a window while its export runs stops the export, also when another window stays open.
 - With "Reload when the script changes on disk" off, a change on disk asks which code to keep. Before, it was merged into unsaved code.
 - A clip copied in one window pastes in another, with the files and values it names.
+- Pasting a clip into another project is refused, with the reason, when its file or font name is put together from other values in its script, or when a name inside the clip is also a value in that script.
+- The project list at the top left closes when something in it is clicked, and long project names stay inside it.
+- Opening another project closes the hover preview first. Before, the window could wait for a preview that was still being drawn.
+- A function of time shared by many clips is worked out once also in a script that holds more than 220 MB. One with 1,000 clips and a 300 MB string loads in 0.48 s instead of 15.2 s.
 - Clips, and letters animated with `each`, that zoom to less than 0.6 of their largest size keep small text, thin lines and photo detail together instead of breaking into dots that flicker. A `scale` that never changes is drawn as before.
 - Text and shapes outside the frame are no longer drawn, flat or in 3D, except 3D ones that move with motion blur on. A chat of 1,000 messages exports with about half the work and a fifth of the memory.
 - Playback started inside a sound's fade-out is as quiet as the export there. Before, it started at full level.
