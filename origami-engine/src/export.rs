@@ -718,7 +718,7 @@ fn args(tl: &Timeline, out: &str, o: &Opts, dir: &Path, (cut, soft): (bool, bool
     let rate = format!("{:.0}", bits * (w * h) as f64 * tl.fps as f64);
     let grade: &[&str] = match o.codec {
         Codec::ProRes => &["-profile:v", "standard"],
-        _ if soft => &["-b:v", &rate],
+        _ if soft => &["-require_sw", "1", "-b:v", &rate],
         _ => &["-q:v", &q],
     };
     let sound: &[&str] = if o.audio { &sound } else { &["-an"] };
@@ -809,8 +809,9 @@ fn stops(used: Used) -> Vec<String> {
 pub fn render(tl: &Timeline, out: &str, o: &Opts, mut progress: impl FnMut(f64)) -> Result<Vec<String>> {
     let made = encode(tl, out, o, false, &mut progress);
     let hard = coding(o, sized(tl, o).1).0 == "h264_videotoolbox";
+    let refused = |e: &str| e.contains("Error while opening encoder") || e.contains("video frame to the encoder");
     match made {
-        Err(e) if hard && format!("{e:#}").contains("bitrate property: -12900") => encode(tl, out, o, true, progress),
+        Err(e) if hard && refused(&format!("{e:#}")) => encode(tl, out, o, true, progress),
         made => made,
     }
 }

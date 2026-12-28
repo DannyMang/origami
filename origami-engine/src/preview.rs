@@ -4878,11 +4878,11 @@ mod tests {
         }
         let long = [&deep.split(' ').collect::<Vec<_>>()[..], &["-g", "288"]].concat();
         film(&dir.join("long.mov"), "testsrc2=s=64x36:r=24:d=12", &long);
-        let src = dir.join("long.mov").to_string_lossy().to_string();
         let back = script(
             &dir,
             "settings({ size: [64, 36], fps: 24 })\nvideo('long.mov').trim(7, 9).reverse()",
         );
+        let src = back.clips[0].src.clone();
         assert!(make(&back.clips[0], |_| false).is_none() && !probe(&src).0.is_empty());
         KNOWN.lock().unwrap().get_mut(&src).unwrap().0.0 = &["-no_such_option", "videotoolbox_vld"];
         assert!(make(&back.clips[0], |_| true).is_some());
