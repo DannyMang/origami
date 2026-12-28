@@ -81,6 +81,7 @@ fn span(tl: &Timeline, o: &Opts) -> (f64, f64) {
 static ROOMS: AtomicUsize = AtomicUsize::new(0);
 pub(crate) static LIVE: Mutex<Vec<(u32, String, PathBuf)>> = Mutex::new(vec![]);
 thread_local! {
+    static SOFT: Cell<bool> = const { Cell::new(false) };
     pub(crate) static CEASED: Cell<bool> = const { Cell::new(false) };
 }
 const LANES: usize = 16;
@@ -714,11 +715,16 @@ fn args(tl: &Timeline, out: &str, o: &Opts, dir: &Path, cut: bool) -> Vec<String
         "-pix_fmt",
         fmt,
     ];
+    let bits = 0.05 * 2f64.powf((o.quality as f64 - 50.) / 10.).max(0.4);
+    let rate = format!("{:.0}", bits * (w * h) as f64 * tl.fps as f64);
     let grade: &[&str] = match o.codec {
         Codec::ProRes => &["-profile:v", "standard"],
+        _ if SOFT.get() && codec == "h264_videotoolbox" => &["-b:v", &rate],
         _ => &["-q:v", &q],
     };
     let sound: &[&str] = if o.audio { &sound } else { &["-an"] };
+    #[cfg(test)]
+    let sound = &[sound, if tests::BARE.get() { &["-require_sw", "1"] } else { &[] }].concat();
     let end = (to - from).to_string();
     a.extend(
         tail.iter()
@@ -802,6 +808,17 @@ fn stops(used: Used) -> Vec<String> {
 }
 
 pub fn render(tl: &Timeline, out: &str, o: &Opts, mut progress: impl FnMut(f64)) -> Result<Vec<String>> {
+    let made = encode(tl, out, o, &mut progress);
+    if !made.as_ref().is_err_and(|e| format!("{e:#}").contains("bitrate property: -12900")) {
+        return made;
+    }
+    SOFT.set(true);
+    let made = encode(tl, out, o, &mut progress);
+    SOFT.set(false);
+    made
+}
+
+fn encode(tl: &Timeline, out: &str, o: &Opts, mut progress: impl FnMut(f64)) -> Result<Vec<String>> {
     if tl.duration <= 0. {
         bail!("nothing to export: the timeline is empty");
     }
@@ -1024,6 +1041,38 @@ mod tests {
         ];
         let said = origami_lang::output(origami_lang::ffprobe().args(args)).unwrap().stdout;
         String::from_utf8_lossy(&said).trim().to_string()
+    }
+
+    thread_local!(pub static BARE: Cell<bool> = const { Cell::new(false) });
+
+    // without a hardware H.264 encoder an export comes out in software, plain and engine-drawn, with every frame and
+    // a size that follows the quality
+    #[test]
+    fn exports_without_a_hardware_encoder() {
+        let _tidy = TIDY.read();
+        let dir = scratch("soft-encoder");
+        film(&dir.join("a.mp4"), "testsrc2=s=640x360:r=30:d=1", &["-c:v", "mpeg4", "-q:v", "2"]);
+        BARE.set(true);
+        for (name, more, drawn) in [("plain", "", false), ("drawn", ".rotate(5)", true)] {
+            let tl = script(&dir, &format!("settings({{ size: [640, 360] }})\nvideo('a.mp4'){more}"));
+            let size = |quality: u8| {
+                let (o, out) = (
+                    Opts {
+                        quality,
+                        ..Opts::default()
+                    },
+                    dir.join(format!("{name}-{quality}.mp4")),
+                );
+                assert_eq!(piped(&tl, &o), drawn, "{name}");
+                render(&tl, &out.to_string_lossy(), &o, |_| {}).unwrap();
+                assert_eq!(told(&out.to_string_lossy(), "codec_name,nb_frames"), "h264,30", "{name} {quality}");
+                fs::metadata(out).unwrap().len()
+            };
+            let (low, high) = (size(20), size(70));
+            assert!(low * 2 < high, "{name}: {low} {high}");
+        }
+        assert!(!SOFT.get());
+        BARE.set(false);
     }
 
     // a clip with more frames than the project shows has the spare ones dropped before it is resized
