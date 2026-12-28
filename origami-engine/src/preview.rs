@@ -4892,11 +4892,24 @@ mod tests {
         KNOWN.lock().unwrap().get_mut(&src).unwrap().0.0 = &["-no_such_option", "videotoolbox_vld"];
         assert!(make(&back.clips[0], |_| true).is_some());
         assert!(probe(&src).0.is_empty());
+    }
+
+    // a reversed video whose hardware reader stops answering halfway through its copy gets the copy in software
+    #[test]
+    fn stuck_copies_are_made_in_software() {
+        let _tidy = TIDY.write();
+        let dir = scratch("stuck");
+        let deep = "-c:v hevc_videotoolbox -allow_sw 1 -profile:v main10 -pix_fmt p010le -b:v 4M -tag:v hvc1 -g 288";
+        film(
+            &dir.join("long.mov"),
+            "testsrc2=s=64x36:r=24:d=12",
+            &deep.split(' ').collect::<Vec<_>>(),
+        );
         let next = script(
             &dir,
             "settings({ size: [64, 36], fps: 24 })\nvideo('long.mov').trim(5, 8).reverse()",
         );
-        KNOWN.lock().unwrap().remove(&src);
+        let src = next.clips[0].src.clone();
         probe(&src);
         KNOWN.lock().unwrap().get_mut(&src).unwrap().0.0 = &[
             "-readrate",
