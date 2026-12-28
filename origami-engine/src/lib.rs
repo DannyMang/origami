@@ -77,6 +77,24 @@ mod tests {
     });
 
     pub fn scratch(name: &str) -> PathBuf {
+        static WATCHER: std::sync::Once = std::sync::Once::new();
+        WATCHER.call_once(|| {
+            if std::env::var_os("GITHUB_ACTIONS").is_some() || std::env::var_os("HANG_AFTER").is_some() {
+                thread::spawn(|| {
+                    let secs = std::env::var("HANG_AFTER").ok().and_then(|s| s.parse().ok()).unwrap_or(900);
+                    thread::sleep(Duration::from_secs(secs));
+                    let me = std::process::id().to_string();
+                    for (tool, args) in [
+                        ("ps", vec!["axo", "pid,ppid,stat,etime,command"]),
+                        ("sample", vec![&me, "2", "-mayDie"]),
+                    ] {
+                        let said = std::process::Command::new(tool).args(args).output().unwrap().stdout;
+                        std::io::Write::write_all(&mut std::io::stderr(), &said).unwrap();
+                    }
+                    std::process::exit(7);
+                });
+            }
+        });
         let dir = MINE.join(name);
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
