@@ -20,6 +20,15 @@ pub fn named(key: &Keystroke) -> String {
     }
 }
 
+pub fn type_into(text: &mut String, k: &str) {
+    match k {
+        "backspace" => drop(text.pop()),
+        "space" => text.push(' '),
+        k if k.chars().count() == 1 => text.push_str(k),
+        _ => {}
+    }
+}
+
 pub fn secs(s: &str) -> Option<f64> {
     s.split(':').try_fold(0., |a, x| x.parse::<f64>().ok().map(|x| a * 60. + x))
 }
@@ -245,12 +254,7 @@ impl Origami {
                     "escape" => {}
                     "backspace" if s.is_empty() => {}
                     k => {
-                        match k {
-                            "backspace" => drop(s.pop()),
-                            "space" => s.push(' '),
-                            k if k.chars().count() == 1 => s.push_str(k),
-                            _ => {}
-                        }
+                        type_into(&mut s, k);
                         self.mode = if cmd { Mode::Command(s) } else { Mode::Search(s) };
                     }
                 }
@@ -668,6 +672,24 @@ mod tests {
         assert!(view.update(cx, |o, _| o.mode == Mode::Command("2".into())));
         cx.simulate_keystrokes("enter");
         assert_eq!(view.update(cx, |o, _| (o.t, o.note.clone())), (2., String::new()));
+    }
+
+    // backspace takes letters off a typed command and, once none are left, leaves the command line; in the settings
+    // search it works the same, and letters pressed with cmd held stay out of it
+    #[gpui::test]
+    fn typing_goes_in_and_comes_out(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = crate::tests::window(cx, "typing", "stack(color(\"#203040\").for(4))");
+        view.update_in(cx, |o, window, _| window.focus(&o.focus));
+        let typed = |cx: &mut gpui::VisualTestContext, keys: &str| {
+            cx.simulate_keystrokes(keys);
+            view.update(cx, |o, _| o.mode.clone())
+        };
+        assert!(typed(cx, ": a space b backspace") == Mode::Command("a ".into()));
+        assert!(typed(cx, "backspace backspace") == Mode::Command(String::new()));
+        assert!(typed(cx, "backspace") == Mode::Normal);
+        view.update(cx, |o, cx| o.tuning(cx));
+        cx.simulate_keystrokes("t a b space w x backspace cmd-j");
+        assert_eq!(view.update(cx, |o, _| o.desk.as_ref().unwrap().query.clone()), "tab w");
     }
 
     // clicking the timecode copies a time that lands on the frame shown, even at high frame rates

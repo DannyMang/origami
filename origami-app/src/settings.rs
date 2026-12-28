@@ -1,7 +1,7 @@
 use crate::{
     Origami, agent, crash,
     feel::{ENTER, Hit, Moved, SLIDE, calm, chip, dull, enter, group, knob, mix, press},
-    keys::named,
+    keys::{named, type_into},
     menu, plug,
     prefs::{COMMANDS, Prefs, TAKEN, caps, chord, chorded, file},
     pulse,
@@ -323,10 +323,8 @@ impl Origami {
             match k.as_str() {
                 "escape" if page.query.is_empty() && page.open.is_empty() => return cx.notify(),
                 "escape" => (page.query, page.open) = (String::new(), ""),
-                "backspace" => drop(page.query.pop()),
-                "space" => page.query.push(' '),
-                k if !held && k.chars().count() == 1 => page.query.push_str(k),
-                _ => {}
+                k if held && k.chars().count() == 1 => {}
+                k => type_into(&mut page.query, k),
             }
         }
         self.desk = Some(page);

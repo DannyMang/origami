@@ -3,6 +3,7 @@ use crate::{
     clip::cut,
     complete::{called, faces},
     feel::{ENTER, enter, lit, press},
+    keys::type_into,
     motion::{ATTRS, Cord, FOLLOWS, Form, Link, Pull, Row, STILL, curve, name, secs},
     ship::hint,
     view::{BAR, BG, BLUE, BORDER, DIM, MUTED, ORANGE, RULER, TEXT, card, tint},
@@ -766,16 +767,13 @@ impl Origami {
         }
         match k {
             "escape" => self.menu = "",
-            "backspace" => drop(self.sift.0.pop()),
-            "space" => self.sift.0.push(' '),
             "enter" => {
                 if let Some(name) = self.shelf().first().filter(|_| !self.sift.0.is_empty()).cloned() {
                     self.face(row, &name);
                 }
                 self.menu = "";
             }
-            k if k.chars().count() == 1 => self.sift.0.push_str(k),
-            _ => {}
+            _ => type_into(&mut self.sift.0, k),
         }
         self.sift.1 = 0.;
         true
