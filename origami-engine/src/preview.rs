@@ -3467,15 +3467,19 @@ mod tests {
                 let was = how();
                 let (fore, mut turned) = (frames(&plain, size), frames(&back, size));
                 turned.reverse();
-                let odd: Vec<_> = (0..96)
-                    .filter(|&k| turned[k] != fore[k])
-                    .map(|k| {
-                        let blank = [&fore[k], &turned[k]].map(|f| f.chunks(4).all(|p| p[..3] == [0; 3]));
-                        let [there, here] = [(&fore, &turned[k]), (&turned, &fore[k])].map(|(all, f)| all.iter().position(|o| o == f));
-                        (k, there, here, blank)
-                    })
-                    .collect();
-                assert!(odd.is_empty(), "{file} {size:?} {odd:?} {was:?} {:?}", how());
+                let far = |a: &[u8], b: &[u8]| a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).max();
+                let odd: Vec<_> = (0..96).filter(|&k| turned[k] != fore[k]).collect();
+                if let Some(&k) = odd.first() {
+                    let now = how();
+                    soft(&plain.clips[0].src);
+                    let easy = frames(&plain, size);
+                    let [gap, there, back] = [(&fore, &turned), (&fore, &easy), (&turned, &easy)].map(|(a, b)| far(&a[k], &b[k]));
+                    panic!(
+                        "{file} {size:?} {} frames from {k} to {:?} differ by up to {gap:?}, forwards {there:?} and backwards {back:?} from software: {was:?} {now:?}",
+                        odd.len(),
+                        odd.last()
+                    );
+                }
                 let mut pv = Preview::default();
                 let mut same = |k: usize| pv.frame(&back, k as f64 / 24., size) == fore[95 - k];
                 assert!([5, 80, 1, 40, 23, 6, 60].into_iter().all(&mut same), "{file} {size:?}");
