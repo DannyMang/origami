@@ -1429,6 +1429,7 @@ impl Preview {
                     ffmpeg()
                         .args(["-v", "error"])
                         .args(share.iter().flat_map(|n| ["-threads", n.as_str()]))
+                        .args(hard(lead).then_some("-xerror"))
                         .args(lead)
                         .args(lean(&file))
                         .args(seek)
@@ -4873,6 +4874,21 @@ mod tests {
             assert!(!probe(&src).0.is_empty() && want.0[0] != want.0[20], "{name}");
             let fail = || KNOWN.lock().unwrap().get_mut(&src).unwrap().0.0 = &["-no_such_option", "videotoolbox_vld"];
             fail();
+            let played = shown();
+            let wrong: Vec<usize> = (0..30).filter(|k| played[*k] != want.0[*k]).collect();
+            assert!(wrong.is_empty() && probe(&src).0.is_empty(), "{name} {wrong:?}");
+            KNOWN.lock().unwrap().remove(&src);
+            probe(&src);
+            KNOWN.lock().unwrap().get_mut(&src).unwrap().0.0 = &[
+                "-bsf:v",
+                "noise=amount='if(gt(n,20),1,1000000000)'",
+                "-hwaccel",
+                "videotoolbox",
+                "-hwaccel_output_format",
+                "videotoolbox_vld",
+                "-threads",
+                "1",
+            ];
             let played = shown();
             let wrong: Vec<usize> = (0..30).filter(|k| played[*k] != want.0[*k]).collect();
             assert!(wrong.is_empty() && probe(&src).0.is_empty(), "{name} {wrong:?}");
