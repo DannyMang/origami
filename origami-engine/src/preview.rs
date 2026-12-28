@@ -3460,8 +3460,22 @@ mod tests {
             );
             assert_eq!(copy.is_none(), slow, "{file}");
             for size in [(64, 36), (32, 18)] {
-                let fore = frames(&plain, size);
-                assert!(frames(&back, size).iter().rev().eq(&fore), "{file} {size:?}");
+                let how = || {
+                    let read = probe(&dir.join(file).to_string_lossy());
+                    (read.0, read.1, origami_lang::lost())
+                };
+                let was = how();
+                let (fore, mut turned) = (frames(&plain, size), frames(&back, size));
+                turned.reverse();
+                let odd: Vec<_> = (0..96)
+                    .filter(|&k| turned[k] != fore[k])
+                    .map(|k| {
+                        let blank = [&fore[k], &turned[k]].map(|f| f.chunks(4).all(|p| p[..3] == [0; 3]));
+                        let [there, here] = [(&fore, &turned[k]), (&turned, &fore[k])].map(|(all, f)| all.iter().position(|o| o == f));
+                        (k, there, here, blank)
+                    })
+                    .collect();
+                assert!(odd.is_empty(), "{file} {size:?} {odd:?} {was:?} {:?}", how());
                 let mut pv = Preview::default();
                 let mut same = |k: usize| pv.frame(&back, k as f64 / 24., size) == fore[95 - k];
                 assert!([5, 80, 1, 40, 23, 6, 60].into_iter().all(&mut same), "{file} {size:?}");
