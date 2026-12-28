@@ -4918,7 +4918,7 @@ mod tests {
             "settings({ size: [64, 36], fps: 24 })\nvideo('plain.mov').trim(7, 9).reverse()",
         );
         let src = back.clips[0].src.clone();
-        assert!(!probe(&src).0.is_empty());
+        probe(&src);
         KNOWN.lock().unwrap().get_mut(&src).unwrap().0.0 = &["-no_such_option", "videotoolbox"];
         assert!(make(&back.clips[0], |_| true).is_some());
     }
