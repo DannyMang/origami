@@ -1555,8 +1555,10 @@ impl Preview {
             }
             let Some(px) = d.feed.as_ref().and_then(|f| f.0.recv().ok()) else {
                 let ended = d.feed.as_ref().is_some_and(|f| f.2) || d.next == d.end;
-                let died = !ended && d.child.take().is_some_and(|mut c| c.wait().is_ok_and(|s| !s.success()));
-                if died && soft(&key.0) {
+                let over = if ended { None } else { d.child.take() }.and_then(|mut c| c.wait().ok());
+                let died = over.is_some_and(|s| !s.success());
+                let broke = over.and_then(|s| s.code()).is_some_and(|c| c != 0);
+                if broke && soft(&key.0) {
                     self.decoders.retain(|(o, _)| o.0 != key.0);
                 }
                 if (ended || (died || via.is_some()) && again) && self.decoder(key, k, d.next, rate, None).is_some() {
@@ -4845,13 +4847,16 @@ mod tests {
             &deep.split(' ').collect::<Vec<_>>(),
         );
         let flat = dir.join("0.mov").to_string_lossy().to_string();
-        let args = ["-v", "error", "-display_rotation", "180", "-i", &flat, "-c", "copy"];
-        assert!(
-            origami_lang::status(ffmpeg().args(args).arg(dir.join("180.mov")))
-                .unwrap()
-                .success()
-        );
-        for name in ["0.mov", "180.mov"] {
+        for (name, turn) in [
+            ("0.mov", &[][..]),
+            ("90.mov", &["-display_rotation", "90"]),
+            ("180.mov", &["-display_rotation", "180"]),
+            ("flip.mov", &["-display_hflip"]),
+        ] {
+            if !turn.is_empty() {
+                let args = [&["-v", "error"], turn, &["-i", &flat, "-c", "copy"]].concat();
+                assert!(origami_lang::status(ffmpeg().args(args).arg(dir.join(name))).unwrap().success());
+            }
             let src = dir.join(name).to_string_lossy().to_string();
             let tl = timeline(30, (64, 36), 1., vec![footage(&src, (64, 36), 1.)]);
             let shown = || {
@@ -4860,6 +4865,7 @@ mod tests {
             };
             let small = || thumb(&src, 0., 64, 36, false).unwrap();
             let want = (shown(), small());
+            assert!(!probe(&src).0.is_empty() && want.0[0] != want.0[20], "{name}");
             let fail = || KNOWN.lock().unwrap().get_mut(&src).unwrap().0.0 = &["-no_such_option", "videotoolbox_vld"];
             fail();
             let played = shown();
@@ -4877,9 +4883,9 @@ mod tests {
             &dir,
             "settings({ size: [64, 36], fps: 24 })\nvideo('long.mov').trim(7, 9).reverse()",
         );
-        probe(&src);
+        assert!(make(&back.clips[0], |_| false).is_none() && !probe(&src).0.is_empty());
         KNOWN.lock().unwrap().get_mut(&src).unwrap().0.0 = &["-no_such_option", "videotoolbox_vld"];
-        assert!(make(&back.clips[0], |_| false).is_none() && make(&back.clips[0], |_| true).is_some());
+        assert!(make(&back.clips[0], |_| true).is_some());
         assert!(probe(&src).0.is_empty());
     }
 

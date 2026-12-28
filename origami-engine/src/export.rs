@@ -81,7 +81,6 @@ fn span(tl: &Timeline, o: &Opts) -> (f64, f64) {
 static ROOMS: AtomicUsize = AtomicUsize::new(0);
 pub(crate) static LIVE: Mutex<Vec<(u32, String, PathBuf)>> = Mutex::new(vec![]);
 thread_local! {
-    static SOFT: Cell<bool> = const { Cell::new(false) };
     pub(crate) static CEASED: Cell<bool> = const { Cell::new(false) };
 }
 const LANES: usize = 16;
@@ -656,7 +655,7 @@ fn graph(
 
 fn command(tl: &Timeline, out: &str, o: &Opts) -> Vec<String> {
     let dir = room();
-    let line = args(tl, out, o, &dir, false);
+    let line = args(tl, out, o, &dir, (false, false));
     let _ = fs::remove_dir(dir);
     line
 }
@@ -683,7 +682,7 @@ fn piece(tl: &Timeline, o: &Opts, dir: &Path, part: (i64, i64)) -> Vec<String> {
     a
 }
 
-fn args(tl: &Timeline, out: &str, o: &Opts, dir: &Path, cut: bool) -> Vec<String> {
+fn args(tl: &Timeline, out: &str, o: &Opts, dir: &Path, (cut, soft): (bool, bool)) -> Vec<String> {
     let ((k, (w, h)), (from, to), pipe) = (sized(tl, o), span(tl, o), piped(tl, o));
     let (codec, tag, fmt) = coding(o, (w, h));
     let (mut a, mut f) = graph(tl, !pipe && !cut, None, from, dir, (k, (w, h)));
@@ -719,7 +718,7 @@ fn args(tl: &Timeline, out: &str, o: &Opts, dir: &Path, cut: bool) -> Vec<String
     let rate = format!("{:.0}", bits * (w * h) as f64 * tl.fps as f64);
     let grade: &[&str] = match o.codec {
         Codec::ProRes => &["-profile:v", "standard"],
-        _ if SOFT.get() && codec == "h264_videotoolbox" => &["-b:v", &rate],
+        _ if soft => &["-b:v", &rate],
         _ => &["-q:v", &q],
     };
     let sound: &[&str] = if o.audio { &sound } else { &["-an"] };
@@ -808,17 +807,15 @@ fn stops(used: Used) -> Vec<String> {
 }
 
 pub fn render(tl: &Timeline, out: &str, o: &Opts, mut progress: impl FnMut(f64)) -> Result<Vec<String>> {
-    let made = encode(tl, out, o, &mut progress);
-    if !made.as_ref().is_err_and(|e| format!("{e:#}").contains("bitrate property: -12900")) {
-        return made;
+    let made = encode(tl, out, o, false, &mut progress);
+    let hard = coding(o, sized(tl, o).1).0 == "h264_videotoolbox";
+    match made {
+        Err(e) if hard && format!("{e:#}").contains("bitrate property: -12900") => encode(tl, out, o, true, progress),
+        made => made,
     }
-    SOFT.set(true);
-    let made = encode(tl, out, o, &mut progress);
-    SOFT.set(false);
-    made
 }
 
-fn encode(tl: &Timeline, out: &str, o: &Opts, mut progress: impl FnMut(f64)) -> Result<Vec<String>> {
+fn encode(tl: &Timeline, out: &str, o: &Opts, soft: bool, mut progress: impl FnMut(f64)) -> Result<Vec<String>> {
     if tl.duration <= 0. {
         bail!("nothing to export: the timeline is empty");
     }
@@ -901,7 +898,7 @@ fn encode(tl: &Timeline, out: &str, o: &Opts, mut progress: impl FnMut(f64)) -> 
     let mut child = start(
         ffmpeg()
             .args(["-v", "error", "-nostats", "-progress", "pipe:1"])
-            .args(args(tl, part, o, &dir, cuts.len() > 1))
+            .args(args(tl, part, o, &dir, (cuts.len() > 1, soft)))
             .stdin(if pipe || cuts.len() > 1 { Stdio::piped() } else { Stdio::null() })
             .stdout(Stdio::piped())
             .stderr(say.try_clone()?),
@@ -1071,7 +1068,6 @@ mod tests {
             let (low, high) = (size(20), size(70));
             assert!(low * 2 < high, "{name}: {low} {high}");
         }
-        assert!(!SOFT.get());
         BARE.set(false);
     }
 

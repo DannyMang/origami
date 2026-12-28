@@ -178,9 +178,9 @@ fn copied(cmd: &mut Command, part: &Path, mut seen: impl FnMut(&str) -> bool) ->
     if let Some(mut t) = tie {
         let _ = (t.kill(), t.wait());
     }
-    match (whole, done?.success()) {
-        (true, true) => Ok(()),
-        (true, false) => Err(io::Error::other("ffmpeg could not copy it")),
+    match (whole, done?.code()) {
+        (true, Some(0)) => Ok(()),
+        (true, Some(_)) => Err(io::Error::other("ffmpeg could not copy it")),
         _ => Err(io::ErrorKind::Interrupted.into()),
     }
 }
