@@ -3205,16 +3205,29 @@ file tone.mov
         );
         let fits = ["c24", "f24", "u24"].map(|f| probe(&dir.join(format!("{f}.mp4")).to_string_lossy()).8.1.is_some());
         assert_eq!(fits, [false, true, false]);
-        for (file, speed) in ["c24", "c30", "f24", "u24"].into_iter().flat_map(|f| [0.5, 1., 2.].map(|v| (f, v))) {
-            for (from, at) in [("0", 0.), ("0.5", 0.5), ("0.316333", 0.317)] {
-                let clip = format!("stack(color('#000').for(3), video('{file}.mp4').trim(0.5, 1.5).speed({speed})");
-                let (mut plain, back) = (
-                    frames(&format!("{clip}.at({from}))")),
-                    frames(&format!("{clip}.reverse().at({at}))")),
-                );
+        for file in ["c24", "c30", "f24", "u24"] {
+            let starts = [("0", 0.), ("0.5", 0.5), ("0.316333", 0.317)];
+            let all: Vec<_> = [0.5, 1., 2.]
+                .into_iter()
+                .flat_map(|v| starts.map(|(from, at)| (v, from, at)))
+                .collect();
+            let row = |back: bool| {
+                let clip = |&(speed, from, at): &(f64, &str, f64)| {
+                    let turn = if back {
+                        format!(".reverse().at({at})")
+                    } else {
+                        format!(".at({from})")
+                    };
+                    format!("stack(color('#000').for(3), video('{file}.mp4').trim(0.5, 1.5).speed({speed}){turn})")
+                };
+                frames(&format!("cat({})", all.iter().map(clip).collect::<Vec<_>>().join(", ")))
+            };
+            let (mut plain, back) = (row(false), row(true));
+            assert_eq!((plain.len(), back.len()), (810, 810));
+            for ((speed, _, at), (plain, back)) in all.iter().zip(plain.chunks_mut(90).zip(back.chunks(90))) {
                 let from = (at * 30_f64).ceil() as usize;
                 plain[from..from + (30. / speed) as usize].reverse();
-                assert_eq!(plain, back, "{clip}");
+                assert_eq!(plain, back, "{file} {speed} {at}");
             }
         }
         let offset = |clip: &str| frames(&format!("stack(color('#000').for(2.1), video('c24.mp4'){clip})"));
