@@ -2879,7 +2879,7 @@ file tone.mov
     // sound pieces that end before the last picture leave the export's sound as long as its picture every time
     #[test]
     fn sound_lasts_as_long_as_the_picture_every_time() {
-        let _tidy = TIDY.write();
+        let _tidy = TIDY.read();
         let dir = scratch("steady-sound");
         let sine = ["-f", "lavfi", "-i", "sine=r=48000:d=4", "-c:a", "aac"];
         film(&dir.join("a.mov"), "testsrc=s=320x180:r=60:d=4", &sine);
