@@ -51,6 +51,7 @@ pub struct Peek {
     tl: Arc<Timeline>,
     t: f64,
     run: Option<(Instant, f64, Option<Player>)>,
+    cued: bool,
     image: Option<Arc<RenderImage>>,
     shown: Option<i64>,
     rough: bool,
@@ -70,6 +71,7 @@ impl Peek {
             tl: Arc::new(tl),
             t: 0.,
             run: None,
+            cued: false,
             image: None,
             shown: None,
             rough: false,
@@ -182,7 +184,7 @@ impl Origami {
     pub fn regard(&mut self, facts: Facts, hold: Hold, cx: &mut Context<Self>) {
         if self.regards(&facts.path) {
             return match self.peek.as_mut().filter(|p| p.hold != Hold::Pinned) {
-                Some(p) => (p.hold, p.run, p.facts) = (Hold::Pinned, None, Some(facts)),
+                Some(p) => (p.hold, p.cued, p.run, p.facts) = (Hold::Pinned, false, None, Some(facts)),
                 None => self.blink(cx),
             };
         }
@@ -265,19 +267,25 @@ impl Origami {
         .detach();
     }
 
-    fn eye(&mut self) {
+    fn eye(&mut self, cx: &mut Context<Self>) {
         let Some(p) = self.peek.as_mut() else { return };
-        p.run = match p.run.take() {
-            Some(_) => None,
-            None => {
-                self.player = None;
-                Some((
-                    Instant::now(),
-                    p.t,
-                    Player::plan(&p.tl, p.t, 1.).and_then(Player::new).ok().inspect(Player::play),
-                ))
-            }
-        };
+        (p.cued, p.run) = (!p.cued && p.run.is_none(), None);
+        if !p.cued {
+            return;
+        }
+        self.player = None;
+        let (tl, job, t) = (p.tl.clone(), p.tl.clone(), p.t);
+        cx.spawn(async move |this, cx| {
+            let plan = async move { Player::plan(&job, t, 1.).and_then(Player::new) };
+            let made = cx.background_executor().spawn(plan).await;
+            this.update(cx, |this, cx| {
+                if let Some(p) = this.peek.as_mut().filter(|p| p.cued && p.t == t && Arc::ptr_eq(&p.tl, &tl)) {
+                    (p.cued, p.run) = (false, Some((Instant::now(), t, made.ok().inspect(Player::play))));
+                    cx.notify();
+                }
+            })
+        })
+        .detach();
     }
 
     fn perch(&self, window: &Window) -> Option<(f32, f32)> {
@@ -306,7 +314,8 @@ impl Origami {
         let Some((left, _)) = self.perch(window) else { return };
         if let Some(p) = self.peek.as_mut() {
             let end = (p.tl.duration - 1. / p.tl.fps.max(1) as f64).max(0.);
-            (p.run, p.t) = (
+            (p.cued, p.run, p.t) = (
+                false,
                 None,
                 (((f32::from(x) - left - 11.) / p.wide()) as f64 * p.tl.duration).clamp(0., end),
             );
@@ -320,7 +329,7 @@ impl Origami {
         let (left, top) = self.perch(window)?;
         let c = self.peek.as_ref()?.tl.clips.first().cloned();
         let sound = c.as_ref().filter(|c| !c.video && c.kind != Kind::Image);
-        let bars: Vec<f32> = match sound.and_then(|c| Some((c, self.asset(c.src.clone(), &c.src, None)?))) {
+        let mut bars: Vec<f32> = match sound.and_then(|c| Some((c, self.asset(c.src.clone(), &c.src, None)?))) {
             Some((c, Asset::Wave(w))) => {
                 let b = (((c.src_in + c.end * c.speed) * 20.) as usize).min(w.len());
                 let part = &w[((c.src_in * 20.) as usize).min(b)..b];
@@ -330,6 +339,9 @@ impl Origami {
             }
             _ => vec![],
         };
+        if c.as_ref().is_some_and(|c| c.reverse) {
+            bars.reverse();
+        }
         let p = self.peek.as_ref()?;
         let (wide, done) = (p.wide(), (p.t / p.tl.duration.max(0.001)) as f32);
         let wave = move |b: Bounds<Pixels>, _, window: &mut Window, _: &mut App| {
@@ -369,8 +381,8 @@ impl Origami {
             .cursor_pointer()
             .hover(|s| s.bg(rgb(DIM)).text_color(rgb(INK)))
             .debug_selector(|| "peek-play".into())
-            .child(if p.run.is_some() { "||" } else { "\u{25b6}" })
-            .on_mouse_down(MouseButton::Left, Self::touch(cx, |this, _, _, _| this.eye()));
+            .child(if p.cued || p.run.is_some() { "||" } else { "\u{25b6}" })
+            .on_mouse_down(MouseButton::Left, Self::touch(cx, |this, _, _, cx| this.eye(cx)));
         let bar = div()
             .h(px(14.))
             .flex()
@@ -490,6 +502,32 @@ mod tests {
         });
         cx.run_until_parked();
         assert!(view.update_in(cx, |o, window, cx| o.peep(window, cx).is_some()));
+    }
+
+    // playing the hover preview prepares its sound without holding up the window, starts once that is done, and
+    // pressing again stops it, also while it is still being prepared
+    #[gpui::test]
+    fn previews_play_once_their_sound_is_ready(cx: &mut gpui::TestAppContext) {
+        let path = crate::tests::scratch("peek-play").join("edit.js");
+        std::fs::write(&path, "color(\"#203040\").for(4)\n").unwrap();
+        let tl = origami_lang::eval(&path, false, footprint).unwrap();
+        let (view, cx) = crate::tests::shown(cx, false, |app, _| app.peek = Some(Peek::new(0, tl)));
+        let press = |cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |o, cx| {
+                o.eye(cx);
+                let p = o.peek.as_ref().unwrap();
+                (p.cued, p.run.is_some())
+            })
+        };
+        let runs = |cx: &mut gpui::VisualTestContext| view.update(cx, |o, _| o.peek.as_ref().unwrap().run.is_some());
+        assert_eq!(press(cx), (true, false));
+        assert_eq!(press(cx), (false, false));
+        cx.run_until_parked();
+        assert!(!runs(cx));
+        assert_eq!(press(cx), (true, false));
+        cx.run_until_parked();
+        assert!(runs(cx));
+        assert_eq!(press(cx), (false, false));
     }
 
     // a triple click on a line that a reload just took away does nothing instead of crashing

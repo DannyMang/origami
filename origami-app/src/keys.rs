@@ -56,7 +56,8 @@ impl Origami {
         if !matches!(c.kind, Kind::Video | Kind::Sound) {
             return format!("{}.for({})", c.label, ((b - a) * 100.).round() / 100.);
         }
-        let src = |t: f64| stamp(c.src_in + (t - c.start) * c.speed);
+        let src = |t: f64| stamp(c.src_in + if c.reverse { c.end - t } else { t - c.start } * c.speed);
+        let (a, b) = if c.reverse { (b, a) } else { (a, b) };
         format!("{}.trim(\"{}\", \"{}\")", c.label, src(a), src(b))
     }
 
@@ -261,7 +262,7 @@ impl Origami {
                     _ if !self.mouse => self.normal(k, window, cx),
                     "f" => self.fullscreen(),
                     "space" => self.toggle(),
-                    "backspace" | "delete" => self.delete(),
+                    "backspace" | "delete" => self.delete(cx),
                     "s" | "S" => self.split(),
                     "t" => self.pen(),
                     "c" => self.comment(),
@@ -317,7 +318,7 @@ impl Origami {
             "k" => self.layer = (self.layer + 1).min(self.under().len().saturating_sub(1)),
             "<" | ">" => self.shift(if k == "<" { -n / f } else { n / f }),
             "space" => self.toggle(),
-            "x" => self.delete(),
+            "x" => self.delete(cx),
             "t" => self.pen(),
             "c" => self.comment(),
             "i" => (self.mouse, self.mode) = (true, Mode::Normal),

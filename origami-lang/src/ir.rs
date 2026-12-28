@@ -104,16 +104,39 @@ impl Val {
     }
 
     pub fn mid(&self, f: f64) -> f64 {
-        let f = f.max(0.);
-        let (a, b) = (self.at(f as usize), self.at(f.ceil() as usize));
-        let jump = match self {
-            Self::Frames(_, _, j) => j.get(j.partition_point(|x| *x <= f.floor())).filter(|x| **x <= f.ceil()),
-            Self::Fixed(_) => None,
+        let Self::Frames(_, s, j) = self else {
+            return self.at(0);
         };
-        match jump {
-            Some(x) if f < *x => a,
-            Some(_) => b,
-            None => a + (b - a) * f.fract(),
+        let last = s.len() - 1;
+        let g = f.clamp(0., last as f64);
+        let (lo, hi) = (g as usize, g.ceil() as usize);
+        let (a, b) = (self.at(lo), self.at(hi));
+        let jump = |i: usize| j.get(j.partition_point(|x| *x <= i as f64)).filter(|x| **x <= (i + 1) as f64);
+        let gain = |i: usize| if jump(i).is_none() { self.at(i + 1) - self.at(i) } else { 0. };
+        let held = match jump(lo).filter(|_| lo < hi) {
+            Some(x) if g < *x => a + lo.checked_sub(1).map_or(0., gain) * g.fract(),
+            Some(_) => b - gain(hi) * (hi as f64 - g),
+            None => a + (b - a) * g.fract(),
+        };
+        let (end, next) = if f < 0. { (0, last.min(1)) } else { (last, last.saturating_sub(1)) };
+        let stays = if f < 0. {
+            j.first().is_some_and(|x| *x < 0.)
+        } else {
+            j.last().is_some_and(|x| *x > last as f64 + 1.)
+        };
+        match jump(end.min(next)) {
+            None if !stays => held + (self.at(end) - self.at(next)) * (f - g).abs().min(1.),
+            _ => held,
+        }
+    }
+
+    pub fn kept(&self, f: f64) -> f64 {
+        match self {
+            Self::Frames(_, s, _) if f < 0. || f > (s.len() - 1) as f64 => {
+                let (low, top) = s.iter().fold((f32::MAX, f32::MIN), |r, v| (r.0.min(*v), r.1.max(*v)));
+                self.mid(f).max(low as f64).min(top as f64)
+            }
+            _ => self.mid(f),
         }
     }
 
@@ -172,6 +195,7 @@ impl Joint {
 
 pub type Bend = (f64, f64, u32);
 pub type Veil = (f64, f64, f64, f64, bool, Bend);
+pub type Dissolve = (f64, f64, f64, f64, bool, u32);
 
 fn even() -> Bend {
     (0.5, 0.5, 0)
@@ -179,6 +203,10 @@ fn even() -> Bend {
 
 fn straight(b: &Bend) -> bool {
     *b == even()
+}
+
+fn bare(h: &(f64, f64)) -> bool {
+    *h == (0., 0.)
 }
 
 fn zero() -> Val {
@@ -221,6 +249,8 @@ pub struct Clip {
     pub src_in: f64,
     #[serde(default = "unit")]
     pub speed: f64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reverse: bool,
     #[serde(default)]
     pub z: u32,
     #[serde(default = "one")]
@@ -233,6 +263,10 @@ pub struct Clip {
     pub fade: (f64, f64),
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub veils: Vec<Veil>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dissolves: Vec<Dissolve>,
+    #[serde(default, skip_serializing_if = "bare")]
+    pub handles: (f64, f64),
     #[serde(default = "even", skip_serializing_if = "straight")]
     pub bend: Bend,
     pub label: String,

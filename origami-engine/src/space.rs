@@ -1,8 +1,8 @@
 use crate::{
     model::metre,
-    place::{grown, held, live, nth, place, seat},
+    place::{grown, held, nth, place, seat, sees},
 };
-use origami_lang::{Clip, Joint, Kind, Timeline, Val};
+use origami_lang::{Clip, Dissolve, Joint, Kind, Timeline, Val};
 
 pub type Mat = [[f64; 4]; 3];
 pub type Flat = [[f64; 3]; 3];
@@ -79,7 +79,7 @@ fn link(j: &Joint, f: f64, (w, h): (f64, f64)) -> Mat {
     let at = |v: &Val| v.mid(f);
     let held = mul(
         &shift(at(&j.x) * w, at(&j.y) * h, at(&j.z) * w),
-        &turn(at(&j.pitch), at(&j.yaw), at(&j.rotate), at(&j.scale)),
+        &turn(at(&j.pitch), at(&j.yaw), at(&j.rotate), j.scale.kept(f)),
     );
     mul(&held, &shift(-j.at[0] * w, -j.at[1] * h, -j.at[2] * w))
 }
@@ -171,7 +171,7 @@ fn fit(tl: &Timeline, (w, h): (f64, f64), spin: &Mat) -> ([f64; 3], f64, f64) {
     )
 }
 
-pub fn eye(tl: &Timeline, t: f64, ahead: f64, (w, h): (f64, f64), look: Option<Look>) -> Eye {
+pub fn eye(tl: &Timeline, by: &[Dissolve], t: f64, ahead: f64, (w, h): (f64, f64), look: Option<Look>) -> Eye {
     if let Some(look) = look {
         let spin = match look {
             Look::Free(yaw, pitch) => turn(pitch, yaw, 0., 1.),
@@ -196,7 +196,7 @@ pub fn eye(tl: &Timeline, t: f64, ahead: f64, (w, h): (f64, f64), look: Option<L
             lens: 0.,
         };
     }
-    let cam = tl.clips.iter().rev().find(|c| c.kind == Kind::Camera && live(c, t));
+    let cam = tl.clips.iter().rev().find(|c| c.kind == Kind::Camera && sees(c, by, t));
     let (lens, to) = (cam.map_or(50., |c| c.size), w / 1920.);
     let zoom = w * lens / 36.;
     let Some(c) = cam else {
@@ -212,7 +212,7 @@ pub fn eye(tl: &Timeline, t: f64, ahead: f64, (w, h): (f64, f64), look: Option<L
     Eye {
         view: inverse(&pose(c, f, (w, h), (0., 0.), false)),
         zoom,
-        focus: c.focus.as_ref().map_or(zoom, |v| v.mid(f) * w),
+        focus: c.focus.as_ref().map_or(zoom, |v| v.kept(f) * w),
         iris: c.aperture * to,
         lens: lens / 25.4 * 72. * to,
     }
@@ -225,7 +225,7 @@ fn spot(e: &Eye, world: &Mat, (u, v): (f64, f64), (w, h): (f64, f64)) -> Option<
 }
 
 pub fn corners(tl: &Timeline, c: &Clip, t: f64, size: (f64, f64), k: f64, look: Option<Look>) -> Option<[(f64, f64); 4]> {
-    framed(&eye(tl, t, 0., size, look), tl, c, t, size, k)
+    framed(&eye(tl, &c.dissolves, t, 0., size, look), tl, c, t, size, k)
 }
 
 pub fn framed(e: &Eye, tl: &Timeline, c: &Clip, t: f64, size: (f64, f64), k: f64) -> Option<[(f64, f64); 4]> {
@@ -236,7 +236,7 @@ pub fn framed(e: &Eye, tl: &Timeline, c: &Clip, t: f64, size: (f64, f64), k: f64
 }
 
 pub fn frustum(tl: &Timeline, t: f64, (w, h): (f64, f64), e: &Eye) -> Vec<[(f64, f64); 2]> {
-    let cam = eye(tl, t, 0., (w, h), None);
+    let cam = eye(tl, &[], t, 0., (w, h), None);
     let world = inverse(&cam.view);
     let seen = |(x, y, z): (f64, f64, f64)| spot(e, &mul(&world, &shift(x, y, z)), (0., 0.), (w, h));
     let frame = [(-1., -1.), (1., -1.), (1., 1.), (-1., 1.)].map(|(x, y)| (x * w / 2., y * h / 2., cam.zoom));
@@ -335,8 +335,8 @@ pub fn drift(path: &[Flat], (w, h): (f64, f64), clip: Option<(f64, f64)>) -> (f6
     };
     let run = |seen: &[(f64, f64)]| seen.windows(2).map(|s| (s[1].0 - s[0].0).hypot(s[1].1 - s[0].1)).sum::<f64>();
     let moved = |(x, y): (f64, f64)| {
-        let (a, seen) = (&path[0], path.iter().map(|m| at(m, x, y)).collect::<Option<Vec<_>>>()?);
-        let ((u, v), right, down) = (seen[0], at(a, x + 1., y)?, at(a, x, y + 1.)?);
+        let (from, seen): (Vec<_>, Vec<_>) = path.iter().filter_map(|m| Some((m, at(m, x, y)?))).unzip();
+        let ((u, v), right, down) = (*seen.first()?, at(from[0], x + 1., y)?, at(from[0], x, y + 1.)?);
         let grain = (right.0 - u).hypot(right.1 - v).max((down.0 - u).hypot(down.1 - v));
         Some(run(&seen) / grain.max(1e-9))
     };
@@ -347,6 +347,15 @@ pub fn drift(path: &[Flat], (w, h): (f64, f64), clip: Option<(f64, f64)>) -> (f6
     let across = spots.iter().filter_map(|p| moved((p.0 * w, p.1 * h))).fold(0., f64::max);
     let within = clip.and_then(|(sw, sh)| ends.iter().map(|p| own((p.0 * sw, p.1 * sh))).collect::<Option<Vec<f64>>>());
     (across, within.map(|all| all.into_iter().fold(0., f64::max)))
+}
+
+pub fn travel(path: &mut [(f64, Option<Flat>)], hops: &[f64], size: (f64, f64), clip: Option<(f64, f64)>) -> Option<(f64, Option<f64>)> {
+    path.sort_by(|a, b| a.0.total_cmp(&b.0));
+    path.chunk_by(|a, b| !hops.iter().any(|h| a.0 < *h && *h <= b.0))
+        .map(|leg| leg.iter().filter_map(|p| p.1).collect::<Vec<Flat>>())
+        .filter(|leg| leg.len() > 1)
+        .map(|leg| drift(&leg, size, clip))
+        .reduce(|a, b| (a.0 + b.0, a.1.zip(b.1).map(|(x, y)| x + y)))
 }
 
 pub fn plane(world: &Mat, e: &Eye, (pw, ph): (usize, usize), (sw, sh): (f64, f64)) -> Option<(Flat, [usize; 4])> {
@@ -377,7 +386,10 @@ pub fn plane(world: &Mat, e: &Eye, (pw, ph): (usize, usize), (sw, sh): (f64, f64
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::{clip, timeline};
+    use crate::{
+        place::{leaps, live},
+        tests::{clip, timeline},
+    };
 
     const FRAME: (f64, f64) = (1920., 1080.);
 
@@ -396,7 +408,7 @@ mod tests {
     }
 
     fn rest() -> Eye {
-        eye(&timeline(30, (1920, 1080), 1., vec![]), 0., 0., FRAME, None)
+        eye(&timeline(30, (1920, 1080), 1., vec![]), &[], 0., 0., FRAME, None)
     }
 
     // without a camera, a clip at depth 0 sits exactly where it would in 2d, and twice as far away it is half as big
@@ -520,6 +532,68 @@ mod tests {
         assert_eq!(arc[1], (arc[0].0, None));
     }
 
+    // a clip that jumps within the shutter counts its travel up to the jump and from it on, not the jump itself,
+    // also when a measured pose or the edge of the shutter sits right on the jump
+    #[test]
+    fn a_jump_in_the_shutter_is_not_travel() {
+        let e = rest();
+        let at = |s: f64, x: f64| {
+            let c = Clip {
+                pos: fixed(x / 1920., 0.5),
+                ..clip("rect", r#","depth":0"#)
+            };
+            (
+                s,
+                plane(&pose(&c, 0., FRAME, (40., 20.), false), &e, (1920, 1080), (40., 20.)).map(|p| p.0),
+            )
+        };
+        let path = || {
+            [
+                at(-0.25, 900.),
+                at(-0.125, 910.),
+                at(-1e-6, 920.),
+                at(0., 100.),
+                at(1e-6, 100.),
+                at(0.125, 110.),
+                at(0.25, 120.),
+            ]
+        };
+        let (split, whole) = (
+            travel(&mut path(), &[0.], FRAME, None).unwrap(),
+            travel(&mut path(), &[], FRAME, None).unwrap(),
+        );
+        assert!((split.0 - 40.).abs() < 1e-6 && (whole.0 - 860.).abs() < 1e-6, "{split:?} {whole:?}");
+        let late = Clip {
+            pos: (Some(Val::Frames(1, vec![0.25, 0.5, 0.75], vec![1.25])), Some(Val::Fixed(0.5))),
+            ..clip("rect", r#","depth":0"#)
+        };
+        assert_eq!(
+            [leaps(&late, 1., 0.5), leaps(&late, 1., 0.4), leaps(&late, 2., 0.5)],
+            [vec![0.25], vec![], vec![]]
+        );
+    }
+
+    // a clip that turns through edge-on in the middle of the shutter still counts the travel on either side of it
+    #[test]
+    fn a_turn_through_edge_on_counts_its_travel() {
+        let e = rest();
+        let turned = |a: f64| {
+            let c = Clip {
+                pos: fixed(0.5, 0.5),
+                yaw: Val::Fixed(a),
+                mid: true,
+                ..clip("rect", r#","depth":0"#)
+            };
+            plane(&pose(&c, 0., FRAME, (300., 200.), false), &e, (1920, 1080), (300., 200.)).map(|p| p.0)
+        };
+        let path: Vec<Flat> = [89.0625, 91.40625, 93.75, 96.09375, 98.4375]
+            .into_iter()
+            .filter_map(turned)
+            .collect();
+        let across = drift(&path, FRAME, None).0;
+        assert!(across > 20., "{across} {}", path.len());
+    }
+
     // a far layer scaled up to keep its framing is drawn at about the size it shows rather than its own size,
     // a small or near one keeps its own size, and a huge near one stays within the largest picture
     #[test]
@@ -556,7 +630,7 @@ mod tests {
         for look in [Look::Top, Look::Front, Look::Side] {
             let (q, cone) = (
                 corners(&tl, &tl.clips[0], 0., FRAME, 1., Some(look)).unwrap(),
-                frustum(&tl, 0., FRAME, &eye(&tl, 0., 0., FRAME, Some(look))),
+                frustum(&tl, 0., FRAME, &eye(&tl, &[], 0., 0., FRAME, Some(look))),
             );
             assert!(
                 q.iter().all(inside) && cone.len() == 8 && cone.iter().flatten().all(inside),
@@ -578,7 +652,15 @@ mod tests {
                 pos: fixed(0.5, 0.5),
                 ..clip("rect", r#","depth":0.5"#)
             };
-            eye(&timeline(30, (1920, 1080), 1., vec![flat, cam]), 0., 0., FRAME, Some(Look::Top)).zoom
+            eye(
+                &timeline(30, (1920, 1080), 1., vec![flat, cam]),
+                &[],
+                0.,
+                0.,
+                FRAME,
+                Some(Look::Top),
+            )
+            .zoom
         };
         assert!((top(400.) / top(50.) - 1.).abs() < 1e-9, "{} {}", top(400.), top(50.));
     }
@@ -591,7 +673,7 @@ mod tests {
             pos: fixed(0.5, 0.5),
             ..clip("rect", r#","depth":0"#)
         };
-        let shot = |cam: Clip| eye(&timeline(30, (1920, 1080), 1., vec![cam]), 0., 0., FRAME, None);
+        let shot = |cam: Clip| eye(&timeline(30, (1920, 1080), 1., vec![cam]), &[], 0., 0., FRAME, None);
         let cam = Clip {
             size: 50.,
             ..clip("camera", r#","depth":-1.3888888888888888"#)

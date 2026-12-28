@@ -37,6 +37,14 @@ pub fn films() -> PathBuf {
     home().join("Library/Caches/Origami/3d")
 }
 
+pub fn backs() -> PathBuf {
+    home().join("Library/Caches/Origami/reverse")
+}
+
+fn turned() -> impl Iterator<Item = PathBuf> {
+    fs::read_dir(backs()).into_iter().flatten().flatten().map(|e| e.path())
+}
+
 pub fn made() -> impl Iterator<Item = PathBuf> {
     fs::read_dir(films()).into_iter().flatten().flatten().map(|e| e.path())
 }
@@ -93,14 +101,15 @@ pub fn memo(key: Option<String>, make: impl FnOnce() -> (String, bool)) -> Strin
 }
 
 pub fn remembered() -> u64 {
-    let films: u64 = made().filter_map(|f| f.metadata().ok()).map(|m| m.len()).sum();
+    let films: u64 = made().chain(turned()).filter_map(|f| f.metadata().ok()).map(|m| m.len()).sum();
     fs::metadata(file()).map_or(0, |m| m.len()) + films
 }
 
 pub fn forget() {
     MEMO.lock().unwrap().clear();
     let _ = fs::remove_file(file());
-    made().for_each(|f| drop(fs::remove_file(f)));
+    let whole = |f: &PathBuf| !f.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'));
+    made().chain(turned().filter(whole)).for_each(|f| drop(fs::remove_file(f)));
 }
 
 pub fn store() {

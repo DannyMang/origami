@@ -1,5 +1,6 @@
 use crate::{
     Origami,
+    clip::cut,
     complete::{called, faces},
     feel::{ENTER, enter, lit, press},
     motion::{ATTRS, Cord, FOLLOWS, Form, Link, Pull, Row, STILL, curve, name, secs},
@@ -415,7 +416,7 @@ impl Origami {
     }
 
     fn lanes(&self, c: &Clip, rows: &[Row], per: f64, cx: &mut Context<Self>) -> Vec<Div> {
-        let (d, pan, z, start, len) = (self.span(), self.pan, c.z, c.start, c.end - c.start);
+        let (d, pan, z, (start, len)) = (self.span(), self.pan, c.z, cut(c));
         let lane = |row: Option<&Row>| {
             let keys = row.and_then(|r| match &r.form {
                 Form::Keyed(keys) => Some((r.name, keys)),

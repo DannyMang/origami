@@ -9,7 +9,8 @@ use crate::{
     voice::{defined, placed},
 };
 use gpui::{AnyElement, ClipboardItem, Context, Window, div, prelude::*, px, rgb};
-use origami_engine::{Preview, opens};
+use origami_engine::{Preview, footprint, opens};
+pub use origami_engine::{between, cut};
 use origami_lang::{Clip, Kind};
 use std::{
     ops::Range,
@@ -60,6 +61,16 @@ pub fn whole(item: &str) -> bool {
 
 pub type Spot = (Range<usize>, Option<Range<usize>>);
 
+pub fn takes(c: &Clip) -> (f64, f64) {
+    let side = |into: bool| {
+        let all = c.dissolves.iter().filter(|v| (v.2 > 0.) == into);
+        all.map(|v| if into { v.2 - c.handles.0 } else { v.3 - c.handles.1 })
+            .sum::<f64>()
+            .max(0.)
+    };
+    (side(true), side(false))
+}
+
 fn passed<'a>(line: &'a str, name: &'a str) -> impl Iterator<Item = Range<usize>> + 'a {
     let word = |c: char| c.is_alphanumeric() || "_$".contains(c);
     let starts = line
@@ -91,6 +102,41 @@ fn gap(line: &str, item: Range<usize>) -> Range<usize> {
         true => head - 1..item.end,
         false => item.start..line.len() - line[item.end..].trim_start_matches([',', ' ']).len(),
     }
+}
+
+fn mixer(item: &str) -> bool {
+    let item = plain(item);
+    item.starts_with("dissolve(") && item.ends_with(')') && item.matches('(').count() == 1
+}
+
+fn meant<'a>(lines: &'a [String], line: &'a str) -> &'a str {
+    let item = plain(line.split("//").next().unwrap_or_default());
+    let body = lines.iter().find(|l| named(l) == Some(item)).and_then(|l| l.split_once('='));
+    body.map_or(item, |b| plain(b.1))
+}
+
+pub fn joined(lines: &[String], (rows, span): Spot) -> Vec<Spot> {
+    let Some(s) = span else {
+        let item = |i: &usize| {
+            let item = meant(lines, &lines[*i]);
+            !item.is_empty() && !item.starts_with("sound(")
+        };
+        let mixes = |i: usize| mixer(meant(lines, &lines[i])).then_some((i..i + 1, None));
+        let before = (0..rows.start).rev().find(item).and_then(mixes);
+        let after = (rows.end..lines.len()).find(item).and_then(mixes);
+        return after.into_iter().chain([(rows, None)]).chain(before).collect();
+    };
+    let line = &lines[rows.start];
+    let head = line[..s.start].trim_end().strip_suffix(',').map_or("", str::trim_end);
+    let before = head
+        .rfind("dissolve(")
+        .filter(|i| mixer(&head[*i..]) && head[..*i].trim_end().ends_with([',', '(']));
+    let tail = line[s.end..].trim_start().strip_prefix(',').map_or("", str::trim_start);
+    let after = tail
+        .find(')')
+        .filter(|i| mixer(&tail[..=*i]))
+        .map(|i| line.len() - tail.len() + i + 1);
+    vec![(rows, Some(before.unwrap_or(s.start)..after.unwrap_or(s.end)))]
 }
 
 pub fn put(lines: &mut Vec<String>, (rows, span): &Spot, items: Vec<Vec<String>>) {
@@ -153,7 +199,7 @@ pub fn set(lines: &mut [String], line: u32, op: &str, arg: impl Fn(&str) -> Stri
 impl Origami {
     pub fn usage(&mut self, verb: &str) -> Option<(Clip, Spot, String)> {
         self.note.clear();
-        let c = self.focused()?.clone();
+        let c = between(self.focused()?);
         self.used(c, verb)
     }
 
@@ -267,14 +313,16 @@ impl Origami {
 
     fn cuts(&self, c: &Clip, seq: bool) -> Option<(f64, f64, f64, f64)> {
         let (a, b) = (c.src_in, c.src_in + (c.end - c.start) * c.speed);
-        let m = ((a + (self.t - c.start) * c.speed) * 1e3).round() / 1e3;
+        let past = if c.reverse { c.end - self.t } else { self.t - c.start };
+        let m = ((a + past * c.speed) * 1e3).round() / 1e3;
+        let by = if c.reverse { b - m } else { m - a } / c.speed;
         let inside = c.start < self.t && self.t < c.end;
         match c.kind {
             Kind::Video if inside => Preview::seam(c, self.t, self.tl.fps, seq),
-            Kind::Sound if inside => Some((m, m, ((m - a) / c.speed * 1e3).round() / 1e3, b)),
+            Kind::Sound if inside => Some((m, m, (by * 1e3).round() / 1e3, b)),
             _ => None,
         }
-        .filter(|(m, s, _, end)| m - a >= 0.04 && end - s >= 0.04)
+        .filter(|(m, s, _, end)| m - a >= 0.04 - 1e-9 && end - s >= 0.04 - 1e-9)
     }
 
     fn part(&self, c: &Clip) -> Option<f64> {
@@ -318,28 +366,44 @@ impl Origami {
     }
 
     pub fn split(&mut self) {
+        let (lead, tail) = self.focused().map_or((0., 0.), takes);
         let Some((c, spot, _)) = self.usage("split") else { return };
         let item = self.lift(&spot);
         let n = item.len() as u32;
         let seq = c.video && link(&item, n, "at").is_none() && nest(&self.before(&spot)) == Some(true);
         let len = c.end - c.start;
+        let mixed = |by: f64| by < lead - 1e-9 || len - by < tail - 1e-9;
+        let held = format!("a dissolve uses that part of {}: split it outside the dissolve", c.label);
         if let Some(by) = self.part(&c) {
+            if mixed(by) {
+                return self.note = held;
+            }
             return self.echo(&c, spot, by, "split", |first, next| {
                 set(first, n, "for", |_| short(by));
                 set(next, n, "for", |_| short(len - by));
             });
         }
         let Some((m, s, by, end)) = self.cuts(&c, seq) else {
-            return self.note = "put the playhead inside the clip to split it".into();
+            let turned = c.reverse && c.start < self.t && self.t < c.end;
+            return self.note = match turned {
+                true => "a reversed clip can't be split here, move the playhead a little and split again",
+                false => "put the playhead inside the clip to split it",
+            }
+            .into();
         };
         if link(&item, n, "for").is_some() {
             return self.note = format!("{} is held with .for( ), edit the script to split it", c.label);
         }
+        if mixed(by) {
+            return self.note = held;
+        }
         let open = places(end) > 3 && (end - c.total).abs() < 1e-9;
         let tail = if open { exact(s) } else { format!("{}, {}", exact(s), exact(end)) };
+        let head = format!("{}, {}", exact(c.src_in), exact(m));
+        let (one, two) = if c.reverse { (tail, head) } else { (head, tail) };
         self.echo(&c, spot, by, "split", |first, next| {
-            set(next, n, "trim", |_| tail.clone());
-            set(first, n, "trim", |_| format!("{}, {}", exact(c.src_in), exact(m)));
+            set(next, n, "trim", |_| two.clone());
+            set(first, n, "trim", |_| one.clone());
         });
         let at = c.start + by;
         if self.note.is_empty() && ((at - self.t) * self.tl.fps as f64).abs() >= 1. {
@@ -353,16 +417,41 @@ impl Origami {
         }
     }
 
+    pub fn remove(&mut self, c: &Clip, spot: Spot, cx: &mut Context<Self>) {
+        let (was, mut lines, name) = (self.lines.clone(), self.lines.clone(), c.name());
+        for spot in if c.video { joined(&lines, spot) } else { vec![spot] } {
+            put(&mut lines, &spot, vec![]);
+        }
+        if self.tl.clips.iter().all(|c| c.dissolves.is_empty()) {
+            return self.change(|this| this.lines = lines);
+        }
+        let (script, src) = (self.script.clone(), lines.join("\n"));
+        cx.spawn(async move |this, cx| {
+            let stops = async move { origami_lang::peek(&script, &src, footprint).err() };
+            let stops = cx.background_executor().spawn(stops).await;
+            this.update(cx, |this, cx| {
+                match stops.map(|e| e.to_string()).filter(|e| e.contains("dissolve")) {
+                    _ if this.lines == lines => {}
+                    _ if this.lines != was => this.note = format!("{name} stays, the script changed meanwhile"),
+                    Some(why) => this.note = format!("{name} stays, the script would stop without it: {why}"),
+                    None => this.change(|this| this.lines = lines),
+                }
+                cx.notify();
+            })
+        })
+        .detach();
+    }
+
     pub fn copy(&mut self, cut: bool, cx: &mut Context<Self>) {
         let verb = if cut { "cut" } else { "copy" };
-        let Some((_, spot, item)) = self.usage(verb).filter(|(c, ..)| !(cut && self.alone(c, verb))) else {
+        let Some((c, spot, item)) = self.usage(verb).filter(|(c, ..)| !(cut && self.alone(c, verb))) else {
             return;
         };
         let packed = packed(&self.lines, &item, self.script.parent().unwrap_or(Path::new("")));
         cx.write_to_clipboard(ClipboardItem::new_string_with_json_metadata(item.clone(), (&self.script, packed)));
         (self.note, self.copied) = (format!("copied {item}"), item);
         if cut {
-            self.change(|this| put(&mut this.lines, &spot, vec![]));
+            self.remove(&c, spot, cx);
         }
     }
 
@@ -405,7 +494,8 @@ impl Origami {
                 let line = line.child(label).child(hint);
                 self.tool(line, cx, move |t, _, cx| f(t, cx))
             };
-        let whole = self.cuts(c, true).is_none() && self.part(c).is_none();
+        let within = c.start < self.t && self.t < c.end && matches!(c.kind, Kind::Video | Kind::Sound);
+        let whole = !within && self.part(c).is_none();
         let items = vec![
             row("Split at playhead", "S", whole.then_some(DIM), cx, |t, _| t.split()),
             row("Cut", "\u{2318}X", None, cx, |t, cx| t.copy(true, cx)),
@@ -413,7 +503,7 @@ impl Origami {
             row("Paste at playhead", "\u{2318}V", None, cx, |t, cx| t.lay(cx)),
             row("Duplicate", "\u{2318}D", None, cx, |t, _| t.twin()),
             div().id("rule").h(px(1.)).my_1().bg(rgb(BORDER)),
-            row("Delete", "\u{232b}", Some(RED), cx, |t, _| t.delete()),
+            row("Delete", "\u{232b}", Some(RED), cx, |t, cx| t.delete(cx)),
         ];
         let (w, h) = (f32::from(window.viewport_size().width), f32::from(window.viewport_size().height));
         let (x, y) = (f32::from(self.pin.x).min(w - 228.), f32::from(self.pin.y));
@@ -472,7 +562,7 @@ mod tests {
             "copy" => o.copy(false, cx),
             "cut" => o.copy(true, cx),
             "lay" => o.lay(cx),
-            _ => o.delete(),
+            _ => o.delete(cx),
         }
     }
 
@@ -604,7 +694,10 @@ mod tests {
     }
 
     // split, duplicate, copy, cut, paste and delete change the script the way you would by hand and keep clip times,
-    // and a clip that cannot be changed safely is left alone with a reason
+    // a clip that cannot be changed safely is left alone with a reason, and a removed clip takes the dissolves beside it
+    // along, past comments, blank lines and sounds, while a removed sound leaves the dissolve beside it; beside one, a
+    // film that does not state its length splits where any other does; the check runs off the main thread, and a line
+    // typed while it runs is kept and the clip stays
     #[gpui::test]
     fn shapes(cx: &mut TestAppContext) {
         let (view, cx) = open(cx, "shapes");
@@ -623,6 +716,7 @@ mod tests {
                     (o.sel, o.t) = (Some(*z), *t);
                     act(o, verb, cx);
                 });
+                cx.run_until_parked();
             }
             let spans = sync(&view, cx);
             view.update(cx, |o, _| (o.lines[2..].join("\n"), spans, o.past.len(), o.note.clone()))
@@ -709,6 +803,146 @@ mod tests {
         let want = "  v.trim(0.000, 1.266),\n  v.trim(1.266, 3.000),\n  v.trim(5, 6),";
         assert!(got.0.contains(want), "{}", got.0);
         assert_eq!(got.1, [(0., 1.266), (1.266, 3.), (3., 4.)]);
+        let mixed = "cat(\n  v.trim(0, 4),\n  dissolve(),\n  v.trim(4, 6),\n)";
+        let got = run(cx, mixed, &[("split", 1, 5.)]);
+        let want = "cat(\n  v.trim(0, 4),\n  dissolve(),\n  v.trim(4.000, 5.000),\n  v.trim(5.000, 6.000),\n)";
+        assert_eq!((got.0.as_str(), got.3.as_str()), (want, ""));
+        assert_eq!(got.1, [(0., 4.5), (3.5, 5.), (5., 6.)]);
+        let piped = [
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=black:s=64x64:r=30:d=10",
+            "-f",
+            "matroska",
+            "-",
+        ];
+        let piped = origami_lang::output(origami_lang::ffmpeg().args(piped)).unwrap().stdout;
+        fs::write(view.update(cx, |o, _| o.script.with_file_name("v.mkv")), piped).unwrap();
+        let bare = DEF.replace(".mp4", ".mkv");
+        let got = run(cx, &format!("{bare}{mixed}"), &[("split", 1, 5.)]);
+        assert_eq!(view.update(cx, |o, _| o.tl.clips[0].total), 0.);
+        assert_eq!((got.0.as_str(), got.3.as_str()), (want, ""));
+        let got = run(cx, mixed, &[("twin", 0, 1.)]);
+        let want = "cat(\n  v.trim(0, 4),\n  v.trim(0, 4),\n  dissolve(),\n  v.trim(4, 6),\n)";
+        assert_eq!((got.0.as_str(), got.3.as_str()), (want, ""));
+        assert_eq!(got.1, [(0., 4.), (4., 8.5), (7.5, 10.)]);
+        let got = run(cx, mixed, &[("delete", 0, 1.)]);
+        assert_eq!((got.0.as_str(), got.3.as_str()), ("cat(\n  v.trim(4, 6),\n)", ""));
+        assert_eq!(got.1, [(0., 2.)]);
+        let three = "cat(\n  v.trim(0, 2),\n  dissolve(),\n  v.trim(2, 4),\n  dissolve(0.5),\n  v.trim(4, 6),\n)";
+        for verb in ["delete", "cut"] {
+            let got = run(cx, three, &[(verb, 1, 3.)]);
+            assert_eq!(got.0, "cat(\n  v.trim(0, 2),\n  v.trim(4, 6),\n)", "{verb}");
+            assert_eq!(got.1, [(0., 2.), (2., 4.)], "{verb}");
+            let got = run(cx, three, &[(verb, 2, 5.)]);
+            assert_eq!(got.0, "cat(\n  v.trim(0, 2),\n  dissolve(),\n  v.trim(2, 4),\n)", "{verb}");
+            let flat = "cat(v.trim(0, 2), dissolve(), v.trim(2, 4), dissolve(0.5), v.trim(4, 6))";
+            let got = run(cx, flat, &[(verb, 1, 3.)]);
+            assert_eq!(got.0, "cat(v.trim(0, 2), v.trim(4, 6))", "{verb}");
+            let got = run(cx, flat, &[(verb, 0, 1.)]);
+            assert_eq!(got.0, "cat(v.trim(2, 4), dissolve(0.5), v.trim(4, 6))", "{verb}");
+            let got = run(cx, flat, &[(verb, 2, 5.)]);
+            assert_eq!(got.0, "cat(v.trim(0, 2), dissolve(), v.trim(2, 4))", "{verb}");
+        }
+        let gone = "cat(\n  v.trim(0, 2),\n  v.trim(4, 6),\n)";
+        for (src, z, want) in [
+            (
+                three.replace("  v.trim(2, 4)", "  // b-roll\n  v.trim(2, 4)"),
+                1,
+                gone.replace("  v.trim(4", "  // b-roll\n  v.trim(4"),
+            ),
+            (
+                three.replace("  v.trim(2, 4)", "\n  v.trim(2, 4)"),
+                1,
+                gone.replace("  v.trim(4", "\n  v.trim(4"),
+            ),
+            (
+                three
+                    .replace("dissolve(),", "dissolve(), // soft")
+                    .replace("(0.5),", "(0.5), // softer"),
+                1,
+                gone.into(),
+            ),
+            (
+                three.replace("  v.trim(2, 4)", "  a,\n  v.trim(2, 4)"),
+                2,
+                gone.replace("  v.trim(4", "  a,\n  v.trim(4"),
+            ),
+            (
+                three.replace("  dissolve(0.5),\n  v.trim(4, 6)", "  a"),
+                1,
+                "cat(\n  v.trim(0, 2),\n  a,\n)".into(),
+            ),
+            (
+                three
+                    .replace("dissolve(0.5)", "d")
+                    .replace("dissolve()", "d")
+                    .replace("cat(", "const v = video(\"v.mp4\")\nconst d = dissolve()\ncat("),
+                1,
+                gone.into(),
+            ),
+        ] {
+            let got = run(cx, &src, &[("delete", z, 3.)]);
+            assert_eq!((got.0, got.2, got.3.as_str()), (want, 1, ""), "{src}");
+        }
+        for (src, want) in [
+            (three.replace("  v.trim(2, 4)", "  a,\n  v.trim(2, 4)"), three),
+            (three.replace("  v.trim(4, 6)", "  a,\n  v.trim(4, 6)"), three),
+            (
+                "cat(v.trim(0, 2), dissolve(), a, v.trim(2, 4))".into(),
+                "cat(v.trim(0, 2), dissolve(), v.trim(2, 4))",
+            ),
+        ] {
+            run(cx, &src, &[]);
+            let z = view.update(cx, |o, _| o.tl.clips.iter().find(|c| !c.video).unwrap().z);
+            let got = run(cx, &src, &[("delete", z, 1.)]);
+            assert_eq!((got.0.as_str(), got.2, got.3.as_str()), (want, 1, ""), "{src}");
+        }
+        run(cx, three, &[]);
+        view.update(cx, |o, cx| {
+            o.sel = Some(1);
+            act(o, "delete", cx);
+            o.lines.push("// typed".into());
+        });
+        cx.run_until_parked();
+        view.update(cx, |o, _| {
+            assert_eq!(o.lines[2..].join("\n"), format!("{three}\n// typed"));
+            assert_eq!(o.note, "v stays, the script changed meanwhile");
+        });
+        let short = "cat(\n  v.trim(0, 2),\n  dissolve(),\n  cat(\n    v.trim(2, 2.3),\n    v.trim(3, 3.6),\n    v.trim(4, 4.3),\n  ),\n  dissolve(),\n  v.trim(4, 6),\n)";
+        for verb in ["delete", "cut"] {
+            let got = run(cx, short, &[(verb, 2, 2.5)]);
+            assert_eq!((got.0.as_str(), got.2), (short, 0), "{verb}");
+            assert!(
+                got.3
+                    .contains(" stays, the script would stop without it: line 10: dissolve(1) takes 0.5 seconds of a group"),
+                "{}",
+                got.3
+            );
+        }
+        let stills = "cat(\n  v.trim(0, 2),\n  dissolve(),\n  text(\"b\").for(2),\n  dissolve(),\n  v.trim(4, 6),\n)";
+        for at in [2.3, 3.7] {
+            let got = run(cx, stills, &[("split", 1, at)]);
+            assert_eq!(
+                (got.0.as_str(), got.3.as_str()),
+                (stills, "a dissolve uses that part of b: split it outside the dissolve")
+            );
+        }
+        let got = run(cx, stills, &[("split", 1, 3.)]);
+        assert!(
+            got.0.contains("  text(\"b\").for(1),\n  text(\"b\").for(1),\n") && got.3.is_empty(),
+            "{} {}",
+            got.0,
+            got.3
+        );
+        let got = run(cx, mixed, &[("split", 1, 4.25)]);
+        assert_eq!(
+            (got.0.as_str(), got.3.as_str()),
+            (mixed, "a dissolve uses that part of v: split it outside the dissolve")
+        );
         let got = run(
             cx,
             "cat(\n  v.trim(0, 2).speed(0.5),\n  v.trim(5, 6),\n)",
@@ -716,6 +950,23 @@ mod tests {
         );
         assert_eq!(got.1, [(0., 1.), (1., 4.), (4., 5.)]);
         assert_eq!(got.3, "split at 0:01.00, the nearest cut that keeps every frame");
+        let got = run(cx, "cat(\n  v.trim(0, 4).reverse(),\n  v.trim(5, 6),\n)", &[("split", 0, 1.)]);
+        let want = "  v.trim(3.000, 4.000).reverse(),\n  v.trim(0.000, 3.000).reverse(),\n  v.trim(5, 6),";
+        assert!(got.0.contains(want), "{}", got.0);
+        assert_eq!(got.1, [(0., 1.), (1., 4.), (4., 5.)]);
+        let got = run(
+            cx,
+            "cat(\n  v.trim(1, 5).reverse(),\n  dissolve(),\n  v.trim(5, 9).reverse(),\n)",
+            &[("split", 0, 1.), ("split", 2, 6.)],
+        );
+        let want = "  v.trim(4.000, 5.000).reverse(),\n  v.trim(1.000, 4.000).reverse(),\n  dissolve(),\n  v.trim(7.000, 9.000).reverse(),\n  v.trim(5.000, 7.000).reverse(),";
+        assert!(got.0.contains(want) && got.3.is_empty(), "{} {}", got.0, got.3);
+        let got = run(cx, "stack(\n  a.trim(0, 6).reverse().at(1),\n  v\n)", &[("split", 0, 3.)]);
+        let want = "  a.trim(4.000, 6.000).reverse().at(1),\n  a.trim(0.000, 4.000).reverse().at(3),";
+        assert!(got.0.contains(want), "{}", got.0);
+        let back = "stack(\n  a.trim(0, 6).reverse().at(1),\n  v\n)";
+        let moved = "a reversed clip can't be split here, move the playhead a little and split again";
+        same(run(cx, back, &[("split", 0, 1.02)]), back, moved);
         let bare = "cat(\n  v.trim(0, 2),\n  v\n)";
         let got = run(cx, bare, &[("split", 1, 6.)]);
         assert_eq!(
@@ -989,6 +1240,55 @@ mod tests {
         assert_eq!(view.update(cx, |o, _| o.lines.clone()), lines);
         cx.simulate_keystrokes("s");
         assert_eq!(view.update(cx, |o, _| o.lines[4].clone()), "    v.trims(0, 4),");
+    }
+
+    // footage can be split where a piece is exactly 0.04 seconds of it, the shortest a split may leave: the first
+    // piece, and either piece of a reversed clip
+    #[gpui::test]
+    fn splits_leave_the_shortest_piece(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, "shortest");
+        let dir = view.update(cx, |o, _| o.script.parent().unwrap().to_path_buf());
+        crate::tests::film(&dir.join("w.mp4"), "color=black:s=64x64:r=25:d=10", &[]);
+        for (z, frame, whole, cut) in [
+            (
+                0,
+                1.,
+                "w.trim(0.2, 3.95).speed(1.5)",
+                "w.trim(0.200, 0.240).speed(1.5),\n  w.trim(0.240, 3.950).speed(1.5)",
+            ),
+            (
+                1,
+                10.,
+                "w.trim(0.063, 5.063).speed(2)",
+                "w.trim(0.063, 0.103).speed(2),\n  w.trim(0.103, 5.063).speed(2)",
+            ),
+        ] {
+            let lead = if z == 0 { "" } else { "  color(\"#fff\").for(0.15),\n" };
+            let code = |item: &str| format!("settings({{ fps: 60 }})\nconst w = video(\"w.mp4\")\ncat(\n{lead}  {item}\n)");
+            view.update(cx, |o, _| o.lines = code(whole).lines().map(String::from).collect());
+            sync(&view, cx);
+            view.update(cx, |o, _| {
+                (o.t, o.sel) = (frame / 60., Some(z));
+                o.split();
+                assert_eq!((o.lines.join("\n"), o.note.as_str()), (code(cut), ""));
+            });
+            assert_eq!(sync(&view, cx).len(), z as usize + 2);
+        }
+        let code = |item: &str| format!("settings({{ fps: 25 }})\nconst w = video(\"w.mp4\")\ncat(\n  {item}\n)");
+        for (frame, cut) in [
+            (1., "w.trim(3.160, 3.200).reverse(),\n  w.trim(0.200, 3.160).reverse()"),
+            (74., "w.trim(0.240, 3.200).reverse(),\n  w.trim(0.200, 0.240).reverse()"),
+        ] {
+            let whole = code("w.trim(0.2, 3.2).reverse()");
+            view.update(cx, |o, _| o.lines = whole.lines().map(String::from).collect());
+            sync(&view, cx);
+            view.update(cx, |o, _| {
+                (o.t, o.sel) = (frame / 25., Some(0));
+                o.split();
+                assert_eq!((o.lines.join("\n"), o.note.as_str()), (code(cut), ""));
+            });
+            assert_eq!(sync(&view, cx).len(), 2);
+        }
     }
 
     // splitting a clip that starts half a frame in puts the cut on the frame under the playhead

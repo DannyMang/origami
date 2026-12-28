@@ -81,8 +81,8 @@ pub fn watch(pid: u32) -> Watch {
         thread::spawn(|| {
             loop {
                 thread::sleep(STILL / 8);
-                let quiet = QUIET.lock().unwrap_or_else(PoisonError::into_inner);
-                quiet.iter().filter(|q| q.1.elapsed() > STILL).for_each(|q| {
+                let mut quiet = QUIET.lock().unwrap_or_else(PoisonError::into_inner);
+                quiet.extract_if(.., |q| q.1.elapsed() > STILL).for_each(|q| {
                     LOST.fetch_add(1, Relaxed);
                     stop(q.0)
                 });
@@ -94,6 +94,11 @@ pub fn watch(pid: u32) -> Watch {
 }
 
 impl Watch {
+    pub fn stopped(&self) -> bool {
+        let quiet = QUIET.lock().unwrap_or_else(PoisonError::into_inner);
+        !quiet.iter().any(|q| q.0 == self.0)
+    }
+
     pub fn beat(&self) {
         let mut quiet = QUIET.lock().unwrap_or_else(PoisonError::into_inner);
         quiet.iter_mut().filter(|q| q.0 == self.0).for_each(|q| q.1 = Instant::now());

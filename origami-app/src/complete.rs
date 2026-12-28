@@ -113,7 +113,7 @@ pub fn fits(method: &str, kind: Option<&str>) -> bool {
         Some("Video" | "Audio" | "Shape") if ["shown", "each"].contains(&method) => false,
         Some(k) if method == "merge" && k != "Group" => false,
         Some("Audio") => at(method) < at("scale"),
-        Some("Shape" | "Text") => !["trim", "speed", "volume", "mute"].contains(&method),
+        Some("Shape" | "Text") => !["trim", "speed", "reverse", "volume", "mute"].contains(&method),
         _ => true,
     }
 }
@@ -412,7 +412,7 @@ mod tests {
         let on = |src: &str| {
             at(src)
                 .iter()
-                .any(|n| ["trim", "speed", "volume", "mute", "shown", "each"].contains(&n.as_str()))
+                .any(|n| ["trim", "speed", "reverse", "volume", "mute", "shown", "each"].contains(&n.as_str()))
         };
         assert!(!on("rect(4, 4).") && !on("const l = line(0, 0, 1, 1)\nl.for(2).") && at("rect(4, 4).").contains(&"rotate".to_string()));
         assert_eq!(at("x.").len(), DEFS.iter().filter(|d| d.method).count());

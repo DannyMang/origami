@@ -1,4 +1,4 @@
-use crate::{corners, diff, footprint, place, seat};
+use crate::{between, corners, diff, footprint, place, place::nth, seat};
 use anyhow::Result;
 use origami_lang::{Clip, Kind, Timeline, load, save, sha};
 use serde::{Deserialize, Serialize};
@@ -146,7 +146,7 @@ pub fn under(tl: &Timeline, t: f64, (x, y): (f64, f64)) -> Vec<&Clip> {
     let size = (tl.size.0 as f64, tl.size.1 as f64);
     let at = (x * size.0, y * size.1);
     let flat = |c: &Clip| {
-        let i = ((t - c.start) * tl.fps as f64).round() as usize;
+        let i = nth(c, t, tl.fps as f64) as usize;
         let ((tw, th, ..), q) = (place(c, size, 1.), c.scale.at(i) / c.scale.max());
         inside((seat(c, size, (tw, th), i as f64), (tw * q, th * q), c.rotate.at(i)), at)
     };
@@ -168,7 +168,9 @@ pub fn anchor(n: &mut Note, tl: &Timeline, base: bool) {
         return;
     };
     (n.home, n.col, n.kind, n.label) = (Some(c.home), Some(c.col), Some(c.kind), Some(c.label.clone()));
-    n.within = Some(milli(c.src_in + (n.t - c.start) * c.speed));
+    let c = between(c);
+    let since = if c.reverse { c.end - n.t } else { n.t - c.start };
+    n.within = Some(milli(c.src_in + since * c.speed));
 }
 
 pub fn find<'a>(n: &Note, tl: &'a Timeline) -> Option<(&'a Clip, f64)> {
@@ -179,7 +181,9 @@ pub fn find<'a>(n: &Note, tl: &'a Timeline) -> Option<(&'a Clip, f64)> {
         .filter(|c| c.home == home && c.col == col && Some(c.kind) == n.kind && c.speed != 0.);
     let last = 1. / tl.fps.max(1) as f64;
     let seat = |c: &'a Clip| {
-        let raw = c.start + (within - c.src_in) / c.speed;
+        let own = between(c);
+        let since = (within - own.src_in) / c.speed;
+        let raw = if c.reverse { own.end - since } else { own.start + since };
         let t = raw.clamp(c.start, (c.end - last).max(c.start));
         (c, t, (t - raw).abs(), (t - n.t).abs())
     };
@@ -336,7 +340,7 @@ pub fn before(n: &Note, round: &Round, now: &[String], script: &Path) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::{scratch, script};
+    use crate::tests::{film, scratch, script};
 
     const EDIT: &str = "const sky = color(\"#203040\").for(4)\nconst a = text(\"one\").pos(0.2, 0.2).for(2), b = text(\"two\").pos(0.2, 0.2).at(2).for(2)\nstack(sky, a, b,\n  rect(200, 100).pos(0.6, 0.6).rotate(45).for(4))";
 
@@ -399,6 +403,29 @@ mod tests {
         let now = script(&dir, &cut);
         assert_eq!(follow(&mut notes, &lines(&gone), &lines(&cut), &now), [1]);
         assert_eq!((notes[0].home, notes[0].t, notes.len()), (None, 1.5, 2));
+    }
+
+    // a note stays on its moment of a reversed video when either end is trimmed, and stays put when a dissolve is added
+    // before its clip, also when it sits inside the dissolve
+    #[test]
+    fn notes_keep_to_reversed_and_dissolved_clips() {
+        let dir = scratch("notes-turned");
+        film(&dir.join("v.mp4"), "color=red:s=64x36:r=30:d=4", &["-c:v", "mpeg4"]);
+        let moved = |old: &str, new: &str, t: f64| {
+            let mut notes = vec![at(&script(&dir, old), t, 0.5, 0.5)];
+            assert!(follow(&mut notes, &lines(old), &lines(new), &script(&dir, new)).is_empty());
+            (notes[0].within, notes[0].t)
+        };
+        let played = |from: &str, to: &str| format!("video('v.mp4').trim({from}, {to}).reverse()");
+        assert_eq!(moved(&played("1", "3"), &played("1", "2.8"), 0.5), (Some(2.5), 0.3));
+        assert_eq!(moved(&played("1", "3"), &played("1.5", "3"), 0.5), (Some(2.5), 0.5));
+        let (cut, mixed) = (
+            "cat(text('a').for(2), text('b').for(2))",
+            "cat(text('a').for(2), dissolve(), text('b').for(2))",
+        );
+        assert_eq!(moved(cut, mixed, 3.), (Some(1.), 3.));
+        assert_eq!(moved(mixed, mixed, 1.7), (Some(-0.3), 1.7));
+        assert_eq!(moved(mixed, cut, 3.), (Some(1.), 3.));
     }
 
     // of several changed lines the one that keeps its name is followed, and only while it makes the same kind of clip

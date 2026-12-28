@@ -8,6 +8,24 @@ What changed in each version of Origami. The launch screen shows the version you
 
 - An Assets tab beside the script lists the project's videos, sounds, pictures and captions, as Compact, Detailed or Gallery. Rest on one to preview it, drag it onto the timeline to use it, and drop files from Finder on the list, or use Import…, to copy them into the project. Each file shows how much of it is copied. See [Assets](editor.html#assets).
 
+### Dec 26
+
+- `dissolve()` between two clips of a `cat` mixes one into the next, like a cross dissolve in Premiere: 1 second unless given a length, centred on the cut, easing in and out, with sound at constant power. The `cat` keeps its length, and each clip keeps its animation where it was; a trimmed video plays the footage outside its trim and holds its end frame where the file has none. The two clips are mixed as whole pictures, so text, shapes, see-through media and groups dissolve without a dip. See [dissolve](arranging.html#dissolve).
+- A video file whose picture starts more than 25 ms after its sound begins at its first picture, as in Premiere Pro: the sound before it is not played and the clip is shorter by that time, in `video` and in `sound`. Before, the picture started at once, its sound came late by the gap, and the last picture was held at the end.
+- A trim on such a file now counts from the first picture, so an existing trim starts later in the file by the gap. One that reached into the last part of the old length can now be past the end and stop the script, as in "trim starts 3.2 seconds in, but late is only 3 seconds long": move the trim earlier by the gap.
+- `reverse()` plays a video or a sound backwards, sound included, like Reverse Speed in Premiere Pro: `video("surf.mp4").trim(2, 5).reverse()`. The clip keeps its place and length, and the preview and the export show the same frames in the opposite order. On the timeline its pictures and waveform follow, and its edges trim and its splits cut the part of the source that plays there.
+- A clip at another frame rate than the project's, or sped up, shows the source frame that is on screen at each frame's time, as Premiere Pro does: 24 fps footage in a 30 fps project plays `0 0 1 2 3 4 4 5` where it played `0 1 1 2 3 4 5 5`. For such steady footage the order no longer depends on the file's container (AVI and MKV match MP4), and the preview and the export agree for AVI files sped up by more than 1 %. Recordings whose frames come a little early or late step as evenly as steady footage, and those that fit no steady rate play as before. Steady footage at the project's own frame rate, or within 1 % of it, such as 29.97 fps footage in a 30 fps project, exports the same frames as before at normal speed, also when the clip starts between two frames. The exception is AVI files, where the export could open such a clip on its second frame, ahead of its sound and keyframes: it now opens on the first.
+- A file with several sound tracks plays the one it marks as the default, in playback, the waveform and the export, or the first when none is marked. Before, the first always played.
+- A 3D clip that is still moving on its first or last frame has its full motion blur there. Before, those two frames had about half of it, so a looping film hitched at its seam. Keys that begin or end on that frame hold outside it, as in After Effects.
+- A 3D clip that turns through edge-on is blurred smoothly on that frame. Before, it showed separate steps.
+- Many small 3D clips that fly fast with motion blur on, or clips outside the frame whose shadow is not seen, no longer make the whole scene be drawn more often. The edges of larger moving clips can look very slightly different.
+- The fade of a picture made with `image` steps at the project's frame rate in an export, as in the preview. Before, an export at 30 fps repeated one level every six frames.
+- The fade of a video whose frame rate or speed differs from the project's steps once per output frame in an export, as in the preview. Before, it stepped with the source's frames: on a clip at half speed every level showed twice.
+- A picture, text or shape that ends between two frames stays for its last frame in an export, as in the preview. Before, that frame was missing, which showed as a black flash at a cut between two pictures.
+- An export with a solid colour filling the frame under other clips has square pixels. Before, some players showed a 1920x1080 film squeezed to 1080x1080, and a 1080x1920 one stretched to 1920x1920.
+- Every export is in Rec. 709 and says so. Before, an export of only text, shapes, pictures and solid colours was written with the older BT.601 colours and no label, so HD players showed it with shifted colours: `#c02040` came out as 205, 50, 63 instead of 192, 32, 64.
+- A video without colour tags that is at least 1280 wide or taller than 576 is read as Rec. 709 in the preview, in thumbnails and in every export, as players do. Before, the preview and exports with a dissolve, 3D or an effect showed its colours shifted.
+
 ### Dec 19
 
 - The project's name at the top left of a window opens a list of this project, the projects opened recently and Open…. Another project opens in a window of its own, and one that is already open comes to the front.
@@ -19,7 +37,7 @@ What changed in each version of Origami. The launch screen shows the version you
 - `delay(a.scale, 0.5)` holds back a followed value, like After Effects' `valueAtTime`, and a `keys` value can be read inside a function as `k(t)`.
 - Text sets up to 9% narrower: letter advances are no longer rounded up, so centred and width-dependent text in existing projects shifts slightly, and wrapped text can fit one more word on a row.
 - Letters scaled past about 3x, and groups zoomed 4x or more, no longer have hard, cut-off edges.
-- At a jump between held keys, motion blur shows the clip in both places instead of smearing across. Jumps that come from a parent, a followed value or a function of time are still smeared.
+- At a jump, such as a `step` key or a function of time that wraps round, motion blur shows the clip in both places instead of smearing across. A `step` key on a parent and any jump in a followed value are still smeared. See [motion blur](space.html#motion-blur).
 - 3D clips are drawn at the size they show on screen, so far layers use much less memory, and a huge 3D clip that casts no shadow is drawn soft instead of refused.
 - Out-of-focus points in depth of field blend into soft discs instead of dots or slanted strokes. Scenes with depth of field render about 12–38% slower.
 - The top, front and side views frame the whole scene over the timeline and hold still as it plays. Lights no longer shrink the scene.

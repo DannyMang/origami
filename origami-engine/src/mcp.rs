@@ -1,4 +1,4 @@
-use crate::{Film, Preview, film, footprint, guide, notes::kept, wait};
+use crate::{Film, Preview, between, film, footprint, guide, notes::kept, wait};
 use anyhow::{Context, Result, bail};
 use origami_lang::{Kind, Timeline, eval, ffmpeg, load, start};
 use serde_json::{Value, json};
@@ -152,7 +152,7 @@ fn call(script: &Path, preview: &mut Preview, ask: &Value) -> Result<Value> {
     let clip = |c: &origami_lang::Clip| json!({ "line": c.line, "kind": c.kind, "label": c.label });
     match name {
         "get_timeline" => {
-            let all = tl.clips.iter().map(|c| {
+            let all = tl.clips.iter().map(between).map(|c| {
                 json!({
                     "line": c.line,
                     "kind": c.kind,
@@ -162,6 +162,7 @@ fn call(script: &Path, preview: &mut Preview, ask: &Value) -> Result<Value> {
                     "end": c.end,
                     "src_in": c.src_in,
                     "speed": c.speed,
+                    "reverse": c.reverse,
                     "total": c.total,
                     "track": c.z,
                 })
@@ -255,7 +256,7 @@ pub fn mcp(script: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::scratch;
+    use crate::tests::{film, scratch};
 
     // a picture sent to an ai assistant is scaled down but never to nothing, even for a very wide flat video
     #[test]
@@ -330,6 +331,27 @@ mod tests {
         let broken = said(&[tool(1, "get_project", json!({})), tool(2, "get_timeline", json!({}))]);
         let state: Value = serde_json::from_str(broken[0]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
         assert!(state["error"].as_str().unwrap().contains("line 1") && state["fps"].is_null() && broken[1]["result"]["isError"] == true);
+    }
+
+    // beside a dissolve a clip is listed by the cuts the script names, not by the footage it borrows, and a clip that
+    // plays backwards says so
+    #[test]
+    fn agent_reads_cuts_and_direction() {
+        let dir = scratch("mcp-cuts");
+        let script = dir.join("edit.js");
+        film(&dir.join("v.mp4"), "color=red:s=64x36:r=30:d=4", &["-c:v", "mpeg4"]);
+        let edit = "settings({ size: [64, 36] })\nconst v = video('v.mp4')\ncat(v.trim(1, 3), dissolve(), v.trim(1, 3).reverse())";
+        fs::write(&script, edit).unwrap();
+        let said = call(
+            &script,
+            &mut Preview::default(),
+            &json!({ "name": "get_timeline", "arguments": {} }),
+        )
+        .unwrap();
+        let all: Vec<Value> = serde_json::from_str(said[0]["text"].as_str().unwrap()).unwrap();
+        let told = |c: &Value| ["start", "end", "src_in"].map(|k| (c[k].as_f64().unwrap() * 1000.).round());
+        assert_eq!([told(&all[0]), told(&all[1])], [[0., 2000., 1000.], [2000., 4000., 1000.]]);
+        assert_eq!([&all[0]["reverse"], &all[1]["reverse"]], [&json!(false), &json!(true)]);
     }
 
     // bytes are written as base64 with padding

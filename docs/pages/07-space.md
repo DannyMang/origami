@@ -145,7 +145,13 @@ stack(
 
 A clip without a depth is not blurred. Give it `.depth(0)` to blur it without changing how it looks.
 
-Within each frame, a turn sweeps its arc, and a `step` key on the clip's own `pos`, `depth`, `scale` or rotations jumps at its time: a frame whose shutter is open across the jump shows the clip in both places. A jump that comes from a parent, a followed value, a function of time or a `delay` around `add` or `mul`, and a jump on a model, is still blurred across.
+Within each frame, a turn sweeps its arc. Where `pos`, `depth`, `scale` or a rotation of the clip or the camera jumps, at a `step` key or in a function of time such as `t => t % 1`, a frame whose shutter is open across the jump shows the clip in both places. A model shows on one side of the jump, the one the middle of the frame is on.
+
+These jumps are still blurred across:
+
+- a `step` key on the clip's parent. A jump in a function of time on the parent is not
+- any jump in a value that follows another clip, such as `a.pos.x`
+- a function that jumps on more than a quarter of the clip's frames, uses `Math.random()` or `Date.now()`, or jumps less than twice as far as it moves in the frames beside the jump
 
 ## Views
 
@@ -258,7 +264,7 @@ stack(
 - A spot and a point light are as bright as `power` says at the distance of the model's middle, and fall off with the square of the distance.
 - A light shades models only. Clips that are flat pictures keep their own colours whatever the light, but shadows fall on them.
 - With a light in the stack, a model's built-in studio light is dimmed to a soft fill. A `light` picture given to the model stays as it is.
-- A light counts for a model when the two overlap in time, and lights it for the whole clip. Up to 8 lights are used, as in After Effects.
+- A light counts for a model when the two overlap in time, and lights it for the whole clip. Up to 8 lights are used, as in After Effects. Across a [dissolve](arranging.html#dissolve), a light inside the clip on one side does not count for a model on the other.
 - Changing a light renders the models again, since their shading and shadow films change with it.
 
 ## Shadows

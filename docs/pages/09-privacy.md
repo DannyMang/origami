@@ -66,7 +66,7 @@ None of this is sent anywhere. A backup, or anyone who can read your account's f
 - **Next to your script.** `origami.lock`, which records the media the script uses, and `voice/take-N.wav` for each voiceover you record. The commands `:ir` and `:export --dry-run` write `.origami/ir.json` and `export.sh` there.
 - **`~/Library/Application Support/Origami`.** Saved versions of each script (`history`), unsaved code, kept until you save it (`recovered`), your export choices (`export`), comments pinned on the picture (`comments`), the Open Recent list (`recent`), your settings (`settings.json`), your answer about reports and the install id (`pulse`), and the 3D plugin (`plugins`).
 - **`~/Library/Logs/Origami`.** A log of crashes, failed exports with the end of what ffmpeg said, failed saves and failed plugin downloads, in `origami.log` and `origami.log.old`. It can contain file paths. The log itself is never sent; a crash report, described above, is built from it only after a yes.
-- **`~/Library/Caches/Origami`.** What ffmpeg reported about your footage, with the paths of the media files you used, and drawn frames of 3D models. This folder is safe to delete.
+- **`~/Library/Caches/Origami`.** What ffmpeg reported about your footage, with the paths of the media files you used, drawn frames of 3D models, and the copies Origami makes of sound and video you play backwards. This folder is safe to delete.
 
 History keeps text you later deleted, so a password pasted into a script stays in its saved versions. To remove one script's versions, use clear in the History list or `:history clear`; [History](editor.html#history) says how long versions are kept.
 

@@ -108,6 +108,11 @@ pub const DEFS: &[Def] = &[
     global("cat", "...clips", "Plays clips one after another."),
     global("stack", "...clips", "Plays clips at the same time. Later clips draw on top."),
     global(
+        "dissolve",
+        "seconds",
+        "Goes between two clips of a cat and mixes one into the next, 1 second unless given.",
+    ),
+    global(
         "keys",
         "[time, value, ease], ...",
         "Animates through values. Time in seconds, negative from the end, or \"50%\".",
@@ -125,6 +130,7 @@ pub const DEFS: &[Def] = &[
     method("at", "time", "Sets when the clip starts inside its group."),
     method("shift", "seconds", "Moves the clip later, or earlier if negative."),
     method("speed", "factor", "Plays faster or slower."),
+    method("reverse", "", "Plays backwards, sound included."),
     method("volume", "factor", "Scales loudness."),
     method("mute", "", "Silences the clip."),
     method(

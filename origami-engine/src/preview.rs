@@ -10,13 +10,15 @@ use crate::{
         unrolled, wider, wipe,
     },
     place::{
-        alpha, drifts, frozen, grown, held, inky, live, nth, part, place, plain, seat, stays, steady, tame, unmoved, unseen, values, within,
+        alpha, drifts, frozen, grown, held, inky, leaps, level, live, mixes, nth, part, passed, place, plain, seat, sees, stays, steady,
+        tame, unmoved, unseen, values, within,
     },
+    rewind::{Via, copy},
     shade::{Lamp, Lens, Map, Sheds, Up, inked, up},
     shape,
-    space::{Eye, Flat, Look, ahead, drift, eye, flip, framed, frustum, inverse, mul, plane, pose, sharp, window},
+    space::{Eye, Flat, Look, ahead, eye, flip, framed, frustum, inverse, mul, plane, pose, sharp, travel, window},
     text::{self, Glyph, rgba},
-    timing::{index, seam, stamp, us},
+    timing::{index, lattice, seam, stamp, turned, us},
 };
 use lru::LruCache;
 use origami_lang::{Clip, Fx, Kind, Timeline, Val, ffmpeg, ffprobe, literal, output, picture, start, watch};
@@ -32,7 +34,7 @@ use std::{
         fd::{AsRawFd, OwnedFd},
         unix::net::UnixStream,
     },
-    path::Path,
+    path::{Path, PathBuf},
     process::{Child, Command, Output, Stdio},
     ptr,
     sync::{
@@ -64,6 +66,8 @@ type Spot = (u32, (usize, usize), u64, Option<(u64, bool, bool, u32)>);
 type Trail = (Vec<[Option<Stamp>; 4]>, bool, HashSet<String>, HashSet<Spot>);
 type Flat3<'a> = (&'a Clip, f64, f64, bool, Arc<Mips>, (f64, f64), (f64, f64), Option<Arc<Depth>>);
 type Mask<'a> = (Vec<&'a Clip>, Vec<u8>, [usize; 4]);
+type Set<'a> = (u32, &'a [(u32, bool)], &'a [&'a Clip]);
+type Side = (Vec<u8>, [usize; 4], f64, bool);
 type Cut = (Px, [usize; 4], (bool, bool), Option<Arc<Mips>>);
 
 type Info = (
@@ -75,7 +79,7 @@ type Info = (
     f64,
     i64,
     f64,
-    Arc<[(f64, bool)]>,
+    (Arc<[(f64, bool)]>, Option<(f64, f64)>),
     bool,
     usize,
 );
@@ -135,6 +139,36 @@ fn seen(c: &Clip, (pw, ph): (usize, usize), k: f64) -> (usize, usize, [usize; 4]
     (tw as usize, th as usize, part(c, (tw, th, x, y), (pw, ph)))
 }
 
+fn blend(out: &mut [u8], w: usize, parts: &[Option<Side>; 2]) -> [usize; 4] {
+    let [gone, come] = parts.each_ref().map(Option::as_ref);
+    let [x0, y0, x1, y1] = join(gone.map_or([0; 4], |p| p.1), come.map_or([0; 4], |p| p.1));
+    let paint = |from: usize, rows: &mut [u8]| {
+        for (y, line) in (y0 + from / (w * 4)..).zip(rows.chunks_exact_mut(w * 4)) {
+            let row = (y * w + x0) * 4..(y * w + x1) * 4;
+            let sides = [gone, come].map(|p| p.filter(|p| p.1[1] <= y && y < p.1[3]).map(|p| (&p.0[row.clone()], p.2, p.3)));
+            for (n, d) in line[x0 * 4..x1 * 4].chunks_exact_mut(4).enumerate() {
+                let at = |part: usize, whole: bool| {
+                    let side = sides[part].filter(|l| l.2 == whole);
+                    side.map_or(([0.; 4], 0.), |(px, k, _)| (array::from_fn(|i| px[n * 4 + i] as f64), k))
+                };
+                let (was, (f, left), (t, risen)): ([f64; 4], _, _) = (array::from_fn(|i| d[i] as f64), at(0, false), at(1, false));
+                let left = left.min(1. - risen * t[3] / 255.);
+                let under = 1. - (f[3] * left + t[3] * risen) / 255.;
+                let mut now: [f64; 4] = array::from_fn(|i| f[i] * left + t[i] * risen + was[i] * under);
+                for (px, k) in [at(0, true), at(1, true)] {
+                    (0..4).for_each(|i| now[i] += k * (px[i] - was[i]));
+                }
+                (0..4).for_each(|i| d[i] = (now[i] + 0.5).clamp(0., 255.) as u8);
+            }
+        }
+    };
+    match (x1 - x0) * (y1 - y0) < 1 << 16 {
+        true => paint(0, &mut out[y0 * w * 4..y1 * w * 4]),
+        false => spread(&mut out[y0 * w * 4..y1 * w * 4], w * 4, paint),
+    }
+    [x0, y0, x1, y1]
+}
+
 fn bytes(key: &Key) -> usize {
     key.3[2] * key.3[3] * if far(&key.0) { 2 } else { 4 }
 }
@@ -166,14 +200,14 @@ fn once<K: Clone + Hash + Eq, V: Clone>(
     })
 }
 
-fn asking(path: &str, stream: &str, show: &str) -> Command {
+pub fn asking(path: &str, stream: &str, show: &str) -> Command {
     let args = ["-v", "error", "-select_streams", stream, "-show_entries", show, "-of", "csv=p=0"];
     let mut cmd = ffprobe();
     cmd.args(lean(path)).args(args).args(literal(path)).arg(path);
     cmd
 }
 
-fn ask(path: &str, stream: &str, show: &str) -> String {
+pub fn ask(path: &str, stream: &str, show: &str) -> String {
     told(asking(path, stream, show), path)
 }
 
@@ -202,7 +236,7 @@ pub fn track(src: &str) -> String {
     format!("v:{}", if Path::new(src).is_file() { probe(src).10 } else { 0 })
 }
 
-fn told(mut cmd: Command, path: &str) -> String {
+pub fn told(mut cmd: Command, path: &str) -> String {
     memo(key(&cmd, path), || {
         let (text, ok) = output(&mut cmd).map_or_else(|_| (vec![], false), |o| (o.stdout, o.status.success()));
         (String::from_utf8_lossy(&text).into(), ok && !text.is_empty())
@@ -212,6 +246,7 @@ fn told(mut cmd: Command, path: &str) -> String {
 fn flags(codec: &str, pix: &str, av1: bool) -> (&'static [&'static str], &'static str) {
     match (codec, pix) {
         ("h264", _) => (&[], ""),
+        ("mpeg4" | "mpeg2video", _) if cfg!(test) && option_env!("GITHUB_ACTIONS").is_some() => (&[], ""),
         ("hevc", "yuv420p10le") if cfg!(target_arch = "aarch64") => (
             &[
                 "-hwaccel",
@@ -247,8 +282,9 @@ fn upright(signs: &[i64]) -> Option<&'static str> {
 }
 
 pub fn exact(src: &str, w: usize, h: usize) -> &'static str {
-    let told = ask(src, &track(src), "stream=width,height,pix_fmt");
-    let (size, pix) = told.trim().rsplit_once(',').unwrap_or_default();
+    let told = ask(src, &track(src), SHAPE);
+    let (told, _) = told.trim().rsplit_once(',').unwrap_or_default();
+    let (size, pix) = told.rsplit_once(',').unwrap_or_default();
     let halved = pix.starts_with("yuv") && !pix.starts_with("yuva") && !pix.contains("444");
     if halved && size != format!("{w},{h}") {
         ",format=yuv444p"
@@ -263,16 +299,24 @@ fn sized(src: &str, down: &str, w: usize, h: usize) -> String {
     } else {
         ""
     };
-    format!("{down}scale={w}:{h}{}{straight}", exact(src, w, h))
+    let read = match recolour(src) {
+        REC709 => REC709,
+        _ => "",
+    };
+    format!("{down}scale={w}:{h}{read}{}{straight}", exact(src, w, h))
 }
 
 pub fn known(src: &str) -> bool {
     KNOWN.lock().unwrap().contains_key(src)
 }
 
-fn soft(path: &str) -> bool {
+pub fn hard(lead: &[&str]) -> bool {
+    lead.contains(&"av1") || lead.contains(&"videotoolbox_vld")
+}
+
+pub fn soft(path: &str) -> bool {
     KNOWN.lock().unwrap().get_mut(path).is_some_and(|(info, _)| {
-        let hard = info.0.contains(&"av1");
+        let hard = hard(info.0);
         if hard {
             (info.0, info.1) = (&[], "");
         }
@@ -323,8 +367,16 @@ pub fn probe(path: &str) -> Info {
         let (n, d) = rate.split_once('/').unwrap_or_default();
         let num = |s: &str| s.parse::<f64>().ok().filter(|n| n.is_finite()).unwrap_or(0.);
         let (n, d, tb, zero) = (num(n), num(d), tb.map_or(0., num), num(zero));
-        let (ts, vfr, flv) = (matches!(format, "mpegts" | "mpeg"), real != rate && tb > 0., format == "flv");
+        let odd = [1., 1.001].iter().all(|ntsc| (n / d * ntsc - (n / d * ntsc).round()).abs() > 1e-3);
         let stream = format!("v:{track}");
+        let steady = || {
+            let mut head = scan(path, &stream, "%+#512");
+            head.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let on = |(i, p): (usize, &(f64, bool))| (p.0 - head[0].0 - i as f64 * tb * d / n).abs() <= 1.;
+            head.len() == 512 && head[..496].iter().enumerate().all(on)
+        };
+        let (ts, flv) = (matches!(format, "mpegts" | "mpeg"), format == "flv");
+        let vfr = tb > 0. && n > 0. && (real != rate || odd && (ts || flv || !steady()));
         let packets: Vec<Option<(f64, bool)>> = match ts || vfr || flv {
             true => ask(path, &stream, "packet=pts,flags")
                 .lines()
@@ -361,7 +413,8 @@ pub fn probe(path: &str) -> Info {
             (true, Some(a), Some(b)) if tb > 0. && n > 0. => (b - a) / tb + d / n,
             _ => num(dur),
         };
-        let info = (lead, down, n, d, dur, tb, late, start, stamps.into(), early, track);
+        let fit = lattice(&stamps, tb);
+        let info = (lead, down, n, d, dur, tb, late, start, (stamps.into(), fit), early, track);
         (info, if lost { AGAIN } else { u32::MAX })
     };
     once(&KNOWN, path.into(), || path.into(), make)
@@ -406,11 +459,15 @@ pub fn warm(tl: &Timeline, from: f64) {
     aim(tl.clips.iter().filter(|c| c.end > from));
 }
 
+fn opens(c: &Clip) -> f64 {
+    c.src_in + if c.reverse { c.handles.1 } else { c.handles.0 } * c.speed
+}
+
 fn aim<'a>(clips: impl Iterator<Item = &'a Clip>) {
     let mut seeks: Vec<(String, f64, f64)> = clips
         .filter(|c| c.kind == Kind::Video && Path::new(&c.src).is_file())
         .filter_map(|c| match probe(&c.src) {
-            (.., late, start, _, false, _) if late > 0 => Some((c.src.clone(), c.src_in, start)),
+            (.., late, start, _, false, _) if late > 0 => Some((c.src.clone(), opens(c) + shift(&c.src), start)),
             _ => None,
         })
         .filter(|(src, at, _)| !LANDS.lock().unwrap().contains_key(&(src.clone(), at.to_bits())))
@@ -450,6 +507,13 @@ pub fn head(src: &str) -> f64 {
     }
 }
 
+pub fn shift(src: &str) -> f64 {
+    match Path::new(src).is_file().then(|| probe(src)) {
+        Some((.., start, _, _, _)) if start > 0.025 => start,
+        _ => 0.,
+    }
+}
+
 fn seek(src: &str, at: f64) -> (Vec<String>, String) {
     match at < head(src) {
         true => (vec![], format!("trim=start={at},setpts=PTS-{at}/TB,")),
@@ -469,6 +533,28 @@ pub fn flat(src: &str) -> String {
     }
 }
 
+const SHAPE: &str = "stream=width,height,pix_fmt,color_space";
+const REC709: &str = ":in_color_matrix=bt709:out_color_matrix=bt709";
+
+pub fn recolour(src: &str) -> &'static str {
+    let told = if Path::new(src).is_file() {
+        ask(src, &track(src), SHAPE)
+    } else {
+        String::new()
+    };
+    let said: Vec<&str> = told.lines().next().unwrap_or_default().split(',').collect();
+    let [wide, high, pix, space, ..] = said[..] else {
+        return "";
+    };
+    let over = |n: &str, most: u32| n.parse::<u32>().is_ok_and(|n| n > most);
+    let large = space == "unknown" && (over(wide, 1279) || over(high, 576));
+    match (pix.starts_with("yuv") && space != "bt709", large) {
+        (true, true) => REC709,
+        (true, false) => ":flags=bicubic+accurate_rnd+full_chroma_int",
+        _ => "",
+    }
+}
+
 pub fn zero(src: &str) -> String {
     ask(src, "v:0", "format=start_time")
 }
@@ -476,7 +562,7 @@ pub fn zero(src: &str) -> String {
 pub fn last(src: &str) -> Option<(f64, f64)> {
     match Path::new(src).is_file().then(|| probe(src)) {
         Some((_, _, n, d, dur, _, _, start, ..)) if n > 0. && d > 0. && dur > 0. => {
-            Some((start + ((dur * n / d + 1e-3).round().max(1.) - 1.) * d / n, d / n))
+            Some((start - shift(src) + ((dur * n / d + 1e-3).round().max(1.) - 1.) * d / n, d / n))
         }
         _ => None,
     }
@@ -559,7 +645,7 @@ pub fn thumb(path: &str, t: f64, w: usize, h: usize, native: bool) -> Option<Vec
         if t == 0. && png(path) {
             return still(path, w, h, false);
         }
-        let ((lead, down, ..), (seek, cut), stream) = (probe(path), seek(path, t), format!("0:{}", track(path)));
+        let ((lead, down, ..), (seek, cut), stream) = (probe(path), seek(path, t + shift(path)), format!("0:{}", track(path)));
         let (vf, seek): (_, Vec<&str>) = (cut + &sized(path, down, w, h), seek.iter().map(String::as_str).collect());
         let grab = |seek: &[&str]| {
             raw(
@@ -582,9 +668,9 @@ pub fn thumb(path: &str, t: f64, w: usize, h: usize, native: bool) -> Option<Vec
 const DAY: &str = if cfg!(test) { "60" } else { "86400" };
 
 pub fn peaks(path: &str) -> Vec<f32> {
+    let from = shift(path).to_string();
+    let skip: &[&str] = if from == "0" { &[] } else { &["-ss", &from] };
     let args = [
-        "-v",
-        "error",
         "-i",
         path,
         "-map",
@@ -606,6 +692,8 @@ pub fn peaks(path: &str) -> Vec<f32> {
     ];
     let made = start(
         ffmpeg()
+            .args(["-v", "error"])
+            .args(skip)
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -878,6 +966,7 @@ struct Decoder {
     out: Option<UnixStream>,
     next: i64,
     end: i64,
+    copy: Option<PathBuf>,
     feed: Option<(Receiver<Vec<u8>>, Sender<Vec<u8>>, bool)>,
 }
 
@@ -950,6 +1039,7 @@ pub struct Preview {
     stamps: HashMap<String, (Option<(u64, SystemTime)>, Option<bool>)>,
     at: f64,
     back: bool,
+    fore: bool,
     primed: (Vec<u32>, (usize, usize)),
     pub room: usize,
     most: usize,
@@ -998,6 +1088,7 @@ impl Default for Preview {
             stamps: HashMap::new(),
             at: -1.,
             back: false,
+            fore: false,
             primed: Default::default(),
             room,
             most,
@@ -1032,22 +1123,29 @@ impl Preview {
 
     fn cell(c: &Clip, t: f64, fps: u32, (tw, th, cut): (usize, usize, [usize; 4]), fast: bool) -> (Key, i64, (f64, f64)) {
         let (lrf, fps) = (Path::new(&c.src).with_extension("LRF"), fps as f64);
+        let (c, t) = turned(c, t, fps);
         let src = if fast && lrf.is_file() {
             lrf.to_string_lossy().into()
         } else {
             c.src.clone()
         };
-        let ((n, d, tb), (.., late, start, stamps, ts, _)) = (rate(&src, fps), probe(&src));
+        let ((n, d, tb), (.., late, start, (stamps, fit), ts, _)) = (rate(&src, fps), probe(&src));
+        let (off, from) = (shift(&src), opens(&c));
         let src_in = match (late > 0 && !ts, stamps.is_empty()) {
-            (true, true) => ((lands(&src, c.src_in, start) - start) * n / d).round() * d / n,
-            (true, false) => lands(&src, c.src_in, start) - start,
-            _ if start == 0. => c.src_in,
-            _ => (us(c.src_in) - start * 1e6).round().max(0.) / 1e6,
+            (true, true) => ((lands(&src, from + off, start) - start) * n / d).round() * d / n,
+            (true, false) => lands(&src, from + off, start) - start,
+            _ if start == off => from,
+            _ => (us(from) - start * 1e6).round().max(0.) / 1e6,
+        };
+        let from = |src_in| Clip {
+            start: c.start + c.handles.0,
+            src_in,
+            ..Clip::clone(&c)
         };
         let i = match stamps.is_empty() {
-            true if src_in == c.src_in => index(c, t, fps, (n, d, tb), probe(&c.src).4),
-            true => index(&Clip { src_in, ..c.clone() }, t, fps, (n, d, tb), probe(&c.src).4),
-            false => stamp(&Clip { src_in, ..c.clone() }, t, fps, (n, d, tb), &stamps),
+            true if src_in == c.src_in && c.handles.0 == 0. => index(&c, t, fps, (n, d, tb), probe(&c.src).4),
+            true => index(&from(src_in), t, fps, (n, d, tb), probe(&c.src).4),
+            false => stamp(&from(src_in + off), t, fps, (n, d, tb), &stamps, fit),
         };
         ((src, tw, th, cut), i, (n, d))
     }
@@ -1065,7 +1163,7 @@ impl Preview {
             let [i, j] = [at, to].map(|t| nth(c, t, fps) as usize);
             let cell = |t: f64| Self::cell(c, t, tl.fps, (0, 0, [0; 4]), false);
             live(c, a) != live(c, b)
-                || alpha(c, at) != alpha(c, to)
+                || level(c, at, false) != level(c, to, false)
                 || i != j && !unmoved(c, i.saturating_sub(open), j + open)
                 || c.matte.as_ref().is_some_and(|m| !Self::repeats(tl, m.0, (a, b), last))
                 || match c.kind {
@@ -1106,10 +1204,11 @@ impl Preview {
         }
     }
 
-    fn near(&self, key: &Key, k: i64) -> Option<usize> {
+    fn near(&self, key: &Key, k: i64, via: Option<&Via>) -> Option<usize> {
+        let same = |d: &Decoder| d.copy.is_none() || d.copy.as_ref() == via.map(|v| &v.0);
         self.decoders
             .iter()
-            .position(|(o, d)| o == key && d.next <= k && k <= d.next + reach(&key.0) && k < d.end)
+            .position(|(o, d)| o == key && same(d) && d.next <= k && k <= d.next + reach(&key.0) && k < d.end)
     }
 
     fn onward(&self, key: &Key, k: i64) -> Option<usize> {
@@ -1118,7 +1217,7 @@ impl Preview {
             .decoders
             .iter()
             .enumerate()
-            .filter(|(_, (o, d))| o == key && d.next <= k)
+            .filter(|(_, (o, d))| o == key && d.copy.is_none() && d.next <= k)
             .map(|(i, (_, d))| (i, d.next))
             .max_by_key(|&(_, next)| next)
             .filter(|&(_, next)| k > next + reach && self.shown <= 2)?;
@@ -1197,6 +1296,10 @@ impl Preview {
         }
     }
 
+    fn via(&self, c: &Clip, key: &Key, begin: bool) -> Option<Via> {
+        (c.reverse && !self.once && key.0 == c.src).then(|| copy(c, begin)).flatten()
+    }
+
     pub fn ready(&mut self, tl: &Timeline, t: f64, (pw, ph): (usize, usize)) -> bool {
         let (k, shown) = (pw as f64 / tl.size.0 as f64, |c: &&Clip| {
             c.kind == Kind::Video && c.video && live(c, t)
@@ -1208,13 +1311,14 @@ impl Preview {
         let mut all = true;
         for c in tl.clips.iter().filter(shown) {
             let (key, i, rate) = Self::cell(c, t, tl.fps, seen(c, (pw, ph), k), false);
-            if !self.frames.contains(&(key.clone(), i)) && self.near(&key, i).is_none() {
+            let via = self.via(c, &key, false);
+            if !self.frames.contains(&(key.clone(), i)) && self.near(&key, i, via.as_ref()).is_none() {
                 all = false;
                 if (t != self.at || self.decoders.iter().all(|(o, _)| o.0 != key.0))
                     && self.lap(&key, i) == 0
                     && self.onward(&key, i).is_none()
                 {
-                    self.decoder(&key, i, i, rate);
+                    self.decoder(&key, i, i, rate, via.as_ref());
                 }
             }
         }
@@ -1246,7 +1350,7 @@ impl Preview {
 
     fn block(&self, key: &Key) -> i64 {
         let slots = self.frames.cap().get() / 4 / self.shown.max(1);
-        (self.room / 4 / bytes(key).max(1)).min(45).min(slots) as i64
+        (self.room / 4 / bytes(key).max(1)).min(45).min(slots).max(1) as i64
     }
 
     fn lap(&self, key: &Key, k: i64) -> i64 {
@@ -1254,14 +1358,17 @@ impl Preview {
         if back && !self.once { self.block(key) } else { 0 }
     }
 
-    fn decoder(&mut self, key: &Key, k: i64, from: i64, (n, d): (f64, f64)) -> Option<()> {
-        let found = match self.near(key, k) {
+    fn decoder(&mut self, key: &Key, k: i64, from: i64, (n, d): (f64, f64), via: Option<&Via>) -> Option<()> {
+        let found = match self.near(key, k, via) {
             Some(i) => self.decoders.remove(i),
             None => {
-                let (lead, down, .., tb, _, start, stamps, _, track) = probe(&key.0);
+                let (lead, down, .., tb, _, start, (stamps, _), _, track) = probe(&key.0);
+                let timed = |via: &&Via| stamps.is_empty() || stamps.get(from as usize).is_some_and(|s| s.0 / tb > via.2 + 1e-3);
+                let via = via.filter(timed);
                 let (at, pick) = match stamps.is_empty() {
                     false => {
-                        let k = stamps.iter().take(from as usize + 1).rposition(|s| s.1).unwrap_or(0);
+                        let k = stamps.iter().take(from as usize + 1).rposition(|s| s.1 || via.is_some());
+                        let k = k.unwrap_or(0);
                         ((stamps[k].0 / tb - 5e-4).max(0.), format!("trim=start_frame={}", from - k as i64))
                     }
                     true => {
@@ -1274,7 +1381,17 @@ impl Preview {
                 for (end, side) in [(&ours, 0x1002), (&theirs, 0x1001)] {
                     unsafe { setsockopt(end.as_raw_fd(), 0xffff, side, (&raw const PIPE).cast(), 4) };
                 }
-                let (seek, cut) = seek(&key.0, at);
+                let via = via.filter(|via| at >= via.2);
+                let (file, lead, down, track, (seek, cut)) = match via {
+                    Some((file, zero, _, tags, _)) => {
+                        let at = if tb > 0. { ((at + zero) * tb).round() / tb } else { at + zero };
+                        let (at, down) = (at.to_string(), if down.starts_with("hwdownload") { "" } else { down });
+                        let seek = ["-seek_timestamp", "1", "-ss", &at].map(String::from).into_iter();
+                        let seek = seek.chain(tags.iter().cloned()).collect();
+                        (file.to_string_lossy().into_owned(), &[][..], down, 0, (seek, String::new()))
+                    }
+                    None => (key.0.clone(), lead, down, track, seek(&key.0, at)),
+                };
                 let cores = thread::available_parallelism().map_or(1, usize::from);
                 let share = (self.shown > 2 && from == k).then(|| (cores / (self.shown - 1)).max(1).to_string());
                 let film = Path::new(&key.0).starts_with(films());
@@ -1312,11 +1429,12 @@ impl Preview {
                     ffmpeg()
                         .args(["-v", "error"])
                         .args(share.iter().flat_map(|n| ["-threads", n.as_str()]))
+                        .args(hard(lead).then_some("-xerror"))
                         .args(lead)
-                        .args(lean(&key.0))
+                        .args(lean(&file))
                         .args(seek)
                         .args(to.iter().flat_map(|t| ["-to", t.as_str()]))
-                        .args(["-i", &key.0, "-map", &format!("0:v:{track}")])
+                        .args(["-i", &file, "-map", &format!("0:v:{track}")])
                         .args(stop.iter().flat_map(|n| ["-frames:v", n.as_str()]))
                         .args(out)
                         .stdin(Stdio::null())
@@ -1340,6 +1458,7 @@ impl Preview {
                         out: Some(ours),
                         next: from,
                         end,
+                        copy: via.map(|via| via.0.clone()),
                         feed: None,
                     },
                 )
@@ -1388,44 +1507,44 @@ impl Preview {
         }
     }
 
-    fn ahead(&mut self, key: &Key, k: i64, rate: (f64, f64)) {
+    fn ahead(&mut self, key: &Key, k: i64, rate: (f64, f64), back: bool, via: Option<&Via>) {
         let (block, len, mut low) = (self.block(key), bytes(key), k);
         while low > 0 && k - low < block && self.frames.contains(&(key.clone(), low - 1)) {
             low -= 1;
         }
-        if low == 0 || self.frames.contains(&(key.clone(), low - 1)) || self.near(key, low - 1).is_some() {
+        if low == 0 || self.frames.contains(&(key.clone(), low - 1)) || self.near(key, low - 1, via).is_some() {
             return;
         }
         let from = (low - reach(&key.0).min(block)).max(0);
-        if self.decoder(key, low - 1, from, rate).is_some()
-            && self.back
+        if self.decoder(key, low - 1, from, rate, via).is_some()
+            && back
             && let Some((_, d)) = self.decoders.last_mut()
         {
             d.feed(len, low - from, true);
         }
     }
 
-    fn video(&mut self, key: Key, k: i64, rate: (f64, f64)) -> Option<Px> {
+    fn video(&mut self, key: Key, k: i64, rate: (f64, f64), back: bool, via: Option<&Via>) -> Option<Px> {
         self.drain();
         let (hit, lap) = (self.frames.get(&(key.clone(), k)).cloned(), self.lap(&key, k));
         let missed = hit.is_none();
-        let px = hit.or_else(|| self.read(&key, k, lap, rate));
-        if self.back || missed && lap > 0 {
-            self.ahead(&key, k, rate);
+        let px = hit.or_else(|| self.read(&key, k, lap, rate, via));
+        if back || missed && lap > 0 {
+            self.ahead(&key, k, rate, back, via);
         }
         px
     }
 
-    fn read(&mut self, key: &Key, k: i64, lap: i64, rate: (f64, f64)) -> Option<Px> {
+    fn read(&mut self, key: &Key, k: i64, lap: i64, rate: (f64, f64), via: Option<&Via>) -> Option<Px> {
         let len = bytes(key);
-        let skip = match self.onward(key, k) {
+        let skip = match self.onward(key, k).filter(|_| via.is_none()) {
             Some(i) => {
                 let found = self.decoders.remove(i);
                 self.decoders.push(found);
                 k
             }
             None => {
-                self.decoder(key, k, (k - lap).max(0), rate)?;
+                self.decoder(key, k, (k - lap).max(0), rate, via)?;
                 0
             }
         };
@@ -1441,11 +1560,13 @@ impl Preview {
             }
             let Some(px) = d.feed.as_ref().and_then(|f| f.0.recv().ok()) else {
                 let ended = d.feed.as_ref().is_some_and(|f| f.2) || d.next == d.end;
-                let died = !ended && d.child.take().is_some_and(|mut c| c.wait().is_ok_and(|s| !s.success()));
-                if died && soft(&key.0) {
+                let over = if ended { None } else { d.child.take() }.and_then(|mut c| c.wait().ok());
+                let died = over.is_some_and(|s| !s.success());
+                let broke = over.and_then(|s| s.code()).is_some_and(|c| c != 0);
+                if broke && soft(&key.0) {
                     self.decoders.retain(|(o, _)| o.0 != key.0);
                 }
-                if (ended || died && again) && self.decoder(key, k, d.next, rate).is_some() {
+                if (ended || (died || via.is_some()) && again) && self.decoder(key, k, d.next, rate, None).is_some() {
                     (again, d) = (again && ended, self.decoders.pop()?.1);
                     continue;
                 }
@@ -1460,7 +1581,7 @@ impl Preview {
         let on = (!self.once && d.next == d.end).then_some(d.end);
         self.decoders.push((key.clone(), d));
         if let Some(from) = on {
-            self.decoder(key, from, from, rate);
+            self.decoder(key, from, from, rate, None);
         }
         self.frames.get(&(key.clone(), k)).cloned()
     }
@@ -1535,7 +1656,7 @@ impl Preview {
                 let (mut px, calm) = (reuse(&mut self.blank, size.0 * size.1 * 4), std::mem::take(&mut self.rough));
                 let names = |pv: &Self| pv.stills.keys().chain(pv.texts.keys()).cloned().collect::<HashSet<_>>();
                 let (had, spots) = (names(self), self.groups[0].keys().copied().collect::<HashSet<_>>());
-                let drawn = match meet(self.draw(&mut px, tl, t, size, k, c.id), whole) {
+                let drawn = match meet(self.draw(&mut px, tl, t, size, k, (c.id, &[], &[])), whole) {
                     [x0, y0, x1, y1] if most(x1.saturating_sub(x0), y1.saturating_sub(y0)) => whole,
                     part => part,
                 };
@@ -1623,7 +1744,9 @@ impl Preview {
                 let ((key, i), px) = tries[..1 + self.fast as usize].iter().find_map(|fast| {
                     let (key, i, rate) = Self::cell(c, t, fps, (tw, th, cut), *fast);
                     self.renew(&key.0);
-                    Some(((key.clone(), i), self.video(key, i, rate)?))
+                    let back = if c.reverse { self.fore } else { self.back };
+                    let via = self.via(c, &key, back || self.live);
+                    Some(((key.clone(), i), self.video(key, i, rate, back, via.as_ref())?))
                 })?;
                 let base = format!("{key:?}|{i}");
                 let lean = if key.0 == c.src {
@@ -2050,7 +2173,7 @@ impl Preview {
         let look = self.look?;
         let e = match self.seen {
             Some((size, e)) if size == (pw, ph) => e,
-            _ => eye(tl, 0., 0., (pw as f64, ph as f64), Some(look)),
+            _ => eye(tl, &[], 0., 0., (pw as f64, ph as f64), Some(look)),
         };
         self.seen = Some(((pw, ph), e));
         Some(e)
@@ -2058,15 +2181,16 @@ impl Preview {
 
     fn scene(&mut self, out: &mut [u8], run: &[&Clip], tl: &Timeline, t: f64, (pw, ph): (usize, usize), k: f64) -> [usize; 4] {
         let (size, fps, mut flats, mut ghosts, mut shades) = ((pw as f64, ph as f64), tl.fps as f64, vec![], vec![], vec![]);
+        let by = run.iter().map(|c| &c.dissolves[..]).find(|d| !d.is_empty()).unwrap_or_default();
         let (seen, pinhole) = (self.chart(tl, (pw, ph)), self.pinhole);
         let open = if pinhole { 0. } else { tl.shutter / 360. };
         let see = |ahead: f64| {
-            seen.unwrap_or_else(|| match eye(tl, t, ahead, size, None) {
+            seen.unwrap_or_else(|| match eye(tl, by, t, ahead, size, None) {
                 e if pinhole => Eye { iris: 0., ..e },
                 e => e,
             })
         };
-        let later = |n: f64| seen.unwrap_or_else(|| eye(tl, t + n / fps, 0., size, None));
+        let later = |n: f64| seen.unwrap_or_else(|| eye(tl, by, t + n / fps, 0., size, None));
         let (front, ends) = (see(0.), [-open / 2., open / 2.].map(see));
         let (gap, least, most) = match (self.live, pw < tl.size.0 as usize) {
             (true, _) => (3., 2., 8.),
@@ -2089,7 +2213,8 @@ impl Preview {
         let (mut eyes, mut stirred, mut late): (Option<Vec<(f64, Eye)>>, bool, Vec<_>) = (None, false, vec![]);
         for c in run {
             let at = held(c, t);
-            let i = nth(c, at, fps) as usize;
+            let f = nth(c, at, fps);
+            let i = f as usize;
             let a = (alpha(c, at) * c.opacity.at(i)).clamp(0., 1.);
             let baked = c.kind == Kind::Text && !(c.parts.is_empty() && c.shown == Val::Fixed(1.));
             if c.kind == Kind::Model {
@@ -2100,7 +2225,7 @@ impl Preview {
                         let mips = kept(now, was, Arc::as_ptr(&px) as usize + soft as usize, || {
                             Arc::new(Mips::new(px, (pw, ph), [0, 0, pw, ph], [0; 4], soft))
                         });
-                        let zoom = eye(tl, c.start, 0., size, None).zoom;
+                        let zoom = eye(tl, &c.dissolves, c.start, 0., size, None).zoom;
                         let keep = |f: &Fx| !matches!(f, Fx::Noise(..) | Fx::Fractal { .. } | Fx::Roughen { .. });
                         let grows: Vec<Fx> = fx::now(&c.fx, i).into_iter().filter(keep).collect();
                         let spread = fx::reach(&grows, k).unwrap_or(size.0 + size.1);
@@ -2115,13 +2240,13 @@ impl Preview {
                                     true => kept(ups, upper, Arc::as_ptr(&px) as usize, || (px.clone(), Arc::new(up(&px, SIDE)))).1,
                                     false => Arc::default(),
                                 };
-                                Some((*c, i as f64, l, inked(&px, SIDE), px, of, up))
+                                Some((*c, f, l, inked(&px, SIDE), px, of, up))
                             }));
                         }
-                        flats.push((*c, i as f64, a, baked, mips, size, (1., 1.), Some(depth)));
+                        flats.push((*c, f, a, baked, mips, size, (1., 1.), Some(depth)));
                     }
                     Some(_) => {}
-                    None => ghosts.push((*c, i as f64, a)),
+                    None => ghosts.push((*c, f, a)),
                 }
                 continue;
             }
@@ -2142,7 +2267,7 @@ impl Preview {
                 }
             });
             let slim = slim.as_ref().unwrap_or(c);
-            let turn = |s: f64| pose(slim, i as f64 + s, size, (tw, th), baked);
+            let turn = |s: f64| pose(slim, f + s, size, (tw, th), baked);
             if c.kind == Kind::Image {
                 let name = format!("{}|{}x{}", c.src, tw as usize, th as usize);
                 self.stills.extend(self.was.0.remove_entry(&name));
@@ -2181,8 +2306,8 @@ impl Preview {
                 self.moved(&mut own, &bare, at, tl, (pw, ph), k, i, 1., false);
                 Some((Arc::new(straight(own)), (pw, ph), [0, 0, pw, ph], (tw, th), (1., 1.), [0; 4]))
             } else {
-                let seen = [(0., &front), (-open / 2., &ends[0]), (open / 2., &ends[1])]
-                    .map(|(a, e)| (pose(c, i as f64 + a, size, (tw, th), false), e));
+                let seen =
+                    [(0., &front), (-open / 2., &ends[0]), (open / 2., &ends[1])].map(|(a, e)| (pose(c, f + a, size, (tw, th), false), e));
                 let grain = |m: &Clip| m.fx.iter().any(|f| matches!(f, Fx::Noise(..) | Fx::Fractal { .. }));
                 let small = c.kind == Kind::Group
                     && c.casts.is_empty()
@@ -2253,7 +2378,7 @@ impl Preview {
                     true => Arc::new(Mips::new(px, s, cut, hole, false)),
                     false => kept(now, was, Arc::as_ptr(&px) as usize, || Arc::new(Mips::new(px, s, cut, hole, true))),
                 };
-                flats.push((*c, i as f64, a, baked, mips, tile, fine, None));
+                flats.push((*c, f, a, baked, mips, tile, fine, None));
             }
         }
         let (mut mask, mut last): (Mask, [Option<Px>; 2]) = Default::default();
@@ -2385,41 +2510,119 @@ impl Preview {
                 maps: maps.collect(),
             }
         };
-        let shining = |l: &&Clip| l.kind == Kind::Light && l.shadow && l.lamp != "point" && live(l, t) && self.look.is_none();
+        let shining = |l: &&Clip| l.kind == Kind::Light && l.shadow && l.lamp != "point" && sees(l, by, t) && self.look.is_none();
+        let sheet = |ahead: f64, e: &Eye, ((c, i, a, baked, mips, tile, fine, depth), cut): (&'_ Flat3, &Option<Cut>)| {
+            let world = pose(c, i + ahead, size, *tile, *baked).map(|r| [r[0] / fine.0, r[1] / fine.1, r[2], r[3]]);
+            let (back, span) = match depth {
+                Some(d) => ([[0.; 3]; 3], d.span(e)?),
+                None => plane(&world, e, (pw, ph), mips.size())?,
+            };
+            let span = match cut {
+                Some((_, b, (_, false), _)) => [span[0].max(b[0]), span[1].min(b[2]), span[2].max(b[1]), span[3].min(b[3])],
+                _ => span,
+            };
+            let seen = c.casts != "only" && span[0] < span[1] && span[2] < span[3];
+            let casts = !c.casts.is_empty() && c.matte.is_none();
+            (seen || casts).then_some((back, if seen { span } else { [0; 4] }, *a, c.blend == "multiply"))
+        };
         let shot = |ahead: f64| {
             let e = see(ahead);
-            let sheet = |((c, i, a, baked, mips, tile, fine, depth), cut): (&'_ Flat3, &Option<Cut>)| {
-                let world = pose(c, i + ahead, size, *tile, *baked).map(|r| [r[0] / fine.0, r[1] / fine.1, r[2], r[3]]);
-                let (back, span) = match depth {
-                    Some(d) => ([[0.; 3]; 3], d.span(&e)?),
-                    None => plane(&world, &e, (pw, ph), mips.size())?,
-                };
-                let span = match cut {
-                    Some((_, b, (_, false), _)) => [span[0].max(b[0]), span[1].min(b[2]), span[2].max(b[1]), span[3].min(b[3])],
-                    _ => span,
-                };
-                let seen = c.casts != "only" && span[0] < span[1] && span[2] < span[3];
-                let casts = !c.casts.is_empty() && c.matte.is_none();
-                (seen || casts).then_some((back, if seen { span } else { [0; 4] }, *a, c.blend == "multiply"))
-            };
             let lamps: Vec<Lamp> = tl.clips.iter().filter(shining).map(|l| lamp(l, &e, ahead)).collect();
-            (flats.iter().zip(&cuts).map(sheet).collect::<Vec<_>>(), e, lamps)
+            (flats.iter().zip(&cuts).map(|f| sheet(ahead, &e, f)).collect::<Vec<_>>(), e, lamps)
         };
-        let poses: Vec<_> = (0..5).map(|q| shot((q as f64 / 4. - 0.5) * open)).collect();
+        let poses: Vec<_> = ahead.iter().map(|a| shot(*a)).collect();
         let plain = !self.live && poses.iter().all(|(_, e, lamps)| e.iris == 0. && lamps.is_empty());
-        let moved = (0..flats.len()).filter_map(|j| {
-            let path: Vec<Flat> = poses.iter().filter_map(|s| Some(s.0[j]?.0)).collect();
-            (path.len() > 1).then(|| drift(&path, size, plain.then(|| flats[j].4.size())))
-        });
-        let shots = match !stirred && poses.iter().all(|s| s.0 == poses[0].0) {
-            true => 1,
-            false => moved
-                .map(|(across, own)| {
-                    let asked = (across / gap).ceil().clamp(least, most);
-                    own.map_or(asked, |own| asked.min((own * 2.).ceil().max(8.)))
-                })
-                .fold(least, f64::max) as usize,
+        let cam = tl.clips.iter().rev().find(|c| c.kind == Kind::Camera && sees(c, by, t));
+        let roam = cam.filter(|_| seen.is_none()).map_or(vec![], |c| leaps(c, nth(c, t, fps), open));
+        fn laid<'a>(
+            flats: &'a [Flat3],
+            cuts: &'a [Option<Cut>],
+            (j, s, part): (usize, Option<(Flat, [usize; 4], f64, bool)>, Option<(usize, usize, [f64; 3])>),
+        ) -> Option<Sheet<'a>> {
+            let ((back, span, alpha, mul), f) = (s?, &flats[j]);
+            Some(Sheet {
+                mips: &f.4,
+                depth: f.7.as_deref(),
+                casts: !f.0.casts.is_empty() && f.0.matte.is_none(),
+                takes: match f.0.accepts.as_str() {
+                    "off" => 0,
+                    "only" => 2,
+                    _ => 1,
+                },
+                back,
+                span,
+                alpha,
+                mul,
+                cut: cuts[j].as_ref().map(|(px, b, how, _)| (&px[..], *b, *how)),
+                nth: j,
+                part,
+            })
+        }
+        let dim = |j: usize| poses.iter().all(|s| s.0[j].is_none_or(|f| f.1 == [0; 4]));
+        let lurks = (0..flats.len()).any(|j| dim(j) && poses.iter().any(|s| s.0[j].is_some()));
+        let rest = !stirred && poses.iter().all(|s| s.0 == poses[0].0);
+        let mut reach = vec![false; flats.len()];
+        for (found, e, lamps) in poses.iter().filter(|_| lurks && !rest) {
+            let sheets: Vec<Sheet> = found
+                .iter()
+                .enumerate()
+                .filter_map(|(j, s)| laid(&flats, &cuts, (j, *s, None)))
+                .collect();
+            for (_, _, falls, _) in lamps.iter().map(|l| l.sheds(&sheets, e, (size.0 / 2., size.1 / 2.))) {
+                for (_, kept) in falls.iter().enumerate().filter(|f| sheets[f.0].span != [0; 4]) {
+                    match kept {
+                        Some(kept) => kept.iter().for_each(|k| reach[sheets[k.0].nth] = true),
+                        None => reach.fill(true),
+                    }
+                }
+            }
+        }
+        let asks: Vec<(f64, bool, usize)> = (0..flats.len())
+            .map(|j| {
+                if rest {
+                    return (least, false, 0);
+                }
+                let hops = [leaps(flats[j].0, flats[j].1, open), roam.clone()].concat();
+                let at = |a: f64| (a, sheet(a, &see(a), (&flats[j], &cuts[j])).map(|f| f.0));
+                let mut path: Vec<_> = ahead.iter().zip(&poses).map(|(a, s)| (*a, s.0[j].map(|f| f.0))).collect();
+                path.extend(hops.iter().flat_map(|h| [h - 1e-6, h + 1e-6]).map(at));
+                let near = (reach[j] || !dim(j)).then(|| travel(&mut path, &hops, size, plain.then(|| flats[j].4.size())));
+                let (across, own) = near.flatten().unwrap_or((0., None));
+                let (asked, spans) = (
+                    (across / gap).ceil().clamp(least, most),
+                    poses.iter().filter_map(|s| Some(s.0[j]?.1)),
+                );
+                let big = spans.map(|s| (s[1] - s[0]) * (s[3] - s[2])).max().unwrap_or(0);
+                (
+                    own.map_or(asked, |own| asked.min((own * 2.).ceil().max(8.))),
+                    big * 64 < pw * ph && flats[j].0.casts.is_empty() && flats[j].7.is_none() && cuts[j].is_none(),
+                    big,
+                )
+            })
+            .collect();
+        let rests = |c: &Clip, i: f64, tile: (f64, f64), baked: bool| {
+            pose(c, i - open / 2., size, tile, baked) == pose(c, i + open / 2., size, tile, baked)
         };
+        let cover = |small: bool| asks.iter().filter(|a| a.1 == small).map(|a| a.2).sum::<usize>();
+        let apart = poses.iter().all(|s| s.1.iris == 0.)
+            && cover(false) > cover(true)
+            && (0..flats.len()).any(|j| !asks[j].1 && poses.iter().any(|s| s.0[j] != poses[0].0[j]))
+            && flats.iter().all(|f| f.0.casts.is_empty() || rests(f.0, f.1, f.5, f.3))
+            && tl.clips.iter().filter(shining).all(|l| rests(l, nth(l, t, fps), (0., 0.), false));
+        let needs = asks.iter().fold(least, |n, a| n.max(a.0));
+        let shots = match (rest, apart) {
+            (true, _) => 1,
+            (false, true) => asks.iter().filter(|a| !a.1).fold(least, |n, a| n.max(a.0)) as usize,
+            (false, false) => needs as usize,
+        };
+        let finer = match shots {
+            1 => 1,
+            _ => ((needs / shots as f64).ceil() as usize)
+                .next_power_of_two()
+                .min(1 << (most as usize / shots).max(1).ilog2()),
+        };
+        let between = |g: usize| ((g as f64 + 0.5) / (shots * finer) as f64 - 0.5) * open;
+        let eyes: Vec<Eye> = (0..if finer > 1 { shots * finer } else { 0 }).map(|g| see(between(g))).collect();
         let all: Vec<_> = (0..shots).map(|n| shot(((n as f64 + 0.5) / shots as f64 - 0.5) * open)).collect();
         for (j, at, fit, k, left) in late {
             let (c, size) = (flats[j].0, flats[j].4.size());
@@ -2462,39 +2665,33 @@ impl Preview {
         } else {
             still
         };
-        let laid = |(j, s): (usize, &Option<(Flat, [usize; 4], f64, bool)>)| {
-            let ((back, span, alpha, mul), f) = ((*s)?, &flats[j]);
-            Some(Sheet {
-                mips: &f.4,
-                depth: f.7.as_deref(),
-                casts: !f.0.casts.is_empty() && f.0.matte.is_none(),
-                takes: match f.0.accepts.as_str() {
-                    "off" => 0,
-                    "only" => 2,
-                    _ => 1,
-                },
-                back,
-                span,
-                alpha,
-                mul,
-                cut: cuts[j].as_ref().map(|(px, b, how, _)| (&px[..], *b, *how)),
-                nth: j,
-            })
-        };
-        let quiet: Vec<Sheet> = (all[0].0.iter().enumerate()).filter(|f| still[f.0]).filter_map(laid).collect();
+        let quiet: Vec<Sheet> = (all[0].0.iter().enumerate())
+            .filter(|f| still[f.0])
+            .filter_map(|(j, s)| laid(&flats, &cuts, (j, *s, None)))
+            .collect();
         let spans = all
             .iter()
             .flat_map(|s| &s.0)
             .filter_map(|f| Some(f.as_ref()?.1))
             .map(|s| [s[0], s[2], s[1], s[3]]);
-        let mut used = spans.fold([0; 4], join);
+        let used = spans.fold([0; 4], join);
         let (all, mid, halt): (Vec<_>, _, _) = (
             all.iter()
-                .map(|(found, e, lamps)| {
-                    let loose = found.iter().enumerate().filter_map(|(j, s)| match still[j] {
-                        true if dark || flats[j].0.casts.is_empty() => None,
-                        true => laid((j, &s.map(|s| (s.0, [0; 4], s.2, s.3)))),
-                        false => laid((j, s)),
+                .enumerate()
+                .map(|(k, (found, e, lamps))| {
+                    let loose = found.iter().enumerate().flat_map(|(j, s)| {
+                        let (n, whole) = match still[j] {
+                            true => ((!dark && !flats[j].0.casts.is_empty()) as usize, s.map(|s| (s.0, [0; 4], s.2, s.3))),
+                            false => (if asks[j].1 { finer } else { 1 }, *s),
+                        };
+                        let (f, eyes, flats, cuts, sheet, between) = ((&flats[j], &cuts[j]), &eyes, &flats, &cuts, &sheet, &between);
+                        (0..n).filter_map(move |i| match n {
+                            1 => laid(flats, cuts, (j, whole, None)),
+                            _ => {
+                                let sub = sheet(between(k * n + i), &eyes[k * n + i], f)?;
+                                laid(flats, cuts, (j, Some(sub), Some((i, n, whole.map_or(sub.0, |w| w.0)[2]))))
+                            }
+                        })
                     });
                     (loose.collect::<Vec<_>>(), e, lamps)
                 })
@@ -2502,6 +2699,9 @@ impl Preview {
             (size.0 / 2., size.1 / 2.),
             self.halt.clone(),
         );
+        let own = all.iter().flat_map(|s| &s.0).filter(|s| s.part.is_some());
+        let whole = finer == 1;
+        let mut used = own.map(|s| [s.span[0], s.span[2], s.span[1], s.span[3]]).fold(used, join);
         let hush: Vec<Sheds> = all[0].2.iter().map(|l| l.sheds(&quiet, all[0].1, mid)).collect();
         let calm: Shot = (&quiet, all[0].2, &hush, all[0].1);
         let pairs: Vec<_> = all
@@ -2522,7 +2722,11 @@ impl Preview {
             .map(|((sheets, e, lamps), sheds)| (&sheets[..], &lamps[..], &sheds[..], *e))
             .collect();
         spread(&mut out[used[1] * pw * 4..used[3] * pw * 4], pw * 4, |from, rows| {
-            cast(rows, (used[1] + from / (pw * 4), pw), &calm, &shots, mid, (taps, lean), &halt);
+            let at = (used[1] + from / (pw * 4), pw);
+            match whole {
+                true => cast::<false>(rows, at, &calm, &shots, mid, (taps, lean), &halt),
+                false => cast::<true>(rows, at, &calm, &shots, mid, (taps, lean), &halt),
+            }
         });
         for (c, i, a) in ghosts {
             let (m, zoom) = view(tl, c, (i, 0.), size, seen);
@@ -2548,9 +2752,15 @@ impl Preview {
         let sides = maps.iter().map(|n| (name(&shade(&file, *n)), (SIDE, SIDE)));
         let sides: Vec<(String, (usize, usize))> = [(name(&deep(&file)), size)].into_iter().chain(sides).collect();
         self.filmed.extend(sides.iter().map(|s| s.0.clone()).chain([name(&file)]));
+        let fps = tl.fps as f64;
+        let (first, lead) = (crate::place::opens(c, fps), (c.handles.0 * fps).round());
+        let t = (first + passed(c, t, fps)) / fps;
         let mut flat = Clip {
             kind: Kind::Video,
             src: name(&file),
+            start: (first - lead) / fps,
+            step: 0.,
+            handles: (lead / fps, c.handles.1),
             w: 0,
             h: 0,
             src_in: 0.,
@@ -2569,19 +2779,25 @@ impl Preview {
         flat.src = name(&file);
         let (_, i, rate) = Self::cell(&flat, t, tl.fps, (size.0, size.1, [0, 0, size.0, size.1]), false);
         let px = self.layer(&flat, t, tl, (size.0 as f64, size.1 as f64), k, 1., None)?.0;
-        let mut read = |(src, (w, h)): &(String, (usize, usize))| self.video((src.clone(), *w, *h, [0, 0, *w, *h]), i, rate);
+        let mut read =
+            |(src, (w, h)): &(String, (usize, usize))| self.video((src.clone(), *w, *h, [0, 0, *w, *h]), i, rate, self.back, None);
         let far = read(&sides[0])?;
         let shades = maps.iter().zip(&sides[1..]).map(|(n, side)| Some((*n, read(side)?)));
         Some((px, far, shades.collect::<Option<_>>()?))
     }
 
-    fn draw(&mut self, out: &mut [u8], tl: &Timeline, t: f64, (pw, ph): (usize, usize), k: f64, into: u32) -> [usize; 4] {
+    fn draw(&mut self, out: &mut [u8], tl: &Timeline, t: f64, (pw, ph): (usize, usize), k: f64, (into, sides, ride): Set) -> [usize; 4] {
+        let rides = |c: &Clip| ride.iter().any(|r| ptr::eq(*r, c));
+        let side = |c: &Clip, n: usize| mixes(c, t).nth(n).filter(|_| !rides(c));
+        let sided = |c: &&Clip| rides(c) || mixes(c, t).map(|m| (m.0, m.1)).take(sides.len()).eq(sides.iter().copied());
         let drawn = |c: &&Clip| c.into == into && c.scale.max() > 0. && (c.kind != Kind::Text || c.size > 0.);
-        let (all, mut deep): (Vec<&Clip>, _) = (tl.clips.iter().filter(|c| c.video && live(c, t)).filter(drawn).collect(), 0);
+        let on = tl.clips.iter().filter(|c| c.video && live(c, t));
+        let (all, mut deep): (Vec<&Clip>, _) = (on.filter(drawn).filter(sided).collect(), 0);
+        let mixed = !sides.is_empty() || all.iter().any(|c| side(c, 0).is_some());
         let (mut used, mut own, mut mask): (_, (Vec<u8>, _), Mask) = ([0; 4], Default::default(), Default::default());
         let (size, poses) = (
             (pw, ph, k.to_bits()),
-            match into == 0 && self.look.is_none() {
+            match into == 0 && self.look.is_none() && !mixed {
                 true => all.iter().map_while(|c| rests(tl, c, t)).collect(),
                 false => vec![],
             },
@@ -2598,6 +2814,7 @@ impl Preview {
             .collect();
         let files: Vec<_> = cast.iter().map(|c| dated(c)).collect();
         if into == 0
+            && !mixed
             && let Some(b) = self.backdrop.take()
             && b.1 == size
             && b.0.iter().eq(cast.iter().copied())
@@ -2609,7 +2826,7 @@ impl Preview {
             (deep, self.backdrop) = (still, Some(b));
         }
         let (mut over, mut runs, mut top, mut room) = (vec![vec![]; all.len()], vec![vec![]; all.len()], vec![], 1 << 27);
-        for j in (if self.look.is_none() { still } else { all.len() }..all.len()).rev() {
+        for j in (if self.look.is_none() && !mixed { still } else { all.len() }..all.len()).rev() {
             over[j].clone_from(&top);
             runs[j] = self.cover(all[j], tl, t, (pw, ph), k, &mut room);
             wider(&mut top, &runs[j]);
@@ -2618,8 +2835,42 @@ impl Preview {
             if j < deep || self.look.is_some() && c.depth.is_none() {
                 continue;
             }
+            let run = j + all[j..].iter().take_while(|c| c.depth.is_some()).count();
+            if let Some((id, ..)) = all[j..run.max(j + 1)].iter().find_map(|c| side(c, sides.len())) {
+                let space = |i: usize| all[i].depth.is_some() && all[i - 1].depth.is_some();
+                let joins = |i: &usize| side(all[*i], sides.len()).map_or(space(*i), |m| m.0 == id);
+                deep = j + 1 + (j + 1..all.len()).take_while(joins).count();
+                let along: Vec<&Clip> = all[j..deep].iter().filter(|m| side(m, sides.len()).is_none()).copied().collect();
+                let weigh = |incoming: bool| {
+                    all[j..deep]
+                        .iter()
+                        .filter_map(|m| side(m, sides.len()))
+                        .find(|m| m.1 == incoming)
+                        .map(|m| m.2)
+                };
+                let parts = [false, true].map(|incoming| {
+                    let other = || weigh(!incoming).filter(|_| !along.is_empty()).map(|k| 1. - k);
+                    weigh(incoming).or_else(other).map(|weight| {
+                        let whole = all[j..deep]
+                            .iter()
+                            .any(|c| c.blend == "multiply" && side(c, sides.len()).is_some_and(|m| m.1 == incoming));
+                        let (mut px, set) = (reuse(&mut self.blank, out.len()), [sides, &[(id, incoming)]].concat());
+                        if whole {
+                            px.copy_from_slice(out);
+                        }
+                        let dirty = self.draw(&mut px, tl, t, (pw, ph), k, (into, &set, &along));
+                        (px, dirty, weight, whole)
+                    })
+                });
+                used = join(used, blend(out, pw, &parts));
+                for (mut px, dirty, ..) in parts.into_iter().flatten().filter(|p| !p.3) {
+                    wipe(&mut px, pw, dirty);
+                    self.blank.push(px);
+                }
+                continue;
+            }
             if c.depth.is_some() {
-                deep = j + all[j..].iter().take_while(|c| c.depth.is_some()).count();
+                deep = run;
                 used = join(used, self.scene(out, &all[j..deep], tl, t, (pw, ph), k));
                 continue;
             }
@@ -2710,7 +2961,7 @@ impl Preview {
             true => mask.1 = reuse(&mut self.blank, pw * ph * 4),
             false => wipe(&mut mask.1, pw, mask.2),
         }
-        mask.2 = self.draw(&mut mask.1, tl, t, (pw, ph), k, id);
+        mask.2 = self.draw(&mut mask.1, tl, t, (pw, ph), k, (id, &[], &[]));
         mask.0 = cast;
         true
     }
@@ -2734,7 +2985,7 @@ impl Preview {
                 true
             }
             None => {
-                if self.decoder(&key, i, i, rate).is_some()
+                if self.decoder(&key, i, i, rate, None).is_some()
                     && let Some((_, d)) = self.decoders.last_mut()
                 {
                     d.feed(bytes(&key), i64::MAX, false);
@@ -2817,7 +3068,8 @@ impl Preview {
         self.most_held = pw * ph * 4;
         let ink = if self.look.is_some() { 30 } else { 0 };
         let mut out = [ink, ink, ink, 255].repeat(pw * ph);
-        (self.rough, self.back) = (false, !self.fast && t < self.at && self.at - t < 5. / tl.fps as f64);
+        let close = !self.fast && (t - self.at).abs() < 5. / tl.fps as f64;
+        (self.rough, self.back, self.fore) = (false, close && t < self.at, close && t > self.at);
         (self.shown, self.chunk) = (showing(tl, t), chunk(tl, t, (pw * ph) as u64, *RAM / 3));
         let played = self.live && self.at < t && t < self.at + 0.25;
         self.at = t;
@@ -2833,7 +3085,7 @@ impl Preview {
             .extend(was.0.into_values().flatten().filter_map(|px| Arc::try_unwrap(px).ok()));
         self.seen = None;
         self.filmed.clear();
-        self.draw(&mut out, tl, t, (pw, ph), k, 0);
+        self.draw(&mut out, tl, t, (pw, ph), k, (0, &[], &[]));
         let reels = films();
         self.decoders
             .retain(|(k, _)| !Path::new(&k.0).starts_with(&reels) || self.filmed.contains(&k.0));
@@ -2854,8 +3106,9 @@ impl Preview {
         let next = tl.clips.iter().filter(soon).map(|c| c.start).fold(f64::MAX, f64::min);
         for c in tl.clips.iter().filter(soon).filter(|c| c.start == next) {
             let (key, first, rate) = Self::cell(c, c.start, tl.fps, seen(c, (pw, ph), k), self.fast);
+            let via = self.via(c, &key, false);
             if !self.frames.contains(&(key.clone(), first))
-                && self.decoder(&key, first, first, rate).is_some()
+                && self.decoder(&key, first, first, rate, via.as_ref()).is_some()
                 && let Some((_, d)) = self.decoders.last_mut()
                 && d.feed.is_none()
             {
@@ -2866,12 +3119,13 @@ impl Preview {
             self.close(tl, t);
         }
         let (fps, back) = (tl.fps as f64, self.back);
-        let gone = |c: &&Clip| back && c.kind == Kind::Video && c.video && c.scale.max() > 0. && c.end <= t + 1e-6 && t - 1. < c.end;
+        let gone =
+            |c: &&Clip| back && c.kind == Kind::Video && c.video && !c.reverse && c.scale.max() > 0. && c.end <= t + 1e-6 && t - 1. < c.end;
         let last = tl.clips.iter().filter(gone).map(|c| c.end).fold(f64::MIN, f64::max);
         for c in tl.clips.iter().filter(gone).filter(|c| c.end == last) {
             let at = (((c.end - 1e-6) * fps).ceil() - 1.) / fps;
             let (key, end, rate) = Self::cell(c, at, tl.fps, seen(c, (pw, ph), k), false);
-            self.ahead(&key, end + 1, rate);
+            self.ahead(&key, end + 1, rate, true, None);
         }
         self.spare.clear();
         self.blank.clear();
@@ -2889,6 +3143,7 @@ mod tests {
     use crate::{
         export::hold,
         pixels::READ,
+        rewind::make,
         tests::{TIDY, clip, film, grays, scratch, script, timeline, until},
     };
     use std::process::Command;
@@ -2970,6 +3225,42 @@ mod tests {
         let grey = |t: f64| thumb(&file.to_string_lossy(), t, 16, 9, false).map(|px| px[(4 * 16 + 8) * 4]);
         let seen = [0.5, 1.5, 2.5, 3.5].map(grey);
         assert!(seen[0].is_some() && seen.windows(2).all(|w| w[0] < w[1]), "{seen:?}");
+    }
+
+    // a large video without colour tags shows as Rec. 709 in the preview, whole or in part, and as a thumbnail, as players
+    // show it, while a tagged one, a small one and a jpeg keep the colours they were made from
+    #[test]
+    fn large_untagged_videos_show_as_rec709() {
+        let dir = scratch("untagged");
+        let at = |name: &str| dir.join(name).to_string_lossy().to_string();
+        let red = |size: &str| format!("color=0xc02040:s={size}:r=30:d=1");
+        film(Path::new(&at("large.mp4")), &red("1280x720"), &[]);
+        film(Path::new(&at("wide.mp4")), &red("1280x544"), &[]);
+        film(Path::new(&at("small.mp4")), &red("640x360"), &[]);
+        film(Path::new(&at("photo.jpg")), &red("1280x720"), &["-frames:v", "1"]);
+        let tags = ["-colorspace", "bt709", "-color_range", "tv"];
+        film(Path::new(&at("tagged.mp4")), &red("1280x720"), &tags);
+        for (name, want) in [
+            ("large.mp4", [62u8, 49, 205]),
+            ("wide.mp4", [62, 49, 205]),
+            ("small.mp4", [64, 32, 192]),
+            ("tagged.mp4", [64, 32, 192]),
+            ("photo.jpg", [64, 32, 192]),
+        ] {
+            let clip = match name {
+                "photo.jpg" => format!("image('{name}').for(1)"),
+                _ => format!("video('{name}')"),
+            };
+            for (how, clip) in [("fit", clip.clone()), ("part", format!("{clip}.scale(4)"))] {
+                let tl = crate::tests::script(&dir, &format!("settings({{ size: [64, 36] }})\nstack({clip})"));
+                let px = Preview::default().frame(&tl, 0.5, (64, 36));
+                let mid = &px[(18 * 64 + 32) * 4..][..3];
+                assert!(mid.iter().zip(want).all(|(a, b)| a.abs_diff(b) < 5), "{name} {how}: {mid:?}");
+            }
+            let px = thumb(&at(name), 0., 64, 36, false).unwrap();
+            let mid = &px[(18 * 64 + 32) * 4..][..3];
+            assert!(mid.iter().zip(want).all(|(a, b)| a.abs_diff(b) < 5), "{name} thumb: {mid:?}");
+        }
     }
 
     // a jpeg image shows in the preview and as a timeline thumbnail
@@ -3059,6 +3350,177 @@ mod tests {
             pv.frame(&tl, k as f64 / 30., (64, 36));
         }
         assert_eq!((first.len(), ids(&pv)), (n, first));
+    }
+
+    // a reversed video played forwards in a cache too small for one of its pictures still shows the pictures of
+    // the plain clip in the opposite order
+    #[test]
+    fn reversed_videos_play_in_a_tiny_cache() {
+        let file = scratch("tinyback").join("a.mp4");
+        film(&file, "testsrc=s=64x36:r=30:d=2", &[]);
+        let tl = |reverse| {
+            let clip = Clip {
+                reverse,
+                ..footage(&file, (64, 36), 2.)
+            };
+            timeline(30, (64, 36), 2., vec![clip])
+        };
+        let (mut small, mut plain) = (Preview::default(), Preview::default());
+        small.limit(64 * 36 * 4);
+        let back: Vec<_> = (0..60).map(|k| small.frame(&tl(true), k as f64 / 30., (64, 36))).collect();
+        let fore: Vec<_> = (0..60).map(|k| plain.frame(&tl(false), k as f64 / 30., (64, 36))).collect();
+        assert!(back.iter().rev().eq(&fore));
+    }
+
+    // a reversed video whose keyframes are seconds apart is read from a copy in which every frame is a keyframe,
+    // and shows byte for byte the pictures of the plain clip in the opposite order, at the file's size and at
+    // half of it: with B-frames and full-range colour, starting late in its file, with uneven frame times,
+    // see-through, decoded by the Mac's own decoder in 8 and 10 bits, with frame times in whole milliseconds,
+    // and from the first keyframe of an AVI file; footage with close keyframes, 4:2:2 colour turned on its side
+    // and a copy that is refused halfway get none, and a copy that turns out empty or cut short changes no
+    // picture, whether the clip plays or is jumped about in; while a copy is made, the part of it that is done
+    // grows to all of it, wherever in the file the clip starts
+    #[test]
+    fn reversed_videos_far_between_keyframes_read_a_copy() {
+        let _tidy = TIDY.read();
+        let dir = scratch("intra");
+        let src = "testsrc2=s=64x36:r=24:d=12";
+        let words = |text: &'static str| text.split(' ').collect::<Vec<_>>();
+        let made = |file: &str, src: &str, how: &'static str| film(&dir.join(file), src, &words(how));
+        let hard = "-c:v h264_videotoolbox -allow_sw 1 -b:v 4M -bf 3 -g 288 -color_range pc -colorspace bt709";
+        made("far.mp4", src, hard);
+        let far = dir.join("far.mp4").to_string_lossy().to_string();
+        let late = [
+            &["-itsoffset", "0.7", "-i", &far][..],
+            &words("-map 1:v -map 0:a -c:v copy -c:a aac"),
+        ]
+        .concat();
+        film(&dir.join("late.mp4"), "sine=d=12", &late);
+        let uneven = "testsrc2=s=64x36:r=240:d=1.2,setpts='10*N+4*mod(N,3)'";
+        made("uneven.mp4", uneven, "-c:v mpeg4 -q:v 2 -g 288 -fps_mode passthrough");
+        let clear = format!("{src},format=yuva420p,geq=lum='lum(X,Y)':cb='cb(X,Y)':cr='cr(X,Y)':a='mod(4*X+N,256)'");
+        made("clear.mkv", &clear, "-c:v ffv1 -g 288 -level 1");
+        let deep = "-c:v hevc_videotoolbox -allow_sw 1 -profile:v main10 -pix_fmt p010le -b:v 4M -g 288 -tag:v hvc1 -color_range pc";
+        made("deep.mov", src, deep);
+        made("hard.mov", src, "-c:v hevc_videotoolbox -allow_sw 1 -b:v 4M -g 288 -tag:v hvc1");
+        made("coarse.mkv", src, "-c:v mpeg4 -q:v 2 -g 288");
+        made("old.avi", src, "-c:v mpeg4 -q:v 2 -g 288 -bf 2");
+        made("wide.mkv", src, "-c:v ffv1 -g 288 -level 1 -pix_fmt yuv422p");
+        let wide = dir.join("wide.mkv").to_string_lossy().to_string();
+        let side = [&["-display_rotation", "90", "-i", &wide][..], &words("-map 1:v -c copy")].concat();
+        film(&dir.join("side.mkv"), src, &side);
+        made("near.mp4", src, "-c:v mpeg4 -q:v 2 -g 12");
+        let close = "-c:v hevc_videotoolbox -allow_sw 1 -profile:v main10 -pix_fmt p010le -b:v 4M -g 12 -tag:v hvc1 -color_range pc";
+        made("close.mov", src, close);
+        let turns = [
+            ("deep", "90"),
+            ("deep", "180"),
+            ("deep", "270"),
+            ("close", "90"),
+            ("close", "180"),
+            ("close", "270"),
+        ];
+        for (base, turn) in turns {
+            let file = dir.join(format!("{base}.mov")).to_string_lossy().to_string();
+            let copy = [&["-display_rotation", turn, "-i", &file][..], &words("-map 1:v -c copy")].concat();
+            film(&dir.join(format!("{base}{turn}.mov")), src, &copy);
+        }
+        let turned = |file: &str, from: usize, turn: &str| {
+            let cut = format!("trim({from} / 24, {} / 24){turn}", from + 96);
+            let text = format!("settings({{ size: [64, 36], fps: 24 }})\nvideo('{file}').{cut}");
+            script(&dir, &text)
+        };
+        let frames = |tl: &Timeline, size: (usize, usize)| {
+            let mut pv = Preview::default();
+            pv.wait = true;
+            (0..96).map(|k| pv.frame(tl, k as f64 / 24., size)).collect::<Vec<_>>()
+        };
+        for (file, from) in [
+            ("far.mp4", 180),
+            ("late.mp4", 180),
+            ("uneven.mp4", 180),
+            ("clear.mkv", 180),
+            ("deep.mov", 180),
+            ("hard.mov", 180),
+            ("coarse.mkv", 145),
+            ("old.avi", 97),
+            ("side.mkv", 180),
+            ("near.mp4", 180),
+            ("deep90.mov", 180),
+            ("deep180.mov", 180),
+            ("deep270.mov", 180),
+            ("close90.mov", 180),
+            ("close180.mov", 180),
+            ("close270.mov", 180),
+        ] {
+            let (plain, back) = (turned(file, from, ""), turned(file, from, ".reverse()"));
+            let slow = ["side.mkv", "near.mp4"].contains(&file) || file.starts_with("close");
+            assert!(slow || make(&back.clips[0], |_| false).is_none(), "{file}");
+            let mut done = vec![];
+            let copy = make(&back.clips[0], |part| {
+                done.push(part);
+                true
+            });
+            assert!(
+                slow || done.windows(2).filter(|w| w[1] < w[0]).count() < 2 && done.last().is_some_and(|part| *part > 0.8),
+                "{file} {done:?}"
+            );
+            assert_eq!(copy.is_none(), slow, "{file}");
+            for size in [(64, 36), (32, 18)] {
+                let how = || {
+                    let read = probe(&dir.join(file).to_string_lossy());
+                    (read.0, read.1, origami_lang::lost())
+                };
+                let was = how();
+                let (fore, mut turned) = (frames(&plain, size), frames(&back, size));
+                turned.reverse();
+                let far = |a: &[u8], b: &[u8]| a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).max();
+                let odd: Vec<_> = (0..96).filter(|&k| turned[k] != fore[k]).collect();
+                if let Some(&k) = odd.first() {
+                    let now = how();
+                    soft(&plain.clips[0].src);
+                    let easy = frames(&plain, size);
+                    let [gap, there, back] = [(&fore, &turned), (&fore, &easy), (&turned, &easy)].map(|(a, b)| far(&a[k], &b[k]));
+                    panic!(
+                        "{file} {size:?} {} frames from {k} to {:?} differ by up to {gap:?}, forwards {there:?} and backwards {back:?} from software: {was:?} {now:?}",
+                        odd.len(),
+                        odd.last()
+                    );
+                }
+                let mut pv = Preview::default();
+                let mut same = |k: usize| pv.frame(&back, k as f64 / 24., size) == fore[95 - k];
+                assert!([5, 80, 1, 40, 23, 6, 60].into_iter().all(&mut same), "{file} {size:?}");
+            }
+            if let Some(copy) = copy.filter(|_| file == "far.mp4") {
+                let data = fs::read(&copy.0).unwrap();
+                for left in [data.len() / 2, 0] {
+                    fs::write(&copy.0, &data[..left]).unwrap();
+                    assert!(frames(&back, (64, 36)).iter().rev().eq(&frames(&plain, (64, 36))), "{left}");
+                }
+            }
+        }
+    }
+
+    // while only a decoder of a reversed clip's copy is open, a clip that reads the video itself and one that reads
+    // another copy find none to share, and the clip it was opened for does; a decoder of the video serves them all
+    #[test]
+    fn copies_are_read_only_by_their_own_clips() {
+        let _tidy = TIDY.read();
+        let dir = scratch("own");
+        let far = "-c:v mpeg4 -q:v 2 -g 288".split(' ').collect::<Vec<_>>();
+        film(&dir.join("far.mkv"), "testsrc2=s=64x36:r=24:d=12", &far);
+        let text =
+            "settings({ size: [64, 36], fps: 24 })\nconst v = video('far.mkv')\ncat(v.trim(7, 9).reverse(), v.trim(8, 10).reverse())";
+        let tl = script(&dir, text);
+        let [mine, other] = [0, 1].map(|i| make(&tl.clips[i], |_| true).unwrap());
+        assert_ne!(mine.0, other.0);
+        let (key, _, rate) = Preview::cell(&tl.clips[0], 0., 24, (64, 36, [0, 0, 64, 36]), false);
+        for (from, found) in [(Some(&mine), [false, true, false]), (None, [true; 3])] {
+            let mut pv = Preview::default();
+            pv.decoder(&key, 200, 200, rate, from).unwrap();
+            let near = [None, Some(&mine), Some(&other)].map(|via| pv.near(&key, 200, via).is_some());
+            assert_eq!(near, found);
+        }
     }
 
     // stepping backwards through many videos at once shows the same pictures as playing forwards,
@@ -3457,7 +3919,7 @@ mod tests {
         let file = scratch("end").join("a.mp4");
         film(&file, "testsrc=s=64x36:r=30:d=1", &[]);
         let (mut pv, key) = (Preview::default(), (file.to_string_lossy().into_owned(), 64, 36, [0, 0, 64, 36]));
-        let mut shown = |ks: std::ops::Range<i64>| ks.filter(|k| pv.video(key.clone(), *k, (30., 1.)).is_some()).count();
+        let mut shown = |ks: std::ops::Range<i64>| ks.filter(|k| pv.video(key.clone(), *k, (30., 1.), false, None).is_some()).count();
         assert_eq!(shown(20..31), 10);
         film(&file, "testsrc=s=64x36:r=30:d=3", &[]);
         assert_eq!(shown(31..61), 0);
@@ -3490,30 +3952,42 @@ mod tests {
         assert!(first.abs_diff(12 * 12) < 5, "{first}");
     }
 
-    // opening a project works out up front where every trimmed clip starts, so drawing frames never stops for it
+    // opening a project works out up front where every trimmed clip starts, so drawing frames never stops for it,
+    // also for a clip beside a dissolve, played forwards or reversed, and in a file whose picture starts after its sound
     #[test]
     fn warming_finds_every_first_frame() {
-        let file = scratch("warm").join("a.mp4");
+        let dir = scratch("warm");
+        let [file, late] = ["a.mp4", "late.mp4"].map(|f| dir.join(f));
         film(&file, "testsrc=s=64x36:r=30:d=2", &["-bf", "2"]);
-        let path = file.to_string_lossy().into_owned();
-        let clips: Vec<Clip> = (0..6)
-            .map(|i| Clip {
-                start: i as f64 * 0.2,
-                src_in: 0.1 + i as f64 * 0.13,
-                ..footage(&path, (64, 36), (i + 1) as f64 * 0.2)
-            })
-            .collect();
-        let tl = timeline(30, (64, 36), 1.2, clips);
-        let found = |tl: &Timeline| {
-            let lands = LANDS.lock().unwrap();
-            tl.clips
-                .iter()
-                .filter(|c| lands.contains_key(&(path.clone(), c.src_in.to_bits())))
-                .count()
-        };
-        assert!(probe(&path).6 > 0 && found(&tl) == 0);
-        warm(&tl, 0.);
-        assert_eq!(found(&tl), 6);
+        let [file, late] = [file, late].map(|f| f.to_string_lossy().into_owned());
+        let args = ["-v", "error", "-itsoffset", "0.7", "-i", &file, "-f", "lavfi", "-i", "sine=d=2.7"];
+        assert!(
+            origami_lang::status(ffmpeg().args(args).args(["-c:v", "copy", &late]))
+                .unwrap()
+                .success()
+        );
+        for path in [file, late] {
+            let clips: Vec<Clip> = (0..6)
+                .map(|i| Clip {
+                    start: i as f64 * 0.2,
+                    src_in: 0.1 + i as f64 * 0.13,
+                    reverse: i % 2 == 0,
+                    handles: if i % 2 == 0 { (0., 0.05) } else { (0.05, 0.) },
+                    ..footage(&path, (64, 36), (i + 1) as f64 * 0.2)
+                })
+                .collect();
+            let tl = timeline(30, (64, 36), 1.2, clips);
+            let found = |tl: &Timeline| {
+                let lands = LANDS.lock().unwrap();
+                tl.clips
+                    .iter()
+                    .filter(|c| lands.contains_key(&(path.clone(), (c.src_in + 0.05 + shift(&path)).to_bits())))
+                    .count()
+            };
+            assert!(probe(&path).6 > 0 && (shift(&path) > 0.5) == path.ends_with("late.mp4") && found(&tl) == 0);
+            warm(&tl, 0.);
+            assert_eq!(found(&tl), 6, "{path}");
+        }
     }
 
     // before a frame is drawn, the clips on screen and the next cut are prepared together,
@@ -3661,30 +4135,518 @@ mod tests {
         assert!(shown(&mut pv) == shown(&mut Preview::default()));
     }
 
-    // a cut in a file whose video starts after its sound shows the same frame in the preview as in the export
+    // a cut in a file whose video starts after its sound shows the same frame in the preview as in the export,
+    // also when its frames are unevenly spaced
     #[test]
     fn late_videos_match_export() {
         let _tidy = TIDY.read();
         let dir = scratch("late-video");
-        let [base, late] = ["base.mp4", "late.mp4"].map(|f| dir.join(f).to_string_lossy().to_string());
-        let src = "color=black:s=64x36:r=30:d=5,format=yuv420p,geq=lum='16+8*mod(N,25)':cb=128:cr=128";
-        film(Path::new(&base), src, &["-c:v", "mpeg4", "-q:v", "2", "-g", "12"]);
-        let args = ["-v", "error", "-itsoffset", "0.7", "-i", &base, "-f", "lavfi", "-i", "sine=d=6"];
-        let args = [&args[..], &["-c:v", "copy", &late]].concat();
-        assert!(origami_lang::status(ffmpeg().args(args)).unwrap().success());
-        let out = dir.join("out.mp4").to_string_lossy().to_string();
-        let frame = |lum: u8| (lum as f64 * 219. / 255. / 8.).round() as i64;
-        for (from, to, speed, first) in [(4.1667, 4.9, 3., vec![5]), (5.2, 5.6, 1., vec![10, 11, 12, 13])] {
-            let tl = script(
-                &dir,
-                &format!("settings({{ size: [64, 36] }})\nvideo('late.mp4').trim({from}, {to}).speed({speed})"),
+        let uneven = (",setpts='(N+floor(N/3))/30/TB'", &["-fps_mode", "passthrough", "-bf", "2"][..]);
+        let ends = [
+            (3.4667, 4.2, 3., vec![5]),
+            (4.5, 4.9, 1., vec![10, 11, 12, 13]),
+            (5.1, 5.3, 1., vec![24; 6]),
+        ];
+        for (name, (pace, more), cuts) in [
+            ("even", ("", &[][..]), &ends[..]),
+            ("uneven", uneven, &[(3.4667, 4.2, 3., vec![4])]),
+        ] {
+            let [base, late] = ["base", "late"].map(|f| dir.join(format!("{f}-{name}.mp4")).to_string_lossy().to_string());
+            let src = format!("color=black:s=64x36:r=30:d=5,format=yuv420p,geq=lum='16+8*mod(N,25)':cb=128:cr=128{pace}");
+            film(
+                Path::new(&base),
+                &src,
+                &[&["-c:v", "mpeg4", "-q:v", "2", "-g", "12"], more].concat(),
             );
+            let args = ["-v", "error", "-itsoffset", "0.7", "-i", &base, "-f", "lavfi", "-i", "sine=d=6"];
+            let args = [&args[..], &["-c:v", "copy", &late]].concat();
+            assert!(origami_lang::status(ffmpeg().args(args)).unwrap().success());
+            let out = dir.join("out.mp4").to_string_lossy().to_string();
+            let frame = |lum: u8| (lum as f64 * 219. / 255. / 8.).round() as i64;
+            for (from, to, speed, first) in cuts {
+                let cut = format!("settings({{ size: [64, 36] }})\nvideo('late-{name}.mp4').trim({from}, {to}).speed({speed})");
+                let tl = script(&dir, &cut);
+                crate::render(&tl, &out, &Default::default(), |_| {}).unwrap();
+                let px = grays(&out);
+                let made: Vec<i64> = px.chunks(64 * 36).map(|f| frame(f[18 * 64 + 32])).collect();
+                let shown = |k| frame(Preview::default().frame(&tl, k as f64 / 30., (64, 36))[(18 * 64 + 32) * 4]);
+                assert_eq!(made[..first.len()], first[..], "{name} {from}");
+                assert_eq!(made, (0..made.len()).map(shown).collect::<Vec<_>>(), "{name} {from}");
+            }
+        }
+    }
+
+    // a fade on footage at another frame rate than the project's is as deep on each frame of the export as in the preview
+    #[test]
+    fn fades_step_once_a_frame() {
+        let _tidy = TIDY.read();
+        let dir = scratch("fade-rate");
+        film(&dir.join("black.mp4"), "color=black:s=64x36:r=24:d=2", &[]);
+        let src = "settings({ size: [64, 36], fps: 30 })\nstack(color('#fff').for(2), video('black.mp4').fade(0.5, 0.5))";
+        let (tl, out) = (script(&dir, src), dir.join("out.mp4").to_string_lossy().to_string());
+        crate::render(&tl, &out, &Default::default(), |_| {}).unwrap();
+        let made: Vec<i32> = grays(&out).chunks(64 * 36).map(|f| f[18 * 64 + 32] as i32).collect();
+        let shown = |k| Preview::default().frame(&tl, k as f64 / 30., (64, 36))[(18 * 64 + 32) * 4] as i32;
+        let far: Vec<_> = (0..made.len()).filter(|k| (made[*k] - shown(*k)).abs() > 3).collect();
+        assert!(made[1] < 250 && far.is_empty(), "{far:?} {made:?}");
+    }
+
+    // a recording at about the project's frame rate whose frames come a few milliseconds early or late, or with one
+    // missing now and then, shows each of its frames once and in order, in the preview and in the export, and at
+    // another rate or speed it steps as evenly as footage with steady frame times would, however rough its times
+    // are and after a pause in the recording
+    #[test]
+    fn uneven_recordings_show_every_frame() {
+        let _tidy = TIDY.read();
+        let dir = scratch("uneven");
+        let path = |name: &str| dir.join(name).to_string_lossy().to_string();
+        let code = "geq=lum='16+10*if(lt(X,32),mod(N+1,16),floor((N+1)/16))':cb=128:cr=128";
+        let late = "N*3000+720*eq(mod(N,3),1)";
+        let lost = "N*3000+3000*floor(N/20)+90*(mod(N*7919+3,7)-3)";
+        let gap = "N*3600+3600*gte(N,10)";
+        let fast = "trunc(N*1500+300+270*sin(N*2.4))";
+        let rough = "N*3000+90*(mod(N*7919+12,25)-12)";
+        let paused = "N*3000+720*eq(mod(N,3),1)+180000*gte(N,12)";
+        let drift = "trunc(N*3000+N*N*3+900*sin(N*N))";
+        let harsh = "trunc(N*3000+1500+1080*sin(N*N))";
+        for (name, times) in [
+            ("late.mp4", late),
+            ("lost.mp4", lost),
+            ("gap.mp4", gap),
+            ("fast.mp4", fast),
+            ("rough.mp4", rough),
+            ("paused.mp4", paused),
+            ("drift.mp4", drift),
+            ("harsh.mp4", harsh),
+        ] {
+            let src = format!("color=black:s=64x36:r=90000:d=1,format=yuv420p,{code},setpts='{times}'");
+            let clock = ["-fps_mode", "passthrough", "-frames:v", "60", "-video_track_timescale", "90000"];
+            film(
+                Path::new(&path(name)),
+                &src,
+                &[&["-c:v", "mpeg4", "-q:v", "2", "-g", "12"], &clock[..]].concat(),
+            );
+        }
+        for (from, to) in [("late.mp4", "web.mkv"), ("harsh.mp4", "harsh.mkv")] {
+            let args = ["-v", "error", "-i", &path(from), "-c", "copy", &path(to)];
+            assert!(origami_lang::status(ffmpeg().args(args)).unwrap().success());
+        }
+        let digit = |lum: u8| (lum as f64 * 219. / 255. / 10.).round() as i64;
+        let read = |px: &[u8], step: usize| digit(px[(18 * 64 + 16) * step]) + 16 * digit(px[(18 * 64 + 48) * step]) - 1;
+        let out = path("out.mp4");
+        for (clip, held) in [
+            ("video('late.mp4')", 0),
+            ("video('web.mkv')", 0),
+            ("video('lost.mp4')", 2),
+            ("stack(color('#fff').for(3), video('late.mp4').at(0.05))", 0),
+        ] {
+            let tl = script(&dir, &format!("settings({{ size: [64, 36], fps: 30 }})\n{clip}"));
             crate::render(&tl, &out, &Default::default(), |_| {}).unwrap();
-            let px = grays(&out);
-            let made: Vec<i64> = px.chunks(64 * 36).map(|f| frame(f[18 * 64 + 32])).collect();
-            let shown = |k| frame(Preview::default().frame(&tl, k as f64 / 30., (64, 36))[(18 * 64 + 32) * 4]);
-            assert_eq!(made[..first.len()], first, "{from} {speed}");
-            assert_eq!(made, (0..made.len()).map(shown).collect::<Vec<_>>(), "{from} {speed}");
+            let made: Vec<i64> = grays(&out).chunks(64 * 36).map(|f| read(f, 1)).collect();
+            let shown = |k| read(&Preview::default().frame(&tl, k as f64 / 30., (64, 36)), 4);
+            let from = made.iter().position(|n| *n == 0).unwrap();
+            let steps: Vec<i64> = made[from..from + 56].windows(2).map(|w| w[1] - w[0]).collect();
+            assert!(steps.iter().all(|s| *s == 0 || *s == 1), "{clip} {made:?}");
+            assert_eq!(steps.iter().filter(|s| **s == 0).count(), held, "{clip} {made:?}");
+            assert_eq!(made, (0..made.len()).map(shown).collect::<Vec<_>>(), "{clip}");
+        }
+        for (fps, clip, first) in [
+            (30, "video('late.mp4').speed(2)", &[0, 2, 4, 6, 8, 10, 12, 14][..]),
+            (30, "video('gap.mp4')", &[0, 0, 1, 2, 3, 4, 5, 5, 6, 7, 8, 9, 9, 9, 10]),
+            (24, "video('web.mkv')", &[0, 1, 2, 3, 5, 6, 7, 8, 10]),
+            (
+                24,
+                "video('lost.mp4')",
+                &[0, 1, 2, 3, 5, 6, 7, 8, 10, 11, 12, 13, 15, 16, 17, 18, 19, 20],
+            ),
+            (30, "video('fast.mp4')", &[0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20]),
+            (30, "video('rough.mp4').speed(2)", &[0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20]),
+            (24, "video('paused.mp4')", &[0, 1, 2, 3, 5, 6, 7, 8, 10, 11, 11, 11]),
+            (24, "video('drift.mp4')", &[0, 1, 3, 4, 5, 6, 7, 8, 10, 11, 12, 14, 15, 16, 17, 19]),
+            (
+                30,
+                "video('drift.mp4').speed(2)",
+                &[0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 21, 23, 25, 27, 29],
+            ),
+            (24, "video('harsh.mp4')", &[0, 1, 2, 3, 5, 6, 7, 8, 10, 11, 12, 13]),
+            (30, "video('harsh.mp4').speed(2)", &[0, 2, 4, 6, 8, 10, 12, 14]),
+            (24, "video('harsh.mkv')", &[0, 1, 3, 4, 5, 7, 7, 8, 10, 11, 13, 14, 15, 17]),
+        ] {
+            let tl = script(&dir, &format!("settings({{ size: [64, 36], fps: {fps} }})\n{clip}"));
+            crate::render(&tl, &out, &Default::default(), |_| {}).unwrap();
+            let made: Vec<i64> = grays(&out).chunks(64 * 36).map(|f| read(f, 1)).collect();
+            let shown = |k| read(&Preview::default().frame(&tl, k as f64 / fps as f64, (64, 36)), 4);
+            assert_eq!(&made[..first.len()], first, "{clip}");
+            assert_eq!(made, (0..made.len()).map(shown).collect::<Vec<_>>(), "{clip}");
+        }
+        let look = "vignette({ amount: -5, midpoint: 0, roundness: 0, feather: 40 })";
+        let tl = script(&dir, &format!("settings({{ size: [64, 36], fps: 24 }})\nvideo('drift.mp4').{look}"));
+        crate::render(&tl, &out, &Default::default(), |_| {}).unwrap();
+        assert!(grays(&out)[0] < 4);
+    }
+
+    // a video whose rate is neither whole nor a TV rate is read frame by frame when its first 512 frames stray from
+    // that rate or it has fewer, and is taken as steady when they keep it, with B-frames or without
+    #[test]
+    fn odd_rates_are_read_frame_by_frame() {
+        let _tidy = TIDY.read();
+        let dir = scratch("odd-rates");
+        let rough = "setts=pts='PTS+if(eq(mod(N,3),1),20,0)':dts=PTS";
+        for (name, rate, len, more, read) in [
+            ("30.mp4", "30", 2, &["-video_track_timescale", "15360"][..], false),
+            ("2997.mp4", "2997/100", 2, &["-video_track_timescale", "2997"], false),
+            ("short.mp4", "25/2", 2, &["-video_track_timescale", "12800"], true),
+            ("long.mp4", "25/2", 60, &["-video_track_timescale", "12800"], false),
+            ("deep.mp4", "2398/100", 30, &["-video_track_timescale", "2398", "-bf", "3"], false),
+            ("rough.mkv", "25/2", 60, &["-bf", "0", "-bsf:v", rough], true),
+        ] {
+            let file = dir.join(name);
+            film(&file, &format!("color=black:s=64x36:r={rate}:d={len}"), more);
+            assert_eq!(!probe(&file.to_string_lossy()).8.0.is_empty(), read, "{name}");
+        }
+    }
+
+    // footage at another frame rate than the project's, sped up or slowed, in a file whose clock ticks once a frame,
+    // in milliseconds or in a GIF, shows the source frame that is on screen at each output frame's time, in the preview
+    // and in the export, and a clip that starts between two ticks of its file's clock is there from its first frame
+    #[test]
+    fn frames_follow_the_clock() {
+        let _tidy = TIDY.read();
+        let dir = scratch("clock");
+        for (name, rate, clock) in [
+            ("n24.mp4", "24", &[][..]),
+            ("n30.mp4", "30", &[]),
+            ("n60.mp4", "60", &[]),
+            ("n24.avi", "24", &[]),
+            ("n30.avi", "30", &[]),
+            ("n2997.avi", "30000/1001", &[]),
+            ("n30.mov", "30", &["-video_track_timescale", "30"]),
+            ("m30.mkv", "30", &[]),
+            ("m60.mkv", "60", &[]),
+            ("m2997.mkv", "30000/1001", &[]),
+        ] {
+            let code = "geq=lum='16+10*if(lt(X,32),mod(N+1,16),floor((N+1)/16))':cb=128:cr=128";
+            let src = format!("color=black:s=64x36:r={rate}:d=2,format=yuv420p,{code}");
+            film(
+                &dir.join(name),
+                &src,
+                &[&["-c:v", "mpeg4", "-q:v", "2", "-g", "12"], clock].concat(),
+            );
+        }
+        let digit = |lum: u8| (lum as f64 * 219. / 255. / 10.).round() as i64;
+        let read = |px: &[u8], step: usize| digit(px[(18 * 64 + 16) * step]) + 16 * digit(px[(18 * 64 + 48) * step]) - 1;
+        let out = dir.join("out.mp4").to_string_lossy().to_string();
+        let (white, join) = (
+            "stack(color('#fff').for(3), ",
+            "cat(video('n30.mp4').trim(0, 0.5), video('n2997.avi'))",
+        );
+        for (clip, first, last) in [
+            (
+                &format!("{white}video('n30.mp4').at(0.075))")[..],
+                &[373, 373, 373, 1, 2, 3, 4, 5, 6, 7][..],
+                &[][..],
+            ),
+            ("video('n24.mp4')", &[0, 0, 1, 2, 3, 4, 4, 5], &[43, 44, 44, 45, 46, 47]),
+            ("video('n60.mp4')", &[0, 2, 4, 6, 8, 10, 12, 14], &[108, 110, 112, 114, 116, 118]),
+            (
+                "video('n30.mp4').trim(0.2, 1.4).speed(4)",
+                &[6, 10, 14, 18, 22, 26, 30, 34],
+                &[18, 22, 26, 30, 34, 38],
+            ),
+            (
+                "video('n30.mp4').trim(0, 1).speed(0.5)",
+                &[0, 0, 1, 1, 2, 2, 3, 3],
+                &[27, 27, 28, 28, 29, 29],
+            ),
+            ("video('n24.mp4').speed(2)", &[0, 1, 3, 4, 6, 8, 9, 11], &[38, 40, 41, 43, 44, 46]),
+            ("video('n24.mp4').speed(0.5)", &[0, 0, 0, 1, 1, 2, 2, 2], &[45, 46, 46, 46, 47, 47]),
+            ("video('n24.avi')", &[0, 0, 1, 2, 3, 4, 4, 5], &[43, 44, 44, 45, 46, 47]),
+            ("video('n30.avi')", &[0, 1, 2, 3, 4, 5, 6, 7], &[54, 55, 56, 57, 58, 59]),
+            ("video('n30.mov')", &[0, 1, 2, 3, 4, 5, 6, 7], &[54, 55, 56, 57, 58, 59]),
+            ("video('n2997.avi')", &[0, 1, 2, 3, 4, 5, 6, 7], &[54, 55, 56, 57, 58, 59]),
+            ("video('m2997.mkv')", &[0, 1, 2, 3, 4, 5, 6, 7], &[54, 55, 56, 57, 58, 59]),
+            ("video('n24.avi').speed(2)", &[0, 1, 3, 4, 6, 8, 9, 11], &[38, 40, 41, 43, 44, 46]),
+            ("video('n24.avi').speed(5)", &[0, 4, 8, 12, 16, 20, 24, 28], &[32, 36, 40, 44]),
+            ("video('n2997.avi').speed(2)", &[0, 1, 3, 5, 7, 9, 11, 13], &[]),
+            ("video('m30.mkv').speed(5)", &[0, 5, 10, 15, 20, 25, 30, 35], &[40, 45, 50, 55]),
+            ("video('m60.mkv').speed(4)", &[0, 8, 16, 24, 32, 40, 48, 56], &[]),
+            (
+                &format!("{white}video('n24.avi').at(0.1))"),
+                &[373, 373, 373, 0, 0, 1, 2, 3, 4, 4],
+                &[],
+            ),
+            (
+                &format!("{white}video('n2997.avi').at(0.1))"),
+                &[373, 373, 373, 0, 1, 2, 3, 4, 5, 6],
+                &[],
+            ),
+            (
+                &format!("{white}video('n24.avi').trim(0, 1.5).speed(5).at(0.12))"),
+                &[373, 373, 373, 373, 1, 5, 9, 13, 17],
+                &[],
+            ),
+            (
+                &format!("{white}video('n30.mp4').speed(2).at(0.066667))"),
+                &[373, 373, 0, 2, 4, 6, 8, 10],
+                &[],
+            ),
+            (
+                &format!("{white}video('n24.mp4').at(0.066667))"),
+                &[373, 373, 0, 0, 1, 2, 3, 4, 4, 5],
+                &[],
+            ),
+            (join, &[], &[]),
+        ] {
+            let tl = script(&dir, &format!("settings({{ size: [64, 36], fps: 30 }})\n{clip}"));
+            crate::render(&tl, &out, &Default::default(), |_| {}).unwrap();
+            let made: Vec<i64> = grays(&out).chunks(64 * 36).map(|f| read(f, 1)).collect();
+            let shown = |k| read(&Preview::default().frame(&tl, k as f64 / 30., (64, 36)), 4);
+            assert_eq!((&made[..first.len()], &made[made.len() - last.len()..]), (first, last), "{clip}");
+            assert_eq!(made, (0..made.len()).map(shown).collect::<Vec<_>>(), "{clip}");
+            assert!(clip != join || made[12..18] == [12, 13, 14, 0, 1, 2], "{made:?}");
+        }
+        film(
+            &dir.join("g25.gif"),
+            "color=black:s=64x36:r=25:d=2,format=gray,geq=lum='255*eq(X,N)'",
+            &[],
+        );
+        let lit = |px: &[u8], step: usize| (0..64).max_by_key(|x| px[(18 * 64 + x) * step]).unwrap();
+        for (fps, clip, from, first) in [
+            (30, "video('g25.gif')", 0, [0, 0, 1, 2, 3, 4, 5, 5]),
+            (
+                60,
+                "stack(color('#fff').for(3), video('g25.gif').at(0.05))",
+                3,
+                [0, 0, 0, 1, 1, 2, 2, 2],
+            ),
+        ] {
+            let tl = script(&dir, &format!("settings({{ size: [64, 36], fps: {fps} }})\n{clip}"));
+            crate::render(&tl, &out, &Default::default(), |_| {}).unwrap();
+            let made: Vec<usize> = grays(&out).chunks(64 * 36).map(|f| lit(f, 1)).collect();
+            let shown = |k| lit(&Preview::default().frame(&tl, k as f64 / fps as f64, (64, 36)), 4);
+            assert_eq!(made[from..from + 8], first, "{clip}");
+            assert_eq!(made, (0..made.len()).map(shown).collect::<Vec<_>>(), "{clip}");
+        }
+    }
+
+    fn coded(dir: &Path, gop: &str) {
+        let path = |name: &str| dir.join(name).to_string_lossy().to_string();
+        let code = "geq=lum='16+10*if(lt(X,32),mod(N+1,16),floor((N+1)/16))':cb=128:cr=128";
+        let uneven = ",setpts='N*3000+720*eq(mod(N,3),1)'";
+        let clock = ["-fps_mode", "passthrough", "-frames:v", "120", "-video_track_timescale", "90000"];
+        for (name, rate, times, more) in [
+            ("n24", "24", "", &[][..]),
+            ("n25", "25", "", &[]),
+            ("n30", "30", "", &[]),
+            ("n2997", "30000/1001", "", &[]),
+            ("avi", "30000/1001", "", &["-f", "avi"]),
+            ("n60", "60", "", &[]),
+            ("uneven", "90000", uneven, &clock),
+        ] {
+            let len = if name == "uneven" { 1 } else { 4 };
+            let src = format!("color=black:s=64x36:r={rate}:d={len},format=yuv420p,{code}{times}");
+            let base = path(&format!("{name}.mp4"));
+            film(
+                Path::new(&base),
+                &src,
+                &[&["-c:v", "mpeg4", "-q:v", "2", "-sc_threshold", "1000000000", "-g", gop], more].concat(),
+            );
+            let late = path(&format!("late-{name}.mp4"));
+            let args = ["-v", "error", "-itsoffset", "0.7", "-i", &base, "-f", "lavfi", "-i", "sine=d=5"];
+            let args = [&args[..], &["-c:v", "copy", &late]].concat();
+            assert!(origami_lang::status(ffmpeg().args(args)).unwrap().success());
+        }
+    }
+
+    // footage at any frame rate, sped up, unevenly timed, in an AVI or starting after its sound keeps its frames when a
+    // dissolve is put beside it, trimmed between two of its frames and cut between two of the project's too, and the
+    // export shows what the preview shows, with spare and with held frames in the dissolve; an AVI's trim starts on the
+    // nearest frame, so it is compared with itself only
+    #[test]
+    fn frame_rates_mix_with_dissolves_and_late_videos() {
+        let _tidy = TIDY.read();
+        let dir = scratch("rates-mixed");
+        let path = |name: &str| dir.join(name).to_string_lossy().to_string();
+        coded(&dir, "12");
+        let digit = |lum: u8| (lum as f64 * 219. / 255. / 10.).round() as i64;
+        let read = |[a, b]: &[u8; 2]| digit(*a) + 16 * digit(*b) - 1;
+        let out = path("out.mp4");
+        for name in ["n24", "n25", "n30", "n2997", "avi", "n60", "uneven"] {
+            for (fps, a, b) in [
+                (30, "v.trim(1.01, 2.01)", "v.trim(2.51, 3.51)"),
+                (30, "v.trim(0.52, 2.52).speed(2)", "v.trim(1.03, 3.03).speed(2)"),
+                (30, "v.trim(2.9, 3.9)", "v.trim(0, 1)"),
+                (30, "v.trim(1.01, 2.025)", "v.trim(2.51, 3.51)"),
+                (24, "v.trim(1.01, 2.01)", "v.trim(2.51, 3.51)"),
+            ] {
+                if name == "avi" && fps == 24 {
+                    continue;
+                }
+                let mut all: Vec<Vec<i64>> = vec![];
+                let files = [name.to_string(), format!("late-{name}")];
+                for file in files.iter().take(if name == "avi" { 1 } else { 2 }) {
+                    let mixed = fps * 3 / 4 - 1..fps * 5 / 4 + 1;
+                    for mix in ["", "dissolve(0.5), "] {
+                        let head = format!("settings({{ size: [64, 36], fps: {fps} }})\nconst v = video('{file}.mp4').mute()");
+                        let tl = script(&dir, &format!("{head}\ncat({a}, {mix}{b})"));
+                        crate::render(&tl, &out, &Default::default(), |_| {}).unwrap();
+                        let made: Vec<[u8; 2]> = grays(&out).chunks(64 * 36).map(|f| [16, 48].map(|x| f[18 * 64 + x])).collect();
+                        let mut pv = Preview::default();
+                        let shown: Vec<[u8; 2]> = (0..fps * 2)
+                            .map(|k| pv.frame(&tl, k as f64 / fps as f64, (64, 36)))
+                            .map(|px| [16, 48].map(|x| px[(18 * 64 + x) * 4]))
+                            .collect();
+                        let near = |(a, b): (&[u8; 2], &[u8; 2])| (0..2).all(|i| a[i].abs_diff(b[i]) < 5);
+                        assert_eq!(made.len(), shown.len());
+                        let far: Vec<_> = (0..made.len()).filter(|k| !near((&made[*k], &shown[*k]))).collect();
+                        assert!(far.is_empty(), "{file} {fps} {a} {mix}{b}: {far:?} {made:?} {shown:?}");
+                        let outside = (0..shown.len()).filter(|k| !mixed.contains(&(*k as i32)));
+                        all.push(outside.map(|k| read(&shown[k])).collect());
+                    }
+                }
+                assert!(all.iter().all(|seen| *seen == all[0]), "{name} {fps} {a} {b}: {all:?}");
+            }
+        }
+    }
+
+    // reversed footage beside a dissolve borrows its spare frames from the other end of its trim: a `cat` of reversed
+    // clips shows the source frames of the opposite `cat` in the opposite order, at other frame rates, sped up, unevenly
+    // timed, starting after its sound, read from a copy and past either end of the file, and the export shows what the
+    // preview shows
+    #[test]
+    fn reversed_videos_dissolve_from_their_other_end() {
+        let _tidy = TIDY.read();
+        let dir = scratch("reverse-mixed");
+        coded(&dir, "288");
+        let digit = |lum: u8| (lum as f64 * 219. / 255. / 10.).round() as i64;
+        let out = dir.join("out.mp4").to_string_lossy().to_string();
+        for name in [
+            "n24",
+            "n30",
+            "n2997",
+            "avi",
+            "n60",
+            "uneven",
+            "late-n24",
+            "late-n30",
+            "late-n2997",
+            "late-n60",
+            "late-uneven",
+        ] {
+            let mut copies = 0;
+            for (fps, a, b) in [
+                (30, "trim(1.01, 2.01)", "trim(2.51, 3.51)"),
+                (30, "trim(0.52, 2.52).speed(2)", "trim(1.03, 3.03).speed(2)"),
+                (30, "trim(0, 1)", "trim(2.9, 3.9)"),
+                (24, "trim(2.9, 3.9)", "trim(0.1, 1.1)"),
+            ] {
+                let tl = |src: &str| {
+                    let head = format!("settings({{ size: [64, 36], fps: {fps} }})\nconst v = video('{name}.mp4').mute()");
+                    script(&dir, &format!("{head}\n{src}"))
+                };
+                let fore = tl(&format!("cat(v.{b}, dissolve(0.5), v.{a})"));
+                let back = tl(&format!("cat(v.{a}.reverse(), dissolve(0.5), v.{b}.reverse())"));
+                let case = format!("{name} {fps} {a} {b}");
+                for (c, twin) in back.clips.iter().zip(fore.clips.iter().rev()) {
+                    let cell = |c: &Clip, k: i64| {
+                        let t = k as f64 / fps as f64;
+                        live(c, t).then(|| Preview::cell(c, t, fps as u32, (64, 36, [0, 0, 64, 36]), false).1)
+                    };
+                    let seen = |k: i64| Some((cell(c, k)?, cell(twin, fps * 2 - 1 - k)?));
+                    let both: Vec<_> = (0..fps * 2).filter_map(seen).collect();
+                    assert!(
+                        both.len() as i64 >= fps * 5 / 4 && both.iter().all(|(a, b)| a == b),
+                        "{case}: {both:?}"
+                    );
+                    copies += make(c, |_| true).iter().count();
+                }
+                crate::render(&back, &out, &Default::default(), |_| {}).unwrap();
+                let made: Vec<[u8; 2]> = grays(&out).chunks(64 * 36).map(|f| [16, 48].map(|x| f[18 * 64 + x])).collect();
+                let mut pv = Preview::default();
+                pv.wait = true;
+                let mut look = |tl: &Timeline, k: i64| {
+                    let px = pv.frame(tl, k as f64 / fps as f64, (64, 36));
+                    [16, 48].map(|x| px[(18 * 64 + x) * 4])
+                };
+                let shown: Vec<_> = (0..fps * 2).map(|k| look(&back, k)).collect();
+                let near = |(a, b): (&[u8; 2], &[u8; 2])| (0..2).all(|i| a[i].abs_diff(b[i]) < 5);
+                assert!(
+                    made.len() == shown.len() && made.iter().zip(&shown).all(near),
+                    "{case}: {made:?} {shown:?}"
+                );
+                for k in (0..fps * 2).filter(|k| (k - fps).abs() > fps / 4 + 1) {
+                    let want = look(&fore, fps * 2 - 1 - k);
+                    assert_eq!(shown[k as usize].map(digit), want.map(digit), "{case} {k}");
+                }
+            }
+            assert_eq!(copies > 0, name.ends_with("n60"), "{name}");
+        }
+    }
+
+    // a reversed clip shows byte for byte what a film with its frames written in the opposite order shows, late in its
+    // file or not: with keys, steps and functions, blurred along its move by an open shutter in 2d and in space, held to
+    // ten frames a second, in a merged group and beside a dissolve, and the export shows what the preview shows
+    #[test]
+    fn reversed_videos_keep_their_animation() {
+        let _tidy = TIDY.read();
+        let dir = scratch("reverse-keyed");
+        for (name, n) in [("fore", "N"), ("back", "(89-N)")] {
+            let base = dir.join(format!("{name}.mov"));
+            let src = format!("color=black:s=64x36:r=30:d=3,format=yuv420p,geq=lum='20+2*X+{n}':cb=128:cr=128");
+            film(&base, &src, &["-c:v", "ffv1", "-g", "1"]);
+            let [base, late] = [base, dir.join(format!("late-{name}.mov"))].map(|f| f.to_string_lossy().to_string());
+            let args = ["-v", "error", "-itsoffset", "0.7", "-i", &base, "-f", "lavfi", "-i", "sine=d=4"];
+            let args = [&args[..], &["-c:v", "copy", "-c:a", "pcm_s16le", &late]].concat();
+            assert!(origami_lang::status(ffmpeg().args(args)).unwrap().success());
+        }
+        let out = dir.join("out.mp4").to_string_lossy().to_string();
+        let moves = ".scale(0.5).centered().pos(keys([0, 0.2], [0.4, 0.8, 'step'], [0.9, 0.3]), t => 0.4 + t / 5).rotate(t => t * 90)";
+        let deep = ".scale(0.5).centered().depth(keys([0, 0], [0.5, 0.4], [1, -0.2])).rotateY(t => t * 50).pos(keys([0, 0.3], [0.5, 0.7, 'step']), 0.5)";
+        for late in ["", "late-"] {
+            for (shutter, scene) in [
+                (0, format!("cat(A{moves}, dissolve(0.5), B.opacity(keys([0, 1], [1, 0.4])))")),
+                (
+                    180,
+                    format!("stack(color('#304050').for(2), cat(A{moves}, dissolve(0.4), B{moves}))"),
+                ),
+                (
+                    180,
+                    format!("cat(color('#304050').for(0.5), dissolve(0.3), A{deep}, dissolve(0.5), B{deep})"),
+                ),
+                (
+                    360,
+                    format!("cat(stack(A{moves}).merge().scale(keys([0, 1], [1, 0.5])), dissolve(0.5), B{deep}.fps(10))"),
+                ),
+                (0, format!("stack(color('#304050').for(2), A{moves}.fps(10).fade(0.3))")),
+            ] {
+                let tl = |[a, b]: [&str; 2]| {
+                    let head = format!("settings({{ size: [64, 36], fps: 30, shutter: {shutter} }})");
+                    script(&dir, &format!("{head}\n{}", scene.replace('A', a).replace('B', b)))
+                };
+                let cut = |name: &str, from: f64, more: &str| format!("video('{late}{name}.mov').mute().trim({from}, {}){more}", from + 1.);
+                let [a, b] = [cut("fore", 1.5, ".reverse()"), cut("fore", 2., ".reverse()")];
+                let [c, d] = [cut("back", 0.5, ""), cut("back", 0., "")];
+                let (turned, written) = (tl([&a, &b]), tl([&c, &d]));
+                let (mut one, mut two) = (Preview::default(), Preview::default());
+                let n = (turned.duration * 30.).round() as usize;
+                let shown: Vec<_> = (0..n).map(|k| one.frame(&turned, k as f64 / 30., (64, 36))).collect();
+                let far: Vec<_> = (0..n)
+                    .filter(|k| shown[*k] != two.frame(&written, *k as f64 / 30., (64, 36)))
+                    .collect();
+                assert!(far.is_empty(), "{late} {shutter} {scene}: {far:?}");
+                crate::render(&turned, &out, &Default::default(), |_| {}).unwrap();
+                let made = grays(&out);
+                assert_eq!(made.len(), n * 64 * 36);
+                for (k, (made, shown)) in made.chunks(64 * 36).zip(&shown).enumerate() {
+                    let luma = |p: &[u8]| (p[0] as f64 * 0.0722 + p[1] as f64 * 0.7152 + p[2] as f64 * 0.2126).round();
+                    let off = made
+                        .iter()
+                        .zip(shown.chunks(4))
+                        .map(|(a, b)| (*a as f64 - luma(b)).abs())
+                        .sum::<f64>();
+                    assert!(off / 2304. < 2., "{late} {shutter} {scene} {k}: {}", off / 2304.);
+                }
+            }
         }
     }
 
@@ -3878,6 +4840,127 @@ mod tests {
         }
     }
 
+    // when the hardware stops reading a 10 bit HEVC video, upright or rotated, the preview and the thumbnail go on in
+    // software with the same pictures, and a reversed one still gets its copy
+    #[test]
+    fn deep_videos_go_on_without_hardware() {
+        let _tidy = TIDY.read();
+        let dir = scratch("deep-soft");
+        let deep = "-c:v hevc_videotoolbox -allow_sw 1 -profile:v main10 -pix_fmt p010le -b:v 4M -tag:v hvc1";
+        film(
+            &dir.join("0.mov"),
+            "testsrc2=s=64x36:r=30:d=1",
+            &deep.split(' ').collect::<Vec<_>>(),
+        );
+        let flat = dir.join("0.mov").to_string_lossy().to_string();
+        for (name, turn) in [
+            ("0.mov", &[][..]),
+            ("90.mov", &["-display_rotation", "90"]),
+            ("180.mov", &["-display_rotation", "180"]),
+            ("flip.mov", &["-display_hflip"]),
+        ] {
+            if !turn.is_empty() {
+                let args = [&["-v", "error"], turn, &["-i", &flat, "-c", "copy"]].concat();
+                assert!(origami_lang::status(ffmpeg().args(args).arg(dir.join(name))).unwrap().success());
+            }
+            let src = dir.join(name).to_string_lossy().to_string();
+            let tl = timeline(30, (64, 36), 1., vec![footage(&src, (64, 36), 1.)]);
+            let shown = || {
+                let mut pv = Preview::default();
+                (0..30).map(|k| pv.frame(&tl, k as f64 / 30., (64, 36))).collect::<Vec<_>>()
+            };
+            let small = || thumb(&src, 0., 64, 36, false).unwrap();
+            let want = (shown(), small());
+            assert!(!probe(&src).0.is_empty() && want.0[0] != want.0[20], "{name}");
+            let fail = || KNOWN.lock().unwrap().get_mut(&src).unwrap().0.0 = &["-no_such_option", "videotoolbox_vld"];
+            fail();
+            let played = shown();
+            let wrong: Vec<usize> = (0..30).filter(|k| played[*k] != want.0[*k]).collect();
+            assert!(wrong.is_empty() && probe(&src).0.is_empty(), "{name} {wrong:?}");
+            KNOWN.lock().unwrap().remove(&src);
+            probe(&src);
+            KNOWN.lock().unwrap().get_mut(&src).unwrap().0.0 = &[
+                "-bsf:v",
+                "noise=amount='if(gt(n,20),1,1000000000)'",
+                "-hwaccel",
+                "videotoolbox",
+                "-hwaccel_output_format",
+                "videotoolbox_vld",
+                "-threads",
+                "1",
+            ];
+            let played = shown();
+            let wrong: Vec<usize> = (0..30).filter(|k| played[*k] != want.0[*k]).collect();
+            assert!(wrong.is_empty() && probe(&src).0.is_empty(), "{name} {wrong:?}");
+            KNOWN.lock().unwrap().remove(&src);
+            probe(&src);
+            fail();
+            assert!(small() == want.1, "{name}");
+        }
+        let long = [&deep.split(' ').collect::<Vec<_>>()[..], &["-g", "288"]].concat();
+        film(&dir.join("long.mov"), "testsrc2=s=64x36:r=24:d=12", &long);
+        let back = script(
+            &dir,
+            "settings({ size: [64, 36], fps: 24 })\nvideo('long.mov').trim(7, 9).reverse()",
+        );
+        let src = back.clips[0].src.clone();
+        assert!(make(&back.clips[0], |_| false).is_none() && !probe(&src).0.is_empty());
+        KNOWN.lock().unwrap().get_mut(&src).unwrap().0.0 = &["-no_such_option", "videotoolbox_vld"];
+        assert!(make(&back.clips[0], |_| true).is_some());
+        assert!(probe(&src).0.is_empty());
+        film(
+            &dir.join("plain.mov"),
+            "testsrc2=s=64x36:r=24:d=12",
+            &["-c:v", "mpeg4", "-g", "288"],
+        );
+        let back = script(
+            &dir,
+            "settings({ size: [64, 36], fps: 24 })\nvideo('plain.mov').trim(7, 9).reverse()",
+        );
+        let src = back.clips[0].src.clone();
+        probe(&src);
+        KNOWN.lock().unwrap().get_mut(&src).unwrap().0.0 = &["-no_such_option", "videotoolbox"];
+        assert!(make(&back.clips[0], |_| true).is_some());
+    }
+
+    // a reversed video whose hardware reader stops answering halfway through its copy gets the copy in software
+    #[test]
+    fn stuck_copies_are_made_in_software() {
+        let _tidy = TIDY.write();
+        let dir = scratch("stuck");
+        let deep = "-c:v hevc_videotoolbox -allow_sw 1 -profile:v main10 -pix_fmt p010le -b:v 4M -tag:v hvc1 -g 288";
+        film(
+            &dir.join("long.mov"),
+            "testsrc2=s=64x36:r=24:d=12",
+            &deep.split(' ').collect::<Vec<_>>(),
+        );
+        let next = script(
+            &dir,
+            "settings({ size: [64, 36], fps: 24 })\nvideo('long.mov').trim(5, 8).reverse()",
+        );
+        let src = next.clips[0].src.clone();
+        probe(&src);
+        KNOWN.lock().unwrap().get_mut(&src).unwrap().0.0 = &[
+            "-readrate",
+            "0.5",
+            "-hwaccel",
+            "videotoolbox",
+            "-hwaccel_output_format",
+            "videotoolbox_vld",
+        ];
+        thread::scope(|s| {
+            let made = s.spawn(|| make(&next.clips[0], |_| true).is_some());
+            let tell = |how: &str| {
+                let copy = Command::new("pkill").args([how, "-f", &format!("{src}.*ffv1")]).status();
+                copy.unwrap().success()
+            };
+            until(|| made.is_finished() || tell("-STOP"));
+            until(|| made.is_finished());
+            tell("-CONT");
+            assert!(made.join().unwrap() && probe(&src).0.is_empty());
+        });
+    }
+
     // an flv film shows and sounds from its first frame to its last in the preview and in an export, both
     // hold its last picture to the end of the clip, and a thumbnail from its first moments has a picture.
     #[test]
@@ -4040,7 +5123,7 @@ mod tests {
             ..Default::default()
         };
         for i in 0..9 {
-            pv.decoder(&(format!("/none/{i}.mp4"), 64, 36, [0, 0, 64, 36]), 0, 0, (30., 1.));
+            pv.decoder(&(format!("/none/{i}.mp4"), 64, 36, [0, 0, 64, 36]), 0, 0, (30., 1.), None);
         }
         assert_eq!(pv.decoders.len(), 4);
     }
@@ -4148,6 +5231,7 @@ mod tests {
             ..clip("rect", more)
         };
         let moving = Clip {
+            end: 1.25,
             pos: (Some(Val::Frames(1, vec![0.1, 0.2, 0.3, 0.4, 0.5], vec![])), None),
             ..dot("")
         };
@@ -4385,7 +5469,9 @@ stack(color('#000000'), stack(rect(300, 200, {{ color: '#ff8800' }}).centered().
             .map(|(k, p)| (k.clone(), p.clone()))
             .unwrap();
         let ([x, y, w, h], (tw, th)) = (key.3, (key.1, key.2));
-        let whole = pv.video((key.0.clone(), tw, th, [0, 0, tw, th]), i, (30., 1.)).unwrap();
+        let whole = pv
+            .video((key.0.clone(), tw, th, [0, 0, tw, th]), i, (30., 1.), false, None)
+            .unwrap();
         assert!(shown.iter().any(|&v| v > 0) && w * h * 3 < tw * th, "{:?}", key.3);
         assert!(*part == lift(&whole, [0, 0, tw, th], [x, y, x + w, y + h]));
     }
@@ -4575,6 +5661,46 @@ stack(color('#04050a'), rect(150, 80, {{ color: '#d0d0d0' }}).centered().pos(0.5
         let reds = |px: &[u8]| px.chunks(4).filter(|p| p[2] > 0x80 && p[1] < 0x40).count();
         assert!(slow[..below] != fast[..below] && slow[below..] == fast[below..]);
         assert!(reds(&slow) == 0 && reds(&bare) > 0, "{} {}", reds(&slow), reds(&bare));
+    }
+
+    // a small fast clip does not set how often the whole frame is drawn for motion blur: a larger clip
+    // comes out as it does beside a small clip that stands still, and the small one still blurs
+    // into an unbroken streak; a fast clip that is not small does change the larger one
+    #[test]
+    fn small_fast_clips_blur_between_the_frame_samples() {
+        let dir = scratch("specks");
+        let shot = |side: usize, x: &str| {
+            let src = format!(
+                "settings({{ fps: 30, size: [160, 90], shutter: 180 }})
+stack(color('#000000'), rect(100, 40, {{ color: '#808080' }}).centered().pos(t => 0.3 + 0.75 * t, 0.5).depth(0.1),
+  rect({side}, {side}, {{ color: '#ffffff' }}).centered().pos(t => {x}, 0.1).depth(0)).for(1)"
+            );
+            Preview::default().frame(&crate::tests::script(&dir, &src), 0.5, (160, 90))
+        };
+        let (still, small, big, below) = (shot(4, "0.5"), shot(4, "-4 + 9 * t"), shot(16, "-4 + 9 * t"), 160 * 4 * 20);
+        assert!(small[below..] == still[below..] && big[below..] != still[below..]);
+        let row: Vec<u8> = small[160 * 4 * 9..][..160 * 4].chunks(4).map(|p| p[0]).collect();
+        let lit = |p: &u8| *p > 0;
+        let (from, to) = (row.iter().position(lit).unwrap(), row.iter().rposition(lit).unwrap());
+        assert!(to - from > 20 && row[from..to].iter().all(lit), "{:?}", &row[from..=to]);
+    }
+
+    // a caster that is never seen and whose shadow reaches nothing seen does not set how often the
+    // frame is drawn for motion blur: the picture is the one drawn without it
+    #[test]
+    fn unseen_casters_that_shade_nothing_cost_no_samples() {
+        let dir = scratch("far");
+        let shot = |casts: &str| {
+            let src = format!(
+                "settings({{ fps: 30, size: [480, 270], shutter: 180 }})
+stack(color('#f7b79a'), rect(175, 175, {{ color: '#ffd9b8' }}).depth(0),
+  ...Array.from({{ length: 400 }}, (_, i) => rect(65, 155).centered().pos(0.5 + i * 0.1354, 3 + i * 0.1389).depth(0).rotateX(-90){casts}),
+  ...Array.from({{ length: 400 }}, (_, i) => rect(155, 38).centered().pos(0.5677 + i * 0.1354, 3.0694 + i * 0.1389).depth(0).rotateY(90){casts}),
+  camera().pos(t => 0.5 + t, 0.5), light({{ shadow: true }}).pos(0, -0.6).depth(-0.35).aim(0.5, 0.5, 0)).for(1)"
+            );
+            Preview::default().frame(&crate::tests::script(&dir, &src), 0.5, (480, 270))
+        };
+        assert!(shot(".casts()") == shot(""));
     }
 
     // a big 3d shape is drawn only where it can reach the frame, with or without a vignette, and not at all when it is
@@ -4920,6 +6046,78 @@ stack(color('#04050a'), rect(150, 80, {{ color: '#d0d0d0' }}).centered().pos(0.5
         let mut pv = Preview::default();
         let lit = [0., 0.9].map(|t| pv.frame(&tl, t, (160, 90)).chunks_exact(4).any(|p| p[0] > 200));
         assert_eq!(lit, [false, true]);
+    }
+
+    // a clip whose position wraps round from one side of the frame to the other is blurred up to the jump and
+    // from it on, with nothing drawn across the frame in between
+    #[test]
+    fn blur_stops_at_a_jump() {
+        let dir = scratch("wraps");
+        let tl = script(
+            &dir,
+            "settings({ size: [160, 90], fps: 30, shutter: 180 })\nstack(color('#000'), rect(8, 8, { color: '#fff' }).centered().pos(t => (0.851 + 2.4 * t) % 1, 0.5).depth(0)).for(1)",
+        );
+        let mut pv = Preview::default();
+        for f in [1., 2.] {
+            let px = pv.frame(&tl, f / 30., (160, 90));
+            let lit = |cols: std::ops::Range<usize>| px.chunks_exact(4).enumerate().any(|(n, p)| cols.contains(&(n % 160)) && p[0] > 0);
+            assert_eq!([lit(0..160), lit(20..140)], [true, false], "{f}");
+        }
+    }
+
+    // a child reads its parent's place between frames as it does on them, also when the parent is not centred, so a
+    // parent that starts sharply does not look like a jump to its child
+    #[test]
+    fn a_parents_sharp_start_is_no_jump() {
+        let tl = script(
+            &scratch("sharpstart"),
+            "settings({ fps: 30, shutter: 180 })
+const p = rect(400, 200).pos(t => 0.3 + 0.2 * (1 - Math.exp(-25 * t)), 0.3)
+stack(color('#000'), p, rect(40, 40).parent(p)).for(1)",
+        );
+        assert!(matches!(&tl.clips[2].rig[0].x, Val::Frames(_, s, j) if s.len() == 30 && j.is_empty()));
+    }
+
+    // a clip that follows one whose length is not a whole number of frames is asked for one frame more than it
+    // has values for: without motion blur that frame is drawn where the last value puts it, not a step further
+    #[test]
+    fn a_frame_past_the_last_value_holds() {
+        let dir = scratch("pastend");
+        let tl = script(
+            &dir,
+            "settings({ fps: 24, size: [160, 90] })
+cat(color('#000').for(0.3), stack(color('#000'), rect(20, 20, { color: '#fff' }).centered().pos(t => 0.2 + 0.6 * t, 0.5)).for(1))",
+        );
+        let [last, before] = [31., 30.].map(|f| Preview::default().frame(&tl, f / 24., (160, 90)));
+        assert!(last == before);
+    }
+
+    // a keyed move that ends on its clip's last frame holds there, so that frame blurs on one side only and is
+    // the frame of the same keys on a longer clip; the same move written as a function carries on and blurs further,
+    // and so do keys that are still moving where the clip ends
+    #[test]
+    fn keyed_moves_hold_past_a_clips_ends() {
+        let dir = scratch("keyends");
+        let shot = |pos: &str, long: f64, f: f64| {
+            let src = format!(
+                "settings({{ size: [160, 90], fps: 30, shutter: 180 }})
+stack(color('#000'), rect(20, 20, {{ color: '#fff' }}).centered().pos({pos}, 0.5).depth(0)).for({long})"
+            );
+            Preview::default().frame(&crate::tests::script(&dir, &src), f / 30. + 1e-4, (160, 90))
+        };
+        let (keyed, lit) = ("keys([0, 0.2], [4 / 30, 0.8])", |px: &[u8]| {
+            px.chunks_exact(4).filter(|p| p[0] > 0).count()
+        });
+        for f in [0., 4.] {
+            let (short, long, free) = (
+                shot(keyed, 5. / 30., f),
+                shot(keyed, 1., f),
+                shot("t => 0.2 + 4.5 * t", 5. / 30., f),
+            );
+            assert!(short == long && lit(&free) > lit(&short), "{f} {} {}", lit(&free), lit(&short));
+        }
+        let (cut, whole) = (shot("keys([0, 0.2], [8 / 30, 1.4])", 5. / 30., 4.), shot(keyed, 5. / 30., 4.));
+        assert!(lit(&cut) > lit(&whole) + 60, "{} {}", lit(&cut), lit(&whole));
     }
 
     // what stays still in a merged group shown small does not shimmer when another member moves the group's edge

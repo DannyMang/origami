@@ -1,4 +1,4 @@
-use crate::{Origami, comment::Comment, menu::ARRIVED};
+use crate::{Origami, clip::between, comment::Comment, menu::ARRIVED};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use gpui::Context;
 use hyper::{
@@ -330,6 +330,7 @@ impl Agent {
     ) -> Result<String, String> {
         mark(&by, "read the timeline");
         let clip = |c: &origami_lang::Clip| {
+            let c = between(c);
             json!({
                 "line": c.line,
                 "kind": c.kind,
@@ -339,6 +340,7 @@ impl Agent {
                 "end": c.end,
                 "src_in": c.src_in,
                 "speed": c.speed,
+                "reverse": c.reverse,
                 "total": c.total,
                 "track": c.z,
             })

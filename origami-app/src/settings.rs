@@ -659,7 +659,7 @@ impl Origami {
             (
                 3,
                 "Media cache",
-                "Clip details Origami has already read and 3D models it has already drawn. Safe to clear.",
+                "Clip details Origami has already read, 3D models it has already drawn and copies of reversed clips. Safe to clear.",
                 pair(
                     note(size(page.held.0)),
                     act("Clear", |this, _, _| {

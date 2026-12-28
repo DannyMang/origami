@@ -22,7 +22,7 @@ pub use disk::{load, save};
 pub use error::Error;
 pub use fonts::fonts;
 pub use grade::{Curves, Grade, Secondary, Vignette, Wheels};
-pub use ir::{Bend, Clip, Fx, Joint, Kind, Part, Timeline, Val, Veil};
+pub use ir::{Bend, Clip, Dissolve, Fx, Joint, Kind, Part, Timeline, Val, Veil};
 pub use picture::picture;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -50,7 +50,7 @@ use std::{
     thread,
     time::{Duration, Instant, UNIX_EPOCH},
 };
-pub use tool::{NEEDS, ffmpeg, ffprobe, heavy, info, literal, lost, missing, output, plugin, prefer, start, status, stop, watch};
+pub use tool::{NEEDS, Watch, ffmpeg, ffprobe, heavy, info, literal, lost, missing, output, plugin, prefer, start, status, stop, watch};
 pub use trust::{UNTRUSTED, trusted};
 
 #[derive(Default, Clone, PartialEq, Serialize, Deserialize)]
@@ -64,6 +64,8 @@ struct Media {
     video: bool,
     audio: bool,
     native: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    late: Option<f64>,
 }
 
 type Lock = BTreeMap<String, Media>;
@@ -186,7 +188,7 @@ fn scan(path: &Path, prev: Option<&Media>, relock: bool, rel: &str) -> Result<Me
             &output(
                 ffprobe()
                     .args(["-v", "error", "-of", "json", "-show_entries"])
-                    .arg("format=duration:stream=codec_type,codec_name,width,height:stream_side_data=rotation:stream_disposition=default,attached_pic")
+                    .arg("format=duration,start_time:stream=codec_type,codec_name,width,height,start_time:stream_side_data=rotation:stream_disposition=default,attached_pic")
                     .args(named)
                     .arg(path),
             )?
@@ -203,7 +205,11 @@ fn scan(path: &Path, prev: Option<&Media>, relock: bool, rel: &str) -> Result<Me
     let dim = |k| main.and_then(|s| s[k].as_u64()).unwrap_or(0) as u32;
     let sides = main.iter().flat_map(|s| s["side_data_list"].as_array().into_iter().flatten());
     let turn = sides.filter_map(|d| d["rotation"].as_f64()).any(|r| r.abs() % 180. == 90.);
-    let dur = v["format"]["duration"].as_str().and_then(|d| d.parse().ok()).unwrap_or(0.);
+    let secs = |v: &serde_json::Value| v.as_str().and_then(|d| d.parse::<f64>().ok()).unwrap_or(0.);
+    let late = main
+        .filter(|_| kind == "video")
+        .map_or(0., |s| secs(&s["start_time"]) - secs(&v["format"]["start_time"]));
+    let dur = (secs(&v["format"]["duration"]) - if late > 0.025 { late } else { 0. }).max(0.);
     if let Some(s) = main {
         let (map, frames) = (format!("0:{}:{track}", &kind[..1]), format!("-frames:{}", &kind[..1]));
         let tail = ["-map", &map, &frames, "1", "-f", "null", "-"];
@@ -231,6 +237,7 @@ fn scan(path: &Path, prev: Option<&Media>, relock: bool, rel: &str) -> Result<Me
         video: has("video"),
         audio: has("audio"),
         native: false,
+        late: Some(late),
     })
 }
 
@@ -250,8 +257,9 @@ fn media(path: &Path, old: &Lock, new: &mut Lock, relock: bool, rel: &str) -> Re
     }
     let (size, mtime) = stat(path)?;
     let same = |m: &Media| m.size == size && m.mtime == mtime;
+    let timed = |m: &Media| m.late.is_some() || !m.video || m.dur <= 0.04;
     let m = match old.get(rel) {
-        Some(m) if same(m) => m.clone(),
+        Some(m) if same(m) && timed(m) => m.clone(),
         prev => {
             let known = COLD.with_borrow_mut(|(first, missed, probed)| match first {
                 true => {
@@ -823,6 +831,20 @@ fn keep(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
         .into())
 }
 
+fn leaps(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
+    let odd = KEPT.with_borrow(|k| {
+        let Some(s) = args.get_or_undefined(0).as_number().and_then(|i| k.get(i as usize)) else {
+            return vec![];
+        };
+        let d: Vec<f32> = s.windows(2).map(|w| w[1] - w[0]).collect();
+        let unlike = |i: usize, near: Option<&f32>| near.is_none_or(|n| d[i] * n <= 0. || d[i].abs() > 2. * n.abs());
+        let alone = |i: &usize| d[*i] != 0. && unlike(*i, i.checked_sub(1).map(|j| &d[j])) && unlike(*i, d.get(i + 1));
+        let odd: Vec<JsValue> = (0..d.len()).filter(alone).map(JsValue::from).collect();
+        if odd.len() * 4 > d.len() { vec![] } else { odd }
+    });
+    Ok(JsArray::from_iter(odd, cx).into())
+}
+
 type Job = Box<dyn FnOnce(&mut Context) + Send>;
 
 static VM: Mutex<Option<mpsc::Sender<Job>>> = Mutex::new(None);
@@ -1002,6 +1024,7 @@ fn boot() -> Context {
         (js_string!("__ramp"), ramp),
         (js_string!("__bezier"), bezier),
         (js_string!("__keep"), keep),
+        (js_string!("__leaps"), leaps),
         (js_string!("__json"), json),
         (js_string!("__sampling"), sampled),
         (js_string!("__claim"), kin::claim),
@@ -2015,6 +2038,114 @@ stack(Array.from({{ length: 199 }}, (_, i) => (i + 1) / 100).map(t => rect(1, 1)
         }
     }
 
+    // with motion blur on, a function of time that jumps between two frames, like a position that wraps round, marks
+    // where on a clip with depth: the value carries on up to the jump and from it on; fast movement gets no mark,
+    // nor does a value that jumps more often than every fourth frame
+    #[test]
+    fn functions_mark_where_they_jump() {
+        let t = tl("settings({ fps: 30, shutter: 180 })
+const wrap = t => (0.851 + 2.4 * t) % 1, whip = t => Math.min(Math.max((t - 0.5) * 30, 0), 1)
+stack(
+  rect(8, 8).pos(wrap, whip).rotate(t => 390 * t % 360).scale(t => 1 + Math.floor(t * 2 + 0.33)).depth(t => Math.floor(t * 10 + 0.3) / 10),
+  rect(8, 8).pos(wrap, 0.5),
+).for(1)");
+        let jumps = |v: &Val| match v {
+            Val::Frames(_, _, j) => j.clone(),
+            Val::Fixed(_) => vec![],
+        };
+        let near = |v: &Val, at: &[f64]| {
+            let j = jumps(v);
+            assert!(
+                j.len() == at.len() && j.iter().zip(at).all(|(j, x)| x < j && *j < x + 0.0626),
+                "{j:?}"
+            );
+            j
+        };
+        let (a, b) = (&t.clips[0], &t.clips[1]);
+        let (x, y) = (a.pos.0.as_ref().unwrap(), a.pos.1.as_ref().unwrap());
+        let j = near(x, &[1.8625, 14.3625, 26.8625]);
+        assert!((x.mid(1.5) - 0.971).abs() < 1e-6 && (x.mid(j[0] - 1e-3) - 1.).abs() < 6e-3 && x.mid(j[0]) < 6e-3);
+        assert!(jumps(y).is_empty() && (y.mid(15.5) - 0.5).abs() < 1e-6);
+        let j = near(&a.rotate, &[360. / 13.]);
+        assert!((a.rotate.mid(j[0] - 1e-3) - 360.).abs() < 1. && a.rotate.mid(j[0]) < 1.);
+        near(&a.scale, &[10.05, 25.05]);
+        assert_eq!([a.scale.mid(10.04), a.scale.mid(10.2)], [1., 2.]);
+        assert!(jumps(a.depth.as_ref().unwrap()).is_empty() && jumps(b.pos.0.as_ref().unwrap()).is_empty());
+    }
+
+    // a value read up to a frame past either end carries on at the speed it has there, so a clip's first
+    // and last frames blur like the rest; with a jump at that end it holds, as does a value made of keys,
+    // which says so with a mark before its first frame; a value that has limits, like a scale growing
+    // from nothing, stays within what the script gave it
+    #[test]
+    fn values_carry_on_a_frame_past_their_ends() {
+        let v = Val::Frames(1, vec![1., 2., 4.], vec![]);
+        assert_eq!(
+            [v.mid(-0.25), v.mid(-0.75), v.mid(-3.), v.mid(2.25), v.mid(2.75), v.mid(9.)],
+            [0.75, 0.25, 0., 4.5, 5.5, 6.]
+        );
+        assert_eq!([v.kept(-0.75), v.kept(1.5), v.kept(2.75)], [1., 3., 4.]);
+        assert_eq!(Val::Fixed(2.).kept(-0.75), 2.);
+        let v = Val::Frames(1, vec![1., 2., 4.], vec![1.5]);
+        assert_eq!([v.mid(-0.25), v.mid(2.25)], [0.75, 4.]);
+        let v = Val::Frames(1, vec![1., 2., 4.], vec![-2.]);
+        assert_eq!([v.mid(-0.25), v.mid(0.5), v.mid(2.25)], [1., 1.5, 4.5]);
+        let v = Val::Frames(1, vec![1., 2., 4.], vec![4.]);
+        assert_eq!([v.mid(-0.25), v.mid(1.5), v.mid(2.25)], [0.75, 3., 4.]);
+    }
+
+    // what a clip takes from a parent or from a clip it follows holds at an end where that clip is at rest just
+    // beyond it: past its own frames when its own value holds there, inside them when its next value is the same;
+    // so the two stay together, and where the other clip moves on, the taken value carries
+    #[test]
+    fn taken_values_hold_where_their_source_holds() {
+        let t = tl("settings({ fps: 30, shutter: 180 })
+const k = keys([0, 0.2], [4 / 30, 0.8])
+const p = rect(60, 60).centered().pos(k, 0.5).depth(0), q = rect(60, 60).pos(k, t => 0.2 + t).depth(0).for(1)
+cat(stack(p, rect(10, 10).parent(p), rect(10, 10).pos(p.pos.x, 0.2).depth(0)).for(5 / 30), stack(q, rect(10, 10).parent(q).for(5 / 30)))");
+        let marks = |v: &Val| match v {
+            Val::Frames(_, _, j) => j.clone(),
+            Val::Fixed(_) => vec![],
+        };
+        let own = marks(t.clips[0].pos.0.as_ref().unwrap());
+        assert_eq!(own, [-2., 6.]);
+        assert_eq!(
+            [marks(&t.clips[1].rig[0].x), marks(t.clips[2].pos.0.as_ref().unwrap())],
+            [own.clone(), own]
+        );
+        assert_eq!([marks(&t.clips[4].rig[0].x), marks(&t.clips[4].rig[0].y)], [vec![-2., 6.], vec![]]);
+    }
+
+    // keys hold before the clip only when the first key is not before it, and after it only when the last key is not
+    // after its last frame, so a keyed move that the clip cuts short carries on; a wait or an offset moves with them;
+    // a sudden key outside the clip is no mark, so it is not taken for a hold
+    #[test]
+    fn keys_say_at_which_ends_they_hold() {
+        let t = tl("settings({ fps: 30, shutter: 180 })
+const ends = keys([0, 0.2], [4 / 30, 0.8]), cut = keys([0, 0.2], [1, 0.8]), late = keys([0.05, 0.2], [-0.05, 0.8])
+stack(
+  rect(8, 8).pos(ends, cut).rotate(delay(ends, -1 / 30)).scale(late).depth(add(ends, 1)),
+  rect(8, 8).pos(ends, t => ends(t)).depth(0),
+  rect(8, 8).pos(ends, cut),
+).for(5 / 30)");
+        let marks = |v: &Val| match v {
+            Val::Frames(_, _, j) => j.clone(),
+            Val::Fixed(_) => vec![],
+        };
+        let (a, b, c) = (&t.clips[0], &t.clips[1], &t.clips[2]);
+        let pos = |c: &Clip| [c.pos.0.as_ref().unwrap(), c.pos.1.as_ref().unwrap()].map(marks);
+        assert_eq!(pos(a), [vec![-2., 6.], vec![-2.]]);
+        assert_eq!(
+            [marks(&a.rotate), marks(&a.scale), marks(a.depth.as_ref().unwrap())],
+            [vec![6.], vec![-2., 6.], vec![-2., 6.]]
+        );
+        assert_eq!([pos(b), pos(c)], [[vec![-2., 6.], vec![]], [vec![], vec![]]]);
+        assert_eq!(Val::Frames(1, vec![3.], vec![]).mid(0.25), 3.);
+        let t = tl("settings({ fps: 30, shutter: 180 })
+stack(rect(8, 8).pos(keys([0, 0.2], [2, 0.8], [3, 0.1, 'step']), delay(keys([0, 0.2], [0.5, 0.1, 'step'], [2, 0.8]), -1)).depth(0)).for(0.5)");
+        assert_eq!(pos(&t.clips[0]), [vec![-2.], vec![]]);
+    }
+
     // eased keys worked out all at once give the very same numbers as the keys asked frame by frame
     #[test]
     fn eased_keys_at_once_are_exact() {
@@ -2505,6 +2636,73 @@ text('a').for(2).pos(t => k(t), (t, d) => half(t, d)).opacity(k(0.5))");
         let t = tl("stack(text('a').for(100), text('b').for(1).at(95).shift('-1:30'), text('c').for(1).at('1:00').shift(' -0:05.5'))");
         let span: Vec<_> = t.clips.iter().map(|c| (c.start, c.end)).collect();
         assert_eq!(span, [(0., 100.), (5., 6.), (54.5, 55.5)]);
+    }
+
+    // a dissolve leaves a cat as long as it was: the clips beside it each grow half its length towards the other and
+    // say so, one at an end of the cat grows nothing, both clips name the dissolve they share, a length given to the
+    // cat still ends the clips inside, a fade is no longer than its clip between the cuts, and a camera or light
+    // inside a side names its dissolve too; a dissolve outside a cat, two in a row, one with a method, one in a cat
+    // with no picture or one longer than its clips is an error on its line
+    #[test]
+    fn dissolves_keep_the_length() {
+        let t = tl("cat(text('a').for(2), dissolve(), text('b').for(2), dissolve(0.5), color('#000').for(3), dissolve())");
+        let span: Vec<_> = t.clips.iter().map(|c| (c.start, c.end, c.handles)).collect();
+        assert_eq!(span, [(0., 2.5, (0., 0.5)), (1.5, 4.25, (0.5, 0.25)), (3.75, 7., (0.25, 0.))]);
+        assert_eq!(t.duration, 7.);
+        let sides = |n: usize| t.clips[n].dissolves.iter().map(|v| (v.0, v.1, v.2, v.3, v.4)).collect::<Vec<_>>();
+        assert_eq!(sides(0), [(0., 2.5, 0., 1., true)]);
+        assert_eq!(sides(1), [(0., 2.75, 1., 0., true), (0., 2.75, 0., 0.5, true)]);
+        assert_eq!(sides(2), [(0., 3.25, 0.5, 0., true), (0., 3.25, 0., 1., true)]);
+        let id = |n: usize, i: usize| t.clips[n].dissolves[i].5;
+        assert!(id(0, 0) == id(1, 0) && id(1, 1) == id(2, 0) && id(0, 0) != id(1, 1) && id(2, 1) != id(2, 0));
+        let plain = tl("cat(text('a').for(2), text('b').for(2))");
+        assert!(plain.clips.iter().all(|c| c.dissolves.is_empty() && c.handles == (0., 0.)));
+        let nested = tl("cat(text('a').for(2), dissolve(), stack(color('#000').for(2), text('b').at(1)), dissolve(), text('c').for(2))");
+        let span: Vec<_> = nested.clips.iter().map(|c| (c.start, c.end)).collect();
+        assert_eq!(span, [(0., 2.5), (1.5, 4.5), (3., 4.5), (3.5, 6.)]);
+        let cut = tl("cat(color('#f00').for(2), dissolve(), color('#00f').for(2)).for(2.2)");
+        let ends: Vec<_> = cut.clips.iter().map(|c| (c.start, c.end)).collect();
+        assert_eq!((cut.duration, ends), (2.2, vec![(0., 2.2), (1.5, 2.2)]));
+        let long = tl("cat(text('a').for(2), dissolve(), text('b').for(2).fade(3), dissolve(), text('c').for(2))");
+        assert_eq!(long.clips[1].fade, (2., 2.));
+        let shots = tl("cat(stack(camera(), light(), text('a').for(2)), dissolve(), stack(camera(), text('b').for(2)))");
+        let rigs = shots.clips.iter().filter(|c| matches!(c.kind, Kind::Camera | Kind::Light));
+        let sides: Vec<_> = rigs.map(|c| (c.start, c.end, c.dissolves[0].2 > 0., c.dissolves[0].5)).collect();
+        let id = shots.clips[2].dissolves[0].5;
+        assert_eq!(sides, [(0., 2.5, false, id), (0., 2.5, false, id), (1.5, 4., true, id)]);
+        let dir = scratch("dissolves");
+        let between = "dissolve goes between two clips of a cat, like cat(a, dissolve(), b)";
+        for (src, want) in [
+            ("stack(text('a'),\n  dissolve())", format!("line 2: {between}")),
+            ("text('a')\ndissolve()", format!("line 2: {between}")),
+            (
+                "cat(text('a'),\n  dissolve(), dissolve(), text('b'))",
+                "line 2: two dissolves in a row: a dissolve goes between two clips, like cat(a, dissolve(), b)".into(),
+            ),
+            (
+                "cat(empty().for(2),\n  dissolve(), empty().for(2))",
+                "line 2: dissolve mixes one picture into the next, and this cat has no clip with a picture: sounds in a cat all start together, so fade each one instead, like .fade(1)".into(),
+            ),
+            (
+                "cat(text('a'), dissolve()\n  .for(2), text('b'))",
+                "line 2: for does not go on a dissolve: it sits between two clips of a cat as it is, like cat(a, dissolve(), b)".into(),
+            ),
+            (
+                "cat(text('a').for(1),\n  dissolve(3),\n  text('b').for(4))",
+                "line 2: dissolve(3) takes 1.5 seconds of a, which has 1 second to give: shorten the dissolve or lengthen the clip".into(),
+            ),
+            (
+                "const b = text('b').for(1)\ncat(text('a').for(4), dissolve(),\n  b, dissolve(1.5), text('c').for(4))",
+                "line 3: dissolve(1.5) takes 0.75 seconds of b, which has 0.5 seconds to give: shorten the dissolve or lengthen the clip"
+                    .into(),
+            ),
+            (
+                "cat(text('a'), dissolve(0), text('b'))",
+                "line 1: dissolve takes its length in seconds, above 0, like dissolve(0.5)".into(),
+            ),
+        ] {
+            assert_eq!(fails(&dir, src), want, "{src}");
+        }
     }
 
     // .for() on a group cuts the clips inside at its end, .loop() repeats the whole group, and .trim() on
@@ -3232,7 +3430,7 @@ const out = ['fetch', 'XMLHttpRequest', 'WebSocket', 'require', 'process', 'Deno
 text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
         assert_eq!(
             tl(src).clips[0].label,
-            "__assigns __at __bezier __claim __d __dots __file __font __give __json __keep __late __lut __measure __model __n __out __plain __prep __probe __ramp __read __sampling __split __src __tag __take __used"
+            "__assigns __at __bezier __claim __d __dots __file __font __give __json __keep __late __leaps __lut __measure __model __n __out __plain __prep __probe __ramp __read __sampling __split __src __tag __take __used"
         );
     }
 
@@ -3392,6 +3590,8 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
             "__ramp([], 1, 1, 1)",
             "__keep()",
             "__keep({ length: 1e9 })",
+            "__leaps()",
+            "__leaps(1e9)",
             "__dots('x')",
         ] {
             assert!(run(&dir, &format!("text('z')\n{call}\ntext('y')")).is_ok(), "{call}");
@@ -3673,6 +3873,87 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
         assert_eq!((locked(&lock).len(), from.elapsed().as_secs() < 5), (3001, true));
     }
 
+    // a film that does not state its length and whose picture starts after its sound still has no known length,
+    // so a trim of it is taken as written
+    #[test]
+    fn late_films_of_unknown_length_stay_unknown() {
+        let dir = scratch("no-length");
+        let film = ["-itsoffset", "0.2", "-f", "lavfi", "-i", "testsrc=s=64x36:r=30:d=3"];
+        let rest = [
+            "-f", "lavfi", "-i", "sine=d=3", "-c:v", "mpeg4", "-c:a", "aac", "-f", "matroska", "-",
+        ];
+        let piped = output(ffmpeg().args(["-v", "error"]).args(film).args(rest)).unwrap().stdout;
+        fs::write(dir.join("piped.mkv"), piped).unwrap();
+        assert_eq!(run(&dir, "video('piped.mkv').trim(1, 2)").unwrap().duration, 1.);
+    }
+
+    // beside a dissolve a film or a sound that does not state its length starts as much earlier in its file as it does on
+    // the timeline, so its own part stays in place, and a reversed one runs as much further; a photo, a title and a solid
+    // colour, which have no time of their own, start at their beginning
+    #[test]
+    fn films_of_unknown_length_dissolve_in_place() {
+        let dir = media("open-mix");
+        let film = ["-v", "error", "-f", "lavfi", "-i", "color=black:s=64x36:r=30:d=6"];
+        let rest = [
+            "-f", "lavfi", "-i", "sine=d=6", "-c:v", "mpeg4", "-c:a", "aac", "-f", "matroska", "-",
+        ];
+        fs::write(dir.join("piped.mkv"), output(ffmpeg().args(film).args(rest)).unwrap().stdout).unwrap();
+        let starts = |src: &str| -> Vec<f64> {
+            let clips = run(&dir, src).unwrap().clips;
+            clips.iter().for_each(|c| assert_eq!(c.total, 0., "{src}"));
+            clips.iter().map(|c| c.src_in).collect()
+        };
+        for (cat, want) in [
+            ("V.trim(1, 2), dissolve(), V.trim(3, 4)", [1., 2.5]),
+            ("V.trim(1, 3).speed(2), dissolve(), V.trim(3, 5).speed(2)", [1., 2.]),
+            ("V.trim(1, 2).reverse(), dissolve(), V.trim(3, 4).reverse()", [0.5, 3.]),
+        ] {
+            assert_eq!(starts(&format!("cat({cat})").replace('V', "video('piped.mkv')")), want, "{cat}");
+            let heard = cat
+                .replace("V", "stack(color('#000').for(1), sound('piped.mkv')")
+                .replace(", dissolve", "), dissolve");
+            assert_eq!(starts(&format!("cat({heard}))")), [0., want[0], 0., want[1]], "{heard}");
+        }
+        let still = "cat(image('i.png').for(1), dissolve(), text('a').for(1), dissolve(), color('#000').for(1))";
+        assert_eq!(starts(still), [0.; 3]);
+    }
+
+    // a film listed in a lock from before films began at their first picture is read once more: its length
+    // loses the time before that picture without --relock, and the next load reads nothing again
+    #[test]
+    fn old_locks_learn_where_films_begin() {
+        let dir = media("old-lock");
+        let (script, lock) = (dir.join("a.js"), dir.join("origami.lock"));
+        let args = [
+            "-v",
+            "error",
+            "-itsoffset",
+            "1",
+            "-i",
+            "v.mp4",
+            "-i",
+            "a.wav",
+            "-c:v",
+            "copy",
+            "late.mp4",
+        ];
+        assert!(status(ffmpeg().args(args).current_dir(&dir)).unwrap().success());
+        fs::write(&script, "stack(video('late.mp4'), video('v.mp4'))").unwrap();
+        let long = |at: &Path| eval(at, false, size).unwrap().duration.round();
+        assert_eq!(long(&script), 2.);
+        let mut old: serde_json::Value = serde_json::from_str(&fs::read_to_string(&lock).unwrap()).unwrap();
+        for (name, dur) in [("late.mp4", 3.), ("v.mp4", 2.)] {
+            old[name].as_object_mut().unwrap().remove("late");
+            old[name]["dur"] = dur.into();
+        }
+        fs::write(&lock, old.to_string()).unwrap();
+        assert_eq!((long(&script), locked(&lock)["late.mp4"].late), (2., Some(1.)));
+        let mut kept = locked(&lock);
+        kept.get_mut("late.mp4").unwrap().dur = 9.;
+        fs::write(&lock, serde_json::to_string(&kept).unwrap()).unwrap();
+        assert_eq!(long(&script), 9.);
+    }
+
     // while another program holds the folder, a script still loads and records its media, so a file that changes later
     // is refused
     #[test]
@@ -3706,6 +3987,7 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
             video: true,
             audio: false,
             native: false,
+            late: None,
         };
         let all = |list: &[(&str, &str, u64)]| list.iter().map(|(k, s, t)| (k.to_string(), media(s, *t))).collect::<Lock>();
         ["a", "b", "c", "d"].iter().for_each(|f| fs::write(dir.join(f), "").unwrap());
@@ -3910,7 +4192,7 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
         for (src, says) in [
             (
                 "sound('a.wav')\n  .opacity(0.5)",
-                "line 2: a is a sound, with no picture for opacity: a sound takes trim, for, at, shift, speed, volume, mute, fade, loop",
+                "line 2: a is a sound, with no picture for opacity: a sound takes trim, for, at, shift, speed, reverse, volume, mute, fade, loop",
             ),
             ("sound('a.wav').scale(2)", "line 1: a is a sound, with no picture for scale"),
             ("sound('a.wav').pos(0.1, 0.2)", "line 1: a is a sound, with no picture for pos"),
@@ -3926,6 +4208,50 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
         }
         let both = "stack(video('v.mp4').trim(0, 1), sound('a.wav').trim(0, 1).fade(0.2).volume(0.5).speed(2).loop(2).at(0.5).shift(0.1))";
         assert!(run(&dir, &format!("{both}.opacity(0.5).scale(0.5).blur(2).saturation(50).for(1)")).is_ok());
+    }
+
+    // reverse marks a video or a sound to play backwards without moving or trimming it, wherever it is written
+    // in the chain, a second reverse cancels the first and every repeat of a loop is marked; a reversed clip cut
+    // short by for, by its group or as the last repeat keeps the start of what it would have played, so the later
+    // part of its source; a stack, a cat or a merged group refuses it on its line
+    #[test]
+    fn reverse_marks_one_clip() {
+        let dir = media("reverse");
+        let marks = |src: &str| {
+            let t = run(&dir, src).unwrap();
+            t.clips.iter().map(|c| (c.reverse, c.start, c.end, c.src_in)).collect::<Vec<_>>()
+        };
+        assert_eq!(marks("video('v.mp4').trim(0.5, 1.5).reverse()"), [(true, 0., 1., 0.5)]);
+        assert_eq!(marks("video('v.mp4').reverse().trim(0.5, 1.5).speed(2)"), [(true, 0., 0.5, 0.5)]);
+        assert_eq!(marks("video('v.mp4').trim(0.5, 1.5).reverse().reverse()"), [(false, 0., 1., 0.5)]);
+        assert_eq!(marks("sound('a.wav').reverse().loop(2)"), [(true, 0., 2., 0.), (true, 2., 4., 0.)]);
+        assert_eq!(marks("stack(video('v.mp4'), text('x').reverse())")[1], (true, 0., 2., 0.));
+        assert_eq!(marks("video('v.mp4').reverse().for(0.5)"), [(true, 0., 0.5, 1.5)]);
+        assert_eq!(marks("stack(video('v.mp4').reverse()).for(1)"), [(true, 0., 1., 1.)]);
+        assert_eq!(
+            marks("video('v.mp4').trim(0, 2).reverse().loop(3).for(5)"),
+            [(true, 0., 2., 0.), (true, 2., 4., 0.), (true, 4., 5., 1.)]
+        );
+        assert_eq!(
+            marks("video('v.mp4').trim(0, 1).reverse().speed(2).for(0.25)"),
+            [(true, 0., 0.25, 0.5)]
+        );
+        assert_eq!(
+            marks("const v = video('v.mp4')\ncat(v.trim(0.5, 1).reverse(), dissolve(0.4), v.trim(1, 2).speed(2).reverse())"),
+            [(true, 0., 0.7, 0.3), (true, 0.3, 1., 1.)]
+        );
+        for (src, says) in [
+            (
+                "cat(video('v.mp4'), video('v.mp4'))\n  .reverse()",
+                "line 2: reverse plays one clip backwards, not a stack or cat: reverse the clips inside",
+            ),
+            (
+                "stack(video('v.mp4')).merge().reverse()",
+                "line 1: reverse plays one clip backwards, not a stack or cat",
+            ),
+        ] {
+            assert!(fails(&dir, src).starts_with(says), "{src}: {}", fails(&dir, src));
+        }
     }
 
     // an option whose name is misspelt or does not exist, such as colour for color, is refused on its
@@ -5274,6 +5600,10 @@ cat(a, model('room.gltf', { animation: 'Run' }).trim(1, 4).speed(2), model('case
                 "line 1: model() reads .glb, .gltf, .fbx and .obj files: export this one from Blender as glTF",
             ),
             ("model('case.glb', { unit: 0 })", "line 1: unit takes a number above 0"),
+            (
+                "model('case.glb').reverse()",
+                "line 1: reverse is for a video or a sound, not a model",
+            ),
             ("model('case.glb', { animation: 3 })", "line 1: animation takes the name"),
             (
                 "const m = model('case.glb')\nm.$.light = '/etc/hosts'\nm",

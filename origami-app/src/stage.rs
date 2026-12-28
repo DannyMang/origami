@@ -1,5 +1,6 @@
 use crate::{
     Origami,
+    clip::cut,
     motion::{Form, Pull, amend, assign, secs},
     view::{INK, TEXT},
 };
@@ -171,7 +172,7 @@ impl Origami {
 
     pub fn marks(&self) -> Option<Marks> {
         let c = self.opened().filter(|c| loose(c) && c.start <= self.t && self.t < c.end)?;
-        let ((w, h), (len, fps)) = ((self.tl.size.0 as f64, self.tl.size.1 as f64), (c.end - c.start, self.fps()));
+        let ((w, h), (len, fps)) = ((self.tl.size.0 as f64, self.tl.size.1 as f64), (cut(c).1, self.fps()));
         if c.depth.is_some() {
             return Some(Marks {
                 corners: self.deep(c)?.map(|(x, y)| (x / w, y / h)),

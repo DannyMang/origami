@@ -1,7 +1,7 @@
 use crate::{
     export::CEASED,
     memo::{self, films, home},
-    place::{held, live, nth, opens},
+    place::{held, leaps, nth, opens, passed, sees},
     preview::{known, probe},
     space::{Eye, Mat, eye, inverse, mul, pose},
     text::rgba,
@@ -138,10 +138,15 @@ fn beside(film: &Path) -> impl Iterator<Item = PathBuf> {
 }
 
 pub fn lights<'a>(tl: &'a Timeline, c: &Clip) -> impl Iterator<Item = (&'a Clip, bool)> {
+    let side = |l: &Clip| {
+        l.dissolves
+            .iter()
+            .all(|v| c.dissolves.iter().all(|b| b.5 != v.5 || (b.2 > 0.) == (v.2 > 0.)))
+    };
     let lit = tl
         .clips
         .iter()
-        .filter(|l| l.kind == Kind::Light && l.start < c.end && c.start < l.end);
+        .filter(move |l| l.kind == Kind::Light && l.start < c.end && c.start < l.end && side(l));
     let casts = !c.casts.is_empty();
     lit.take(MOST).map(move |l| (l, casts && l.shadow && l.lamp != "point"))
 }
@@ -173,7 +178,7 @@ pub fn lit(tl: &Timeline, c: &Clip, l: &Clip, (f, ahead): (f64, f64), (w, h): (f
     if l.lamp != "parallel" {
         return (inverse(&lamp), [SIDE as f64 / 2. / (l.size.to_radians() / 2.).tan(), 0., 0.]);
     }
-    let (world, far) = (world(c, f + ahead, (w, h)), far * metre(c, w));
+    let (world, far) = (world(c, valued(tl, c, f) + ahead, (w, h)), far * metre(c, w));
     let mid = [0, 1, 2].map(|r| world[r][3] + world[r][0] * mid[0] + world[r][1] * mid[1] + world[r][2] * mid[2]);
     let long = (0..3).map(|r| lamp[r][2].powi(2)).sum::<f64>().sqrt().max(1e-9);
     let turned = [0, 1, 2].map(|r| [0, 1, 2].map(|i| lamp[r][i] / long));
@@ -187,6 +192,14 @@ pub fn lit(tl: &Timeline, c: &Clip, l: &Clip, (f, ahead): (f64, f64), (w, h): (f
 
 fn when(tl: &Timeline, c: &Clip, f: f64) -> f64 {
     (opens(c, tl.fps as f64) + f) / tl.fps as f64
+}
+
+fn valued(tl: &Timeline, c: &Clip, f: f64) -> f64 {
+    nth(c, when(tl, c, f), tl.fps as f64)
+}
+
+fn lead(tl: &Timeline, c: &Clip) -> f64 {
+    (c.handles.0 * tl.fps as f64).round()
 }
 
 fn frames(tl: &Timeline, c: &Clip) -> usize {
@@ -206,22 +219,35 @@ fn world(c: &Clip, f: f64, (w, h): (f64, f64)) -> Mat {
 }
 
 pub fn view(tl: &Timeline, c: &Clip, (f, ahead): (f64, f64), size: (f64, f64), seen: Option<Eye>) -> (Mat, f64) {
-    let e = seen.unwrap_or_else(|| eye(tl, when(tl, c, f), ahead, size, None));
-    (mul(&e.view, &world(c, f + ahead, size)), e.zoom)
+    let e = seen.unwrap_or_else(|| eye(tl, &c.dissolves, when(tl, c, f), ahead, size, None));
+    (mul(&e.view, &world(c, valued(tl, c, f) + ahead, size)), e.zoom)
 }
 
 fn job(tl: &Timeline, c: &Clip) -> Value {
     let (size, fps, n) = ((tl.size.0 as f64, tl.size.1 as f64), tl.fps as f64, frames(tl, c));
+    let own = |k: usize| k as f64 - lead(tl, c);
     let (zoom, open) = (view(tl, c, (0., 0.), size, None).1, tl.shutter / 360.);
     let views = |ahead: f64| -> Vec<Vec<f64>> {
         let at = |k| {
-            let (mut m, z) = view(tl, c, (k as f64, ahead), size, None);
+            let t = when(tl, c, own(k));
+            let cam = tl.clips.iter().rev().find(|m| m.kind == Kind::Camera && sees(m, &c.dissolves, t));
+            let hops = [
+                leaps(c, nth(c, t, fps), open),
+                cam.map_or(vec![], |m| leaps(m, nth(m, t, fps), open)),
+            ]
+            .concat();
+            let ahead = hops.iter().fold(ahead, |a, h| match (ahead < 0., *h <= 0.) {
+                (true, true) => a.max(h + 1e-6),
+                (false, false) => a.min(h - 1e-6),
+                _ => a,
+            });
+            let (mut m, z) = view(tl, c, (own(k), ahead), size, None);
             m[..2].as_flattened_mut().iter_mut().for_each(|v| *v *= z / zoom);
             m.as_flattened().to_vec()
         };
         (0..n).map(at).collect()
     };
-    let times: Vec<f64> = (0..n).map(|k| c.src_in + k as f64 / fps * c.speed).collect();
+    let times: Vec<f64> = (0..n).map(|k| (c.src_in + own(k) / fps * c.speed).max(0.)).collect();
     let mut job = json!({ "src": c.src, "size": tl.size, "fps": tl.fps, "zoom": zoom, "times": times, "views": views(0.) });
     if open > 0. {
         (job["from"], job["to"], job["span"]) = (views(-open / 2.).into(), views(open / 2.).into(), (open / fps * c.speed).into());
@@ -236,13 +262,13 @@ fn job(tl: &Timeline, c: &Clip) -> Value {
         job["fit"] = true.into();
     }
     let lamps = lights(tl, c).map(|(l, casts)| {
-        let (seen, ends) = (|k: usize| lit(tl, c, l, (k as f64, 0.), size), lit(tl, c, l, (0., 0.), size).1);
+        let (seen, ends) = (|k: usize| lit(tl, c, l, (own(k), 0.), size), lit(tl, c, l, (0., 0.), size).1);
         let views: Vec<Vec<f64>> = (0..n)
-            .map(|k| mul(&seen(k).0, &world(c, k as f64, size)).as_flattened().to_vec())
+            .map(|k| mul(&seen(k).0, &world(c, valued(tl, c, own(k)), size)).as_flattened().to_vec())
             .collect();
         let color = rgba(&l.color).map(|v| (v as f64 / 255.).powf(2.2));
         let mut lamp = json!({ "kind": l.lamp, "color": color[..3], "power": l.power, "cone": l.size, "views": views });
-        let lit = |k: usize| live(l, when(tl, c, k.min(n.saturating_sub(2)) as f64));
+        let lit = |k: usize| sees(l, &c.dissolves, when(tl, c, own(k.min(n.saturating_sub(2)))));
         if !(0..n).all(lit) {
             lamp["powers"] = (0..n).map(|k| if lit(k) { l.power } else { 0. }).collect();
         }
@@ -293,8 +319,9 @@ fn mark(h: &mut DefaultHasher, c: &Clip) {
             }
         }
     }
-    let nums = [c.start, c.end, c.size, c.src_in, c.speed]
+    let nums = [c.start, c.end, c.size, c.src_in, c.speed, c.handles.0, c.handles.1]
         .into_iter()
+        .chain(c.dissolves.iter().flat_map(|v| [v.2, v.5 as f64]))
         .chain(c.rig.iter().flat_map(|j| j.at));
     (
         nums.map(f64::to_bits).collect::<Vec<_>>(),
@@ -435,7 +462,7 @@ fn render(tool: Option<PathBuf>, key: u64, run: u64, mut job: Value, all: &[Path
 }
 
 fn still(tl: &Timeline, c: &Clip, at: f64) -> (u64, usize) {
-    let k = (nth(c, held(c, at), tl.fps as f64).max(0.) as usize).min(frames(tl, c) - 1);
+    let k = ((passed(c, held(c, at), tl.fps as f64) + lead(tl, c)).max(0.) as usize).min(frames(tl, c) - 1);
     let mut h = DefaultHasher::new();
     (key(tl, c), k).hash(&mut h);
     (h.finish(), k)
@@ -653,6 +680,108 @@ mod tests {
         let tl = timeline(30, (64, 36), 86400., vec![long]);
         let said = "a model is drawn for up to 250000 frames and this one lasts 2592001: shorten it or lower the fps";
         assert_eq!(film(&tl, &tl.clips[0]), Film::Failed(said.into()));
+    }
+
+    // a model's film has one frame more than its clip has values: that frame is shown on the clip's last frame
+    // after a clip that is not a whole number of frames long, and is seen from where the last value puts the model,
+    // by the camera and by a lamp alike
+    #[test]
+    fn the_film_runs_a_frame_past_the_values() {
+        let model = Clip {
+            start: 0.3,
+            end: 1.3,
+            pos: (Some(Val::Frames(0, (0..24).map(|i| i as f32 / 24.).collect(), vec![])), None),
+            ..clip("model", r#","depth":0"#)
+        };
+        let [spot, sun] = ["spot", "parallel"].map(|kind| Clip {
+            start: 0.3,
+            end: 1.3,
+            lamp: kind.into(),
+            ..clip("light", r#","depth":-1"#)
+        });
+        let tl = timeline(24, (1920, 1080), 1.3, vec![model.clone(), spot]);
+        assert_eq!([30., 31.].map(|f| still(&tl, &model, f / 24.).1), [23, 24]);
+        let at = |f| view(&tl, &model, (f, 0.), (1920., 1080.), None).0;
+        assert!(at(24.) == at(23.) && at(23.) != at(22.));
+        let job = job(&tl, &model);
+        let lit = |k: usize| &job["lights"][0]["views"][k];
+        assert!(lit(24).is_array() && lit(24) == lit(23) && lit(23) != lit(22));
+        let lit = |f| super::lit(&tl, &model, &sun, (f, 0.), (1920., 1080.)).0;
+        assert!(lit(24.) == lit(23.) && lit(23.) != lit(22.));
+    }
+
+    // the film of a model beside dissolves counts its values from the cut and holds the first and the last of them
+    // outside the cuts, sharp under motion blur, seen by the camera and by a lamp alike, and its own time in the file runs
+    // on from before the cut
+    #[test]
+    fn the_film_holds_outside_the_cuts() {
+        let marks = vec![-20., 40.];
+        let model = Clip {
+            start: 0.5,
+            end: 2.5,
+            handles: (0.5, 0.5),
+            src_in: 1.,
+            pos: (Some(Val::Frames(0, (0..24).map(|i| i as f32 / 24.).collect(), marks)), None),
+            ..clip("model", r#","depth":0"#)
+        };
+        let spot = Clip {
+            end: 3.,
+            lamp: "spot".into(),
+            ..clip("light", r#","depth":-1"#)
+        };
+        let mut tl = timeline(24, (1920, 1080), 3., vec![model.clone(), spot]);
+        tl.shutter = 180.;
+        assert_eq!([12., 24., 47., 59.].map(|f| still(&tl, &model, f / 24.).1), [0, 12, 35, 47]);
+        let job = &job(&tl, &model);
+        let [now, from, to] = ["views", "from", "to"].map(|side| move |k: usize| &job[side][k]);
+        assert!((0..12).chain(36..49).all(|k| now(k) == from(k) && now(k) == to(k)));
+        assert!((0..12).all(|k| now(k) == now(12)) && (36..49).all(|k| now(k) == now(35)));
+        assert!((13..35).all(|k| from(k) != now(k) && now(k) != to(k) && now(k) != now(k + 1)));
+        assert_eq!([0, 12, 24].map(|k| job["times"][k].as_f64().unwrap()), [0.5, 1., 1.5]);
+        let lit = |k: usize| &job["lights"][0]["views"][k];
+        assert!((0..12).all(|k| lit(k) == lit(12)) && (36..49).all(|k| lit(k) == lit(35)));
+        assert!((12..35).all(|k| lit(k) != lit(k + 1)));
+    }
+
+    // inside a dissolve a model's motion blur stops where the camera of its own side jumps, not where the other one does
+    #[test]
+    fn films_blur_up_to_their_own_cameras_jump() {
+        let dir = scratch("model-jump");
+        fs::write(dir.join("case.glb"), "x").unwrap();
+        let tl = script(
+            &dir,
+            "settings({ size: [64, 36], fps: 30, shutter: 180 })
+const cam = camera().pos(t => t < 54.03 / 30 ? 0.5 : 0.2, 0.5)
+cat(stack(cam, model('case.glb').depth(0)).for(2), dissolve(), stack(camera(), color('#000')).for(2))",
+        );
+        let job = job(&tl, tl.clips.iter().find(|c| c.kind == Kind::Model).unwrap());
+        let [now, from, to] = ["views", "from", "to"].map(|side| job[side].as_array().unwrap());
+        assert!(now[54] != now[55] && now == from && now == to);
+    }
+
+    // a model between dissolves has a film of its own, not that of a model that plays at the same times without them,
+    // and another one when only the cuts inside its time differ or the lamp beside it belongs to another dissolve
+    #[test]
+    fn films_differ_by_their_dissolves() {
+        let (_one, _plugin) = (ONE.lock(), *PLUGIN);
+        let dir = scratch("model-mix");
+        fs::write(dir.join("case.glb"), "x").unwrap();
+        let tl = |cat: &str| script(&dir, &format!("settings({{ size: [64, 36] }})\nconst dark = color('#000')\n{cat}"));
+        let find = |tl: &Timeline| tl.clips.iter().position(|c| c.kind == Kind::Model).unwrap();
+        let film = |tl: &Timeline| (job(tl, &tl.clips[find(tl)]), key(tl, &tl.clips[find(tl)]));
+        let plain = tl("stack(dark.for(4), model('case.glb').for(3).at(0.5))");
+        let mixed = tl("cat(dark.for(1), dissolve(), model('case.glb').for(2), dissolve(), dark.for(1))");
+        let times = |tl: &Timeline| Some(&tl.clips[find(tl)]).map(|c| (c.start, c.end, c.src_in));
+        assert_eq!(times(&plain), times(&mixed));
+        let lit = tl("cat(stack(light({ kind: 'spot' }), model('case.glb')).for(2), dissolve(), dark.for(2))");
+        let (mut moved, mut other, nth) = (mixed.clone(), lit.clone(), find(&mixed));
+        moved.clips[nth].handles.0 = 0.25;
+        let lamp = other.clips.iter_mut().find(|c| c.kind == Kind::Light).unwrap();
+        lamp.dissolves[0].5 += 9;
+        for (a, b) in [(&plain, &mixed), (&mixed, &moved), (&lit, &other)] {
+            let ((a, one), (b, two)) = (film(a), film(b));
+            assert!(a != b && one != two);
+        }
     }
 
     // a model() one metre wide fills the frame width, the right way up and not mirrored,
@@ -880,6 +1009,58 @@ stack(color('#0000ff'), {model}, rect(64, 36, {{ color: '#00ff00' }}).depth({dep
         assert!(from.len() == 4 && to.len() == 4 && from[1] != to[1] && from[1] != job["views"][1]);
         assert!((job["span"].as_f64().unwrap() - 0.5 / 30. * 2.).abs() < 1e-12);
         assert_eq!(lines(&dir.join("case.glb.runs")).len(), 2);
+    }
+
+    // a model() keeps step with a shape in the same clip, in the preview and in an export, wherever between two frames
+    // the clip starts, also trimmed, sped up, with motion blur and at a lower frame rate of its own; on its last frame a
+    // shape may hold its value while this film counts on, and beside a dissolve this film counts from before the cut
+    #[test]
+    fn models_keep_step_with_shapes() {
+        let (_one, _tidy, _plugin) = (ONE.lock(), TIDY.read(), *PLUGIN);
+        let dir = scratch("model-step");
+        fs::write(dir.join("count.glb"), "x").unwrap();
+        for (start, mix, shutter, model) in [
+            ("8 / 24", "", 0, ""),
+            ("0.3", "", 0, ""),
+            ("7.5 / 24", "", 0, ""),
+            ("7.6 / 24", "", 0, ""),
+            ("0.3", "", 180, ".rotateY(t => 90 * t)"),
+            ("0.3", "", 0, ".speed(2)"),
+            ("0.3", "", 0, ".trim(0.2)"),
+            ("0.3", "", 0, ".fps(10)"),
+            ("1", "dissolve(7 / 24), ", 0, ""),
+            ("1.1", "dissolve(0.3), ", 0, ""),
+            ("1.1", "dissolve(0.3), ", 180, ".rotateY(t => 90 * t)"),
+        ] {
+            let step = if model == ".fps(10)" { model } else { "" };
+            let src = format!(
+                "settings({{ fps: 24, size: [64, 36], shutter: {shutter} }})
+cat(color('#000').for({start}), {mix}stack(
+  color('#000'), model('count.glb'){model}, rect(24, 36).centered().pos(0.8, 0.5).opacity(t => t * 24 * 8 / 255){step},
+).for(1))"
+            );
+            let tl = script(&dir, &src);
+            assert!(matches!(settled(&tl), Film::Ready(_)));
+            let mut pv = Preview::default();
+            pv.wait = true;
+            let n = (tl.duration * 24.).round() as usize;
+            let lead = (tl.clips.iter().find(|c| c.kind == Kind::Model).unwrap().handles.0 * 24.).round() as usize;
+            let from = if lead > 0 { 24 + 5 } else { 0 };
+            let shown: Vec<_> = (0..n).map(|k| pv.frame(&tl, k as f64 / 24., (64, 36))).collect();
+            let out = dir.join("out.mp4").to_string_lossy().to_string();
+            render(&tl, &out, &Opts::default(), |_| {}).unwrap();
+            let args = ["-v", "error", "-i", &out, "-f", "rawvideo", "-pix_fmt", "rgba", "-"];
+            let made = origami_lang::output(origami_lang::ffmpeg().args(args)).unwrap().stdout;
+            for frames in [shown.concat(), made] {
+                let pair = |f: &[u8]| [16, 51].map(|x| f[(18 * 64 + x) * 4]);
+                let seen: Vec<_> = frames.chunks_exact(64 * 36 * 4).map(pair).collect();
+                let step = |[a, b]: &[u8; 2]| a.abs_diff(*b + lead as u8 * 8) < 4;
+                assert!(
+                    seen.len() == n && seen[n - 2][0] > 120 && seen[from..n - 1].iter().all(step),
+                    "{src}: {seen:?}"
+                );
+            }
+        }
     }
 
     // a light() lights a model(), the model's shadow falls on the clips around it,

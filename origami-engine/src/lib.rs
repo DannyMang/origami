@@ -16,6 +16,7 @@ pub mod notes;
 mod pixels;
 mod place;
 mod preview;
+mod rewind;
 mod shade;
 mod shape;
 mod space;
@@ -32,7 +33,7 @@ pub use memo::{forget, remembered};
 pub use mic::{Mic, inputs};
 pub use model::{Film, film, look, plugin, wait};
 pub use origami_lang::NEEDS;
-pub use place::{footprint, held, level, nth, opens, place, seat};
+pub use place::{between, cut, footprint, held, level, opens, passed, place, seat};
 pub use preview::{Preview, near, peaks, pressure, thumb, warm};
 pub use space::{Look, corners};
 pub use text::{fontless, glyphs, tone};
@@ -131,6 +132,7 @@ mod tests {
             mul: false,
             cut: None,
             nth: 0,
+            part: None,
         }
     }
 
