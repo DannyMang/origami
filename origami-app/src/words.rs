@@ -127,24 +127,20 @@ impl Origami {
             w.busy = true;
             w.now.clone()
         });
-        cx.spawn(async move |this, cx| {
-            let draft = async move { origami_lang::peek(&script, &lines.join("\n"), footprint) };
-            let tl = cx.background_executor().spawn(draft).await;
-            this.update(cx, |this, cx| {
-                let Some(w) = this.words.as_mut() else { return };
-                let late = Some(&w.now) != now.as_ref();
-                w.busy = false;
-                if let Ok(tl) = tl {
-                    (this.tl, this.rev) = (Arc::new(tl), this.rev + 1);
-                    this.refresh(cx);
-                }
-                if late {
-                    this.sketch(cx);
-                }
-                cx.notify();
-            })
-        })
-        .detach();
+        let draft = async move { origami_lang::peek(&script, &lines.join("\n"), footprint) };
+        Self::job(cx, draft, move |this, tl, cx| {
+            let Some(w) = this.words.as_mut() else { return };
+            let late = Some(&w.now) != now.as_ref();
+            w.busy = false;
+            if let Ok(tl) = tl {
+                (this.tl, this.rev) = (Arc::new(tl), this.rev + 1);
+                this.refresh(cx);
+            }
+            if late {
+                this.sketch(cx);
+            }
+            cx.notify();
+        });
     }
 
     pub fn redraft(&mut self, cx: &mut Context<Self>) {

@@ -322,6 +322,19 @@ impl Origami {
         (self.player, self.cued) = (Some((Instant::now(), self.t, None)), true);
     }
 
+    fn job<T: Send + 'static>(
+        cx: &mut Context<Self>,
+        work: impl Future<Output = T> + Send + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
+    ) {
+        let work = cx.background_executor().spawn(work);
+        cx.spawn(async move |this, cx| {
+            let got = work.await;
+            this.update(cx, |this, cx| done(this, got, cx))
+        })
+        .detach();
+    }
+
     fn cue(&mut self, cx: &mut Context<Self>) {
         let Some(&(_, t, _)) = self.player.as_ref().filter(|_| self.cued && !self.planning && !self.scrubbing) else {
             return;
@@ -330,26 +343,20 @@ impl Origami {
         self.planning = true;
         #[cfg(test)]
         let mute = tests::MUTE.get();
-        cx.spawn(async move |this, cx| {
-            let made = cx
-                .background_executor()
-                .spawn(async move {
-                    #[cfg(test)]
-                    anyhow::ensure!(!mute, "no audio device");
-                    Player::plan(&job, t, rate).and_then(Player::new)
-                })
-                .await;
-            this.update(cx, |this, cx| {
-                this.planning = false;
-                let same = this.player.as_ref().is_some_and(|p| p.1 == t) && Arc::ptr_eq(&this.tl, &tl) && this.rate == rate;
-                if this.cued && !this.scrubbing && same {
-                    let player = made.map_err(|e| this.note = e.to_string()).ok().inspect(Player::play);
-                    (this.player, this.cued) = (Some((Instant::now(), t, player)), false);
-                    cx.notify();
-                }
-            })
-        })
-        .detach();
+        let plan = async move {
+            #[cfg(test)]
+            anyhow::ensure!(!mute, "no audio device");
+            Player::plan(&job, t, rate).and_then(Player::new)
+        };
+        Self::job(cx, plan, move |this, made, cx| {
+            this.planning = false;
+            let same = this.player.as_ref().is_some_and(|p| p.1 == t) && Arc::ptr_eq(&this.tl, &tl) && this.rate == rate;
+            if this.cued && !this.scrubbing && same {
+                let player = made.map_err(|e| this.note = e.to_string()).ok().inspect(Player::play);
+                (this.player, this.cued) = (Some((Instant::now(), t, player)), false);
+                cx.notify();
+            }
+        });
     }
 
     fn load(&mut self, cx: &mut Context<Self>) {
@@ -550,27 +557,23 @@ impl Origami {
         (self.busy, self.fine) = (true, Some((want, Instant::now() - SLOW)));
         let (preview, tl, look, halt) = (self.preview.clone(), self.tl.clone(), self.look, self.halt.clone());
         let began = Instant::now();
-        let draw = cx.background_executor().spawn(async move {
+        let draw = async move {
             let mut preview = preview.lock().unwrap();
             (preview.look, preview.live, preview.halt, preview.fast) = (look, false, halt, false);
             (preview.frame(&tl, f as f64 / fps, want.2), preview.rough)
+        };
+        Self::job(cx, draw, move |this, (px, rough), cx| {
+            let (took, halted) = (began.elapsed(), this.halt.swap(false, Ordering::Relaxed));
+            this.toil = if halted { took.max(this.toil) } else { took };
+            if took >= SLOW {
+                this.walls.push((f, want.2, look));
+            }
+            (this.busy, this.fine) = (false, None);
+            if !halted && !rough {
+                this.ready.push((want, look, bitmap(px, want.2.0, want.2.1)));
+            }
+            this.refresh(cx);
         });
-        cx.spawn(async move |this, cx| {
-            let (px, rough) = draw.await;
-            this.update(cx, |this, cx| {
-                let (took, halted) = (began.elapsed(), this.halt.swap(false, Ordering::Relaxed));
-                this.toil = if halted { took.max(this.toil) } else { took };
-                if took >= SLOW {
-                    this.walls.push((f, want.2, look));
-                }
-                (this.busy, this.fine) = (false, None);
-                if !halted && !rough {
-                    this.ready.push((want, look, bitmap(px, want.2.0, want.2.1)));
-                }
-                this.refresh(cx);
-            })
-        })
-        .detach();
     }
 
     fn swap(&mut self, image: Arc<RenderImage>, cx: &mut Context<Self>) {
@@ -646,59 +649,55 @@ impl Origami {
         let (preview, tl, t, look) = (self.preview.clone(), self.tl.clone(), want.0 as f64 / self.fps(), self.look);
         let halt = self.halt.clone();
         let began = Instant::now();
-        let draw = cx.background_executor().spawn(async move {
+        let draw = async move {
             let mut preview = preview.lock().unwrap();
             (preview.look, preview.live, preview.halt) = (look, !still, halt);
             preview.fast = scrub || hop && !preview.ready(&tl, t, (w, h));
             (preview.frame(&tl, t, (w, h)), preview.rough, preview.fast)
-        });
-        cx.spawn(async move |this, cx| {
-            let (px, rough, fast) = draw.await;
-            this.update(cx, |this, cx| {
-                this.fine = None;
-                let halted = this.halt.swap(false, Ordering::Relaxed);
-                if !(rough && fast) {
-                    let took = began.elapsed();
-                    this.toil = this.gauge(took, (want, whole), still, rough, halted);
-                    if !halted && took.max(this.toil) < SLOW {
-                        this.walls.retain(|w| w.0 != want.0);
-                    }
+        };
+        Self::job(cx, draw, move |this, (px, rough, fast), cx| {
+            this.fine = None;
+            let halted = this.halt.swap(false, Ordering::Relaxed);
+            if !(rough && fast) {
+                let took = began.elapsed();
+                this.toil = this.gauge(took, (want, whole), still, rough, halted);
+                if !halted && took.max(this.toil) < SLOW {
+                    this.walls.retain(|w| w.0 != want.0);
                 }
-                if halted {
-                    this.busy = false;
-                    this.refresh(cx);
-                    return;
-                }
-                let image = bitmap(px, w, h);
-                if still && !rough && !fast {
-                    this.ready.push((want, look, image.clone()));
-                }
-                if this.sharp() {
-                    this.busy = false;
-                    return;
-                }
-                this.swap(image, cx);
-                this.boot = this.boot.filter(|_| want.1 != this.rev);
-                if this.shown.is_none_or(|s| s.1 != want.1) {
-                    let tl = this.tl.clone();
-                    cx.background_executor().spawn(async move { warm(&tl, 0.) }).detach();
-                }
-                let settled = deep && this.shown.is_some_and(|s| s.2 == want.2);
-                (this.busy, this.shown, this.rough) = (false, (this.look == look).then_some(want), rough);
-                let frames = began.elapsed().as_secs_f64() * this.fps();
-                this.lag = match (settled, frames > 1., frames < 0.4) {
-                    (true, true, _) => this.lag.max(0) + 1,
-                    (true, _, true) => this.lag.min(0) - 1,
-                    _ => 0,
-                };
-                if this.lag >= 2 || this.lag <= -12 || settled && frames > 2. {
-                    let step = if frames > 1. { frames.sqrt().recip().max(0.5) } else { 1.25 };
-                    (this.pace, this.lag) = ((this.pace * step).clamp(0.125, 1.), 0);
-                }
+            }
+            if halted {
+                this.busy = false;
                 this.refresh(cx);
-            })
-        })
-        .detach();
+                return;
+            }
+            let image = bitmap(px, w, h);
+            if still && !rough && !fast {
+                this.ready.push((want, look, image.clone()));
+            }
+            if this.sharp() {
+                this.busy = false;
+                return;
+            }
+            this.swap(image, cx);
+            this.boot = this.boot.filter(|_| want.1 != this.rev);
+            if this.shown.is_none_or(|s| s.1 != want.1) {
+                let tl = this.tl.clone();
+                cx.background_executor().spawn(async move { warm(&tl, 0.) }).detach();
+            }
+            let settled = deep && this.shown.is_some_and(|s| s.2 == want.2);
+            (this.busy, this.shown, this.rough) = (false, (this.look == look).then_some(want), rough);
+            let frames = began.elapsed().as_secs_f64() * this.fps();
+            this.lag = match (settled, frames > 1., frames < 0.4) {
+                (true, true, _) => this.lag.max(0) + 1,
+                (true, _, true) => this.lag.min(0) - 1,
+                _ => 0,
+            };
+            if this.lag >= 2 || this.lag <= -12 || settled && frames > 2. {
+                let step = if frames > 1. { frames.sqrt().recip().max(0.5) } else { 1.25 };
+                (this.pace, this.lag) = ((this.pace * step).clamp(0.125, 1.), 0);
+            }
+            this.refresh(cx);
+        });
         true
     }
 
@@ -877,22 +876,18 @@ impl Origami {
             let native = self.tl.clips.iter().any(|c| c.native && c.src == path);
             let (w, h) = if key.ends_with("@tile") { (352, 200) } else { (176, 100) };
             self.loading += 1;
-            cx.spawn(async move |this, cx| {
-                let load = async move {
-                    match t {
-                        Some(t) => thumb(&path, t, w, h, native).map(|px| Asset::Thumb(bitmap(px, w, h))),
-                        None => Some(Asset::Wave(peaks(&path))),
-                    }
-                };
-                let asset = cx.background_executor().spawn(load).await;
-                this.update(cx, |this, cx| {
-                    this.assets.insert(key, asset);
-                    this.loading -= 1;
-                    this.fill(cx);
-                    cx.notify();
-                })
-            })
-            .detach();
+            let load = async move {
+                match t {
+                    Some(t) => thumb(&path, t, w, h, native).map(|px| Asset::Thumb(bitmap(px, w, h))),
+                    None => Some(Asset::Wave(peaks(&path))),
+                }
+            };
+            Self::job(cx, load, move |this, asset, cx| {
+                this.assets.insert(key, asset);
+                this.loading -= 1;
+                this.fill(cx);
+                cx.notify();
+            });
         }
     }
 }

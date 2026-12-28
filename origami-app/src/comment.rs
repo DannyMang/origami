@@ -257,25 +257,20 @@ impl Origami {
         let (script, job, name) = (self.script.clone(), self.script.clone(), place(&file).0);
         let files = ["comments", "placed", "rounds"].map(|w| crash::kept(&script, w));
         let read = async move { marks::import(&job, &file, None, None, [&files[0], &files[1], &files[2]]) };
-        let read = cx.background_executor().spawn(read);
-        cx.spawn(async move |this, cx| {
-            let took = read.await;
-            this.update(cx, |this, cx| {
-                if this.script != script {
-                    return;
+        Self::job(cx, read, move |this, took, cx| {
+            if this.script != script {
+                return;
+            }
+            this.note = match took {
+                Ok(took) => {
+                    this.comments = self::read(&script);
+                    this.trail();
+                    took.told(&name)
                 }
-                this.note = match took {
-                    Ok(took) => {
-                        this.comments = self::read(&script);
-                        this.trail();
-                        took.told(&name)
-                    }
-                    Err(e) => format!("{name} was not imported: {e:#}"),
-                };
-                cx.notify();
-            })
-        })
-        .detach();
+                Err(e) => format!("{name} was not imported: {e:#}"),
+            };
+            cx.notify();
+        });
     }
 
     pub fn tally(&self) -> Vec<(String, String)> {

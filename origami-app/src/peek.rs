@@ -112,17 +112,11 @@ impl Origami {
             return;
         };
         let (script, src) = (self.script.clone(), format!("{}\n{}\n", self.lines[..=row].join("\n"), name.trim()));
-        cx.spawn(async move |this, cx| {
-            let tl = cx
-                .background_executor()
-                .spawn(async move { origami_lang::peek(&script, &src, footprint) })
-                .await;
-            this.update(cx, |this, cx| {
-                this.peek = tl.ok().filter(|tl| tl.duration > 0.).map(|tl| Peek::new(row, tl));
-                cx.notify();
-            })
-        })
-        .detach();
+        let seen = async move { origami_lang::peek(&script, &src, footprint) };
+        Self::job(cx, seen, move |this, tl, cx| {
+            this.peek = tl.ok().filter(|tl| tl.duration > 0.).map(|tl| Peek::new(row, tl));
+            cx.notify();
+        });
     }
 
     pub fn regards(&self, path: &Path) -> bool {
@@ -193,23 +187,19 @@ impl Origami {
         let code = kind(&facts.path)
             .filter(|kind| *kind != "captions")
             .map(|kind| call(&facts.path, kind, dir, 1.));
-        cx.spawn(async move |this, cx| {
-            let seen = async move { origami_lang::peek(&script, &code?, footprint).ok() };
-            let tl = cx.background_executor().spawn(seen).await;
-            this.update(cx, |this, cx| {
-                let near = this.brood.over.as_ref().is_some_and(|o| o.0.path == facts.path);
-                if hold != Hold::Pinned && !near {
-                    return;
-                }
-                this.blink(cx);
-                let mut peek = Peek::new(0, tl.unwrap_or_default());
-                (peek.facts, peek.hold) = (Some(facts), hold);
-                peek.run = (hold == Hold::Tile).then(|| (Instant::now(), 0., None));
-                this.peek = Some(peek);
-                cx.notify();
-            })
-        })
-        .detach();
+        let seen = async move { origami_lang::peek(&script, &code?, footprint).ok() };
+        Self::job(cx, seen, move |this, tl, cx| {
+            let near = this.brood.over.as_ref().is_some_and(|o| o.0.path == facts.path);
+            if hold != Hold::Pinned && !near {
+                return;
+            }
+            this.blink(cx);
+            let mut peek = Peek::new(0, tl.unwrap_or_default());
+            (peek.facts, peek.hold) = (Some(facts), hold);
+            peek.run = (hold == Hold::Tile).then(|| (Instant::now(), 0., None));
+            this.peek = Some(peek);
+            cx.notify();
+        });
     }
 
     pub fn blink(&mut self, cx: &mut Context<Self>) {
@@ -241,30 +231,26 @@ impl Origami {
         p.busy = true;
         let (scout, tl, fast) = (self.scout.clone(), p.tl.clone(), self.eyeing && p.tl.proxy);
         let (w, h) = Preview::size(&tl, (WIDE * self.dense) as f64, false);
-        cx.spawn(async move |this, cx| {
-            let job = tl.clone();
-            let draw = async move {
-                let mut scout = scout.lock().unwrap();
-                scout.fast = fast;
-                (scout.frame(&job, want as f64 / fps, (w, h)), scout.rough)
-            };
-            let (px, rough) = cx.background_executor().spawn(draw).await;
-            this.update(cx, |this, cx| {
-                let image = bitmap(px, w, h);
-                let old = match this.peek.as_mut().filter(|p| Arc::ptr_eq(&p.tl, &tl)) {
-                    Some(p) => {
-                        (p.busy, p.shown, p.rough) = (false, Some(want), rough);
-                        p.image.replace(image)
-                    }
-                    None => Some(image),
-                };
-                if let Some(old) = old {
-                    cx.drop_image(old, None);
+        let job = tl.clone();
+        let draw = async move {
+            let mut scout = scout.lock().unwrap();
+            scout.fast = fast;
+            (scout.frame(&job, want as f64 / fps, (w, h)), scout.rough)
+        };
+        Self::job(cx, draw, move |this, (px, rough), cx| {
+            let image = bitmap(px, w, h);
+            let old = match this.peek.as_mut().filter(|p| Arc::ptr_eq(&p.tl, &tl)) {
+                Some(p) => {
+                    (p.busy, p.shown, p.rough) = (false, Some(want), rough);
+                    p.image.replace(image)
                 }
-                cx.notify();
-            })
-        })
-        .detach();
+                None => Some(image),
+            };
+            if let Some(old) = old {
+                cx.drop_image(old, None);
+            }
+            cx.notify();
+        });
     }
 
     fn eye(&mut self, cx: &mut Context<Self>) {
@@ -275,17 +261,13 @@ impl Origami {
         }
         self.player = None;
         let (tl, job, t) = (p.tl.clone(), p.tl.clone(), p.t);
-        cx.spawn(async move |this, cx| {
-            let plan = async move { Player::plan(&job, t, 1.).and_then(Player::new) };
-            let made = cx.background_executor().spawn(plan).await;
-            this.update(cx, |this, cx| {
-                if let Some(p) = this.peek.as_mut().filter(|p| p.cued && p.t == t && Arc::ptr_eq(&p.tl, &tl)) {
-                    (p.cued, p.run) = (false, Some((Instant::now(), t, made.ok().inspect(Player::play))));
-                    cx.notify();
-                }
-            })
-        })
-        .detach();
+        let plan = async move { Player::plan(&job, t, 1.).and_then(Player::new) };
+        Self::job(cx, plan, move |this, made, cx| {
+            if let Some(p) = this.peek.as_mut().filter(|p| p.cued && p.t == t && Arc::ptr_eq(&p.tl, &tl)) {
+                (p.cued, p.run) = (false, Some((Instant::now(), t, made.ok().inspect(Player::play))));
+                cx.notify();
+            }
+        });
     }
 
     fn perch(&self, window: &Window) -> Option<(f32, f32)> {
@@ -563,6 +545,21 @@ mod tests {
             });
         }
         assert_eq!(view.update(cx, |o, _| (o.lines.len(), o.peek.is_none())), (1, true));
+    }
+
+    // a triple click on a named video that the timeline does not play yet previews it
+    #[gpui::test]
+    fn unused_videos_preview(cx: &mut gpui::TestAppContext) {
+        let (dir, src) = (crate::tests::scratch("peek-named"), "const v = video(\"v.mp4\")");
+        crate::tests::film(&dir.join("v.mp4"), "color=red:s=64x36:r=30:d=2", &[]);
+        std::fs::write(dir.join("edit.js"), src).unwrap();
+        let (view, cx) = crate::tests::shown(cx, false, |app, _| {
+            (app.script, app.lines) = (dir.join("edit.js"), vec![src.into()]);
+        });
+        view.update(cx, |o, cx| o.glance(0, cx));
+        cx.run_until_parked();
+        let held = view.update(cx, |o, _| o.peek.as_ref().map(|p| (p.row, p.tl.duration)));
+        assert_eq!(held, Some((0, 2.)));
     }
 
     // closing the hover preview frees the frames it held, and the next one uses the cache size from settings.

@@ -94,19 +94,13 @@ impl Origami {
         }
         self.arrivals = (paths.to_vec(), vec![]);
         let (script, src, want) = (self.script.clone(), format!("stack({})", calls.join(", ")), paths.to_vec());
-        cx.spawn(async move |this, cx| {
-            let tl = cx
-                .background_executor()
-                .spawn(async move { origami_lang::peek(&script, &src, footprint) })
-                .await;
-            this.update(cx, |this, cx| {
-                if let Some(tl) = tl.ok().filter(|_| this.arrivals.0 == want) {
-                    this.arrivals.1 = tl.clips;
-                    cx.notify();
-                }
-            })
-        })
-        .detach();
+        let seen = async move { origami_lang::peek(&script, &src, footprint) };
+        Self::job(cx, seen, move |this, tl, cx| {
+            if let Some(tl) = tl.ok().filter(|_| this.arrivals.0 == want) {
+                this.arrivals.1 = tl.clips;
+                cx.notify();
+            }
+        });
     }
 
     pub fn phantom(&self, c: &Clip) -> Div {
