@@ -310,7 +310,7 @@ pub fn known(src: &str) -> bool {
     KNOWN.lock().unwrap().contains_key(src)
 }
 
-fn soft(path: &str) -> bool {
+pub fn soft(path: &str) -> bool {
     KNOWN.lock().unwrap().get_mut(path).is_some_and(|(info, _)| {
         let hard = info.0.contains(&"av1") || info.0.contains(&"videotoolbox_vld");
         if hard {
@@ -4830,7 +4830,7 @@ mod tests {
     }
 
     // when the hardware stops reading a 10 bit HEVC video, upright or rotated, the preview and the thumbnail go on in
-    // software with the same pictures
+    // software with the same pictures, and a reversed one still gets its copy
     #[test]
     fn deep_videos_go_on_without_hardware() {
         let dir = scratch("deep-soft");
@@ -4866,6 +4866,17 @@ mod tests {
             fail();
             assert!(small() == want.1, "{name}");
         }
+        let long = [&deep.split(' ').collect::<Vec<_>>()[..], &["-g", "288"]].concat();
+        film(&dir.join("long.mov"), "testsrc2=s=64x36:r=24:d=12", &long);
+        let src = dir.join("long.mov").to_string_lossy().to_string();
+        let back = script(
+            &dir,
+            "settings({ size: [64, 36], fps: 24 })\nvideo('long.mov').trim(7, 9).reverse()",
+        );
+        probe(&src);
+        KNOWN.lock().unwrap().get_mut(&src).unwrap().0.0 = &["-no_such_option", "videotoolbox_vld"];
+        assert!(make(&back.clips[0], |_| false).is_none() && make(&back.clips[0], |_| true).is_some());
+        assert!(probe(&src).0.is_empty());
     }
 
     // an flv film shows and sounds from its first frame to its last in the preview and in an export, both

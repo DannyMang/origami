@@ -1,7 +1,7 @@
 use crate::{
     export::{LIVE, tether},
     memo::{backs, key},
-    preview::{ask, asking, probe, told},
+    preview::{ask, asking, probe, soft, told},
 };
 use origami_lang::{Clip, ffmpeg, start, status};
 use std::{
@@ -178,13 +178,14 @@ fn copied(cmd: &mut Command, part: &Path, mut seen: impl FnMut(&str) -> bool) ->
     if let Some(mut t) = tie {
         let _ = (t.kill(), t.wait());
     }
-    match whole && done?.success() {
-        true => Ok(()),
-        false => Err(io::Error::other("ffmpeg could not copy it")),
+    match (whole, done?.success()) {
+        (true, true) => Ok(()),
+        (true, false) => Err(io::Error::other("ffmpeg could not copy it")),
+        _ => Err(io::ErrorKind::Interrupted.into()),
     }
 }
 
-fn made(c: &Clip, mut seen: impl FnMut(f64) -> bool) -> Option<Via> {
+fn made(c: &Clip, seen: &mut dyn FnMut(f64) -> bool) -> Option<Via> {
     let (lead, down, n, d, dur, tb, _, start, (stamps, _), _, track) = probe(&c.src);
     let stream = format!("v:{track}");
     let show =
@@ -233,6 +234,9 @@ fn made(c: &Clip, mut seen: impl FnMut(f64) -> bool) -> Option<Via> {
             seen(done) && fits(&backs(), part, (size as f64 / done.max(0.05)) as u64, ROOM)
         })
     });
+    if made.as_ref().is_err_and(|e| e.kind() == io::ErrorKind::Other) && soft(&c.src) {
+        return self::made(c, seen);
+    }
     let (file, held) = made.ok()?;
     Some((file, zero, a, tags, held))
 }
@@ -244,7 +248,7 @@ fn name(c: &Clip) -> Option<String> {
 
 pub fn make(c: &Clip, mut seen: impl FnMut(f64) -> bool) -> Option<Via> {
     let (name, mut on) = (name(c)?, true);
-    let via = made(c, |done| {
+    let via = made(c, &mut |done| {
         on = seen(done);
         on
     });
