@@ -1,7 +1,7 @@
 use crate::{
     export::{LIVE, tether},
     memo::{backs, key},
-    preview::{ask, asking, hard, probe, soft, told},
+    preview::{ask, asking, probe, soft, told},
 };
 use origami_lang::{Clip, Watch, ffmpeg, start, status, watch};
 use std::{
@@ -192,8 +192,9 @@ fn copied(cmd: &mut Command, part: &Path, hard: bool, mut seen: impl FnMut(&str)
     }
 }
 
-fn made(c: &Clip, seen: &mut dyn FnMut(f64) -> bool) -> Option<Via> {
+fn made(c: &Clip, easy: bool, seen: &mut dyn FnMut(f64) -> bool) -> Option<Via> {
     let (lead, down, n, d, dur, tb, _, start, (stamps, _), _, track) = probe(&c.src);
+    let (lead, down) = if easy { (&[][..], "") } else { (lead, down) };
     let stream = format!("v:{track}");
     let show =
         "stream=width,height,pix_fmt,color_range,color_space,chroma_location:stream_side_data=rotation:format=format_name,start_time";
@@ -234,15 +235,16 @@ fn made(c: &Clip, seen: &mut dyn FnMut(f64) -> bool) -> Option<Via> {
     cmd.args(["-v", "error", "-nostats", "-xerror", "-copyts"]).args(lead).args(read);
     cmd.args(write.split(' ')).args(&tags);
     let made = kept(key(&cmd, &c.src), "nut", |part| {
-        copied(&mut cmd, part, hard(lead), |line| {
+        copied(&mut cmd, part, !lead.is_empty(), |line| {
             let Some(count) = line.strip_prefix("frame=") else { return true };
             let done = count.parse::<f64>().map_or(0., |count| count * d / n / len).clamp(0., 1.);
             let size = part.metadata().map_or(0, |m| m.len());
             seen(done) && fits(&backs(), part, (size as f64 / done.max(0.05)) as u64, ROOM)
         })
     });
-    if made.as_ref().is_err_and(|e| e.kind() == io::ErrorKind::Other) && soft(&c.src) {
-        return self::made(c, seen);
+    if made.as_ref().is_err_and(|e| e.kind() == io::ErrorKind::Other) && !lead.is_empty() {
+        soft(&c.src);
+        return self::made(c, true, seen);
     }
     let (file, held) = made.ok()?;
     Some((file, zero, a, tags, held))
@@ -255,7 +257,7 @@ fn name(c: &Clip) -> Option<String> {
 
 pub fn make(c: &Clip, mut seen: impl FnMut(f64) -> bool) -> Option<Via> {
     let (name, mut on) = (name(c)?, true);
-    let via = made(c, &mut |done| {
+    let via = made(c, false, &mut |done| {
         on = seen(done);
         on
     });
@@ -289,7 +291,7 @@ pub fn copy(c: &Clip, begin: bool) -> Option<Via> {
 mod tests {
     use super::*;
     use crate::{
-        export::{Opts, render},
+        export::{Opts, render, tests::BARE},
         memo::{forget, remembered},
         preview::Preview,
         tests::{TIDY, film, grays, scratch, script},
@@ -419,6 +421,7 @@ mod tests {
         let near = ["-v", "error", "-i", "far.mkv", "-c:v", "ffv1", "-g", "1", "near.mkv"];
         assert!(output(ffmpeg().current_dir(&dir).args(near)).unwrap().status.success());
         let cuts = "cat(v.trim(1, 3), dissolve(0.5), v.trim(2, 5).reverse(), dissolve(0.5), v.trim(2, 4), dissolve(0.5), v.trim(6, 9).reverse(), dissolve(0.5), v.trim(5, 7))";
+        BARE.set(true);
         let [seen, want] = ["far.mkv", "near.mkv"].map(|file| {
             let text = format!("settings({{ size: [64, 36], fps: 20 }})\nconst v = video('{file}')\n{cuts}");
             let tl = script(&dir, &text);
@@ -431,6 +434,7 @@ mod tests {
             let shown: Vec<_> = (0..240).map(|k| pv.frame(&tl, k as f64 / 20., (64, 36))).collect();
             (grays(&out), shown)
         });
+        BARE.set(false);
         let differ = |a: &[u8], b: &[u8]| a.chunks(64 * 36).zip(b.chunks(64 * 36)).position(|(a, b)| a != b);
         assert_eq!((seen.0.len(), differ(&seen.0, &want.0)), (240 * 64 * 36, None));
         assert_eq!(seen.1.iter().zip(&want.1).position(|(a, b)| a != b), None);

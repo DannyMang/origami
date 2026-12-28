@@ -3462,7 +3462,7 @@ mod tests {
                 true
             });
             assert!(
-                slow || done.is_sorted() && done.last().is_some_and(|part| *part > 0.8),
+                slow || done.windows(2).filter(|w| w[1] < w[0]).count() < 2 && done.last().is_some_and(|part| *part > 0.8),
                 "{file} {done:?}"
             );
             assert_eq!(copy.is_none(), slow, "{file}");
@@ -4908,6 +4908,19 @@ mod tests {
         KNOWN.lock().unwrap().get_mut(&src).unwrap().0.0 = &["-no_such_option", "videotoolbox_vld"];
         assert!(make(&back.clips[0], |_| true).is_some());
         assert!(probe(&src).0.is_empty());
+        film(
+            &dir.join("plain.mov"),
+            "testsrc2=s=64x36:r=24:d=12",
+            &["-c:v", "mpeg4", "-g", "288"],
+        );
+        let back = script(
+            &dir,
+            "settings({ size: [64, 36], fps: 24 })\nvideo('plain.mov').trim(7, 9).reverse()",
+        );
+        let src = back.clips[0].src.clone();
+        assert!(!probe(&src).0.is_empty());
+        KNOWN.lock().unwrap().get_mut(&src).unwrap().0.0 = &["-no_such_option", "videotoolbox"];
+        assert!(make(&back.clips[0], |_| true).is_some());
     }
 
     // a reversed video whose hardware reader stops answering halfway through its copy gets the copy in software

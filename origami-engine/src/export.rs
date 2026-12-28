@@ -715,7 +715,8 @@ fn args(tl: &Timeline, out: &str, o: &Opts, dir: &Path, (cut, soft): (bool, bool
         fmt,
     ];
     let bits = 0.05 * 2f64.powf((o.quality as f64 - 50.) / 10.).max(0.4);
-    let rate = format!("{:.0}", bits * (w * h) as f64 * tl.fps as f64);
+    let area = (w * h) as f64;
+    let rate = format!("{:.0}", bits * area * (2e6 / area).max(1.).powf(0.25) * tl.fps as f64);
     let grade: &[&str] = match o.codec {
         Codec::ProRes => &["-profile:v", "standard"],
         _ if soft => &["-require_sw", "1", "-b:v", &rate],
@@ -1020,7 +1021,7 @@ fn encode(tl: &Timeline, out: &str, o: &Opts, soft: bool, mut progress: impl FnM
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::{
         footprint,
@@ -1073,6 +1074,26 @@ mod tests {
             let (low, high) = (size(20), size(70));
             assert!(low * 2 < high, "{name}: {low} {high}");
         }
+        let steps = "color=gray:s=64x36:r=20:d=12,geq=lum='30+20*mod(floor(N/if(lt(X,21),100,if(lt(X,42),10,1))),10)':cb=128:cr=128";
+        film(&dir.join("steps.mkv"), steps, &["-c:v", "mpeg4", "-q:v", "1", "-g", "1"]);
+        let tl = script(&dir, "settings({ size: [64, 36], fps: 20 })\nvideo('steps.mkv')");
+        let [src, out] = ["steps.mkv", "steps.mp4"].map(|name| dir.join(name).to_string_lossy().to_string());
+        render(&tl, &out, &Opts::default(), |_| {}).unwrap();
+        let [meant, made] = [&src, &out].map(|file| grays(file));
+        let far = |x: usize| {
+            meant
+                .iter()
+                .zip(&made)
+                .skip(18 * 64 + x)
+                .step_by(64 * 36)
+                .map(|(a, b)| a.abs_diff(*b))
+                .max()
+        };
+        assert!(
+            meant.len() == made.len() && [far(10), far(31), far(53)].iter().all(|gap| *gap < Some(6)),
+            "{:?}",
+            [far(10), far(31), far(53)]
+        );
         BARE.set(false);
     }
 
