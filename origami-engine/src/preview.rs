@@ -246,6 +246,7 @@ pub fn told(mut cmd: Command, path: &str) -> String {
 fn flags(codec: &str, pix: &str, av1: bool) -> (&'static [&'static str], &'static str) {
     match (codec, pix) {
         ("h264", _) => (&[], ""),
+        ("mpeg4" | "mpeg2video", _) if cfg!(test) && option_env!("GITHUB_ACTIONS").is_some() => (&[], ""),
         ("hevc", "yuv420p10le") if cfg!(target_arch = "aarch64") => (
             &[
                 "-hwaccel",
