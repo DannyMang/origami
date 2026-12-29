@@ -43,54 +43,17 @@ fn flag(l: &Level, x: usize, y: usize) -> Option<bool> {
     spot(l, x, y).map_or(Some(false), |i| l.1[i])
 }
 
-fn even(base: &[u8], wide: usize, l: usize, was: &[Option<bool>], (w, h): (usize, usize)) -> Vec<Option<bool>> {
-    let nw = w.div_ceil(2);
-    let (mut out, at) = (vec![None; nw * h.div_ceil(2)], |x: usize, y: usize| {
-        &base[((y << l) * wide + (x << l)) * 4..][..4]
-    });
-    let fill = |from: usize, rows: &mut [Option<bool>]| {
-        for (y, row) in (from / nw..).zip(rows.chunks_exact_mut(nw)) {
-            for (x, f) in row.iter_mut().enumerate() {
-                let (one, kids) = (
-                    at(x * 2, y * 2),
-                    [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(ox, oy)| (x * 2 + ox, y * 2 + oy)),
-                );
-                let mut kids = kids.iter().filter(|k| k.0 < w && k.1 < h);
-                let same = kids.all(|&(kx, ky)| {
-                    let s = at(kx, ky);
-                    (was.is_empty() || was[ky * w + kx].is_some()) && s[3] == one[3] && (s[3] == 0 || s == one)
-                });
-                *f = same.then_some(one[3] > 0);
-            }
-        }
-    };
-    match out.len() < 1 << 14 {
-        true => fill(0, &mut out),
-        false => spread(&mut out, nw, fill),
-    }
-    out
-}
-
-fn alike<'a>(
-    at: impl Fn(usize, usize) -> &'a [u8] + Sync,
-    was: impl Fn(usize, usize) -> bool + Sync,
-    (w, h): (usize, usize),
-    to: [usize; 4],
-) -> Vec<Option<bool>> {
+fn alike(at: impl Fn(usize, usize) -> Option<[u8; 4]> + Sync, (w, h): (usize, usize), to: [usize; 4]) -> Vec<Option<bool>> {
     let (nw, mut out) = (to[2], vec![None; to[2] * to[3]]);
     let fill = |from: usize, rows: &mut [Option<bool>]| {
         for (y, row) in (to[1] + from / nw.max(1)..).zip(rows.chunks_exact_mut(nw.max(1))) {
             for (x, f) in (to[0]..).zip(row.iter_mut()) {
-                let (one, kids) = (
-                    at(x * 2, y * 2),
-                    [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(ox, oy)| (x * 2 + ox, y * 2 + oy)),
-                );
-                let mut kids = kids.iter().filter(|k| k.0 < w && k.1 < h);
-                let same = kids.all(|&(kx, ky)| {
-                    let s = at(kx, ky);
-                    was(kx, ky) && s[3] == one[3] && (s[3] == 0 || s == one)
+                *f = at(x * 2, y * 2).and_then(|one| {
+                    let kids = [(1, 0), (0, 1), (1, 1)].map(|(ox, oy)| (x * 2 + ox, y * 2 + oy));
+                    let mut kids = kids.iter().filter(|k| k.0 < w && k.1 < h);
+                    let same = kids.all(|&(kx, ky)| at(kx, ky).is_some_and(|s| s[3] == one[3] && (s[3] == 0 || s == one)));
+                    same.then_some(one[3] > 0)
                 });
-                *f = same.then_some(one[3] > 0);
             }
         }
     };
@@ -101,8 +64,7 @@ fn alike<'a>(
     out
 }
 
-fn shrink(px: &[u8], [x0, y0, w, h]: [usize; 4]) -> (Vec<u8>, [usize; 4]) {
-    let to = [x0 / 2, y0 / 2, (x0 + w).div_ceil(2) - x0 / 2, (y0 + h).div_ceil(2) - y0 / 2];
+fn shrink(at: impl Fn(usize, usize) -> Option<[u8; 4]> + Sync, to: [usize; 4]) -> Vec<u8> {
     let nw = to[2];
     let mut out = vec![0; nw * to[3] * 4];
     let fill = |from: usize, rows: &mut [u8]| {
@@ -110,9 +72,7 @@ fn shrink(px: &[u8], [x0, y0, w, h]: [usize; 4]) -> (Vec<u8>, [usize; 4]) {
             for (x, d) in (to[0]..).zip(row.chunks_exact_mut(4)) {
                 let mut sum = [0u32; 4];
                 for (sx, sy) in [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(ox, oy)| (x * 2 + ox, y * 2 + oy)) {
-                    let (dx, dy) = (sx.wrapping_sub(x0), sy.wrapping_sub(y0));
-                    if dx < w && dy < h {
-                        let s = &px[(dy * w + dx) * 4..][..4];
+                    if let Some(s) = at(sx, sy) {
                         for i in 0..3 {
                             sum[i] += s[i] as u32 * s[3] as u32;
                         }
@@ -129,36 +89,12 @@ fn shrink(px: &[u8], [x0, y0, w, h]: [usize; 4]) -> (Vec<u8>, [usize; 4]) {
         true => fill(0, &mut out),
         false => spread(&mut out, nw * 4, fill),
     }
-    (out, to)
+    out
 }
 
 pub(crate) fn halve(px: &[u8], (w, h): (usize, usize)) -> Vec<u8> {
-    let (nw, nh) = (w.div_ceil(2), h.div_ceil(2));
-    let mut out = vec![0; nw * nh * 4];
-    let fill = |from: usize, rows: &mut [u8]| {
-        for (y, row) in (from / (nw * 4)..).zip(rows.chunks_exact_mut(nw * 4)) {
-            for (x, d) in row.chunks_exact_mut(4).enumerate() {
-                let mut sum = [0u32; 4];
-                for (sx, sy) in [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(ox, oy)| (x * 2 + ox, y * 2 + oy)) {
-                    if sx < w && sy < h {
-                        let s = &px[(sy * w + sx) * 4..][..4];
-                        for i in 0..3 {
-                            sum[i] += s[i] as u32 * s[3] as u32;
-                        }
-                        sum[3] += s[3] as u32;
-                    }
-                }
-                if sum[3] > 0 {
-                    d.copy_from_slice(&[0, 1, 2, 3].map(|i| if i < 3 { sum[i] / sum[3] } else { (sum[3] + 2) / 4 } as u8));
-                }
-            }
-        }
-    };
-    match nw * nh < 1 << 14 {
-        true => fill(0, &mut out),
-        false => spread(&mut out, nw * 4, fill),
-    }
-    out
+    let px = px.as_chunks::<4>().0;
+    shrink(|x, y| (x < w && y < h).then(|| px[y * w + x]), [0, 0, w.div_ceil(2), h.div_ceil(2)])
 }
 
 #[inline(always)]
@@ -229,21 +165,23 @@ impl Mips {
             && (*lw).max(*lh) > 1
             && (*lw).min(*lh) > 0
         {
-            let (l, size, half) = (all.len() - 1, (*lw, *lh), (lw.div_ceil(2), lh.div_ceil(2)));
-            let ((small, to), same) = match whole {
-                true => ((halve(low, size), [0, 0, half.0, half.1]), even(&px, w, l, was, size)),
+            let (l, wide, size, [x0, y0, cw, ch]) = (all.len() - 1, *lw, (*lw, *lh), *at);
+            let to = [x0 / 2, y0 / 2, (x0 + cw).div_ceil(2) - x0 / 2, (y0 + ch).div_ceil(2) - y0 / 2];
+            let (small, same) = match whole {
+                true => {
+                    let base = px.as_chunks::<4>().0;
+                    let one = |a: usize, b: usize| (l == 0 || was[b * wide + a].is_some()).then(|| base[(b << l) * w + (a << l)]);
+                    (halve(low, size), alike(one, size, to))
+                }
                 false => {
-                    let (small, to) = shrink(low, *at);
-                    let same = alike(
-                        |a, b| texel(&all[0], a << l, b << l),
-                        |a, b| l == 0 || flag(&all[l], a, b).is_some(),
-                        size,
-                        to,
-                    );
-                    ((small, to), same)
+                    let (level, base, low) = (&all[l], &all[0], low.as_chunks::<4>().0);
+                    let one = |a: usize, b: usize| {
+                        (l == 0 || flag(level, a, b).is_some()).then(|| texel(base, a << l, b << l).as_chunks::<4>().0[0])
+                    };
+                    (shrink(|a, b| spot(level, a, b).map(|i| low[i]), to), alike(one, size, to))
                 }
             };
-            all.push((Arc::new(small), same, half, to, [0; 4]));
+            all.push((Arc::new(small), same, (lw.div_ceil(2), lh.div_ceil(2)), to, [0; 4]));
         }
         Self(all, whole)
     }
@@ -1224,6 +1162,22 @@ mod tests {
         let one = Mips::new(Arc::new([9, 8, 7, 255].repeat(37 * 23)), (37, 23), [0, 0, 37, 23], [0; 4], true);
         assert_eq!(one.flat((18., 11.), (4., 4.)), Some(&[9, 8, 7, 255][..]));
         assert_eq!(one.flat((35., 11.), (4., 4.)), None);
+    }
+
+    // a 3d picture made half as large weighs each colour by how solid it is, with clear space past an odd edge, and an
+    // area counts as one flat colour only when all its pixels match or none of them shows
+    #[test]
+    fn halves_weigh_colours_by_alpha() {
+        let (red, dim, faint, pale) = ([200, 100, 0, 255], [100, 0, 50, 85], [10, 20, 30, 1], [30, 40, 50, 1]);
+        let (solid, near, hid, gone) = ([7, 8, 9, 255], [7, 1, 9, 255], [9, 9, 9, 0], [1, 2, 3, 0]);
+        let rows: [[u8; 4]; 18] = [
+            red, dim, faint, pale, solid, near, hid, gone, solid, hid, gone, hid, gone, solid, solid, gone, gone, solid,
+        ];
+        let mips = Mips::new(Arc::new(rows.concat()), (9, 2), [0, 0, 9, 2], [0; 4], true);
+        let half = [[175, 75, 12, 85], [20, 30, 40, 1], [7, 6, 9, 255], [0; 4], [7, 8, 9, 128]];
+        assert_eq!(mips.0[1].0.as_chunks::<4>().0, half);
+        assert_eq!(mips.0[1].1, [None, None, None, Some(false), Some(true)]);
+        assert_eq!(mips.0[2].1, [None, None, Some(true)]);
     }
 
     // the ends of a row that cannot touch a turned picture are skipped, and no pixel that can touch it is
