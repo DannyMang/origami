@@ -1,11 +1,12 @@
 use crate::{
     Origami,
     feel::lit,
+    scene::stroke,
     stage::{rest, share},
     view::{BLUE, INK, TEXT},
     voice::{defined, top},
 };
-use gpui::{Bounds, Context, Div, PathBuilder, Pixels, Point, Stateful, Window, point, prelude::*, px, quad, rgb, size};
+use gpui::{Bounds, Context, Div, Pixels, Point, Stateful, Window, point, prelude::*, px, quad, rgb, size};
 
 fn drawn(lines: &mut Vec<String>, points: &[(f64, f64)], open: bool) -> usize {
     let taken = |n: &String| lines.iter().any(|l| l.starts_with(&format!("const {n} ")));
@@ -58,10 +59,8 @@ fn pairs(lines: &[String]) -> Vec<(f64, f64)> {
 pub fn trail(points: &[(f64, f64)], sheet: Bounds<Pixels>, window: &mut Window, closed: bool) {
     let to = |&(x, y): &(f64, f64)| sheet.origin + point(sheet.size.width * x as f32, sheet.size.height * y as f32);
     let spots: Vec<Point<Pixels>> = points.iter().map(to).collect();
-    let mut line = PathBuilder::stroke(px(1.5));
-    line.add_polygon(&spots, closed);
-    if let Some(line) = line.build().ok().filter(|_| spots.len() > 1) {
-        window.paint_path(line, rgb(BLUE));
+    if spots.len() > 1 {
+        stroke(window, 1.5, rgb(BLUE), |line| line.add_polygon(&spots, closed));
     }
     for (i, at) in spots.iter().enumerate() {
         let r = if i == 0 { 5. } else { 3. };

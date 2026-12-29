@@ -2,9 +2,10 @@ use crate::{
     Origami,
     clip::cut,
     motion::{Form, Pull, amend, assign, secs},
+    scene::stroke,
     view::{INK, TEXT},
 };
-use gpui::{Bounds, PathBuilder, Pixels, Point, Window, point, px, quad, rgb, size};
+use gpui::{Bounds, Pixels, Point, Window, point, px, quad, rgb, size};
 use origami_engine::{
     Look, corners,
     notes::{inside, within},
@@ -86,11 +87,9 @@ pub fn draw(marks: &Marks, sheet: Bounds<Pixels>, window: &mut Window) {
             });
         }
     }
-    let mut line = PathBuilder::stroke(px(1.));
-    line.add_polygon(&marks.corners.each_ref().map(to), true);
-    if let Ok(line) = line.build() {
-        window.paint_path(line, rgb(TEXT));
-    }
+    stroke(window, 1., rgb(TEXT), |line| {
+        line.add_polygon(&marks.corners.each_ref().map(to), true)
+    });
 }
 
 impl Origami {

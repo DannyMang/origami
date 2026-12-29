@@ -4,13 +4,14 @@ use crate::{
     feel::{ENTER, enter, lit, press},
     keys::stamp,
     menu::place,
+    scene::stroke,
     shelf::now,
     stage::share,
     view::{BAR, BLUE, DIM, GREEN, MUTED, ORANGE, TEXT, card},
 };
 use gpui::{
-    App, Bounds, Context, Div, Keystroke, MouseButton, MouseExitEvent, PathBuilder, PathPromptOptions, Pixels, Point, Stateful, Window,
-    canvas, deferred, div, point, prelude::*, px, rgb,
+    App, Bounds, Context, Div, Keystroke, MouseButton, MouseExitEvent, PathBuilder, Pixels, Point, Stateful, Window, canvas, deferred, div,
+    point, prelude::*, px, rgb,
 };
 pub use origami_engine::notes::Note as Comment;
 use origami_engine::{
@@ -29,26 +30,20 @@ pub fn read(script: &Path) -> Vec<Comment> {
 fn bubble(color: u32) -> Div {
     let draw = move |b: Bounds<Pixels>, _, window: &mut Window, _: &mut App| {
         let at = |x: f32, y: f32| b.origin + point(px(x), px(y));
-        let mut line = PathBuilder::stroke(px(1.2));
-        line.add_polygon(
-            &[
-                at(2.5, 1.5),
-                at(11.5, 1.5),
-                at(13., 3.),
-                at(13., 8.5),
-                at(11.5, 10.),
-                at(6.5, 10.),
-                at(3.5, 12.8),
-                at(3.8, 10.),
-                at(2.5, 10.),
-                at(1., 8.5),
-                at(1., 3.),
-            ],
-            true,
-        );
-        if let Ok(line) = line.build() {
-            window.paint_path(line, rgb(color));
-        }
+        let edge = [
+            at(2.5, 1.5),
+            at(11.5, 1.5),
+            at(13., 3.),
+            at(13., 8.5),
+            at(11.5, 10.),
+            at(6.5, 10.),
+            at(3.5, 12.8),
+            at(3.8, 10.),
+            at(2.5, 10.),
+            at(1., 8.5),
+            at(1., 3.),
+        ];
+        stroke(window, 1.2, rgb(color), |line| line.add_polygon(&edge, true));
     };
     div().size(px(14.)).child(canvas(|_, _, _| (), draw).size_full())
 }
@@ -236,46 +231,24 @@ impl Origami {
         (n, text)
     }
 
-    pub fn gather(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Import".into()),
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            if let Ok(Ok(Some(mut paths))) = picked.await
-                && let Some(file) = paths.pop()
-            {
-                let _ = this.update(cx, |this, cx| this.take(file, cx));
-            }
-        })
-        .detach();
-    }
-
     pub fn take(&mut self, file: PathBuf, cx: &mut Context<Self>) {
         let (script, job, name) = (self.script.clone(), self.script.clone(), place(&file).0);
         let files = ["comments", "placed", "rounds"].map(|w| crash::kept(&script, w));
         let read = async move { marks::import(&job, &file, None, None, [&files[0], &files[1], &files[2]]) };
-        let read = cx.background_executor().spawn(read);
-        cx.spawn(async move |this, cx| {
-            let took = read.await;
-            this.update(cx, |this, cx| {
-                if this.script != script {
-                    return;
+        Self::job(cx, read, move |this, took, cx| {
+            if this.script != script {
+                return;
+            }
+            this.note = match took {
+                Ok(took) => {
+                    this.comments = self::read(&script);
+                    this.trail();
+                    took.told(&name)
                 }
-                this.note = match took {
-                    Ok(took) => {
-                        this.comments = self::read(&script);
-                        this.trail();
-                        took.told(&name)
-                    }
-                    Err(e) => format!("{name} was not imported: {e:#}"),
-                };
-                cx.notify();
-            })
-        })
-        .detach();
+                Err(e) => format!("{name} was not imported: {e:#}"),
+            };
+            cx.notify();
+        });
     }
 
     pub fn tally(&self) -> Vec<(String, String)> {

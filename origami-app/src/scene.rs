@@ -3,12 +3,13 @@ use crate::{
     clip::cut,
     complete::{called, faces},
     feel::{ENTER, enter, lit, press},
+    keys::type_into,
     motion::{ATTRS, Cord, FOLLOWS, Form, Link, Pull, Row, STILL, curve, name, secs},
     ship::hint,
     view::{BAR, BG, BLUE, BORDER, DIM, MUTED, ORANGE, RULER, TEXT, card, tint},
 };
 use gpui::{
-    AnyElement, App, Bounds, Context, Div, MouseButton, MouseDownEvent, PathBuilder, Pixels, Point, ScrollWheelEvent, SharedString,
+    AnyElement, App, Bounds, Context, Div, MouseButton, MouseDownEvent, PathBuilder, Pixels, Point, Rgba, ScrollWheelEvent, SharedString,
     Stateful, Window, canvas, deferred, div, fill, point, prelude::*, px, relative, rgb, rgba, size,
 };
 use origami_engine::tone;
@@ -36,6 +37,14 @@ pub fn sink(lift: f32, tall: f32, room: f32) -> f32 {
 
 pub fn track() -> Div {
     div().absolute().top_0().bottom_0().left(px(12.)).right(px(12.))
+}
+
+pub fn stroke(window: &mut Window, width: f32, ink: Rgba, draw: impl FnOnce(&mut PathBuilder)) {
+    let mut line = PathBuilder::stroke(px(width));
+    draw(&mut line);
+    if let Ok(line) = line.build() {
+        window.paint_path(line, ink);
+    }
 }
 
 pub fn lozenge(window: &mut Window, p: Point<Pixels>, r: f32, ink: u32, solid: bool) {
@@ -438,15 +447,13 @@ impl Origami {
                 let trace = move |b: Bounds<Pixels>, _, window: &mut Window, _: &mut App| {
                     let x = |t: f64| b.origin.x + b.size.width * ((start + t - pan) / d) as f32;
                     let y = |v: f32| b.origin.y + px(ATTR - 5. - (v - lo) / (hi - lo).max(1e-6) * (ATTR - 10.));
-                    let mut line = PathBuilder::stroke(px(1.2));
-                    line.move_to(point(x(0.), y(s[0])));
-                    for (i, v) in s.iter().enumerate() {
-                        line.line_to(point(x(i as f64 / fps), y(*v)));
-                    }
-                    line.line_to(point(x(len), y(s[s.len() - 1])));
-                    if let Ok(line) = line.build() {
-                        window.paint_path(line, rgba(BLUE << 8 | 0xa0));
-                    }
+                    stroke(window, 1.2, rgba(BLUE << 8 | 0xa0), |line| {
+                        line.move_to(point(x(0.), y(s[0])));
+                        for (i, v) in s.iter().enumerate() {
+                            line.line_to(point(x(i as f64 / fps), y(*v)));
+                        }
+                        line.line_to(point(x(len), y(s[s.len() - 1])));
+                    });
                 };
                 return out.child(track().child(canvas(|_, _, _| (), trace).absolute().size_full()));
             }
@@ -760,16 +767,13 @@ impl Origami {
         }
         match k {
             "escape" => self.menu = "",
-            "backspace" => drop(self.sift.0.pop()),
-            "space" => self.sift.0.push(' '),
             "enter" => {
                 if let Some(name) = self.shelf().first().filter(|_| !self.sift.0.is_empty()).cloned() {
                     self.face(row, &name);
                 }
                 self.menu = "";
             }
-            k if k.chars().count() == 1 => self.sift.0.push_str(k),
-            _ => {}
+            _ => type_into(&mut self.sift.0, k),
         }
         self.sift.1 = 0.;
         true
@@ -896,15 +900,11 @@ impl Origami {
     pub fn cable(&self) -> Option<Div> {
         let c = self.cord.filter(|c| !c.still())?;
         let draw = move |_, _, window: &mut Window, _: &mut App| {
-            let (mut line, bow) = (
-                PathBuilder::stroke(px(1.5)),
-                point((c.at.x - c.from.x).abs() / 2. + px(24.), px(0.)),
-            );
-            line.move_to(c.from);
-            line.cubic_bezier_to(c.at, c.from + bow, c.at - bow);
-            if let Ok(line) = line.build() {
-                window.paint_path(line, rgb(BLUE));
-            }
+            let bow = point((c.at.x - c.from.x).abs() / 2. + px(24.), px(0.));
+            stroke(window, 1.5, rgb(BLUE), |line| {
+                line.move_to(c.from);
+                line.cubic_bezier_to(c.at, c.from + bow, c.at - bow);
+            });
         };
         Some(
             div()

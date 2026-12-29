@@ -113,40 +113,30 @@ fn told(shots: &[Shot]) -> Option<(u32, String)> {
 impl Origami {
     pub fn stock(&mut self, online: bool, cx: &mut Context<Self>) {
         let ask = online && env::var_os("ORIGAMI_NO_UPDATE_CHECK").is_none();
-        let seen = cx
-            .background_executor()
-            .spawn(async move { (plugin().map(|p| version(&p)), ask.then(feed).flatten()) });
-        cx.spawn(async move |this, cx| {
-            let (have, feed) = seen.await;
-            this.update(cx, |this, cx| {
-                if have == Some(None) {
-                    this.plug.said = STRANGER.into();
-                } else if this.plug.said == STRANGER {
-                    this.plug.said = "".into();
-                }
-                (this.plug.have, this.plug.feed) = (have.flatten(), feed.or(this.plug.feed.take()));
-                cx.notify();
-            })
-        })
-        .detach();
+        let seen = async move { (plugin().map(|p| version(&p)), ask.then(feed).flatten()) };
+        Self::job(cx, seen, |this, (have, feed), cx| {
+            if have == Some(None) {
+                this.plug.said = STRANGER.into();
+            } else if this.plug.said == STRANGER {
+                this.plug.said = "".into();
+            }
+            (this.plug.have, this.plug.feed) = (have.flatten(), feed.or(this.plug.feed.take()));
+            cx.notify();
+        });
     }
 
     pub fn fetch(&mut self, cx: &mut Context<Self>) {
         (self.plug.busy, self.plug.said) = (true, String::new());
-        let got = cx.background_executor().spawn(async {
+        let got = async {
             (
                 get().inspect_err(|e| journal::log(&format!("plugin download failed: {e}"))),
                 plugin().and_then(|p| version(&p)),
             )
+        };
+        Self::job(cx, got, |this, (got, have), cx| {
+            (this.plug.busy, this.plug.said, this.plug.have) = (false, got.err().unwrap_or_default(), have);
+            cx.notify();
         });
-        cx.spawn(async move |this, cx| {
-            let (got, have) = got.await;
-            this.update(cx, |this, cx| {
-                (this.plug.busy, this.plug.said, this.plug.have) = (false, got.err().unwrap_or_default(), have);
-                cx.notify();
-            })
-        })
-        .detach();
     }
 
     pub fn unplug(&mut self, cx: &mut Context<Self>) {

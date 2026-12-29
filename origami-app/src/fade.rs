@@ -2,6 +2,7 @@ use crate::{
     Origami,
     clip::cut,
     mouse::Grab,
+    scene::stroke,
     view::{BG, BLUE, TEXT},
 };
 use gpui::{
@@ -44,12 +45,10 @@ pub fn curve(c: &Clip, dark: bool) -> Div {
                         window.paint_path(over, rgba(BG << 8 | 0xb0));
                     }
                 }
-                let mut line = PathBuilder::stroke(px(1.5));
-                line.move_to(*a);
-                run.iter().skip(1).for_each(|p| line.line_to(*p));
-                if let Ok(line) = line.build() {
-                    window.paint_path(line, rgb(TEXT));
-                }
+                stroke(window, 1.5, rgb(TEXT), |line| {
+                    line.move_to(*a);
+                    run.iter().skip(1).for_each(|p| line.line_to(*p));
+                });
             };
             for i in 0..=steps {
                 let x = (from + i as f32).min(to);

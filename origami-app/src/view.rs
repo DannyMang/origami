@@ -1399,7 +1399,7 @@ impl Origami {
                             .border_color(rgb(BORDER))
                             .on_mouse_down(
                                 MouseButton::Left,
-                                cx.listener(|this, _, window, cx| this.browse(window, cx, Self::switch)),
+                                cx.listener(|this, _, window, cx| this.browse(false, None, window, cx, Self::switch)),
                             ),
                     )
                     .child(

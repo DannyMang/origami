@@ -5,13 +5,14 @@ use crate::{
     land::{Carry, Chip, kind},
     peek::{Facts, Hold},
     saves::civil,
+    scene::stroke,
     shelf::zone,
     ship::button,
     view::{BAR, BG, BLUE, BORDER, DIM, RED, TEXT},
 };
 use gpui::{
     Animation, AnimationExt, AnyElement, App, Bounds, ClickEvent, Context, Div, DragMoveEvent, ExternalPaths, FontWeight, MouseButton,
-    MouseDownEvent, ObjectFit, PathBuilder, PathPromptOptions, Pixels, Point, ScrollStrategy, SharedString, Stateful, StyledImage,
+    MouseDownEvent, ObjectFit, PathPromptOptions, Pixels, Point, ScrollStrategy, SharedString, Stateful, StyledImage,
     UniformListScrollHandle, Window, canvas, div, ease_in_out, img, point, prelude::*, px, relative, rgb, rgba, uniform_list,
 };
 use origami_lang::{ffprobe, literal, output};
@@ -251,12 +252,8 @@ fn tray() -> Div {
             &[(12.5, 18.), (20., 25.5), (27.5, 18.)],
             &[(7., 27.), (7., 33.), (33., 33.), (33., 27.)],
         ] {
-            let mut path = PathBuilder::stroke(px(2.2));
             let spots: Vec<_> = line.iter().map(|(x, y)| b.origin + point(px(*x), px(*y))).collect();
-            path.add_polygon(&spots, false);
-            if let Ok(path) = path.build() {
-                window.paint_path(path, rgb(BLUE));
-            }
+            stroke(window, 2.2, rgb(BLUE), |path| path.add_polygon(&spots, false));
         }
     };
     div().size(px(40.)).child(canvas(|_, _, _| (), draw).size_full())

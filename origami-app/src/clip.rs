@@ -426,20 +426,16 @@ impl Origami {
             return self.change(|this| this.lines = lines);
         }
         let (script, src) = (self.script.clone(), lines.join("\n"));
-        cx.spawn(async move |this, cx| {
-            let stops = async move { origami_lang::peek(&script, &src, footprint).err() };
-            let stops = cx.background_executor().spawn(stops).await;
-            this.update(cx, |this, cx| {
-                match stops.map(|e| e.to_string()).filter(|e| e.contains("dissolve")) {
-                    _ if this.lines == lines => {}
-                    _ if this.lines != was => this.note = format!("{name} stays, the script changed meanwhile"),
-                    Some(why) => this.note = format!("{name} stays, the script would stop without it: {why}"),
-                    None => this.change(|this| this.lines = lines),
-                }
-                cx.notify();
-            })
-        })
-        .detach();
+        let stops = async move { origami_lang::peek(&script, &src, footprint).err() };
+        Self::job(cx, stops, move |this, stops, cx| {
+            match stops.map(|e| e.to_string()).filter(|e| e.contains("dissolve")) {
+                _ if this.lines == lines => {}
+                _ if this.lines != was => this.note = format!("{name} stays, the script changed meanwhile"),
+                Some(why) => this.note = format!("{name} stays, the script would stop without it: {why}"),
+                None => this.change(|this| this.lines = lines),
+            }
+            cx.notify();
+        });
     }
 
     pub fn copy(&mut self, cut: bool, cx: &mut Context<Self>) {

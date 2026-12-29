@@ -1,18 +1,18 @@
 use crate::{
     Origami, agent, crash,
     feel::{ENTER, Hit, Moved, SLIDE, calm, chip, dull, enter, group, knob, mix, press},
-    keys::named,
+    keys::{named, type_into},
     menu, plug,
     prefs::{COMMANDS, Prefs, TAKEN, caps, chord, chorded, file},
     pulse,
     release::newer,
-    scene::LINE,
+    scene::{LINE, stroke},
     ship::{CODECS, GRADES, SIZES, button, hint, home, quiet},
     view::{BAR, BG, BLUE, BORDER, DIM, GREEN, INK, MUTED, ORANGE, PANEL, RED, TEXT, card, footer, header},
 };
 use gpui::{
-    Animation, AnimationExt, App, Bounds, ClipboardItem, Context, Div, FontWeight, Keystroke, MouseButton, MouseDownEvent, PathBuilder,
-    PathPromptOptions, Pixels, SharedString, Stateful, Window, canvas, deferred, div, ease_in_out, point, prelude::*, px, rgb, rgba,
+    Animation, AnimationExt, App, Bounds, ClipboardItem, Context, Div, FontWeight, Keystroke, MouseButton, MouseDownEvent, Pixels,
+    SharedString, Stateful, Window, canvas, deferred, div, ease_in_out, point, prelude::*, px, rgb, rgba,
 };
 use origami_engine::{Preview, forget, inputs, outputs, remembered};
 use std::{fs, path::PathBuf, time::Instant};
@@ -63,11 +63,7 @@ pub fn gear() -> Div {
         let rim = (0..32).map(|i| at((i as f32 - 0.5) * step, if i % 4 < 2 { r } else { r * 0.72 }));
         let hub = (0..16).map(|i| at(i as f32 * step * 2., r * 0.3));
         for ring in [rim.collect::<Vec<_>>(), hub.collect()] {
-            let mut line = PathBuilder::stroke(px(1.2));
-            line.add_polygon(&ring, true);
-            if let Ok(line) = line.build() {
-                window.paint_path(line, rgb(MUTED));
-            }
+            stroke(window, 1.2, rgb(MUTED), |line| line.add_polygon(&ring, true));
         }
     };
     div()
@@ -327,10 +323,8 @@ impl Origami {
             match k.as_str() {
                 "escape" if page.query.is_empty() && page.open.is_empty() => return cx.notify(),
                 "escape" => (page.query, page.open) = (String::new(), ""),
-                "backspace" => drop(page.query.pop()),
-                "space" => page.query.push(' '),
-                k if !held && k.chars().count() == 1 => page.query.push_str(k),
-                _ => {}
+                k if held && k.chars().count() == 1 => {}
+                k => type_into(&mut page.query, k),
             }
         }
         self.desk = Some(page);
@@ -342,25 +336,11 @@ impl Origami {
         self.tuned(cx);
     }
 
-    fn point(&mut self, dirs: bool, cx: &mut Context<Self>, f: fn(&mut Prefs, String)) {
-        let options = PathPromptOptions {
-            files: !dirs,
-            directories: dirs,
-            multiple: false,
-            prompt: None,
-        };
-        let picked = cx.prompt_for_paths(options);
-        cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(mut paths))) = picked.await
-                && let Some(path) = paths.pop()
-            {
-                let _ = this.update(cx, |this, cx| {
-                    f(&mut this.prefs, path.to_string_lossy().to_string());
-                    this.tuned(cx);
-                });
-            }
-        })
-        .detach();
+    fn point(&mut self, dirs: bool, window: &mut Window, cx: &mut Context<Self>, f: fn(&mut Prefs, String)) {
+        self.browse(dirs, None, window, cx, move |this, path, _, cx| {
+            f(&mut this.prefs, path.to_string_lossy().to_string());
+            this.tuned(cx);
+        });
     }
 
     fn confirm(&mut self, (ask, cost): (&str, &str), then: fn(&mut Self, &mut Context<Self>)) {
@@ -518,7 +498,10 @@ impl Origami {
                 "Where the New project dialog starts.",
                 pair(
                     field(folder).w(px(220.)).text_color(rgb(MUTED)),
-                    act("Choose\u{2026}", |this, _, cx| this.point(true, cx, |p, dir| p.folder = dir)).id("folder"),
+                    act("Choose\u{2026}", |this, window, cx| {
+                        this.point(true, window, cx, |p, dir| p.folder = dir)
+                    })
+                    .id("folder"),
                 ),
             ),
             picks(
@@ -693,7 +676,9 @@ impl Origami {
                 pair(
                     field(tool).w(px(220.)).text_color(rgb(MUTED)),
                     match p.ffmpeg.is_empty() {
-                        true => act("Choose\u{2026}", |this, _, cx| this.point(false, cx, |p, tool| p.ffmpeg = tool)),
+                        true => act("Choose\u{2026}", |this, window, cx| {
+                            this.point(false, window, cx, |p, tool| p.ffmpeg = tool)
+                        }),
                         false => act("Use default", |this, _, cx| {
                             this.prefs.ffmpeg.clear();
                             this.tuned(cx);

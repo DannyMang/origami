@@ -1,10 +1,10 @@
 use crate::{
     Origami,
     motion::{Form, Link, name, ties},
-    scene::title,
+    scene::{stroke, title},
     view::{BLUE, BORDER, DIM, MUTED, PANEL, TEXT, tint},
 };
-use gpui::{App, Bounds, Context, Div, MouseButton, PathBuilder, Pixels, Window, canvas, div, fill, point, prelude::*, px, rgb, size};
+use gpui::{App, Bounds, Context, Div, MouseButton, Pixels, Window, canvas, div, fill, point, prelude::*, px, rgb, size};
 use origami_lang::Val;
 use std::collections::{HashMap, HashSet};
 
@@ -152,12 +152,11 @@ impl Origami {
                 window.paint_quad(fill(Bounds::new(dot, size(px(1.), px(1.))), rgb(BORDER)));
             }
             for &(a, b, _) in &wires {
-                let (mut line, bow) = (PathBuilder::stroke(px(1.5)), ((b.0 - a.0).abs() / 2.).max(32.));
-                line.move_to(at(a));
-                line.cubic_bezier_to(at(b), at((a.0 + bow, a.1)), at((b.0 - bow, b.1)));
-                if let Ok(line) = line.build() {
-                    window.paint_path(line, rgb(BLUE));
-                }
+                let bow = ((b.0 - a.0).abs() / 2.).max(32.);
+                stroke(window, 1.5, rgb(BLUE), |line| {
+                    line.move_to(at(a));
+                    line.cubic_bezier_to(at(b), at((a.0 + bow, a.1)), at((b.0 - bow, b.1)));
+                });
             }
         };
         let seen = |i: &usize| {

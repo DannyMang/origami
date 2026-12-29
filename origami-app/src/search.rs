@@ -1,4 +1,4 @@
-use crate::Origami;
+use crate::{Origami, keys::type_into};
 
 impl Origami {
     pub fn hits(&self) -> Vec<(usize, usize, usize)> {
@@ -53,10 +53,7 @@ impl Origami {
         let Some(mut q) = self.finding.take() else { return };
         match k {
             "escape" => return,
-            "backspace" => drop(q.pop()),
-            "space" => q.push(' '),
-            k if k.chars().count() == 1 => q.push_str(k),
-            _ => {}
+            _ => type_into(&mut q, k),
         }
         self.finding = Some(q);
         self.aim();

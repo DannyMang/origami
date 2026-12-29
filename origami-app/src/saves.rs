@@ -213,23 +213,17 @@ impl Origami {
         };
         let (open, mine) = (self.saves.is_some(), shelf.clone());
         self.shelving = true;
-        cx.spawn(async move |this, cx| {
-            let list = cx
-                .background_executor()
-                .spawn(async move {
-                    shelf.drain(true, Duration::from_millis(100));
-                    open.then(|| shelf.list().into_iter().rev().collect())
-                })
-                .await;
-            this.update(cx, |this, cx| {
-                this.shelving = false;
-                if this.holds(&mine) {
-                    this.reread(list);
-                }
-                cx.notify();
-            })
-        })
-        .detach();
+        let list = async move {
+            shelf.drain(true, Duration::from_millis(100));
+            open.then(|| shelf.list().into_iter().rev().collect())
+        };
+        Self::job(cx, list, move |this, list, cx| {
+            this.shelving = false;
+            if this.holds(&mine) {
+                this.reread(list);
+            }
+            cx.notify();
+        });
     }
 
     fn holds(&self, shelf: &Arc<Shelf>) -> bool {
@@ -277,27 +271,21 @@ impl Origami {
             return;
         };
         let (now, mine) = (self.lines.clone(), shelf.clone());
-        cx.spawn(async move |this, cx| {
-            let diff = cx
-                .background_executor()
-                .spawn(async move { shelf.read(&e).map(|lines| Diff::new(i, lines, now)) })
-                .await;
-            this.update(cx, |this, cx| {
-                if !this.holds(&mine) {
-                    return;
+        let diff = async move { shelf.read(&e).map(|lines| Diff::new(i, lines, now)) };
+        Self::job(cx, diff, move |this, diff, cx| {
+            if !this.holds(&mine) {
+                return;
+            }
+            let Some(s) = &mut this.saves else { return };
+            match diff {
+                Some(d) => {
+                    (s.pick, s.diff) = (Some(i), Some(d));
+                    (this.cursor, this.anchor, this.hover, this.knobbed) = (None, None, None, None);
                 }
-                let Some(s) = &mut this.saves else { return };
-                match diff {
-                    Some(d) => {
-                        (s.pick, s.diff) = (Some(i), Some(d));
-                        (this.cursor, this.anchor, this.hover, this.knobbed) = (None, None, None, None);
-                    }
-                    None => this.note = "this version could not be read".into(),
-                }
-                cx.notify();
-            })
-        })
-        .detach();
+                None => this.note = "this version could not be read".into(),
+            }
+            cx.notify();
+        });
     }
 
     fn back(&mut self) {
