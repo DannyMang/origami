@@ -1170,14 +1170,23 @@ mod tests {
     fn halves_weigh_colours_by_alpha() {
         let (red, dim, faint, pale) = ([200, 100, 0, 255], [100, 0, 50, 85], [10, 20, 30, 1], [30, 40, 50, 1]);
         let (solid, near, hid, gone) = ([7, 8, 9, 255], [7, 1, 9, 255], [9, 9, 9, 0], [1, 2, 3, 0]);
-        let rows: [[u8; 4]; 18] = [
-            red, dim, faint, pale, solid, near, hid, gone, solid, hid, gone, hid, gone, solid, solid, gone, gone, solid,
+        let rows: [[u8; 4]; 26] = [
+            red, dim, faint, pale, solid, near, hid, gone, solid, solid, solid, gone, solid, hid, gone, hid, gone, solid, solid, gone,
+            gone, solid, near, gone, gone, solid,
         ];
-        let mips = Mips::new(Arc::new(rows.concat()), (9, 2), [0, 0, 9, 2], [0; 4], true);
-        let half = [[175, 75, 12, 85], [20, 30, 40, 1], [7, 6, 9, 255], [0; 4], [7, 8, 9, 128]];
+        let mips = Mips::new(Arc::new(rows.concat()), (13, 2), [0, 0, 13, 2], [0; 4], true);
+        let half = [
+            [175, 75, 12, 85],
+            [20, 30, 40, 1],
+            [7, 6, 9, 255],
+            [0; 4],
+            [7, 6, 9, 255],
+            [7, 8, 9, 64],
+            [7, 8, 9, 128],
+        ];
         assert_eq!(mips.0[1].0.as_chunks::<4>().0, half);
-        assert_eq!(mips.0[1].1, [None, None, None, Some(false), Some(true)]);
-        assert_eq!(mips.0[2].1, [None, None, Some(true)]);
+        assert_eq!(mips.0[1].1, [None, None, None, Some(false), None, None, Some(true)]);
+        assert_eq!(mips.0[2].1, [None, None, None, Some(true)]);
     }
 
     // the ends of a row that cannot touch a turned picture are skipped, and no pixel that can touch it is
