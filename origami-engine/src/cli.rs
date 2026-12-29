@@ -103,7 +103,10 @@ pub fn cli() -> Result<()> {
         }
         ["notes", "export", script, ref rest @ ..] => {
             let (tl, script) = (read(script)?, fs::canonicalize(script)?);
-            let format = args.iter().find_map(|a| a.strip_prefix("--format=")).or(rest.iter().copied().find(|a| *a != "--format"));
+            let format = args
+                .iter()
+                .find_map(|a| a.strip_prefix("--format="))
+                .or(rest.iter().copied().find(|a| *a != "--format"));
             let rows = notes::lines(&origami_lang::load(&script)?);
             let based = origami_lang::load(&notes::kept(&script, "placed")).map_or_else(|_| rows.clone(), |t| notes::lines(&t));
             let mut all = notes::read(&notes::kept(&script, "comments"));
