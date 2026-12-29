@@ -318,6 +318,7 @@ impl Origami {
             (s.mark, s.diff, s.pick) = (Some(format!("\u{21ba} restored {when}")), None, None);
         }
         self.change(|this| this.lines = lines);
+        self.ours = Some(false);
         if !self.dirty {
             self.note = format!("restored {when} as a new save \u{b7} cmd+z undoes it");
         }

@@ -13,6 +13,7 @@ use crate::{
     settings::gear,
     ship::{hint, quiet},
     stage::{draw, letterbox},
+    tracks::heard,
     windows::label,
     words::mark,
 };
@@ -64,8 +65,9 @@ pub const HEAD: f32 = 48.;
 pub const RULER: f32 = 22.;
 const HELP: &str =
     "mouse: drag the ruler to move the playhead, click a clip to select, drag to move, drag edges to trim, delete removes it, cmd+z undo, cmd+shift+z redo, f full screen
-right-click (two-finger click) a clip for a menu: s splits it at the playhead, cmd+x cut, cmd+c copy, cmd+v paste at the playhead, cmd+d duplicate
-click the script to type in it, cmd+s saves and applies, esc leaves     scroll zooms the timeline, or with cmd when its lanes scroll     drag pane edges to resize     cmd+ cmd-  code size     cmd+0  reset layout     cmd+f  search
+l  play, then double speed     k  stop     j  back one second     home end  start, end of the video     up down  previous, next cut
+right-click (two-finger click) a clip for a menu: s, cmd+k or cmd+b splits it at the playhead, cmd+x cut, cmd+c copy, cmd+v paste at the playhead, cmd+d duplicate
+click the script to type in it, cmd+s saves and applies, esc leaves     scroll zooms the timeline, or with cmd when its lanes scroll     drag pane edges to resize     cmd+ cmd-  code size     cmd+0  reset layout     cmd+f  search     cmd+i  import files
 the red dot records a voiceover from the playhead while it plays: space or the stop square keeps it, esc discards it; the microphone picks the input
 Motion tab: click a clip to open its properties, drag a number sideways to change it, click a diamond to add or remove a key at the playhead
 click a key for its time, value and ease, drag it to move it, delete removes it     Graph Editor: drag keys and curve handles
@@ -275,27 +277,6 @@ impl Element for Flat {
     ) {
         window.paint_layer(bounds, |window| self.0.paint(window, cx));
     }
-}
-
-fn pack<'a>(clips: impl Iterator<Item = (&'a Clip, bool)>) -> Vec<(bool, Vec<(&'a Clip, bool)>)> {
-    let (mut lanes, mut ends): (Vec<(bool, Vec<(&Clip, bool)>)>, Vec<f64>) = (vec![], vec![]);
-    for (c, ghost) in clips {
-        let video = c.video || matches!(c.kind, Kind::Camera | Kind::Light);
-        let free = |((v, l), end): (&(bool, Vec<(&Clip, bool)>), &f64)| {
-            *v == video && (*end <= c.start + 1e-9 || l.iter().all(|(o, _)| o.end <= c.start + 1e-9 || c.end <= o.start + 1e-9))
-        };
-        match lanes.iter().zip(&ends).position(free) {
-            Some(i) => {
-                lanes[i].1.push((c, ghost));
-                ends[i] = c.end.max(ends[i]);
-            }
-            None => {
-                lanes.push((video, vec![(c, ghost)]));
-                ends.push(c.end);
-            }
-        }
-    }
-    lanes
 }
 
 pub fn card() -> Div {
@@ -616,22 +597,21 @@ impl Origami {
                 .collect(),
             _ => vec![],
         };
-        let heard = |c: &&Clip| c.kind == Kind::Video && c.audio && c.gain > 0.;
         let sound = |c: &Clip| Clip {
             kind: Kind::Sound,
             video: false,
             ..c.clone()
         };
         let (linked, echoes): (Vec<Clip>, Vec<Clip>) = (
-            tl.clips.iter().filter(heard).map(sound).collect(),
-            ghosts.iter().filter(heard).map(sound).collect(),
+            tl.clips.iter().filter(|c| heard(c)).map(sound).collect(),
+            ghosts.iter().filter(|c| heard(c)).map(sound).collect(),
         );
-        let real = linked.iter().chain(&tl.clips).map(|c| (c, false));
-        let lanes = pack(real.chain(echoes.iter().chain(&ghosts).map(|c| (c, true))));
-        let (mut rows, audio): (Vec<_>, Vec<_>) = lanes.into_iter().partition(|l| l.0);
-        let videos = rows.len();
-        rows.reverse();
-        rows.extend(audio);
+        let [video, audio] = self
+            .tracks
+            .lay(&tl.clips, &linked, echoes.iter().chain(&ghosts), tl.fps.max(1) as f64);
+        let videos = video.len();
+        let rows = video.into_iter().rev().map(|l| (true, l));
+        let rows: Vec<_> = rows.chain(audio.into_iter().map(|l| (false, l))).collect();
         let tall = |video: bool| if video { 56. } else { 46. };
         let live = self.growing();
         let room = rows.iter().map(|r| tall(r.0)).sum::<f32>() + live.iter().map(|_| tall(false)).sum::<f32>();
@@ -679,7 +659,7 @@ impl Origami {
             } else {
                 format!("A{}", i - videos + 1)
             };
-            let new = clips.iter().all(|(_, g)| *g);
+            let new = !clips.is_empty() && clips.iter().all(|(_, g)| *g);
             let mut clips: Vec<(u32, (&Clip, bool))> = clips
                 .into_iter()
                 .filter(|(c, _)| c.end > pan && c.start < pan + d)
@@ -807,10 +787,15 @@ impl Origami {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, e: &MouseDownEvent, window, cx| {
-                            if e.click_count == 2 && this.mouse && !this.motion && !this.web {
-                                this.seek(this.at(e.position.x, window));
-                                cx.notify();
+                            if this.scrubbing || !this.mouse || this.motion || this.web {
+                                return;
                             }
+                            match e.click_count {
+                                1 => (this.sel, this.unpicked) = (None, true),
+                                2 => this.seek(this.at(e.position.x, window)),
+                                _ => {}
+                            }
+                            cx.notify();
                         }),
                     )
                     .on_drag_move(cx.listener(|this, e: &DragMoveEvent<ExternalPaths>, window, cx| {
@@ -1527,11 +1512,22 @@ impl Render for Origami {
                     } else if this.pen && !this.full {
                         this.print(e.position, cx);
                     } else if !(e.click_count == 2 && !this.full && this.retype(e.position)) && this.mouse && !this.clasp(e.position) {
-                        this.toggle();
+                        this.press = Some(e.position);
                     }
                     cx.notify();
                 }),
             )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, e: &MouseUpEvent, _, cx| {
+                    if this.press.take().is_some_and(|p| (e.position - p).magnitude() <= 3.) {
+                        this.toggle();
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.insert(paths.paths(), cx)))
+            .on_drop(cx.listener(|this, held: &Carry, _, cx| this.insert(std::slice::from_ref(&held.0), cx)))
             .when((self.pen || self.trace.is_some()) && !self.full, |d| d.cursor_crosshair())
             .overflow_hidden()
             .child(canvas(seen, show).size_full())
@@ -1551,6 +1547,7 @@ impl Render for Origami {
             .bg(rgb(if self.full { 0 } else { BG }))
             .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
                 this.lull();
+                this.press = None;
                 this.stir = Instant::now();
                 cx.notify();
             }))
@@ -2020,42 +2017,5 @@ mod tests {
                 assert!([a, b, c].iter().all(|&t| t < most), "{left} {a} {b} {c}");
             }
         });
-    }
-
-    // a file held over the timeline previews in the first free row of its kind, or in a new row when none is free
-    #[test]
-    fn held_files_take_the_first_free_lane() {
-        let path = std::env::temp_dir().join("origami-pack-test.js");
-        std::fs::write(&path, "color('#000').for(1)").unwrap();
-        let base = origami_lang::eval(&path, false, origami_engine::footprint).unwrap().clips[0].clone();
-        let at = |video: bool, start: f64, end: f64| origami_lang::Clip {
-            kind: if video {
-                origami_lang::Kind::Video
-            } else {
-                origami_lang::Kind::Sound
-            },
-            video,
-            start,
-            end,
-            ..base.clone()
-        };
-        let (bed, shot, late, over, film) = (
-            at(false, 0., 3.),
-            at(true, 0., 3.),
-            at(false, 3.5, 5.),
-            at(false, 1., 3.),
-            at(true, 1., 2.),
-        );
-        let lanes = super::pack([(&bed, false), (&shot, false), (&late, true), (&over, true), (&film, true)].into_iter());
-        let shape: Vec<(bool, Vec<bool>)> = lanes.iter().map(|(v, l)| (*v, l.iter().map(|(_, g)| *g).collect())).collect();
-        assert_eq!(
-            shape,
-            [
-                (false, vec![false, true]),
-                (true, vec![false]),
-                (false, vec![true]),
-                (true, vec![true])
-            ]
-        );
     }
 }

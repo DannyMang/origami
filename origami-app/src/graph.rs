@@ -14,6 +14,7 @@ use gpui::{
 use origami_lang::Clip;
 
 const CARD: f32 = 204.;
+const CHOICES: f32 = 114.;
 const TOP: f32 = 22.;
 const BASE: f32 = 18.;
 const HUES: [u32; 6] = [BLUE, GREEN, ORANGE, PURPLE, RED, MUTED];
@@ -187,7 +188,8 @@ impl Origami {
         let (w, h) = (f32::from(window.viewport_size().width), f32::from(window.viewport_size().height));
         let at = secs(&k.time, len);
         let x = LEAD + ((start + at - self.pan) / self.per_px(window)) as f32 - 24.;
-        let y = h - self.dock - 66. - CARD;
+        let tall = if i == 0 { CARD - CHOICES } else { CARD };
+        let y = h - self.dock - 66. - tall;
         let slider = |label: &str, part: f64, text: String, gain: [f64; 3]| {
             rail(label.into(), part.clamp(0., 1.) as f32, text).on_mouse_down(
                 MouseButton::Left,
@@ -204,6 +206,7 @@ impl Origami {
                 e => k.ease.trim_matches(['"', '\'']) == e,
             };
             lit(option(e.into()), on)
+                .debug_selector(move || format!("ease-{e}"))
                 .w(relative(0.5))
                 .h(px(22.))
                 .on_mouse_down(MouseButton::Left, Self::tap(cx, move |this, _, _| this.ease(e)))
@@ -214,7 +217,7 @@ impl Origami {
                 .absolute()
                 .left(px(x.min(w - self.side - 344.).max(8.)))
                 .top(px(y.max(8.)))
-                .h(px(CARD))
+                .h(px(tall))
                 .p(px(10.))
                 .flex()
                 .flex_col()
@@ -248,7 +251,7 @@ impl Origami {
                     k.value.to_string(),
                     [0., (hi - lo) / TRACK as f64, 0.],
                 ))
-                .child(div().pt_1().w(px(314.)).flex().flex_wrap().children(eases)),
+                .children((i > 0).then(|| div().pt_1().w(px(314.)).flex().flex_wrap().children(eases))),
         )
     }
 }

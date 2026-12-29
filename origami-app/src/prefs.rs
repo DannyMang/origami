@@ -4,12 +4,21 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, from_value, to_value};
 use std::{collections::BTreeMap, fs, path::PathBuf, sync::atomic::Ordering::Relaxed};
 
-pub const COMMANDS: [(&str, &str, &str, &str); 21] = [
+pub const COMMANDS: [(&str, &str, &str, &str); 31] = [
     ("play", "Playback", "Play or pause", "space"),
+    ("rewind", "Playback", "Jump back one second", "j"),
+    ("stop", "Playback", "Stop", "k"),
+    ("faster", "Playback", "Play, then faster", "l"),
     ("back", "Playback", "Step one frame back", "left"),
     ("forward", "Playback", "Step one frame forward", "right"),
+    ("start", "Playback", "Go to the start", "home"),
+    ("finish", "Playback", "Go to the end", "end"),
+    ("previous", "Playback", "Go to the previous cut", "up"),
+    ("next", "Playback", "Go to the next cut", "down"),
     ("full", "Playback", "Full-screen preview", "f"),
     ("split", "Timeline", "Split at playhead", "s"),
+    ("cut", "Timeline", "Split at playhead, as in Premiere", "cmd-k"),
+    ("blade", "Timeline", "Split at playhead, as in Final Cut", "cmd-b"),
     ("delete", "Timeline", "Delete clip", "backspace"),
     ("type", "Timeline", "Type tool", "t"),
     ("comment", "Timeline", "Comment tool", "c"),
@@ -23,6 +32,7 @@ pub const COMMANDS: [(&str, &str, &str, &str); 21] = [
     ("reset", "Editor", "Reset layout and text size", "cmd-0"),
     ("new", "App", "New project", "cmd-n"),
     ("open", "App", "Open\u{2026}", "cmd-o"),
+    ("import", "App", "Import\u{2026}", "cmd-i"),
     ("export", "App", "Export\u{2026}", "shift-cmd-e"),
     ("history", "App", "History\u{2026}", "cmd-y"),
     ("settings", "App", "Settings\u{2026}", "cmd-,"),
@@ -156,6 +166,8 @@ pub fn caps(key: &str) -> Vec<String> {
         "right" => "\u{2192}".into(),
         "up" => "\u{2191}".into(),
         "down" => "\u{2193}".into(),
+        "home" => "Home".into(),
+        "end" => "End".into(),
         "enter" => "\u{21b5}".into(),
         "tab" => "\u{21e5}".into(),
         part if chorded(key) => part.to_uppercase(),
@@ -221,7 +233,12 @@ impl Prefs {
 
     pub fn key<'a>(&'a self, id: &str) -> &'a str {
         let default = COMMANDS.iter().find(|c| c.0 == id).map_or("", |c| c.3);
-        self.keys.get(id).map_or(default, String::as_str)
+        let claimed = || self.keys.values().any(|k| k == default);
+        match self.keys.get(id) {
+            Some(key) => key,
+            None if claimed() => "",
+            None => default,
+        }
     }
 
     pub fn plain<'a>(&self, k: &'a str) -> &'a str {
@@ -283,6 +300,15 @@ mod tests {
         p.assign("export", "shift-cmd-x");
         let said = "changed in settings: Split at playhead t     Type tool not set     Export \u{21e7}\u{2318}X";
         assert_eq!(p.moved().as_deref(), Some(said));
+    }
+
+    // a key someone gave to a command before Origami had a use for it stays with that command
+    #[test]
+    fn older_choices_keep_their_keys() {
+        let p = Prefs::read(r#"{ "keys": { "split": "home" } }"#).unwrap();
+        assert_eq!((p.key("split"), p.key("start"), p.key("finish")), ("home", "", "end"));
+        assert_eq!((p.plain("home"), p.plain("end")), ("s", "end"));
+        assert_eq!(p.holder("finish", "home"), Some("Split at playhead"));
     }
 
     // giving a command a key that another command has takes it from that command,

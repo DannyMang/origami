@@ -29,7 +29,8 @@ The line under the name on the launch screen is the version you are running. Cli
 
 Space, the ▶ button, or a click on the picture plays and pauses. A click on text, a shape, or a video or image that is scaled or placed selects it instead: see [Drag in the preview](motion.html#drag-in-the-preview).
 
-- The left and right arrows step one frame, as do |◀ and ▶|.
+- The left and right arrows step one frame, as do |◀ and ▶|. Home and End go to the start and the end, and the up and down arrows to the previous and next cut, where a clip starts or ends.
+- `l` plays, and pressed again goes up to 2x. `k` stops. `j` jumps back one second: Origami does not play backwards.
 - The speed button beside the red dot steps through 1x, 2x and 0.5x.
 - Click the time at the right end of the timeline bar to copy it in seconds, ready to paste into `at` or `trim`.
 - To play in a loop, switch on Loop playback in [Settings](shortcuts-and-settings.html#settings) or type `:set loop`. See [Commands](shortcuts-and-settings.html#commands).
@@ -39,18 +40,18 @@ If a video or sound file is moved or deleted after the script was read, playing 
 
 ## Full-screen preview
 
-Press `f`, click the corner icon above the preview, or pick View › Full-screen Preview to fill the window with the picture. Move the mouse to show a bar with play, the time and a line to drag the playhead along. It hides again after two seconds. Space and the arrows still work. In `-- NORMAL --` [mode](shortcuts-and-settings.html#keyboard-mode) only Space does. Esc, `f` or the icon in the bar goes back.
+Press `f`, click the corner icon above the preview, or pick View › Full-screen Preview to fill the window with the picture. Move the mouse to show a bar with play, the time and a line to drag the playhead along. It hides again after two seconds. Space, `j`, `k`, `l`, the arrows, Home and End still work. In `-- NORMAL --` [mode](shortcuts-and-settings.html#keyboard-mode) only Space does. Esc, `f` or the icon in the bar goes back.
 
 ## Timeline
 
-The Timeline tab shows every clip as a bar: pictures in the lanes above, sound below. A video with sound has a bar in both. The [Motion](motion.html#motion-tab) and [Graph](motion.html#graph-tab) tabs beside it show how clips are animated.
+The Timeline tab shows every clip as a bar: pictures in the lanes above, sound below. A video with sound has a bar in both. Clips that follow each other share a lane, and a clip stays in its lane while you edit others. The [Motion](motion.html#motion-tab) and [Graph](motion.html#graph-tab) tabs beside it show how clips are animated.
 
 | To | Do this | Written in the script |
 |---|---|---|
 | Move the playhead | drag the ruler, or double-click empty space | |
 | Select a clip | click it | |
 | Move a clip | drag it | `.shift(...)` |
-| Trim a clip | drag an edge | `.trim(...)` on a video or sound, `.for(...)` on anything else |
+| Trim a clip | drag an edge | `.trim(...)` on a video or sound, `.for(...)` on anything else, and `.shift(...)` when the left edge moves a clip in a `stack` |
 | Fade a clip in or out | point at it and drag the dot in its bottom corner inwards | `.fade(...)` |
 | Change a fade | drag the dot on its curve: sideways for the length, up or down to bend it | `.fade(...)` |
 | Add text or a caption | + menu | `text("text")` or `caption("caption")` at the playhead, for 3 seconds |
@@ -59,7 +60,7 @@ The Timeline tab shows every clip as a bar: pictures in the lanes above, sound b
 | Move along | scroll sideways, up to a fifth of the view past the end | |
 | See more lanes | scroll, when there are more than fit | |
 
-- A dragged clip snaps to the edges of other clips, the start and the playhead. Hold cmd while you drag to move it freely.
+- A dragged clip, and a file you drop, snaps to the edges of other clips, the start and the playhead. Hold cmd while you drag to place it freely.
 - Esc while you drag puts the clip back. Any other key ends the drag where it is, as one undo step, and then does its work.
 - Dragging a fade's dot back to the end of its clip takes the fade away. A looped clip fades once over all its repeats, so its corner dots are on the first and the last one. Clips too narrow on screen show no dots: zoom in.
 - A clip is never shorter than 0.04 seconds. Trimming a video or sound removes its `.for(...)`, so the clip is exactly as long as you dragged it.
@@ -82,7 +83,7 @@ Right-click a clip (a two-finger click) for this menu, or use the [keys](shortcu
 | Duplicate | adds a copy right after the clip |
 | Delete | removes the clip from the script |
 
-The keys act on the clip you clicked. Moving the playhead drops that selection, and the keys then act on the lowest clip under the playhead. To split a clip that lies over others, move the playhead first, click the clip, then press `s`.
+The keys act on the clip you clicked. A click on an empty part of the timeline clears the selection, and Delete then removes nothing. Removing the last clip leaves an empty timeline, and the next video you add sets the project's size unless the script has `settings({ size })`. Moving the playhead drops that selection, and the keys then act on the lowest clip under the playhead. To split a clip that lies over others, move the playhead first, click the clip, then press `s`, cmd+k or cmd+b.
 
 A clip copied in one window can be pasted in another. The paste holds the clip's files and values written out, such as `video("/Users/me/trip/surf.mp4").trim(0, 4)`, because names defined in one script are not known in the other. When a value cannot be written out that way, nothing is pasted and the status bar names it.
 
@@ -91,11 +92,10 @@ Each of these rewrites the script and saves it, as do moving and trimming, and c
 When a change cannot be written safely, the script is left alone and the status bar says why:
 
 - One call makes several clips, such as one in a loop. The message names the line and how many clips it makes. Write the clip out on its own to change it alone.
-- The clip's call is broken across lines inside its parentheses, or sits inside another clip's call, as a matte does. The menu items then say the line holds more than the clip.
+- The clip sits inside another clip's call, as a matte does. The menu items then say the line holds more than the clip.
 - The code has unsaved lines added or removed. Press cmd+s first.
 - A clip that is looped and then cut short, as in `.loop(3).for(2.5)`, cannot be trimmed by dragging.
 - A video or sound held with `.for` cannot be split.
-- The last clip left cannot be removed.
 
 ## Add files
 
@@ -103,8 +103,12 @@ Drag video, sound, picture or `.srt` files from Finder onto the timeline and let
 
 - A blue line shows the time. A dashed outline of each file, as long as the file, sits in the lane it will land in: the first lane of its kind with room for it, or a new lane lit blue. The line turns red when none of the files can go on the timeline.
 - Each file becomes a line such as `const drums = sound("drums.mp3")` below the script's other files and `drums.at(4.2)` in its `stack`. It is named after the file, without clashing with a name the script already uses.
+- Files dropped on the picture start at the playhead, or after everything when the playhead rests at the end.
+- Several files dropped together line up one after another from where you let go, in the order Finder gives them. Sounds line up in a run of their own, so a song starts with the first video. Every `.srt` starts where you let go.
+- Dropped files are read before they are added, which can take a moment. The status bar says so, you can go on working, and cmd+z before they appear calls the drop off.
+- A file that cannot be read, such as an empty or half-copied one, is not added, and the status bar names it with the reason. The others are added.
 - A picture stays for the New text clip length from [Settings](shortcuts-and-settings.html#settings), 3 seconds to start with.
-- Files in the script's folder are written relative to it, others by their full path.
+- Files in the script's folder are written relative to it, others by their full path. When the project already has a copy of a file you drop, the script uses that copy, so Assets lists it once. A copy has the same name, size, modified date and contents: of a file over 2 MB, the first and last MB are compared.
 - cmd+z removes the whole drop.
 
 ## Assets
@@ -115,7 +119,7 @@ The Assets tab beside the script lists the project's media: every video, sound, 
 - **Preview.** Rest the pointer on a row for a card with the picture, which plays, and the file's length, picture size and file size. Double-click to keep the card open, and again, or Esc, to close it.
 - **Views.** Right-click for Compact, with one line for each file, Detailed, with a picture, or Gallery, with only the videos and pictures. In Gallery the video under the pointer plays without sound.
 - **Drop files in.** Drag files from Finder onto the list and let go anywhere in the dashed box. If the script is showing, hold them over the Assets tab and it opens.
-- **Import…** picks files in a dialog instead. Either way they are copied into the project's folder and the originals stay where they are. A file whose name is already taken in the folder is not imported, and neither is a folder.
+- **Import…**, cmd+i or File › Import… picks files in a dialog instead, and Assets then opens if it was closed. Either way they are copied into the project's folder and the originals stay where they are. Importing a file the project already has does nothing. A different file whose name is already taken in the folder is not imported, and neither is a folder.
 - **Progress.** A file being copied is in the list at once, with a bar and how much of it is copied. It can be used when the bar is gone. More files can be added meanwhile, and wait their turn.
 - **Show in Finder** is in the right-click menu of a file. To remove a file from the project, move it to the Trash there.
 
@@ -265,13 +269,13 @@ You cannot yet pick a colour from the preview, or scrub frames to set a time.
 
 ## Type tool
 
-Click the T beside the speed button, or press `t`, then click anywhere in the picture and type. Enter saves the words, Esc removes the new text.
+Click the T beside the speed button, or press `t`, then click anywhere in the picture and type. Enter, Esc or a click elsewhere saves the words. Esc before you type removes the new text.
 
-Origami adds `text("text").at(<playhead>).for(3).pos(x, y)` to your script, with the top-left corner at the spot you clicked. The 3 seconds is the New text clip length in [Settings](shortcuts-and-settings.html#settings). To change the text later, click its call for the size slider and colour, or drag it in the preview.
+Origami adds `text("text").at(<playhead>).for(3).pos(x, y)` to your script, with the top-left corner at the spot you clicked. On the last frame, where the playhead rests after playing, the text ends with the video instead. The text is as large as 72 pixels in a 1080p picture: in a smaller or larger project its `size` is written to match. It is white, or black on a part of the picture that is nearly white. The 3 seconds is the New text clip length in [Settings](shortcuts-and-settings.html#settings). To change the text later, click its call for the size slider and colour, or drag it in the preview.
 
 ## Edit text on the picture
 
-Double-click any text or caption in the preview to change its words. Enter or a click elsewhere saves them into the script, shift+Enter starts a new line, and Esc cancels.
+Double-click any text or caption in the preview to change its words. All of them are selected, so typing replaces them; press an arrow key first to add to them. Enter, Esc or a click elsewhere saves them into the script, and shift+Enter starts a new line. cmd+z takes the change back. If another program changes the script while you type, the words follow their line. If it changes that same line, both versions stay above the code for you to choose from.
 
 This works when the words are a quoted string in the `text("...")` call. For words that come from a variable, a template or a captions file, or a call that makes several texts, edit the script instead.
 
@@ -287,15 +291,20 @@ Click the ✎ beside the T, then click points around a shape in the picture. Cli
 
 To draw a line instead of a shape, press Enter or double-click after at least two points. The path is then written with `width: 4`, which leaves it open and draws the line through the points.
 
-Origami writes the shape above the script's last statement as a [path](video.html#path) named `shape`, then `shape2` and so on, as one undo step:
+Origami writes the shape above the script's last statement as a [path](video.html#path) named `shape`, then `shape2` and so on, and puts it on the timeline at the playhead, as one undo step:
 
 ```js
 const shape = path([
   [0.25, 0.25], [0.75, 0.25], [0.5, 0.75],
 ], { curve: true })
+
+stack(
+  video("beach.mp4"),
+  shape.at(1.5).for(3),
+)
 ```
 
-The shape is not shown until you use it: add it to a `stack`, or use it as a [matte](arranging.html#matte) with `clip.matte(shape)`.
+To use the shape as a [matte](arranging.html#matte), delete it from the timeline, which keeps `const shape`, and write `clip.matte(shape)`.
 
 Double-click the shape's name in the script to outline it on the picture until Esc. Double-clicking the name of any clip on the timeline selects it and moves the playhead to where it first appears.
 
@@ -387,7 +396,7 @@ Press cmd+shift+e, or pick File › Export… or ⋯ › export. Enter exports, 
 | Range | the whole timeline or the selected clip | Whole timeline |
 | Audio | on or off | on |
 
-The dialog shows an estimate of the file's size. In a short window the choices scroll and the buttons stay in view. Your choices are remembered for the script, except the range, which always opens on the whole timeline. They are kept in `~/Library/Application Support/Origami/export`, not in the project. [Settings](shortcuts-and-settings.html#settings) changes what a new project starts with.
+The dialog shows the most space the file is likely to take. Quality is what stays the same, so footage with little movement or detail makes a much smaller file. In a short window the choices scroll and the buttons stay in view. Your choices are remembered for the script, except the range, which always opens on the whole timeline. They are kept in `~/Library/Application Support/Origami/export`, not in the project. [Settings](shortcuts-and-settings.html#settings) changes what a new project starts with.
 
 - If the file already exists, Origami asks first. Replace writes over it, Keep Both saves the new export next to it as `name 2.mp4`, and Cancel goes back to the dialog.
 - While the script has an error, Origami shows the error and asks whether to export the last version that worked.

@@ -73,7 +73,21 @@ impl Origami {
         self.lines.iter().enumerate().filter(move |l| !theirs(l.0)).map(|l| l.1)
     }
 
-    fn disk(&self) -> Vec<String> {
+    pub fn reconcile(&mut self, base: Vec<String>, mine: Vec<String>, theirs: Vec<String>) {
+        let (lines, rifts) = merge(&base, &mine, &theirs);
+        (self.clash, self.dirty, self.rifted) = (!rifts.is_empty(), lines != theirs || !rifts.is_empty(), rifts.len());
+        if self.rifts.is_empty() && lines != mine {
+            self.past.push(mine.clone());
+            self.future.clear();
+        }
+        (self.agreed, self.origin) = if rifts.is_empty() { (theirs, vec![]) } else { (base, mine) };
+        (self.lines, self.rifts) = (lines, rifts);
+        if let Some(first) = self.rifts.first().copied() {
+            self.reveal(first.0);
+        }
+    }
+
+    pub fn disk(&self) -> Vec<String> {
         let text = origami_lang::load(&self.script).unwrap_or_default();
         text.lines().map(String::from).collect()
     }

@@ -1,5 +1,6 @@
 use crate::{
     Origami,
+    clip::{clean, short},
     edit::links,
     feel::{ENTER, enter},
     fold::depth,
@@ -60,31 +61,36 @@ pub fn bare(l: &str) -> usize {
     l.trim_end().len()
 }
 
+pub fn last(lines: &[String], from: usize) -> Option<usize> {
+    let (code, mut open) = (blank(&lines.join("\n")), 0);
+    let starts = code.split('\n').zip(lines).enumerate().filter(|(i, (code, l))| {
+        let free = open == 0;
+        open += depth(code);
+        free && *i >= from && top(l) && !code.trim().is_empty()
+    });
+    starts.last().map(|s| s.0)
+}
+
 pub fn placed(lines: &mut Vec<String>, from: usize, item: &str, groups: &[&str]) -> usize {
-    let code = |l: &String| !l.trim().is_empty() && !l.trim_start().starts_with("//");
-    let odd = |l: &String| l.matches('`').count() % 2 == 1;
-    let free: Vec<bool> = lines
-        .iter()
-        .scan(true, |free, l| Some(std::mem::replace(free, *free != odd(l))))
-        .collect();
-    let Some(head) = (from..lines.len()).rfind(|i| free[*i] && top(&lines[*i]) && code(&lines[*i])) else {
+    let Some(head) = last(lines, from) else {
         lines.push(item.into());
         return lines.len() - 1;
     };
-    let body = lines[head..].join("\n");
+    let code = blank(&lines.join("\n"));
+    let code: Vec<&str> = code.split('\n').collect();
+    let body = code[head..].join("\n");
     let group = groups.iter().find(|k| body.starts_with(**k));
     let chained = |end: &usize| {
-        let rest: String = body[end + 1..].lines().map(|l| &l[..bare(l)]).collect();
-        links(&rest)
+        links(&body[end + 1..])
             .iter()
             .map(|l| l.trim())
             .any(|l| l.starts_with('.') && !l.starts_with(".at(") && !l.starts_with(".shift("))
     };
     let Some(end) = group.and_then(|k| close(body.as_bytes(), k.len() - 1)).filter(|e| !chained(e)) else {
-        let last = lines.iter().rposition(code).unwrap_or(head);
-        lines[head].insert_str(0, "stack(");
-        let (body, note) = lines[last].split_at(bare(&lines[last]));
+        let last = code.iter().rposition(|l| !l.trim().is_empty()).unwrap_or(head);
+        let (body, note) = lines[last].split_at(code[last].trim_end().len());
         lines[last] = format!("{}, {item}){note}", body.trim_end_matches(';'));
+        lines[head].insert_str(0, "stack(");
         return last;
     };
     let (row, col) = (
@@ -101,11 +107,16 @@ pub fn placed(lines: &mut Vec<String>, from: usize, item: &str, groups: &[&str])
         lines[row].insert_str(col, &item);
         return row;
     }
-    if let Some(prev) = lines[..row].iter_mut().rfind(|l| code(l)).filter(|l| !open(&l[..bare(l)])) {
-        prev.insert(bare(prev), ',');
+    let above = clean(&lines[..row]);
+    if let Some(i) = above.iter().rposition(|l| !l.trim().is_empty()).filter(|i| !open(&above[*i])) {
+        lines[i].insert(above[i].trim_end().len(), ',');
     }
     lines.insert(row, format!("{}{item},", " ".repeat(col + 2)));
     row
+}
+
+pub fn cents(t: f64) -> f64 {
+    (t * 100.).round() / 100.
 }
 
 pub fn added(lines: &mut Vec<String>, name: &str, call: &str, at: f64) -> usize {
@@ -121,8 +132,11 @@ pub fn added(lines: &mut Vec<String>, name: &str, call: &str, at: f64) -> usize 
     };
     let def = lines.iter().rposition(media).map_or(0, after);
     lines.insert(def, format!("const {name} = {call}"));
-    let at = (at * 100.).round() / 100.;
-    let item = if at > 0. { format!("{name}.at({at})") } else { name.to_string() };
+    let item = if at > 0. {
+        format!("{name}.at({})", short(at))
+    } else {
+        name.to_string()
+    };
     placed(lines, def + 1, &item, &["stack(", "cat("])
 }
 
@@ -196,7 +210,7 @@ impl Origami {
         }
         let mut row = 0;
         let (name, call) = (format!("voice_{}", take.n), format!("sound(\"voice/take-{}.wav\")", take.n));
-        self.change(|this| row = added(&mut this.lines, &name, &call, take.start.unwrap_or(take.from)));
+        self.change(|this| row = added(&mut this.lines, &name, &call, cents(take.start.unwrap_or(take.from))));
         self.sel = Some(self.tl.clips.len() as u32);
         self.reveal(row);
         pulse::beat("voiceover recorded");
@@ -324,7 +338,7 @@ mod tests {
 
     fn after(src: &str, at: f64) -> String {
         let mut lines: Vec<String> = src.lines().map(String::from).collect();
-        let row = added(&mut lines, "voice_1", "sound(\"voice/take-1.wav\")", at);
+        let row = added(&mut lines, "voice_1", "sound(\"voice/take-1.wav\")", cents(at));
         assert!(lines[row].contains("voice_1"), "{row} {lines:?}");
         lines.join("\n").replace("const voice_1 = sound(\"voice/take-1.wav\")", "DEF")
     }
@@ -370,6 +384,11 @@ mod tests {
         );
         assert_eq!(after("", 1.), "DEF\nvoice_1.at(1)");
         for (src, want) in [
+            (
+                "stack(a)\n/* old\nstack(b)\n*/",
+                "DEF\nstack(a, voice_1.at(1))\n/* old\nstack(b)\n*/",
+            ),
+            ("out\n/*\nold\n*/", "DEF\nstack(out, voice_1.at(1))\n/*\nold\n*/"),
             ("v.trim(1, 5) // the clip", "DEF\nstack(v.trim(1, 5), voice_1.at(1)) // the clip"),
             ("v.trim(1, 5); // the clip", "DEF\nstack(v.trim(1, 5), voice_1.at(1)) // the clip"),
             ("text('it\\'s // here')", "DEF\nstack(text('it\\'s // here'), voice_1.at(1))"),
@@ -389,6 +408,15 @@ mod tests {
                 "stack(\n  a,\n  text(`two\nlines`),\n)",
                 "DEF\nstack(\n  a,\n  text(`two\nlines`),\n  voice_1.at(1),\n)",
             ),
+            (
+                "const title = \"it's here\".replace(/'/g, \"\u{2019}\")\nstack(\n  text(title).for(4),\n)",
+                "DEF\nconst title = \"it's here\".replace(/'/g, \"\u{2019}\")\nstack(\n  text(title).for(4),\n  voice_1.at(1),\n)",
+            ),
+            (
+                "const n = 2\nconst t = `Go ${n > 1 ? `don't (` : \"now\"}`\nstack(text(t))",
+                "DEF\nconst n = 2\nconst t = `Go ${n > 1 ? `don't (` : \"now\"}`\nstack(text(t), voice_1.at(1))",
+            ),
+            ("out /* note\n   more */", "DEF\nstack(out, voice_1.at(1)) /* note\n   more */"),
         ] {
             assert_eq!(after(src, 1.), want);
         }
@@ -530,6 +558,28 @@ mod tests {
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         assert!(dir.join("next/edit.js").exists());
+    }
+
+    // the keys that move the playhead or change the speed are off while a voiceover records, so the take stays in step
+    #[gpui::test]
+    fn recording_ignores_transport_keys(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = crate::tests::window(cx, "voice-keys", "stack(color(\"#203040\").for(4))");
+        view.update_in(cx, |o, window, _| {
+            window.focus(&o.focus);
+            o.t = 2.;
+            o.play();
+            o.take = Some(Take {
+                n: 1,
+                from: 2.,
+                start: None,
+                mic: None,
+            });
+        });
+        for key in ["home", "end", "up", "down", "j", "k", "l"] {
+            cx.simulate_keystrokes(key);
+            let now = view.update(cx, |o, _| (o.t, o.rate, o.player.is_some(), o.take.is_some()));
+            assert_eq!(now, (2., 1., true, true), "{key}");
+        }
     }
 
     // a take file name that is already a link is skipped, so a failed recording never deletes the link

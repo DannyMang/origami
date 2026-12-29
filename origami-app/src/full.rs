@@ -28,6 +28,7 @@ pub fn corners(out: bool) -> Div {
 
 impl Origami {
     pub fn fullscreen(&mut self) {
+        self.enact();
         (self.full, self.stir, self.hint) = (!self.full, Instant::now(), Default::default());
         (self.menu, self.hover) = ("", None);
     }

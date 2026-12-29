@@ -19,7 +19,7 @@ use origami_lang::{ffprobe, literal, output};
 use std::{
     collections::{BTreeMap, VecDeque},
     fs::{self, File},
-    io::Read,
+    io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -27,6 +27,7 @@ use std::{
 const VIEWS: [&str; 3] = ["Compact", "Detailed", "Gallery"];
 const DEEP: usize = 5;
 const MOST: usize = 20_000;
+const EDGE: u64 = 1 << 20;
 const PART: &str = ".origami-import";
 const TAKEN: &str = "the project folder already has a file with this name";
 const REST: Duration = Duration::from_millis(500);
@@ -195,13 +196,27 @@ fn part(to: &Path) -> PathBuf {
     to.with_file_name(format!(".{}{PART}", to.file_name().unwrap_or_default().to_string_lossy()))
 }
 
+fn twin(a: &Path, b: &Path) -> bool {
+    let facts = |p: &Path| fs::metadata(p).ok().map(|m| (m.is_file(), m.len(), m.modified().ok()));
+    let ends = |p: &Path| {
+        let (mut file, mut said) = (File::open(p)?, vec![]);
+        file.by_ref().take(EDGE).read_to_end(&mut said)?;
+        let left = file.metadata()?.len().saturating_sub(EDGE).max(EDGE);
+        file.seek(SeekFrom::Start(left))?;
+        file.take(EDGE).read_to_end(&mut said)?;
+        Ok::<_, std::io::Error>(said)
+    };
+    let same = a.file_name() == b.file_name() && facts(a).is_some_and(|f| f.0 && facts(b) == Some(f));
+    same && matches!((ends(a), ends(b)), (Ok(a), Ok(b)) if a == b)
+}
+
 fn vet(file: &Path, dir: &Path) -> Result<Option<Item>, String> {
     fs::metadata(file).map_err(|e| missed(file, e))?;
     let name = file.file_name().unwrap_or_default().to_string_lossy().to_string();
     let to = dir.join(&name);
     let found = item(file.into(), name, false).ok_or_else(|| missed(file, "not a video, sound, picture or .srt"))?;
     let whole = |p: &Path| fs::canonicalize(p).unwrap_or(p.into());
-    if whole(file).starts_with(whole(dir)) {
+    if whole(file).starts_with(whole(dir)) || twin(file, &to) {
         return Ok(None);
     }
     if to.symlink_metadata().is_ok() {
@@ -362,7 +377,7 @@ impl Origami {
         };
     }
 
-    fn forage(&mut self, cx: &mut Context<Self>) {
+    pub fn forage(&mut self, cx: &mut Context<Self>) {
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -371,7 +386,12 @@ impl Origami {
         });
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = picked.await {
-                let _ = this.update(cx, |this, cx| this.ingest(paths, None, cx));
+                let _ = this.update(cx, |this, cx| {
+                    if !this.media.open {
+                        this.pile(cx);
+                    }
+                    this.ingest(paths, None, cx)
+                });
             }
         })
         .detach();
@@ -480,6 +500,14 @@ impl Origami {
             None => self.media.came = Some((load.item.path, Instant::now())),
         }
         cx.notify();
+    }
+
+    pub fn local(&self, file: &Path, dir: &Path) -> PathBuf {
+        let near = file.file_name().map(|name| dir.join(name));
+        let listed = self.media.items.iter().flatten().map(|i| i.path.clone());
+        let mut kept = near.into_iter().chain(listed).filter(|p| p.starts_with(dir));
+        let found = kept.find(|p| !file.starts_with(dir) && twin(file, p));
+        found.unwrap_or(file.into())
     }
 
     fn copied(&self, path: &Path) -> Option<(f32, String)> {
@@ -855,7 +883,7 @@ mod tests {
         assert_eq!(items[3].path, dir.join("media/c.png"));
     }
 
-    // an imported file is copied beside the script with its date, one already in the project stays as it is,
+    // an imported file is copied beside the script with its date, one already in the project stays as it is, copied or not,
     // and a taken name or a file of another kind is refused with nothing left behind
     #[test]
     fn brings_copies() {
@@ -868,12 +896,32 @@ mod tests {
         assert_eq!(fs::metadata(dir.join("a.mov")).unwrap().modified().unwrap(), old);
         assert!(away.join("a.mov").is_file());
         assert_eq!(bring(&dir.join("a.mov"), &dir), Ok(()));
+        assert_eq!(bring(&away.join("a.mov"), &dir), Ok(()));
         fs::write(away.join("a.mov"), "other").unwrap();
         let said = bring(&away.join("a.mov"), &dir).unwrap_err();
         assert_eq!(said, "a.mov not imported: the project folder already has a file with this name");
         assert_eq!(fs::read_to_string(dir.join("a.mov")).unwrap(), "new");
         assert!(bring(&away.join("n.pdf"), &dir).is_err() && bring(&away.join("none.mov"), &dir).is_err());
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+    }
+
+    // two files count as the same only when their contents match too, not just name, size and date
+    #[test]
+    fn twins_match_inside() {
+        let (dir, away) = (scratch("assets-twin"), scratch("assets-twin-away"));
+        let at = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        let twins = |here: &[u8], there: &[u8]| {
+            for (d, said) in [(&dir, here), (&away, there)] {
+                fs::write(d.join("a.wav"), said).unwrap();
+                File::open(d.join("a.wav")).unwrap().set_modified(at).unwrap();
+            }
+            twin(&dir.join("a.wav"), &away.join("a.wav"))
+        };
+        assert!(twins(b"one", b"one") && !twins(b"one", b"two"));
+        let long = vec![0; 3 << 20];
+        let end = [&long[1..], b"x"].concat();
+        assert!(twins(&long, &long) && !twins(&long, &end));
+        assert!(bring(&away.join("a.wav"), &dir).is_err());
     }
 
     // sizes read as Finder-like units

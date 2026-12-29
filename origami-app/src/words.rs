@@ -3,6 +3,7 @@ use crate::{
     edit::pasted,
     merge::merge,
     pulse,
+    shelf::diff,
     tune::blank,
     view::{BLUE, INK, TEXT},
 };
@@ -16,13 +17,35 @@ pub struct Words {
     row: usize,
     span: Range<usize>,
     quote: char,
-    old: String,
+    base: Vec<String>,
     pub now: Vec<char>,
     pub at: usize,
     all: bool,
+    typed: bool,
     new: Option<[Vec<String>; 2]>,
     busy: bool,
     was: Arc<Timeline>,
+}
+
+impl Words {
+    fn line(&self) -> String {
+        let (line, said) = (&self.base[self.row], escaped(&self.now.iter().collect::<String>(), self.quote));
+        format!("{}{said}{}", &line[..self.span.start], &line[self.span.end..])
+    }
+
+    fn row(&self, lines: &[String]) -> Option<usize> {
+        diff(&self.base, lines).into_iter().find(|p| p.0 == Some(self.row))?.1
+    }
+
+    pub fn grow(&mut self, f: impl FnOnce(&mut Vec<String>)) {
+        let (mut base, head) = (self.base.clone(), &self.base[self.row][..self.span.end]);
+        f(&mut base);
+        let nth = self.base[..self.row].iter().filter(|l| l.starts_with(head)).count();
+        let row = (0..base.len()).filter(|i| base[*i].starts_with(head)).nth(nth);
+        if let Some(row) = row {
+            (self.row, self.base) = (row, base);
+        }
+    }
 }
 
 fn quoted(line: &str, from: usize, said: &str) -> Option<(Range<usize>, char)> {
@@ -98,23 +121,31 @@ impl Origami {
             z,
             row,
             quote,
-            old: self.lines[row][span.clone()].into(),
+            base: self.lines.clone(),
             span,
             now: said.chars().collect(),
             at: said.chars().count(),
-            all: new,
+            all: true,
+            typed: false,
             new: new.then(|| [self.past.last().cloned().unwrap_or_default(), self.lines.clone()]),
             busy: false,
             was: self.tl.clone(),
         });
-        self.note = "type the words \u{b7} enter saves \u{b7} shift+enter starts a line \u{b7} esc cancels".into();
+        self.note = "type the words \u{b7} enter or esc saves \u{b7} shift+enter starts a line".into();
     }
 
     fn inked(&self) -> Option<(usize, String)> {
         let w = self.words.as_ref()?;
-        let line = self.lines.get(w.row).filter(|l| l.get(w.span.clone()) == Some(&w.old))?;
-        let said = escaped(&w.now.iter().collect::<String>(), w.quote);
-        Some((w.row, format!("{}{said}{}", &line[..w.span.start], &line[w.span.end..])))
+        Some((w.row(&self.lines)?, w.line()))
+    }
+
+    pub fn follow(&mut self, old: &[String]) {
+        let rows = diff(old, &self.lines);
+        let to = |row: usize| rows.iter().find(|r| r.0 == Some(row)).and_then(|r| r.1);
+        let carets = [&mut self.cursor, &mut self.anchor].into_iter().flatten().map(|at| &mut at.0);
+        for row in carets {
+            *row = to(*row).unwrap_or(*row);
+        }
     }
 
     pub fn sketch(&mut self, cx: &mut Context<Self>) {
@@ -145,6 +176,19 @@ impl Origami {
 
     pub fn redraft(&mut self, cx: &mut Context<Self>) {
         if let Some(w) = self.words.as_mut() {
+            if let Some(row) = w.row(&self.lines) {
+                let on = |tl: &Timeline, row: usize| -> Vec<u32> {
+                    let made = tl.clips.iter().filter(|c| c.home as usize == row + 1 && c.kind == Kind::Text);
+                    made.map(|c| c.z).collect()
+                };
+                let (then, now) = (on(&w.was, w.row), on(&self.tl, row));
+                let nth = then.iter().position(|z| *z == w.z);
+                if let Some(z) = nth.and_then(|i| now.get(i)).or(now.last()).copied() {
+                    self.sel = self.sel.map(|s| if s == w.z { z } else { s });
+                    w.z = z;
+                }
+                (w.row, w.base) = (row, self.lines.clone());
+            }
             w.was = self.tl.clone();
             self.sketch(cx);
         }
@@ -154,7 +198,8 @@ impl Origami {
         let (cmd, name) = (key.modifiers.platform || key.modifiers.control, key.key.as_str());
         let typed = key.key_char.clone().unwrap_or(key.key.clone());
         let put: String = match name {
-            "escape" => return self.scrap(),
+            "escape" if self.words.as_ref().is_some_and(|w| w.new.is_some() && !w.typed) => return self.scrap(),
+            "escape" => return self.seal(false),
             "enter" if !key.modifiers.shift => return self.seal(true),
             "s" if cmd => return self.seal(true),
             "v" if cmd => {
@@ -168,6 +213,7 @@ impl Origami {
         };
         let Some(w) = self.words.as_mut() else { return };
         let (n, wipe) = (w.now.len(), !put.is_empty() || matches!(name, "backspace" | "delete"));
+        w.typed |= wipe;
         match name {
             _ if w.all && wipe => (w.at, w.now) = (0, vec![]),
             "backspace" if w.at > 0 => {
@@ -199,23 +245,36 @@ impl Origami {
     }
 
     pub fn seal(&mut self, stay: bool) {
-        let line = self.inked();
+        self.enact();
         let Some(w) = self.words.take() else { return };
         if w.now.is_empty() {
             self.words = Some(w);
             return match stay {
-                true => self.note = "a text needs words: type some, or esc cancels".into(),
+                true => self.note = "a text needs words: type some, or press esc to leave it".into(),
                 false => self.scrap(),
             };
         }
-        let Some((row, line)) = line else {
-            (self.tl, self.rev) = (w.was, self.rev + 1);
-            return self.note = format!("line {} changed while you typed, the words were not saved", w.row + 1);
-        };
-        let steps = self.past.len();
-        self.change(|this| this.lines[row] = line);
-        if w.new.is_some() && self.past.len() > steps {
-            self.past.pop();
+        let (line, open) = (w.line(), !self.rifts.is_empty());
+        let mut ours = if open { self.origin.clone() } else { self.lines.clone() };
+        match w.row(&ours) {
+            Some(row) if !open => {
+                let steps = self.past.len();
+                self.change(|this| this.lines[row] = line);
+                if w.new.as_ref().is_some_and(|n| n[1] == ours) && self.past.len() > steps {
+                    self.past.pop();
+                }
+            }
+            Some(row) => {
+                ours[row] = line;
+                self.reconcile(self.agreed.clone(), ours, self.disk());
+            }
+            None => {
+                (self.tl, self.rev) = (w.was, self.rev + 1);
+                let mut mine = w.base.clone();
+                mine[w.row] = line;
+                self.reconcile(w.base, mine, ours);
+                return self.note = format!("line {} changed while you typed: choose what to keep, above the code", w.row + 1);
+            }
         }
         if w.new.is_none() {
             pulse::beat("text edited on picture");
@@ -230,7 +289,7 @@ impl Origami {
         if let Some([before, after]) = w.new {
             self.sel = None;
             match merge(&after, &before, &self.lines) {
-                _ if self.lines == after => self.undo(),
+                _ if self.lines == after => self.unwind(),
                 (lines, rifts) if rifts.is_empty() => self.change(|this| this.lines = lines),
                 _ => self.note = format!("line {} changed while you typed, the new text was kept", w.row + 1),
             }
@@ -384,7 +443,8 @@ mod tests {
         click(&view, cx, (0.5, 0.5), 2);
         let mut at = |n: usize| {
             view.update(cx, |o, _| {
-                o.words.as_mut().unwrap().at = n;
+                let w = o.words.as_mut().unwrap();
+                (w.at, w.all) = (n, false);
                 o.caret().unwrap().0[0]
             })
         };
@@ -397,8 +457,8 @@ mod tests {
         assert!(mid.1 == a.1 && mid.0 > a.0, "{a:?} {mid:?}");
     }
 
-    // double-clicking a text in the preview lets you retype it on the picture: enter, cmd+s or a click away saves,
-    // escape cancels, and the change is one undo step
+    // double-clicking a text in the preview lets you retype it on the picture: enter, cmd+s, escape or a click away saves,
+    // and the change is one undo step
     #[gpui::test]
     fn retypes(cx: &mut TestAppContext) {
         let src = "let name = text('it', { size: 60 }).for(4)\nstack(\n  color(\"#203040\").for(4),\n  name,\n)";
@@ -417,6 +477,7 @@ mod tests {
                 view.update(cx, |o, _| (o.sel, o.player.is_some(), o.note.starts_with("type the words"))),
                 (Some(1), false, true)
             );
+            cx.simulate_keystrokes("right");
             let end = caret(cx);
             cx.simulate_keystrokes("space s t x : f");
             cx.run_until_parked();
@@ -446,21 +507,24 @@ mod tests {
         view.update(cx, |o, _| o.mouse = true);
 
         click(&view, cx, (0.5, 0.5), 2);
-        cx.simulate_keystrokes("!");
+        cx.simulate_keystrokes("right !");
         cx.run_until_parked();
         assert_eq!(shown(cx), "it!");
         cx.simulate_keystrokes("escape");
-        assert_eq!((line(cx), shown(cx)), ((first.clone(), 0, false), "it".into()));
+        assert_eq!((line(cx), shown(cx)), ((wrote("it!"), 1, false), "it!".into()));
         assert_eq!(view.update(cx, |o, _| (o.mouse, o.caret().is_none())), (true, true));
+        cx.simulate_keystrokes("cmd-z");
+        view.update(cx, |o, _| o.tl = Arc::new(origami_lang::eval(&o.script, false, footprint).unwrap()));
 
         click(&view, cx, (0.5, 0.5), 2);
-        cx.simulate_keystrokes("!");
+        cx.simulate_keystrokes("right !");
         click(&view, cx, (0., 0.), 0);
         assert_eq!(line(cx), (wrote("it!"), 1, false));
         cx.simulate_keystrokes("cmd-z");
         view.update(cx, |o, _| o.tl = Arc::new(origami_lang::eval(&o.script, false, footprint).unwrap()));
 
         click(&view, cx, (0.5, 0.5), 2);
+        cx.simulate_keystrokes("right");
         let one = caret(cx);
         cx.simulate_keystrokes("shift-enter");
         cx.run_until_parked();
@@ -474,7 +538,7 @@ mod tests {
         view.update(cx, |o, _| o.tl = Arc::new(origami_lang::eval(&o.script, false, footprint).unwrap()));
 
         click(&view, cx, (0.5, 0.5), 2);
-        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_keystrokes("right cmd-a");
         let all = view.update(cx, |o, _| o.caret().unwrap());
         assert!(all.1 && all.0[2].0 - all.0[0].0 > 0.01);
         cx.simulate_keystrokes("o");
@@ -501,14 +565,14 @@ mod tests {
         assert!(!line(cx).2);
         view.update(cx, |o, _| o.lines[0] = first.clone());
         click(&view, cx, (0.5, 0.5), 2);
-        cx.simulate_keystrokes("!");
+        cx.simulate_keystrokes("right !");
         view.update(cx, |o, _| o.lines[0] = first.replace("'it'", "'other'"));
         cx.simulate_keystrokes("enter");
-        assert_eq!(line(cx), (first.replace("'it'", "'other'"), 0, false));
-        assert_eq!(
-            view.update(cx, |o, _| o.note.clone()),
-            "line 1 changed while you typed, the words were not saved"
-        );
+        view.update(cx, |o, _| {
+            assert_eq!(o.lines[..2], [wrote("it!"), first.replace("'it'", "'other'")]);
+            assert_eq!((o.rifts.clone(), o.words.is_some()), (vec![(0, 1, 1)], false));
+            assert!(o.note.starts_with("line 1 changed while you typed"), "{}", o.note);
+        });
     }
 
     // a text that cannot be edited safely from the picture is left alone with a note saying why
@@ -577,5 +641,143 @@ mod tests {
             (view.update(cx, |o, _| o.text()), fs::read_to_string(&path).unwrap()),
             (want.into(), want.into())
         );
+    }
+
+    // escape or quitting while a new text is being typed keeps the words, and one left with no words goes away
+    #[gpui::test]
+    fn leaving_keeps_the_words(cx: &mut TestAppContext) {
+        let src = "stack(\n  color(\"#203040\").for(4),\n)\n";
+        let leaves: [fn(&mut VisualTestContext, &Entity<Origami>); 3] = [
+            |cx, _| cx.simulate_keystrokes("escape"),
+            |cx, view| view.update_in(cx, |o, window, cx| o.leave(window, cx)),
+            |cx, view| drop(view.update(cx, |o, cx| o.keep(cx))),
+        ];
+        for (i, leave) in leaves.into_iter().enumerate() {
+            for (typed, words) in [
+                ("b e", Some("be")),
+                ("cmd-a t e x t", Some("text")),
+                ("b e cmd-a", Some("be")),
+                ("b backspace", None),
+            ] {
+                let path = crate::tests::scratch("words-leave").join("edit.js");
+                fs::write(&path, src).unwrap();
+                let (view, cx) = crate::tests::shown(cx, true, |app, cx| app.open(path.clone(), cx));
+                cx.run_until_parked();
+                view.update(cx, |o, cx| o.print(o.sheet().center(), cx));
+                cx.simulate_keystrokes(typed);
+                leave(cx, &view);
+                let saved = fs::read_to_string(&path).unwrap();
+                match words {
+                    Some(words) => assert!(saved.contains(&format!("text(\"{words}\"")), "{i} {typed}: {saved}"),
+                    None => assert_eq!(saved, src, "{i} {typed}"),
+                }
+            }
+        }
+    }
+
+    // double-clicking a text selects all its words, so typing replaces them, and an arrow key goes to an end to add to them
+    #[gpui::test]
+    fn retyping_replaces_the_words(cx: &mut TestAppContext) {
+        let src = "text(\"text\", { size: 60 }).for(4)";
+        for (keys, want) in [("b e", "be"), ("right b", "textb"), ("left b", "btext")] {
+            let (view, cx) = window(cx, "replaces", src);
+            click(&view, cx, (0.5, 0.5), 2);
+            assert!(view.update(cx, |o, _| o.caret().unwrap().1));
+            cx.simulate_keystrokes(keys);
+            cx.simulate_keystrokes("enter");
+            assert_eq!(
+                view.update(cx, |o, _| o.lines[0].clone()),
+                src.replace("\"text\"", &format!("\"{want}\""))
+            );
+        }
+    }
+
+    // when another program adds a line above the text being typed, the words follow the text to its new line, on the picture
+    // and in the script, however the typing ends
+    #[gpui::test]
+    fn words_follow_their_line(cx: &mut TestAppContext) {
+        let src = "stack(\n  color(\"#203040\").for(4),\n  text(\"old\").for(4),\n)\n";
+        let leaves: [fn(&mut VisualTestContext, &Entity<Origami>); 3] = [
+            |cx, _| cx.simulate_keystrokes("enter"),
+            |cx, _| cx.simulate_keystrokes("escape"),
+            |cx, view| view.update_in(cx, |o, window, cx| o.leave(window, cx)),
+        ];
+        for leave in leaves {
+            for new in [true, false] {
+                let path = crate::tests::scratch("words-follow").join("edit.js");
+                fs::write(&path, src).unwrap();
+                let (view, cx) = crate::tests::shown(cx, true, |app, cx| app.open(path.clone(), cx));
+                cx.run_until_parked();
+                view.update(cx, |o, cx| match new {
+                    true => o.print(o.sheet().center(), cx),
+                    false => o.spell(1, (2, 0), "old", false),
+                });
+                cx.run_until_parked();
+                cx.simulate_keystrokes("b");
+                let ours = if new { "  text(\"text\"" } else { "  text(\"old\"" };
+                let theirs = fs::read_to_string(&path)
+                    .unwrap()
+                    .replace(ours, &format!("  text(\"theirs\").for(4),\n{ours}"));
+                fs::write(&path, &theirs).unwrap();
+                view.update(cx, |o, cx| o.watch(cx));
+                cx.run_until_parked();
+                cx.simulate_keystrokes("e");
+                cx.run_until_parked();
+                view.update(cx, |o, _| {
+                    let said: Vec<&str> = o.tl.clips[1..].iter().map(|c| c.src.as_str()).collect();
+                    assert_eq!(said, if new { vec!["old", "theirs", "be"] } else { vec!["theirs", "be"] });
+                    assert_eq!(o.opened().unwrap().src, "be");
+                });
+                leave(cx, &view);
+                assert!(!cx.has_pending_prompt());
+                assert_eq!(fs::read_to_string(&path).unwrap(), theirs.replace(ours, "  text(\"be\""));
+            }
+        }
+    }
+
+    // when another program changes the very line being typed on, or the script already has a conflict open, both versions are
+    // kept for the user to choose from, and closing the window asks instead of dropping the words
+    #[gpui::test]
+    fn words_are_never_dropped(cx: &mut TestAppContext) {
+        let src = "stack(\n  color(\"#203040\").for(4),\n  rect(9, 9),\n  text(\"old\").for(4),\n)\n";
+        for (draft, from, to) in [
+            (false, "text(\"old\").for(4)", "text(\"old\").for(2)"),
+            (false, "  text(\"old\").for(4),\n", ""),
+            (true, "#203040", "#405060"),
+        ] {
+            for leave in ["enter", "escape", "close"] {
+                let path = crate::tests::scratch("words-kept").join("edit.js");
+                fs::write(&path, src).unwrap();
+                let (view, cx) = crate::tests::shown(cx, true, |app, cx| app.open(path.clone(), cx));
+                cx.run_until_parked();
+                view.update(cx, |o, _| {
+                    if draft {
+                        o.draft(|o| o.lines[1] = "  color(\"#000000\").for(4),".into());
+                    }
+                    o.spell(2, (3, 0), "old", false);
+                });
+                cx.simulate_keystrokes("b e");
+                fs::write(&path, src.replace(from, to)).unwrap();
+                view.update(cx, |o, cx| o.watch(cx));
+                cx.run_until_parked();
+                match leave {
+                    "close" => view.update_in(cx, |o, window, cx| o.leave(window, cx)),
+                    key => cx.simulate_keystrokes(key),
+                }
+                assert_eq!(cx.has_pending_prompt(), leave == "close", "{to} {leave}");
+                if leave == "close" {
+                    cx.simulate_prompt_answer("Cancel");
+                    cx.run_until_parked();
+                }
+                view.update(cx, |o, _| {
+                    assert!(o.words.is_none() && o.dirty && o.clash && o.rifts.len() == 1, "{to} {leave}");
+                    assert!(o.lines.join("\n").contains(to), "{:?}", o.lines);
+                    o.accept(true, false);
+                    assert!(o.text().contains("text(\"be\").for(4)"), "{:?}", o.lines);
+                    o.store();
+                });
+                assert!(fs::read_to_string(&path).unwrap().contains("text(\"be\").for(4)"));
+            }
+        }
     }
 }

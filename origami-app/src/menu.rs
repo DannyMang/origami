@@ -31,6 +31,7 @@ actions!(
         Quit,
         New,
         Open,
+        Import,
         Export,
         History,
         Close,
@@ -55,7 +56,7 @@ pub struct Chord(pub &'static str);
 #[action(namespace = origami, no_json)]
 pub struct Reopen(pub PathBuf);
 
-const CHORDS: [&str; 14] = [
+const CHORDS: [&str; 16] = [
     "cmd-s",
     "cmd-z",
     "shift-cmd-z",
@@ -63,6 +64,8 @@ const CHORDS: [&str; 14] = [
     "cmd-c",
     "cmd-v",
     "cmd-d",
+    "cmd-k",
+    "cmd-b",
     "cmd-a",
     "cmd-f",
     "cmd-=",
@@ -155,6 +158,7 @@ pub fn menus(recent: &[PathBuf]) -> Vec<Menu> {
                 MenuItem::separator(),
                 key("Save", "cmd-s"),
                 MenuItem::action("History\u{2026}", History),
+                MenuItem::action("Import\u{2026}", Import),
                 MenuItem::action("Export\u{2026}", Export),
                 MenuItem::action("Import Notes\u{2026}", ImportNotes),
                 MenuItem::separator(),
@@ -171,6 +175,7 @@ pub fn menus(recent: &[PathBuf]) -> Vec<Menu> {
                 os("Copy", "cmd-c", OsAction::Copy),
                 os("Paste", "cmd-v", OsAction::Paste),
                 key("Duplicate", "cmd-d"),
+                key("Split at Playhead", "cmd-k"),
                 os("Select All", "cmd-a", OsAction::SelectAll),
                 MenuItem::separator(),
                 key("Find", "cmd-f"),
@@ -224,6 +229,7 @@ pub fn bind(cx: &mut App, prefs: &Prefs) {
     ]);
     cx.bind_keys(key("new").map(|k| KeyBinding::new(&k, New, None)));
     cx.bind_keys(key("open").map(|k| KeyBinding::new(&k, Open, None)));
+    cx.bind_keys(key("import").map(|k| KeyBinding::new(&k, Import, None)));
     cx.bind_keys(key("export").map(|k| KeyBinding::new(&k, Export, None)));
     cx.bind_keys(key("history").map(|k| KeyBinding::new(&k, History, None)));
     cx.bind_keys(key("settings").map(|k| KeyBinding::new(&k, Settings, None)));
@@ -351,6 +357,11 @@ impl Origami {
                         this.fullscreen();
                         cx.notify();
                     }))
+                    .on_action(cx.listener(|this, _: &Import, _, cx| {
+                        if this.usher() {
+                            this.forage(cx);
+                        }
+                    }))
                     .on_action(cx.listener(|this, _: &Export, _, cx| {
                         this.ask();
                         cx.notify();
@@ -460,6 +471,7 @@ impl Origami {
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) {
+        self.seal(false);
         if !self.dirty {
             return then(self, window, cx);
         }
@@ -595,7 +607,8 @@ pub(crate) mod tests {
     }
 
     // a file opened from finder with spaces or accents in its name resolves to the right path,
-    // and open recent lists only projects that still exist
+    // and open recent lists only projects that still exist; every key the menus pass on has an item, except cmd+b,
+    // which splits like cmd+k
     #[test]
     fn urls_and_menus() {
         let film = local("file:///Users/me/My%20Films/caf%C3%A9.js");
@@ -614,6 +627,7 @@ pub(crate) mod tests {
             .collect();
         let mut keys = CHORDS.to_vec();
         chords.sort();
+        keys.retain(|k| *k != "cmd-b");
         keys.sort();
         assert_eq!(chords, keys);
     }
@@ -644,6 +658,52 @@ pub(crate) mod tests {
         assert_eq!(state(cx).0, "xyxy");
     }
 
+    // cmd+k and cmd+b split at the playhead like s, from the menu too; not in the code, in vim mode or with option or
+    // shift held, and once a key is given to another command it no longer splits
+    #[gpui::test]
+    fn other_editors_keys_split(cx: &mut TestAppContext) {
+        let (view, cx, _) = project(cx, "split-keys", PAIR);
+        let splits = |cx: &mut VisualTestContext, act: &dyn Fn(&mut VisualTestContext)| {
+            view.update(cx, |o, _| {
+                (o.t, o.sel, o.lines) = (2., Some(0), PAIR.lines().map(String::from).collect())
+            });
+            act(cx);
+            view.update(cx, |o, _| o.lines.len() - PAIR.lines().count())
+        };
+        let pressed = |cx: &mut VisualTestContext, keys: &str| splits(cx, &|cx| cx.simulate_keystrokes(keys));
+        assert_eq!(["s", "cmd-k", "cmd-b"].map(|k| pressed(cx, k)), [1; 3]);
+        assert_eq!(["alt-cmd-k", "shift-cmd-k", "shift-cmd-b"].map(|k| pressed(cx, k)), [0; 3]);
+        view.update(cx, |o, _| o.cursor = Some((0, 0)));
+        assert_eq!(["cmd-k", "cmd-b"].map(|k| pressed(cx, k)), [0; 2]);
+        view.update(cx, |o, _| o.cursor = None);
+        assert_eq!([": a cmd-k", "cmd-b"].map(|k| pressed(cx, k)), [0; 2]);
+        cx.simulate_keystrokes("escape");
+        view.update(cx, |o, _| (o.cursor, o.mouse) = (None, false));
+        assert_eq!(["cmd-k", "cmd-b"].map(|k| pressed(cx, k)), [0; 2]);
+        view.update(cx, |o, cx| {
+            o.mouse = true;
+            o.prefs.assign("save", "cmd-k");
+            o.prefs.assign("blade", "cmd-j");
+            bind(cx, &o.prefs);
+        });
+        assert_eq!(["cmd-k", "cmd-b", "cmd-j"].map(|k| pressed(cx, k)), [0, 0, 1]);
+        assert_eq!(splits(cx, &|cx| cx.dispatch_action(Chord("cmd-k"))), 1);
+    }
+
+    // import is in the File menu under cmd+i once a project is open, and waits while a dialog is open
+    #[gpui::test]
+    fn import_has_a_key(cx: &mut TestAppContext) {
+        let (view, cx, _) = project(cx, "import-key", PAIR);
+        assert!(cx.cx.update(|cx| cx.is_action_available(&Import)));
+        let file = &menus(&[])[1];
+        assert!(items(file).iter().any(|i| i.0 == "Import\u{2026}" && i.1.partial_eq(&Import)));
+        let bound = cx.update(|_, cx| cx.key_bindings().borrow().bindings_for_action(&Import).next().cloned());
+        assert_eq!(bound.unwrap().keystrokes()[0].inner(), &Keystroke::parse("cmd-i").unwrap());
+        view.update(cx, |o, _| o.ask());
+        assert!(press(cx, "cmd-i"));
+        assert!(view.update(cx, |o, _| o.ship.is_some()));
+    }
+
     // a broken shortcut in the settings file is ignored instead of stopping the app from opening
     #[gpui::test]
     fn odd_saved_keys_are_skipped(cx: &mut TestAppContext) {
@@ -660,7 +720,7 @@ pub(crate) mod tests {
     fn launch_menus(cx: &mut TestAppContext) {
         let (view, cx) = crate::basics::launch(cx);
         let on = |a: &dyn Action| cx.cx.update(|cx| cx.is_action_available(a));
-        assert_eq!([on(&Chord("cmd-z")), on(&FullScreen), on(&Export)], [false; 3]);
+        assert_eq!([on(&Chord("cmd-z")), on(&FullScreen), on(&Export), on(&Import)], [false; 4]);
         assert_eq!([on(&New), on(&Open), on(&Quit), on(&Updates)], [true; 4]);
         assert!(!press(cx, "cmd-z") && press(cx, "cmd-n"));
         assert!(view.update(cx, |o, _| o.begin.is_some()));

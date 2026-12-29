@@ -1,4 +1,4 @@
-use crate::{Mode, Origami, input::text, knob::close, mouse::Grab};
+use crate::{Mode, Origami, input::text, mouse::Grab};
 use gpui::{ClipboardItem, Context, KeyDownEvent, Keystroke, Window};
 use origami_engine::{Opts, shell};
 use origami_lang::{Clip, Kind};
@@ -31,32 +31,6 @@ pub fn type_into(text: &mut String, k: &str) {
 
 pub fn secs(s: &str) -> Option<f64> {
     s.split(':').try_fold(0., |a, x| x.parse::<f64>().ok().map(|x| a * 60. + x))
-}
-
-pub fn link(lines: &[String], line: u32, op: &str) -> Option<usize> {
-    let (key, last) = (format!(".{op}("), (line as usize).checked_sub(1).filter(|i| *i < lines.len())?);
-    let linked = |i: &usize| lines[*i..=last].iter().skip(1).all(|l| l.trim_start().starts_with('.'));
-    (0..=last).rev().take_while(linked).find(|i| lines[*i].contains(&key))
-}
-
-pub fn rewrite(lines: &mut [String], line: u32, op: &str, arg: impl Fn(&str) -> String) {
-    let key = format!(".{op}(");
-    let Some(last) = (line as usize).checked_sub(1).filter(|i| *i < lines.len()) else {
-        return;
-    };
-    let s = &mut lines[link(lines, line, op).unwrap_or(last)];
-    if let Some(a) = s.find(&key).map(|a| a + key.len()) {
-        let Some(b) = close(s.as_bytes(), a - 1) else { return };
-        let new = arg(&s[a..b]);
-        match new.is_empty() {
-            true => s.replace_range(a - key.len()..=b, ""),
-            false => s.replace_range(a..b, &new),
-        }
-    } else if let (Some(a), new) = (s.rfind(')'), arg(""))
-        && !new.is_empty()
-    {
-        s.insert_str(a + 1, &format!("{key}{new})"));
-    }
 }
 
 impl Origami {
@@ -97,7 +71,7 @@ impl Origami {
         if self.drag.is_some() {
             self.release();
             if key.key == "escape" && self.past.len() > steps {
-                self.undo();
+                self.unwind();
                 return cx.notify();
             }
         }
@@ -117,13 +91,21 @@ impl Origami {
             self.strike(key, cx);
             return cx.notify();
         }
+        if self.entry.is_some() {
+            self.punch(key, cx);
+            return cx.notify();
+        }
         if self.writing.is_some() {
             self.jot(key, cx);
             return cx.notify();
         }
         let k = named(key);
         let plain = !(key.modifiers.platform || key.modifiers.shift || key.modifiers.alt || save);
-        let shown = matches!(self.prefs.plain(&k), "escape" | "f" | "space" | "left" | "right");
+        let shown = match self.prefs.plain(&k) {
+            "escape" | "f" | "space" | "left" | "right" => true,
+            "home" | "end" | "up" | "down" | "j" | "k" | "l" => self.mouse,
+            _ => false,
+        };
         if self.full && !(shown || key.modifiers.platform && key.key == "s") {
             return;
         }
@@ -135,6 +117,7 @@ impl Origami {
             self.blink(cx);
             return cx.notify();
         }
+        let typing = self.menu == "font" || matches!(self.mode, Mode::Command(_) | Mode::Search(_));
         if self.narrow(&k, key.modifiers.platform, window) {
             return cx.notify();
         }
@@ -209,12 +192,14 @@ impl Origami {
             (true, "c" | "x") if free => self.copy(key.key == "x", cx),
             (true, "v") if free => self.lay(cx),
             (true, "d") if free && self.mouse => self.twin(),
+            (true, "k" | "b") if free && !typing && self.mouse && !(key.modifiers.alt || key.modifiers.shift) => self.split(),
             (true, arrow @ ("left" | "right" | "up" | "down")) if self.cursor.is_some() => {
                 let to = ["home", "end", "top", "bottom"][["left", "right", "up", "down"].iter().position(|a| *a == arrow).unwrap_or(0)];
                 self.edit(to, key.modifiers.shift);
             }
             (true, _) => return cx.propagate(),
             (_, "escape") if self.cursor.is_some() && !self.rifts.is_empty() => (self.cursor, self.anchor) = (None, None),
+            (_, "up" | "down") if self.cursor.is_none() && key.modifiers.alt => {}
             _ if self.cursor.is_some() => {
                 let (at, steps, gap) = (self.cursor, self.past.len(), k == "space" || k == " ");
                 let fast = |since: Instant| since.elapsed() < Duration::from_secs(1);
@@ -229,6 +214,7 @@ impl Origami {
                 self.suggest(&k);
             }
             (_, "escape") if self.full => self.fullscreen(),
+            _ if e.is_held && self.mouse && !typing && self.prefs.plain(&k) == "l" => {}
             _ => return self.press(&k, window, cx),
         }
         cx.notify();
@@ -264,6 +250,15 @@ impl Origami {
                 let f = self.fps();
                 match self.prefs.plain(k) {
                     _ if !self.mouse => self.normal(k, window, cx),
+                    "home" | "end" | "up" | "down" | "j" | "k" | "l" if self.take.is_some() || self.comparing() => {}
+                    "home" => self.seek(0.),
+                    "end" => self.jump(self.tl.duration),
+                    "j" => self.seek(self.t - 1.),
+                    "k" if self.player.is_some() => (self.player, self.rate) = (None, self.rate.min(1.)),
+                    "l" if self.player.is_none() => self.play(),
+                    "l" if self.rate < 2. => self.pace(),
+                    "up" => self.leap(false, 1),
+                    "down" => self.leap(true, 1),
                     "f" => self.fullscreen(),
                     "space" => self.toggle(),
                     "backspace" | "delete" => self.delete(cx),
@@ -306,20 +301,15 @@ impl Origami {
             "l" => self.seek(t + n / f),
             "H" => self.seek(t - n),
             "L" => self.seek(t + n),
-            "w" | "b" => {
-                let mut edges: Vec<f64> = self.tl.clips.iter().flat_map(|c| [c.start, c.end]).collect();
-                edges.sort_by(f64::total_cmp);
-                let hit = match k {
-                    "w" => edges.iter().filter(|&&x| x > t + 0.5 / f).nth(n as usize - 1),
-                    _ => edges.iter().rev().filter(|&&x| x < t - 0.5 / f).nth(n as usize - 1),
-                };
-                self.seek(hit.copied().unwrap_or(t));
-            }
+            "w" | "b" => self.leap(k == "w", n as usize),
             "0" => self.seek(0.),
-            "$" | "G" => self.seek(self.tl.duration),
+            "$" | "G" => self.jump(self.tl.duration),
             "g" | "m" | "'" | "z" => self.pending = k.chars().next(),
-            "j" => self.layer = self.layer.saturating_sub(1),
-            "k" => self.layer = (self.layer + 1).min(self.under().len().saturating_sub(1)),
+            "j" | "k" => {
+                let top = self.under().len().saturating_sub(1);
+                self.layer = if k == "k" { self.layer + 1 } else { self.layer.saturating_sub(1) }.min(top);
+                (self.sel, self.unpicked) = (self.sel.filter(|_| self.motion || self.web), false);
+            }
             "<" | ">" => self.shift(if k == "<" { -n / f } else { n / f }),
             "space" => self.toggle(),
             "x" => self.delete(cx),
@@ -346,6 +336,24 @@ impl Origami {
             "escape" => (self.mode, self.help) = (Mode::Normal, false),
             _ => {}
         }
+    }
+
+    fn leap(&mut self, forward: bool, n: usize) {
+        let (t, f) = (self.t, self.fps());
+        let half = 0.5 / f;
+        let first = |x: f64| self.snapped((x * f - 1e-6).ceil() / f);
+        let mut edges: Vec<f64> = self.tl.clips.iter().flat_map(|c| [c.start, c.end].map(first)).collect();
+        edges.sort_by(f64::total_cmp);
+        let hit = match forward {
+            true => edges.iter().filter(|&&x| x > t + half).nth(n - 1),
+            false => edges.iter().rev().filter(|&&x| x < t - half).nth(n - 1),
+        };
+        self.jump(hit.copied().unwrap_or(t));
+    }
+
+    fn jump(&mut self, t: f64) {
+        self.player = self.player.take().filter(|_| self.snapped(t) < self.end());
+        self.seek(t);
     }
 
     fn find(&mut self, forward: bool) {
@@ -513,6 +521,23 @@ mod tests {
         assert!(view.update(cx, |o, _| o.slip.is_none()));
     }
 
+    // the card offers an ease on every key but the first, which has no move leading to it
+    #[gpui::test]
+    fn first_keys_offer_no_ease(cx: &mut gpui::TestAppContext) {
+        let src = "color('#203040').for(4)\n  .opacity(keys([0, 0], [2, 0.8]))";
+        let (view, cx) = crate::tests::window(cx, "first-key", src);
+        for (i, offered) in [(1, true), (0, false)] {
+            view.update(cx, |o, cx| {
+                let z = o.tl.clips[0].z;
+                (o.motion, o.sel, o.key) = (true, Some(z), Some((z, "opacity", i)));
+                cx.notify();
+            });
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("key-card").is_some());
+            assert_eq!(cx.debug_bounds("ease-springOut").is_some(), offered, "{i}");
+        }
+    }
+
     // escape takes the text cursor out of the code while a change from disk still waits for an answer
     #[gpui::test]
     fn escape_leaves_the_code_during_a_conflict(cx: &mut gpui::TestAppContext) {
@@ -672,6 +697,156 @@ mod tests {
         assert!(view.update(cx, |o, _| o.mode == Mode::Command("2".into())));
         cx.simulate_keystrokes("enter");
         assert_eq!(view.update(cx, |o, _| (o.t, o.note.clone())), (2., String::new()));
+    }
+
+    // home and end go to the first and last frame, also in full screen; while the caret is in the code they move the
+    // caret instead, and in vim mode they do nothing
+    #[gpui::test]
+    fn home_and_end_go_to_the_ends(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = crate::tests::window(cx, "ends", "stack(color(\"#203040\").for(4))");
+        view.update_in(cx, |o, window, _| {
+            window.focus(&o.focus);
+            o.t = 1.;
+        });
+        let after = |cx: &mut gpui::VisualTestContext, keys: &str| {
+            cx.simulate_keystrokes(keys);
+            view.update(cx, |o, _| (o.t * 30.).round())
+        };
+        assert_eq!((after(cx, "end"), after(cx, "home")), (119., 0.));
+        assert_eq!((after(cx, "f end"), after(cx, "home escape")), (119., 0.));
+        view.update(cx, |o, _| (o.t, o.cursor) = (1., Some((0, 6))));
+        assert_eq!(after(cx, "end"), 30.);
+        assert_eq!(view.update(cx, |o, _| o.cursor.unwrap().1), 30);
+        assert_eq!(after(cx, "home"), 30.);
+        assert_eq!(view.update(cx, |o, _| o.cursor.take().unwrap().1), 0);
+        view.update(cx, |o, _| o.mouse = false);
+        assert_eq!(after(cx, "end"), 30.);
+    }
+
+    // up and down go to the previous and next place where a clip starts or ends, and stay put past the first and the
+    // last; with option held and in vim mode they do nothing, and in the code they move the caret
+    #[gpui::test]
+    fn up_and_down_go_from_cut_to_cut(cx: &mut gpui::TestAppContext) {
+        let src = "stack(\n  cat(color(\"#203040\").for(1), color(\"#fff\").for(2)),\n  text(\"a\").at(0.5).for(1),\n)";
+        let (view, cx) = crate::tests::window(cx, "cuts", src);
+        view.update_in(cx, |o, window, _| window.focus(&o.focus));
+        let after = |cx: &mut gpui::VisualTestContext, keys: &str| {
+            cx.simulate_keystrokes(keys);
+            view.update(cx, |o, _| (o.t * 30.).round())
+        };
+        assert_eq!(
+            ["down", "down", "down", "down", "down"].map(|k| after(cx, k)),
+            [15., 30., 45., 89., 89.]
+        );
+        assert_eq!(
+            ["up", "alt-up", "alt-down", "up", "up"].map(|k| after(cx, k)),
+            [45., 45., 45., 30., 15.]
+        );
+        assert_eq!(["up", "up"].map(|k| after(cx, k)), [0., 0.]);
+        view.update(cx, |o, _| o.cursor = Some((0, 0)));
+        assert_eq!((after(cx, "down"), view.update(cx, |o, _| o.cursor.take())), (0., Some((1, 0))));
+        view.update(cx, |o, _| o.mouse = false);
+        assert_eq!(after(cx, "down"), 0.);
+    }
+
+    // up and down reach every cut also when one falls halfway between two frames
+    #[gpui::test]
+    fn cuts_between_frames_are_passed(cx: &mut gpui::TestAppContext) {
+        let src = "cat(color(\"#203040\").for(0.7), color(\"#fff\").for(0.45), color(\"#000\").for(4))";
+        let (view, cx) = crate::tests::window(cx, "half-cuts", src);
+        view.update_in(cx, |o, window, _| {
+            window.focus(&o.focus);
+            o.seek(3.5);
+        });
+        let frames = ["up", "up", "up", "down", "down", "down"].map(|k| {
+            cx.simulate_keystrokes(k);
+            view.update(cx, |o, _| (o.t * 30.).round())
+        });
+        assert_eq!(frames, [35., 21., 0., 21., 35., 154.]);
+    }
+
+    // going to a cut that falls between two frames lands on the first frame that shows the clip after it
+    #[gpui::test]
+    fn cuts_land_on_the_clip_they_start(cx: &mut gpui::TestAppContext) {
+        let src = "stack(color(\"#203040\").for(1), color(\"#fff\").at(2.012).for(2))";
+        let (view, cx) = crate::tests::window(cx, "cut-lands", src);
+        view.update_in(cx, |o, window, _| window.focus(&o.focus));
+        for (key, frame) in [("end", 119.), ("up", 61.), ("home", 0.), ("down", 30.), ("down", 61.)] {
+            cx.simulate_keystrokes(key);
+            let (at, shown) = view.update(cx, |o, _| ((o.t * 30.).round(), o.under().len()));
+            assert_eq!((at, shown), (frame, usize::from(frame != 30.)), "{key}");
+        }
+    }
+
+    // going to the end while playing stops there instead of starting over
+    #[gpui::test]
+    fn the_end_stops_playback(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = crate::tests::window(cx, "end-stops", "stack(color(\"#203040\").for(4))");
+        view.update_in(cx, |o, window, _| window.focus(&o.focus));
+        for key in ["end", "down"] {
+            view.update(cx, |o, _| {
+                o.t = 1.;
+                o.play();
+            });
+            cx.simulate_keystrokes(key);
+            assert_eq!(
+                view.update(cx, |o, _| ((o.t * 30.).round(), o.player.is_some())),
+                (119., false),
+                "{key}"
+            );
+        }
+    }
+
+    // holding l down plays at normal speed: only a new press makes it faster
+    #[gpui::test]
+    fn holding_l_keeps_the_speed(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = crate::tests::window(cx, "held-l", "stack(color(\"#203040\").for(4))");
+        for (is_held, rate) in [(false, 1.), (true, 1.), (false, 2.)] {
+            view.update_in(cx, |o, window, cx| {
+                let keystroke = Keystroke::parse("l").unwrap();
+                o.key(&KeyDownEvent { keystroke, is_held }, window, cx);
+                assert_eq!((o.player.is_some(), o.rate), (true, rate));
+            });
+        }
+    }
+
+    // l plays and, pressed again, goes up to double speed and no further; k stops and puts double speed back to normal;
+    // j jumps back a second and keeps playing if it was. typed into the code, a command or the search they are letters,
+    // and in vim mode they keep their vim meaning
+    #[gpui::test]
+    fn j_k_l_drive_playback(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = crate::tests::window(cx, "shuttle", "stack(color(\"#203040\").for(4))");
+        view.update_in(cx, |o, window, _| {
+            window.focus(&o.focus);
+            o.t = 3.;
+        });
+        let after = |cx: &mut gpui::VisualTestContext, keys: &str| {
+            cx.simulate_keystrokes(keys);
+            view.update(cx, |o, _| (o.player.is_some(), o.rate, o.t))
+        };
+        assert_eq!(after(cx, "k"), (false, 1., 3.));
+        assert_eq!(
+            ["l", "l", "l"].map(|k| after(cx, k)),
+            [(true, 1., 3.), (true, 2., 3.), (true, 2., 3.)]
+        );
+        assert_eq!(
+            ["j", "k", "k", "j"].map(|k| after(cx, k)),
+            [(true, 2., 2.), (false, 1., 2.), (false, 1., 2.), (false, 1., 1.)]
+        );
+        view.update(cx, |o, _| o.rate = 0.5);
+        assert_eq!(["l", "k", "l", "l"].map(|k| after(cx, k).1), [0.5, 0.5, 0.5, 1.]);
+        assert_eq!(after(cx, "k"), (false, 1., 1.));
+        view.update(cx, |o, _| o.mouse = false);
+        assert_eq!(after(cx, "j k l"), (false, 1., 31. / 30.));
+        view.update(cx, |o, _| (o.mouse, o.t) = (true, 1.));
+        view.update(cx, |o, _| o.cursor = Some((0, 0)));
+        assert_eq!(after(cx, "j k l"), (false, 1., 1.));
+        assert!(view.update(cx, |o, _| o.cursor.take().is_some() && o.lines[0].starts_with("jklstack")));
+        assert_eq!(after(cx, ": j k l"), (false, 1., 1.));
+        assert!(view.update(cx, |o, _| o.mode == Mode::Command("jkl".into())));
+        cx.simulate_keystrokes("escape cmd-f");
+        assert_eq!(after(cx, "j k l"), (false, 1., 1.));
+        assert_eq!(view.update(cx, |o, _| o.finding.take()), Some("jkl".into()));
     }
 
     // backspace takes letters off a typed command and, once none are left, leaves the command line; in the settings

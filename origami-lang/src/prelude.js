@@ -546,7 +546,7 @@
         e.push(eases[f] ?? f)
       }
       must(k.length, written)
-      if (odd) throw new Error(lined(`"${odd[0]}" is not an ease (${Object.keys(eases).join(', ')}, bezier)`))
+      if (odd) throw new Error(lined(`"${odd[0]}" is not an ease: use ${Object.keys(eases).join(', ')} or bezier`))
       const calmed = e.every(f => f[calm]), curves = e.some(f => f[curved]) ? e.map(f => f[curved]) : undefined
       const lay = d => {
         if (d === D && T) return

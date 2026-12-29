@@ -365,10 +365,22 @@ impl Origami {
                 Form::Code => code(text),
                 Form::Linked(l) => chip(name, l, a.2, cx),
                 _ => div()
+                    .debug_selector(move || format!("value-{name}"))
                     .cursor_col_resize()
                     .on_mouse_down(MouseButton::Left, Self::tap(cx, move |this, e, _| this.tug(name, e.position)))
                     .children((a.4 == 1.).then(|| slider(row.now as f32, 64., BLUE)))
-                    .child(field(text)),
+                    .child(match self.entry.as_ref().filter(|e| e.name == name && self.sel == Some(z)) {
+                        Some(e) => field(String::new()).border_color(rgb(BLUE)).child(
+                            div()
+                                .h(px(11.))
+                                .flex()
+                                .items_center()
+                                .when(e.all, |d| d.bg(rgba(BLUE << 8 | 0x66)))
+                                .when(!e.all, |d| d.border_r_1().border_color(rgb(TEXT)))
+                                .child(e.text.clone()),
+                        ),
+                        None => field(text),
+                    }),
             };
             let key = match row.form.free() && !STILL.contains(&name) {
                 false => gem(false, BORDER),

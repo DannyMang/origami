@@ -77,6 +77,7 @@ pub fn raise(cx: &mut App, prefs: Prefs, frame: Bounds<Pixels>, script: PathBuf,
             let weak = cx.weak_entity();
             window.on_window_should_close(cx, move |window, cx| {
                 let ask = |this: &mut Origami, cx: &mut Context<Origami>| {
+                    this.seal(false);
                     let busy = this.dirty || this.export.is_some();
                     match busy {
                         true => this.leave(window, cx),
@@ -444,5 +445,25 @@ mod tests {
             .collect();
         assert_eq!(left, [(all[1].clone(), true)]);
         assert_eq!(all.iter().map(kept).collect::<Vec<_>>(), [None, Some(true), None]);
+    }
+
+    // closing a window while words typed on the picture cannot go back on their line asks first and keeps the window open
+    #[gpui::test]
+    fn closing_asks_about_typed_words(cx: &mut TestAppContext) {
+        let path = fs::canonicalize(crate::tests::scratch("windows-words")).unwrap().join("a.js");
+        fs::write(&path, "text(\"a\").for(9)\n").unwrap();
+        let frame = Bounds::new(point(px(0.), px(0.)), size(px(800.), px(500.)));
+        cx.update(|cx| raise(cx, Prefs::default(), frame, path, false)).unwrap();
+        cx.run_until_parked();
+        let view = cx.update(|cx| cx.windows()[0].downcast::<Origami>().unwrap());
+        view.update(cx, |o, _, _| {
+            o.spell(0, (0, 0), "a", false);
+            o.words.as_mut().unwrap().now = vec!['b'];
+            o.lines[0] = "text(\"a\").for(2)".into();
+        })
+        .unwrap();
+        let mut window = gpui::VisualTestContext::from_window(view.into(), cx);
+        assert!(!window.simulate_close());
+        assert!(cx.has_pending_prompt());
     }
 }

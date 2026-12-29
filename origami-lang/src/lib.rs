@@ -83,7 +83,11 @@ thread_local! {
 }
 
 pub fn find(dir: &Path, rel: &str) -> Option<PathBuf> {
-    let path = dir.join(rel);
+    let home = std::env::var("HOME").unwrap_or_default();
+    let path = match rel.strip_prefix("~/") {
+        Some(rest) => Path::new(&home).join(rest),
+        None => dir.join(rel),
+    };
     if path.is_file() {
         return Some(path);
     }
@@ -3520,6 +3524,20 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
         }
     }
 
+    // a path that starts with ~ is read from the home folder, like in a terminal, with or without the file's extension
+    #[test]
+    fn paths_start_at_home() {
+        let dir = scratch("tilde");
+        fs::write(dir.join("a.srt"), "").unwrap();
+        let up = "../".repeat(std::env::var("HOME").unwrap().matches('/').count());
+        let rest = format!("{}/a", dir.display());
+        for end in ["", ".srt"] {
+            let found = find(Path::new("/nowhere"), &format!("~/{up}{}{end}", &rest[1..])).unwrap();
+            assert_eq!(found.canonicalize().unwrap(), dir.join("a.srt").canonicalize().unwrap());
+        }
+        assert_eq!(find(&dir, "~/a.srt"), None);
+    }
+
     // names every javascript object has are not accepted as an ease, a way to split text or a setting,
     // and a setting given as undefined changes nothing
     #[test]
@@ -3530,7 +3548,7 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
             ("text('a').each('constructor', () => ({}))", "each is written each(\"char\""),
             (
                 "text('a').opacity(keys([0, 0], [1, 1, 'constructor']))",
-                "\"constructor\" is not an ease (linear,",
+                "\"constructor\" is not an ease: use linear, step, slowIn, slowOut, slowInSlowOut, smooth, springOut, overshootOut, bounceOut or bezier",
             ),
             ("text('a').opacity(keys([0, 0], [1, 1, 'toString']))", "\"toString\" is not an ease"),
             (

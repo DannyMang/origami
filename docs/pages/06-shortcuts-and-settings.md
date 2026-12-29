@@ -51,9 +51,15 @@ These are the keys Origami starts with. Keys without cmd work while you are not 
 | Key | What it does | Can be changed |
 |---|---|---|
 | Space | play, pause | yes |
+| l | play. While it plays: faster, up to 2x | yes |
+| k | stop. A 2x speed goes back to 1x | yes |
+| j | jump back one second | yes |
 | ← → | one frame back, forward | yes |
+| home, end | start, end of the video. While you type in the code: start, end of the line | yes |
+| ↑ ↓ | previous, next cut: the nearest place where a clip starts or ends. While you type in the code: one line up, down | yes |
 | f | full-screen preview | yes |
 | s | split the clip at the playhead | yes |
+| cmd+k, cmd+b | the same, with the key from Premiere Pro, and from Final Cut Pro, DaVinci Resolve and CapCut | yes, each on its own |
 | delete | delete the clip, or the selected key in the Motion tab | yes |
 | t | type tool | yes |
 | c | comment tool | yes |
@@ -71,6 +77,7 @@ These are the keys Origami starts with. Keys without cmd work while you are not 
 | cmd+0 | reset the panes, the code size and the timeline's zoom | yes |
 | cmd+n | new project | yes |
 | cmd+o | open a script | yes |
+| cmd+i | import files into the project, as Import… in [Assets](editor.html#assets) does | yes |
 | cmd+shift+e | export | yes |
 | cmd+y | history | yes |
 | cmd+, | settings | yes |
@@ -147,8 +154,8 @@ The menu bar shows each item's shortcut beside it.
 | Menu | Items |
 |---|---|
 | Origami | About Origami, Check for Updates…, Settings…, Share Usage and Crash Reports, Hide Origami, Hide Others, Quit Origami |
-| File | New, Open…, Open Recent, Save, History…, Export…, Import Notes…, Close Window |
-| Edit | Undo, Redo, Cut, Copy, Paste, Duplicate, Select All, Find |
+| File | New, Open…, Open Recent, Save, History…, Import…, Export…, Import Notes…, Close Window |
+| Edit | Undo, Redo, Cut, Copy, Paste, Duplicate, Split at Playhead, Select All, Find |
 | View | Full-screen Preview, Bigger Text, Smaller Text, Actual Size, Fold, Unfold |
 | Window | Minimize, Zoom |
 | Help | Origami Docs, What's New, Copy Agent Setup Command, Report a Bug…, Show Crash Log |

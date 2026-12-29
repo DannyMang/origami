@@ -2,8 +2,10 @@ use crate::{
     Origami,
     feel::{calm, out},
     menu::place,
+    pen::onset,
 };
 use gpui::{App, Context, Pixels, Point, Window};
+use origami_lang::Clip;
 use std::{mem, time::Instant};
 
 fn reach(wide: f32, room: f32) -> f32 {
@@ -161,15 +163,19 @@ impl Origami {
 
     pub fn change(&mut self, f: impl FnOnce(&mut Self)) {
         if self.mutate(f) {
+            self.ours = Some(self.ours != Some(false));
             self.store();
         }
     }
 
     pub fn draft(&mut self, f: impl FnOnce(&mut Self)) {
-        self.dirty |= self.mutate(f);
+        if self.mutate(f) {
+            (self.dirty, self.ours) = (true, Some(false));
+        }
     }
 
     fn apply(&mut self) {
+        self.ours = Some(self.loose.iter().any(|l| l.1 == self.lines));
         self.note.clear();
         self.hem();
         if !self.dirty {
@@ -186,10 +192,29 @@ impl Origami {
     }
 
     pub fn undo(&mut self) {
+        match self.falling.pop() {
+            Some(_) => self.note = "the dropped files were not added".into(),
+            None => self.unwind(),
+        }
+    }
+
+    fn cross(&mut self, back: bool) {
+        let was = if back { self.future.last() } else { self.past.last() };
+        let over = |cut: &&[(Vec<String>, Clip); 2]| Some(&cut[back as usize].0) == was && cut[!back as usize].0 == self.lines;
+        if let Some(cut) = self.cuts.iter().rev().find(over) {
+            self.follow = Some((self.sel, cut[!back as usize].1.clone()));
+        }
+    }
+
+    pub fn unwind(&mut self) {
         if self.rifts.is_empty()
             && let Some(lines) = self.past.pop()
         {
+            if self.ours == Some(true) {
+                self.owe(self.lines.clone());
+            }
             self.future.push(mem::replace(&mut self.lines, lines));
+            self.cross(true);
             self.apply();
         }
     }
@@ -199,6 +224,7 @@ impl Origami {
             && let Some(lines) = self.future.pop()
         {
             self.past.push(mem::replace(&mut self.lines, lines));
+            self.cross(false);
             self.apply();
         }
     }
@@ -251,7 +277,7 @@ impl Origami {
     }
 
     pub fn write(&mut self, word: &str) {
-        let code = format!("{word}(\"{word}\").at({:.2}).for({})", self.t, self.prefs.text);
+        let code = format!("{word}(\"{word}\").at({:.2}).for({})", onset(self.t), self.prefs.text);
         if let Some(row) = self.add(&code, false) {
             let col = self.lines[row].find('"').map_or(0, |i| i + 1);
             self.cursor = Some((row, col));
@@ -462,7 +488,7 @@ impl Origami {
         if self.cull() {
             return;
         }
-        if let Some((c, spot, _)) = self.usage("remove").filter(|(c, ..)| !self.alone(c, "remove")) {
+        if let Some((c, spot, _)) = self.usage("remove") {
             self.remove(&c, spot, cx);
         }
     }
