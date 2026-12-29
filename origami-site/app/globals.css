@@ -1179,68 +1179,64 @@ html:has(.menu:popover-open) {
 }
 
 .footer {
-  padding-bottom: 32px;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  height: 440px;
+  padding-block: 56px 32px;
+  overflow: hidden;
   color: var(--muted);
+}
+
+.footer nav {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+
+.footer nav a {
+  padding-block: 6px;
+}
+
+.footer p {
   font-size: 14px;
   line-height: 20px;
 }
 
-.footer-top {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  gap: 48px;
-  padding: 56px 0 72px;
-  border-top: 1px solid #0000001a;
-  font-size: 15px;
-  line-height: 22px;
+.footer :is(nav, p) {
+  position: relative;
+  z-index: 1;
 }
 
-.footer-brand {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
+.footer-wheel {
+  position: absolute;
+  top: 70px;
+  right: 40px;
+  color: #a8a49e;
+  font-size: 12px;
+  line-height: 12px;
+  user-select: none;
 }
 
-.footer-brand a {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  color: var(--ink);
+body:has(.docs) .footer {
+  color: #a9afbc;
   font-family: var(--mono);
-  font-size: 16px;
-  font-weight: 500;
 }
 
-.footer-columns {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 32px 96px;
+body:has(.docs) .footer-wheel {
+  color: #6f7683;
 }
 
-.footer-columns div {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  width: 160px;
-}
+@media (hover: hover) and (pointer: fine) {
+  .footer a:hover {
+    color: var(--ink);
+  }
 
-.footer-columns .label {
-  font-size: 13px;
-  line-height: 18px;
-}
-
-.footer-columns a {
-  margin-block: -6px;
-  padding-block: 6px;
-  color: var(--ink);
-}
-
-.footer-bottom {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  gap: 8px 24px;
+  body:has(.docs) .footer a:hover {
+    color: #dce0e5;
+  }
 }
 
 @media (min-width: 801px) {
@@ -1508,23 +1504,17 @@ html:has(.menu:popover-open) {
     text-wrap: balance;
   }
 
-  .footer-top {
-    gap: 32px;
-    padding-block: 40px 48px;
+  .footer {
+    justify-content: flex-start;
+    gap: 24px;
+    height: 560px;
+    padding-top: 40px;
   }
 
-  .footer-columns {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 32px 16px;
-  }
-
-  .footer-columns div {
-    width: auto;
-  }
-
-  .footer-columns a {
-    margin-block: 0;
-    padding-block: 5px;
+  .footer-wheel {
+    top: 350px;
+    right: -60px;
+    font-size: 8px;
+    line-height: 8px;
   }
 }

@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
+import { Footer } from "@/components/footer";
 import { links } from "@/components/links";
 import { Copy } from "../copy";
 import { Moved } from "../moved";
@@ -42,34 +43,37 @@ export default async function Docs({ params }: Props) {
       : `<a href="${p.href}">${p.title}</a>`,
   );
   return (
-    <div className="docs">
-      <header>
-        <b>
-          <a href="/">origami</a>
-        </b>
-        <span>DOCS</span>
-        <a href={links.github}>Source</a>
-        <a href={links.dmg}>Download for Mac</a>
-        <button type="button" popoverTarget="pages">
-          <span>Menu</span>
-          <span>Close</span>
-        </button>
-      </header>
-      <div className="wrap">
-        <div id="pages" className="side" popover="auto">
-          <Search />
-          <nav aria-label="Docs pages" dangerouslySetInnerHTML={{ __html: nav.join("") }} />
-          <footer>
-            <a href={links.github}>Source</a>
-            <a href={links.dmg}>Download for Mac</a>
-          </footer>
+    <>
+      <div className="docs">
+        <header>
+          <b>
+            <a href="/">origami</a>
+          </b>
+          <span>DOCS</span>
+          <a href={links.github}>Source</a>
+          <a href={links.dmg}>Download for Mac</a>
+          <button type="button" popoverTarget="pages">
+            <span>Menu</span>
+            <span>Close</span>
+          </button>
+        </header>
+        <div className="wrap">
+          <div id="pages" className="side" popover="auto">
+            <Search />
+            <nav aria-label="Docs pages" dangerouslySetInnerHTML={{ __html: nav.join("") }} />
+            <footer>
+              <a href={links.github}>Source</a>
+              <a href={links.dmg}>Download for Mac</a>
+            </footer>
+          </div>
+          <aside dangerouslySetInnerHTML={{ __html: `<b>On this page</b>${toc}` }} />
+          <main data-pagefind-body dangerouslySetInnerHTML={{ __html: page.body }} />
         </div>
-        <aside dangerouslySetInnerHTML={{ __html: `<b>On this page</b>${toc}` }} />
-        <main data-pagefind-body dangerouslySetInnerHTML={{ __html: page.body }} />
+        {page.slug[0] === "editor" && <Moved />}
+        <Spy />
+        <Copy />
       </div>
-      {page.slug[0] === "editor" && <Moved />}
-      <Spy />
-      <Copy />
-    </div>
+      <Footer />
+    </>
   );
 }
