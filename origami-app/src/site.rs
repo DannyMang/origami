@@ -1,8 +1,9 @@
 use crate::{
     Origami,
-    clip::{set, whole},
+    clip::{nest, put, whole},
     keys::secs,
     knob::close,
+    tune,
 };
 use origami_lang::{Clip, Kind};
 use std::ops::Range;
@@ -48,29 +49,8 @@ fn faded(old: &str, new: &str) -> String {
     }
 }
 
-fn blank(src: &str) -> Vec<u8> {
-    let (mut out, mut quote, mut i) = (src.as_bytes().to_vec(), 0, 0);
-    while i < out.len() {
-        let (c, rest) = (out[i], &src.as_bytes()[i..]);
-        let skip = match (quote, c) {
-            (0, b'/') if rest.starts_with(b"//") => rest.iter().position(|c| *c == b'\n').unwrap_or(rest.len()),
-            (0, b'/') if rest.starts_with(b"/*") => rest.windows(2).position(|w| w == b"*/").map_or(rest.len(), |n| n + 2),
-            (0, b'"' | b'\'' | b'`') => {
-                quote = c;
-                0
-            }
-            (0, _) => 0,
-            (_, b'\\') => rest.len().min(2),
-            _ if c == quote || c == b'\n' && quote != b'`' => {
-                quote = 0;
-                0
-            }
-            _ => 1,
-        };
-        out[i..i + skip].iter_mut().filter(|b| **b != b'\n').for_each(|b| *b = b' ');
-        i += skip.max(1);
-    }
-    out
+pub fn blank(src: &str) -> Vec<u8> {
+    tune::blank(src).into_bytes()
 }
 
 fn span(code: &[u8], line: u32) -> Range<usize> {
@@ -82,7 +62,7 @@ fn span(code: &[u8], line: u32) -> Range<usize> {
     rows.nth((line as usize).wrapping_sub(1)).unwrap_or(0..0)
 }
 
-fn word(code: &[u8], end: usize) -> &[u8] {
+pub fn word(code: &[u8], end: usize) -> &[u8] {
     let named = |c: &u8| c.is_ascii_alphanumeric() || b"_$.".contains(c);
     &code[code[..end].iter().rposition(|c| !named(c)).map_or(0, |i| i + 1)..end]
 }
@@ -103,6 +83,56 @@ fn links(code: &[u8], mut end: usize) -> (Vec<(usize, usize)>, usize) {
         let Some(shut) = shut else { return (out, end) };
         out.push((dot, open));
         end = shut + 1;
+    }
+}
+
+pub fn outer(item: &str, op: &str) -> Option<Range<usize>> {
+    let (code, key, mut depth, mut from) = (blank(item), format!(".{op}("), 0, None);
+    for (i, c) in code.iter().enumerate() {
+        match c {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth -= 1,
+            b'.' if depth == 0 && code[i..].starts_with(key.as_bytes()) => from = Some(i + key.len()),
+            _ => {}
+        }
+    }
+    from.and_then(|a| Some(a..close(&code, a - 1)?))
+}
+
+fn without(text: &str, a: usize, b: usize) -> String {
+    let code = blank(text);
+    let end = text[b..].find('\n').map_or(text.len(), |i| b + i);
+    let row = text[..a].rfind('\n').filter(|i| text[*i..a].trim().is_empty());
+    let tail = code[..a].trim_ascii_end().len();
+    let left = str::from_utf8(code[b..end].trim_ascii()).unwrap_or_default();
+    match row {
+        Some(row) if left == "," || left.is_empty() && (end < text.len() || text[tail..row].trim().is_empty()) => {
+            let mid = b + code[b..end].iter().position(|c| *c == b',').unwrap_or(0);
+            [
+                &text[..tail],
+                left,
+                &text[tail..row],
+                &text[b..mid],
+                text[mid + left.len()..end].trim_end(),
+                &text[end..],
+            ]
+            .concat()
+        }
+        _ => [&text[..a], &text[b..]].concat(),
+    }
+}
+
+pub fn amend(item: &mut String, op: &str, arg: impl Fn(&str) -> String) {
+    let old = outer(item, op);
+    match (old.clone(), arg(old.map_or("", |r| &item[r]))) {
+        (Some(r), new) if new.is_empty() => *item = without(item, r.start - op.len() - 2, r.end + 1),
+        (Some(r), new) => item.replace_range(r, &new),
+        (None, new) if !new.is_empty() => {
+            let last = |c: &u8| !c.is_ascii_whitespace() && *c != b',';
+            let end = blank(item).iter().rposition(last).map_or(0, |i| i + 1);
+            item.insert_str(end, &format!(".{op}({new})"));
+        }
+        _ => {}
     }
 }
 
@@ -152,7 +182,7 @@ fn capped(chain: &str) -> bool {
     last(b".loop(").zip(last(b".for(")).is_some_and(|(looped, held)| looped < held)
 }
 
-fn kind(c: &Clip) -> String {
+pub fn kind(c: &Clip) -> String {
     format!("{:?}", c.kind).to_lowercase()
 }
 
@@ -218,6 +248,19 @@ impl Origami {
         }
     }
 
+    pub fn rides(&self, c: &Clip) -> bool {
+        let (last, timed) = match self.seat(c.clone(), "trim") {
+            Some((_, spot, _)) => (self.before(&spot), self.lift(&spot).join("\n")),
+            None => {
+                let text = self.lines.join("\n");
+                let Ok(root) = self.own(c, &text, "move") else { return true };
+                let chain = &text[root..links(&blank(&text), root).1];
+                (text[..root].into(), chain.into())
+            }
+        };
+        c.video && outer(&timed, "at").is_none() && nest(&last) != Some(false)
+    }
+
     pub fn refade(&mut self, c: &Clip, line: u32, new: String) {
         let text = self.lines.join("\n");
         let code = blank(&text);
@@ -227,7 +270,7 @@ impl Origami {
             (Some(dot), None) if let Some(shut) = close(&code, dot + 5) => {
                 let mut text = text.clone();
                 match faded(&text[dot + 6..shut], &new) {
-                    args if args.is_empty() => text.replace_range(dot..=shut, ""),
+                    args if args.is_empty() => text = without(&text, dot, shut + 1),
                     args => text.replace_range(dot + 6..shut, &args),
                 }
                 self.lines = text.split('\n').map(String::from).collect();
@@ -242,13 +285,13 @@ impl Origami {
             return;
         }
         let cut = format!("{} is looped and then cut short with .for( ), edit the script to trim it", c.name());
-        if let Some((c, (_, None), item)) = self.used(c.clone(), verb) {
+        if let Some((_, spot @ (_, None), item)) = self.used(c.clone(), verb) {
             if verb == "trim" && capped(&item) {
                 return self.note = cut;
             }
-            return edits
-                .iter()
-                .for_each(|(op, new)| set(&mut self.lines, c.line, op, |old| turn(op, old, new)));
+            let mut item = self.lift(&spot).join("\n");
+            edits.iter().for_each(|(op, new)| amend(&mut item, op, |old| turn(op, old, new)));
+            return put(&mut self.lines, &spot, vec![item.split('\n').map(String::from).collect()]);
         }
         if c.line.max(c.home) as usize > self.sure() {
             return;
@@ -258,21 +301,13 @@ impl Origami {
             Ok(root) => root,
             Err(why) => return self.note = why,
         };
-        if verb == "trim" && capped(&text[root..links(&blank(&text), root).1]) {
+        let end = links(&blank(&text), root).1;
+        let mut chain = text[root..end].to_string();
+        if verb == "trim" && capped(&chain) {
             return self.note = cut;
         }
-        for (op, new) in edits {
-            let code = blank(&text);
-            let (links, end) = links(&code, root);
-            let old = links.iter().rfind(|(dot, open)| &code[dot + 1..*open] == op.as_bytes());
-            let old = old.and_then(|l| Some((l.0, l.1, close(&code, l.1)?)));
-            match (old, turn(op, old.map_or("", |(_, open, shut)| &text[open + 1..shut]), new)) {
-                (Some((dot, _, shut)), new) if new.is_empty() => text.replace_range(dot..=shut, ""),
-                (Some((_, open, shut)), new) => text.replace_range(open + 1..shut, &new),
-                (None, new) if !new.is_empty() => text.insert_str(end, &format!(".{op}({new})")),
-                _ => {}
-            }
-        }
+        edits.iter().for_each(|(op, new)| amend(&mut chain, op, |old| turn(op, old, new)));
+        text.replace_range(root..end, &chain);
         self.lines = text.split('\n').map(String::from).collect();
         self.note.clear();
     }
@@ -302,6 +337,22 @@ mod tests {
         }
     }
 
+    // taking a call away leaves no blank row and no comma on a row of its own, and a comma never ends up in a comment
+    #[test]
+    fn calls_come_out_whole() {
+        for (text, want) in [
+            ("a\n  .for(3)\n  .shift(1),\nb", "a\n  .for(3),\nb"),
+            ("a\n  .shift(1)\n  .for(3),", "a\n  .for(3),"),
+            ("a // one\n  .shift(1), // two\nb", "a, // one // two\nb"),
+            ("a\n  .shift(1) /* x, y */,\nb", "a, /* x, y */\nb"),
+            ("a // one\n  .shift(1)", "a // one\n  "),
+            ("a.shift(1).for(3),", "a.for(3),"),
+        ] {
+            let at = text.find(".shift(1)").unwrap();
+            assert_eq!(super::without(text, at, at + 9), want);
+        }
+    }
+
     type Moved = Vec<(usize, f64, f64)>;
 
     fn drag(cx: &mut TestAppContext, name: &str, src: &str, grab: Grab, z: usize, dt: f64) -> (String, Moved, String) {
@@ -326,6 +377,22 @@ mod tests {
                 o.note.clone(),
             )
         })
+    }
+
+    // a clip dragged to a frame is there on that frame, also when the script's four decimals fall between two frames, so
+    // no black frame is left before it
+    #[gpui::test]
+    fn moved_clips_start_on_their_frame(cx: &mut TestAppContext) {
+        let src = "stack(\n  text(\"a\").for(5.066),\n  text(\"b\").at(9.91).for(2),\n)";
+        for frame in [151., 152., 153., 154.] {
+            let (text, ..) = drag(cx, "site-frame", src, Grab::Move, 1, frame / 30. - 9.91);
+            let by: f64 = text.split_once(".shift(").unwrap().1.split_once(')').unwrap().0.parse().unwrap();
+            let late = 9.91 + by - frame / 30.;
+            assert!(late < 1e-6 && late > -1e-3, "{frame}: {late}");
+        }
+        let (there, ..) = drag(cx, "site-frame", "stack(\n  text(\"b\").at(1).for(2),\n)", Grab::Move, 0, 1. / 30.);
+        let (back, ..) = drag(cx, "site-frame", &there, Grab::Move, 0, -1. / 30.);
+        assert!(there.contains(".shift(0.0333)") && !back.contains("shift"), "{there} {back}");
     }
 
     // dragging either end of a sound as far as it goes, either way, always leaves a trim the script
@@ -608,6 +675,63 @@ mod tests {
         assert_eq!(out.0, whole.replacen("for(1)", "for(1.25)", 1));
     }
 
+    // dragging the left edge of a film or a sound placed in a stack moves that edge and keeps the right one, at any speed,
+    // backwards, written over several lines and as far as its file goes, while in a cat the clips after it close up
+    #[gpui::test]
+    fn left_edges_go_where_they_are_dragged(cx: &mut TestAppContext) {
+        film(
+            &env::temp_dir().join("origami-left-test.mp4"),
+            "color=black:s=64x36:r=30:d=9",
+            &["-f", "lavfi", "-i", "sine=d=9", "-shortest"],
+        );
+        let def = "const v = video(\"origami-left-test.mp4\")\n";
+        for (item, dt, new, start) in [
+            ("v.at(4).trim(2, 5)", -1., "v.at(4).trim(1.000, 5.000).shift(-1.0000)", -1.),
+            (
+                "v.at(4).shift(-1).trim(2, 5)",
+                0.5,
+                "v.at(4).shift(-0.5000).trim(2.500, 5.000)",
+                0.5,
+            ),
+            (
+                "v.at(4).trim(2, 6).speed(2)",
+                -0.5,
+                "v.at(4).trim(1.000, 6.000).speed(2).shift(-0.5000)",
+                -0.5,
+            ),
+            (
+                "v.at(4).trim(2, 5).reverse()",
+                -1.,
+                "v.at(4).trim(2.000, 6.000).reverse().shift(-1.0000)",
+                -1.,
+            ),
+            ("v.at(4).trim(2, 5)", -3., "v.at(4).trim(0.000, 5.000).shift(-2.0000)", -2.),
+            ("v.trim(\n    2, 5).at(4)", -1., "v.trim(1.000, 5.000).at(4).shift(-1.0000)", -1.),
+        ] {
+            let src = format!("{def}stack(\n  text(\"k\").for(9),\n  {item},\n)");
+            let out = drag(cx, "left", &src, Grab::Left, 1, dt);
+            assert_eq!((out.0, out.2.as_str()), (src.replacen(item, new, 1), ""));
+            assert_eq!(out.1, [(1, start, 0.)], "{item}");
+        }
+        let src = format!("{def}cat(\n  v.trim(2, 5),\n  v.trim(2, 5),\n)");
+        let out = drag(cx, "left", &src, Grab::Left, 0, -1.);
+        assert_eq!(out.0, src.replacen("2, 5", "1.000, 5.000", 1));
+        assert_eq!(out.1, [(0, 0., 1.), (1, 1., 1.)]);
+    }
+
+    // dragging a clip or its end changes the clip's own calls, not words that look like one
+    #[gpui::test]
+    fn drags_leave_words_alone(cx: &mut TestAppContext) {
+        let src = "stack(\n  text('use .shift(1) or .for(2)').for(3),\n)";
+        for (grab, dt, new, moved) in [
+            (Grab::Move, 2., ".for(3).shift(2.0000)", (0, 2., 2.)),
+            (Grab::Right, -1., ".for(2.00)", (0, 0., -1.)),
+        ] {
+            let out = drag(cx, "words", src, grab, 0, dt);
+            assert_eq!(out, (src.replace(".for(3)", new), vec![moved], String::new()));
+        }
+    }
+
     // dragging an end of a video or sound that also has a .for() leaves the clip exactly as long as it was dragged
     #[gpui::test]
     fn held_sounds_trim_to_the_drag(cx: &mut TestAppContext) {
@@ -615,7 +739,13 @@ mod tests {
         let def = "const s = sound(\"origami-held-test.wav\")\n";
         for (item, grab, dt, new, moved) in [
             ("s.trim(0, 2).for(1)", Grab::Right, 0.5, "s.trim(0.000, 1.500)", (0., 0.5)),
-            ("s.trim(0, 2).for(1)", Grab::Left, 0.5, "s.trim(0.500, 1.000)", (0., -0.5)),
+            (
+                "s.trim(0, 2).for(1)",
+                Grab::Left,
+                0.5,
+                "s.trim(0.500, 1.000).shift(0.5000)",
+                (0.5, 0.),
+            ),
             ("s.trim(1, 2).for(4)", Grab::Right, 0.5, "s.trim(1.000, 2.500)", (0., 0.5)),
             ("s.for(1)", Grab::Right, 0.5, "s.trim(0.000, 1.500)", (0., 0.5)),
         ] {

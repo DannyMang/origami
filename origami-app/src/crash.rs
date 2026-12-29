@@ -66,6 +66,7 @@ pub fn mind(kept: &mut Option<(PathBuf, String)>, now: Option<(PathBuf, String)>
 
 impl Origami {
     pub fn keep(&mut self, cx: &mut Context<Self>) -> Ready<()> {
+        self.seal(false);
         if self.prefs.layout {
             let mut disk = Prefs::load();
             (disk.window, disk.spot, disk.side, disk.dock) = (self.prefs.window, self.prefs.spot, self.side, self.dock);

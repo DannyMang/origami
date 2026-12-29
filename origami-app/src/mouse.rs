@@ -60,6 +60,10 @@ fn pane(want: f32, room: f32, least: f32) -> f32 {
     want.min(room).max(least)
 }
 
+pub fn down(t: f64, parts: f64) -> f64 {
+    (t * parts + 1e-3).floor() / parts
+}
+
 #[derive(Clone, PartialEq)]
 pub enum Grab {
     Move,
@@ -116,11 +120,15 @@ impl Origami {
         (self.script, self.mtime, self.t, self.dirty, self.clash) = (path, None, 0., false, false);
         self.rifts.clear();
         self.copied.clear();
+        self.falling.clear();
+        self.loose.clear();
+        (self.unpicked, self.ours) = (false, None);
         (self.past, self.future, self.cursor, self.top, self.left) = (Default::default(), Default::default(), None, 0., 0.);
         (self.folded, self.fresh, self.saves, self.ship) = (vec![], true, None, None);
         (self.finding, self.seeker, self.away, self.hit) = (None, None, false, 0);
         (self.comments, self.commenting, self.writing, self.recalled) = (comment::read(&self.script), false, None, None);
         self.marks.clear();
+        self.tracks = Default::default();
         (self.tl, self.rev, self.shown, self.boot) = (Arc::default(), self.rev + 1, None, Some((Instant::now(), false)));
         self.walls.clear();
         if let Some(old) = self.image.take() {
@@ -197,7 +205,7 @@ impl Origami {
         let first = self.copies(c).iter().map(|o| o.start).fold(c.start, f64::min);
         match grab {
             Grab::Right => dt,
-            Grab::Left if matches!(c.kind, Kind::Video | Kind::Sound) => dt,
+            Grab::Left if matches!(c.kind, Kind::Video | Kind::Sound) && self.rides(c) => dt,
             _ => dt.max((-first).min(0.)),
         }
     }
@@ -212,12 +220,22 @@ impl Origami {
         };
         let (a, b, d) = (c.src_in, c.src_in + (c.end - c.start) * c.speed, dt * c.speed);
         let top = if c.total > 0. { c.total.max(0.04) } else { f64::MAX };
-        let trim = |a: f64, b: f64| {
-            let a = a.clamp(0., top - 0.04);
-            format!("{:.3}, {:.3}", a, b.max(a + 0.04).min(top))
+        let kept = |a: f64, b: f64| {
+            let a = down(a.clamp(0., top - 0.04), 1e3);
+            (a, b.max(a + 0.04).min(top))
         };
+        let trim = |a: f64, b: f64| {
+            let (a, b) = kept(a, b);
+            format!("{a:.3}, {b:.3}")
+        };
+        let slid = |by: f64| format!("{:.4}", down(by / c.speed, 1e4));
         let last = |n: f64| format!("{:.2}", n.max(0.04));
-        let (media, by) = (matches!(c.kind, Kind::Video | Kind::Sound), format!("{dt:.4}"));
+        let (at, fps) = (c.start + dt, self.fps());
+        let at = Some((at * fps).round() / fps).filter(|f| (f - at).abs() < 1e-3).unwrap_or(at);
+        let (media, by) = (
+            matches!(c.kind, Kind::Video | Kind::Sound),
+            format!("{:.4}", down(at - c.start, 1e4)),
+        );
         let mut edits = match grab {
             Grab::Move => vec![("shift", by)],
             Grab::Left if media && c.reverse => vec![("trim", trim(a, b - d))],
@@ -228,12 +246,27 @@ impl Origami {
             Grab::Left => vec![("for", last(len - dt)), ("shift", by)],
             Grab::Fade(..) => vec![],
         };
+        if media && *grab == Grab::Left && !self.rides(c) {
+            edits.push(match c.reverse {
+                true => ("shift", slid(b - kept(a, b - d).1)),
+                false => ("shift", slid(kept((a + d).min(b - 0.04), b).0 - a)),
+            });
+        }
         let same = [format!("{a:.3}, {b:.3}"), last(len), "0.0000".into(), "-0.0000".into()];
         edits.retain(|e| dt != 0. && !same.contains(&e.1));
         if media && *grab != Grab::Move && !edits.is_empty() {
             edits.push(("for", String::new()));
         }
         self.retime(c, if *grab == Grab::Move { "move" } else { "trim" }, &edits);
+    }
+
+    pub fn stops(&self, held: Option<u32>) -> Vec<f64> {
+        let edges = self.tl.clips.iter().filter(|c| Some(c.z) != held).flat_map(|c| [c.start, c.end]);
+        let mut all: Vec<f64> = edges.chain([0.]).collect();
+        if all.iter().all(|e| (e - self.t).abs() * self.fps() > 1.01) {
+            all.push(self.t);
+        }
+        all
     }
 
     pub fn drag_to(&mut self, x: Pixels, window: &Window) {
@@ -267,9 +300,9 @@ impl Origami {
             ((t - t0) * f).round() / f
         };
         if grab == Grab::Move && dt != 0. && self.prefs.snap && !window.modifiers().platform {
-            let edges = self.tl.clips.iter().filter(|o| o.z != c.z).flat_map(|o| [o.start, o.end]);
-            let near = edges
-                .chain([0., self.t])
+            let near = self
+                .stops(Some(c.z))
+                .into_iter()
                 .flat_map(|e| [e - c.start, e - c.end])
                 .min_by(|a, b| (a - dt).abs().total_cmp(&(b - dt).abs()));
             dt = near.filter(|n| (n - dt).abs() < snap).unwrap_or(dt);
@@ -338,7 +371,10 @@ impl Origami {
         }
         (self.scrubbing, self.pull, self.picking, self.turning, self.held, self.push) = (false, None, None, None, None, None);
         self.orbit = None;
-        if self.slip.take().is_some() && self.lines != self.base {
+        let slip = self.slip.take();
+        if let Some(entry) = slip.and_then(|s| s.tapped()) {
+            self.entry = Some(entry);
+        } else if slip.is_some() && self.lines != self.base {
             self.past.push(mem::take(&mut self.base));
             self.future.clear();
         }
@@ -891,6 +927,48 @@ mod tests {
         });
     }
 
+    // a click on empty timeline space drops the selection, so delete removes nothing until a clip is clicked or the playhead
+    // moves; splitting still cuts at the playhead, and a double click there still moves the playhead
+    #[gpui::test]
+    fn empty_space_drops_the_selection(cx: &mut gpui::TestAppContext) {
+        let src = "stack(\n  text(\"a\").for(2),\n  text(\"b\").for(2).at(4),\n)";
+        let (view, cx) = window(cx, "empty", src);
+        let spot = view.update_in(cx, |o, window, _| {
+            window.focus(&o.focus);
+            o.seek(1.);
+            let y = f32::from(window.viewport_size().height) - 28. - o.dock + RULER;
+            let (lead, per) = (o.lead(), o.per_px(window));
+            move |t: f64, down: f32| gpui::point(px(lead + (t / per) as f32), px(y + down))
+        });
+        cx.run_until_parked();
+        let press = |cx: &mut gpui::VisualTestContext, position, click_count| {
+            let button = gpui::MouseButton::Left;
+            cx.simulate_event(gpui::MouseDownEvent {
+                button,
+                position,
+                click_count,
+                ..Default::default()
+            });
+            cx.simulate_mouse_up(position, button, Default::default());
+            view.update(cx, |o, _| (o.sel, o.focused().map(|c| c.label.clone()), o.t))
+        };
+        let (b, gap, below) = (spot(5., 28.), spot(3., 28.), spot(3., 100.));
+        for empty in [gap, below] {
+            assert_eq!(press(cx, b, 1), (Some(1), Some("b".into()), 1.));
+            assert_eq!(press(cx, empty, 1), (None, None, 1.));
+            cx.simulate_keystrokes("delete");
+            let (lines, note) = view.update(cx, |o, _| (o.lines.join("\n"), o.note.clone()));
+            assert_eq!((lines.as_str(), note.as_str()), (src, "click a clip to remove it"));
+        }
+        assert_eq!(press(cx, gap, 2), (None, None, 3.));
+        let (sel, under, t) = press(cx, spot(1., -8.), 1);
+        assert_eq!((sel, under), (None, Some("a".into())));
+        assert!((t - 1.).abs() < 0.04);
+        press(cx, gap, 1);
+        cx.simulate_keystrokes("s");
+        assert_eq!(view.update(cx, |o, _| o.lines.len()), 5);
+    }
+
     // pressing a key or the other mouse button while dragging a clip ends the drag as one undo step,
     // and escape puts the clip back
     #[gpui::test]
@@ -1156,7 +1234,7 @@ mod tests {
             })
         });
         let trimmed = |trim: &str| format!("sound(\"origami-turn-test.wav\").trim({trim}).reverse()");
-        assert_eq!(lines, [trimmed("0.200, 0.700"), trimmed("0.100, 0.800")]);
+        assert_eq!(lines, [trimmed("0.200, 0.700") + ".shift(0.1000)", trimmed("0.100, 0.800")]);
     }
 
     // dragging a clip's left edge past its right edge stops just before it, and the right edge stays put
@@ -1170,7 +1248,7 @@ mod tests {
             o.reshape(&Grab::Left, &c, 0.5);
             o.lines[0].clone()
         });
-        assert_eq!(line, "sound(\"origami-edge-test.wav\").trim(0.160, 0.200)");
+        assert_eq!(line, "sound(\"origami-edge-test.wav\").trim(0.160, 0.200).shift(0.1600)");
     }
 
     // a named clip used inside a group on another line can still be trimmed and moved from the timeline
@@ -1833,8 +1911,8 @@ mod tests {
                 1,
                 0.,
                 -4000.,
-                ".trim(0.000, 2.000).at(1))",
-                1.,
+                ".trim(0.000, 2.000).at(1).shift(-1.0000))",
+                0.,
             ),
             (format!("stack({back}, {a}.shift(-3))"), 1, 0.5, -4000., ".at(1).shift(-3))", -2.),
         ];

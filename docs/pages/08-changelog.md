@@ -4,6 +4,31 @@ What changed in each version of Origami. The launch screen shows the version you
 
 ## Next (not yet released)
 
+### Dec 29
+
+- A number in the Motion tab can be typed: click it, type and press Enter. Before, it could only be dragged.
+- Delete on an empty part of the timeline removes nothing. Before, it removed the clip under the playhead.
+- The last clip can be deleted, which leaves an empty timeline.
+- Files dropped together line up one after another, with sounds in a run of their own. Before, they all started at the same time, each on its own track. A dropped file snaps to the start, the playhead and the edges of clips, and one that cannot be read is named and left out.
+- Files dropped on the picture go on the timeline at the playhead. Before, nothing happened.
+- A file dropped or imported a second time is listed once in Assets.
+- Clips stay on their track while you edit others, and clips that follow each other share one.
+- Deleting or moving the clip a project takes its size from keeps that size, by writing `settings({ size })` in the script.
+- Dragging the left edge of a clip in a `stack` moves its start and leaves its end where it was, as in Premiere Pro. Before, the start stayed and the end moved.
+- Clips written over several lines can be copied, cut, duplicated, split and deleted, and the outline of a shape follows it when it is scaled or turned.
+- A new title is there as soon as you click, even with the playhead at the end of the video, and Escape or quitting keeps the words you typed. It is as large in proportion as 72 pixels in a 1080p picture, and black where the picture is nearly white.
+- A shape drawn with the pencil goes on the timeline at the playhead, black where the picture is nearly white. Before, it was only written in the script and could not be seen.
+- The export dialog shows the most space the file is likely to take. Before, the finished file could be more than twice the size shown.
+- An export name ending in another type, such as `.mp3`, is saved as a video with a note, and a path starting with `~/` goes to your home folder.
+- Home and End go to the start and the end of the video. While you type in the code they still move the caret. Like every shortcut, they can be changed in Settings, and a key you had already given to a command stays with it.
+- The up and down arrows go to the previous and next cut, as in Premiere Pro, Final Cut Pro and DaVinci Resolve.
+- Cmd+K, the key in Premiere Pro, and Cmd+B, the key in Final Cut Pro, DaVinci Resolve and CapCut, split the clip at the playhead, as S does. Edit has a Split at Playhead item too.
+- Cmd+I and File › Import… pick files to copy into the project, as the Import… button in Assets does.
+- The selected clip stays selected while the playhead moves inside it. Before, stepping one frame let it go, and the next split or delete could change another clip.
+- A clip dragged, trimmed or dropped right after another starts on the exact frame. Before, its start could be rounded up, which left one black frame at the cut.
+- A drag on the picture that misses a clip no longer starts playback. A click still does.
+- L plays and, pressed again, goes up to 2x, K stops, and J jumps back one second. Playing backwards does not exist yet.
+
 ### Dec 27
 
 - An Assets tab beside the script lists the project's videos, sounds, pictures and captions, as Compact, Detailed or Gallery. Rest on one to preview it, drag it onto the timeline to use it, and drop files from Finder on the list, or use Import…, to copy them into the project. Each file shows how much of it is copied. See [Assets](editor.html#assets).

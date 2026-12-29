@@ -1,12 +1,13 @@
 use crate::{
     Origami,
     clip::cut,
+    edit::pasted,
     knob::close,
     pulse,
-    scene::stem,
+    scene::{stem, title},
     stage::{drag, rest},
 };
-use gpui::{Pixels, Point};
+use gpui::{App, Keystroke, Pixels, Point};
 use origami_engine::{held, passed, place, tone};
 use origami_lang::{Clip, Kind, Val};
 use std::mem;
@@ -80,6 +81,14 @@ pub struct Slip {
     lo: f64,
     hi: f64,
     pull: Pull,
+    still: bool,
+}
+
+pub struct Entry {
+    pub name: &'static str,
+    pub text: String,
+    pub all: bool,
+    was: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -103,6 +112,20 @@ pub enum Form {
     Keyed(Vec<Key>),
     Linked(Link),
     Code,
+}
+
+impl Slip {
+    pub fn tapped(self) -> Option<Entry> {
+        let Pull::Field(name, now) = self.pull else { return None };
+        let digits = ATTRS.iter().find(|a| a.0 == name)?.5;
+        let was = format!("{now:.digits$}");
+        self.still.then(|| Entry {
+            name,
+            text: was.clone(),
+            all: true,
+            was,
+        })
+    }
 }
 
 impl Cord {
@@ -736,6 +759,7 @@ impl Origami {
     }
 
     pub fn pick(&mut self, z: u32) {
+        self.ghost = None;
         (self.sel, self.key) = (Some(z).filter(|z| self.sel != Some(*z)), None);
         if self.sel.is_some() && !self.open.contains(&z) {
             self.open.push(z);
@@ -746,8 +770,19 @@ impl Origami {
     }
 
     pub fn seize(&mut self, from: Point<Pixels>, gain: [f64; 3], pull: Pull) {
+        self.ghost = None;
         let (lo, hi) = self.opened().map_or((0., 1.), |c| self.reach(c, &self.rows(c)));
-        (self.slip, self.base) = (Some(Slip { from, gain, lo, hi, pull }), self.lines.clone());
+        (self.slip, self.base) = (
+            Some(Slip {
+                from,
+                gain,
+                lo,
+                hi,
+                pull,
+                still: true,
+            }),
+            self.lines.clone(),
+        );
     }
 
     fn live(&self, name: &str) -> Option<(Clip, Row)> {
@@ -831,9 +866,63 @@ impl Origami {
         }
     }
 
+    pub fn punch(&mut self, key: &Keystroke, cx: &App) {
+        let Some(e) = &mut self.entry else { return };
+        let (cmd, name) = (key.modifiers.platform || key.modifiers.control, key.key.as_str());
+        let typed = match name {
+            "escape" => return self.entry = None,
+            "enter" | "tab" => return self.enact(),
+            "s" if cmd => return self.enact(),
+            "a" if cmd => return e.all = true,
+            "v" if cmd => pasted(cx),
+            _ if cmd => return,
+            _ => key.key_char.clone().unwrap_or_default(),
+        };
+        let typed: String = typed
+            .chars()
+            .filter(|c| c.is_ascii_digit() || matches!(c, '.' | ',' | '-'))
+            .collect();
+        let wipe = matches!(name, "backspace" | "delete");
+        if (wipe || !typed.is_empty()) && mem::take(&mut e.all) {
+            e.text.clear();
+        } else if wipe {
+            e.text.pop();
+        }
+        e.text += &typed;
+    }
+
+    pub fn enact(&mut self) {
+        let Some(e) = self.entry.take().filter(|e| e.text != e.was) else {
+            return;
+        };
+        let point = e.text.replace(',', ".");
+        if e.text
+            .split_once(',')
+            .is_some_and(|(a, b)| b.len() == 3 && !matches!(a, "" | "-" | "0" | "-0"))
+        {
+            let whole = e.text.replace(',', "");
+            return self.note = format!("{} could be {whole} or {point}, so {} stays {}", e.text, title(e.name), e.was);
+        }
+        let Ok(v) = point.parse::<f64>() else {
+            return self.note = format!("{} needs a number, so it stays {}", title(e.name), e.was);
+        };
+        if self.lines != self.base {
+            return self.note = format!("the script changed meanwhile, so {} was not set to {}", title(e.name), e.text);
+        }
+        let Some((c, _)) = self.live(e.name) else { return };
+        let (len, fps) = (cut(&c).1, self.fps());
+        let (t, v) = (self.frame(&c) / fps, tidy(e.name, v));
+        self.change(|this| this.amend(&c, e.name, |old| assign(old, t, v, len, fps)));
+    }
+
     pub fn slide(&mut self, at: Point<Pixels>) {
-        let Some(s) = self.slip else { return };
+        let Some(s) = &mut self.slip else { return };
         let (dx, dy) = (f32::from(at.x - s.from.x) as f64, f32::from(at.y - s.from.y) as f64);
+        s.still &= dx.hypot(dy) < 3.;
+        let s = *s;
+        if s.still && matches!(s.pull, Pull::Field(..)) {
+            return;
+        }
         if let Pull::Zoom(from) = s.pull {
             self.zoom = (from.ln() + dx * s.gain[0]).exp();
             return self.magnify(1.);
@@ -963,6 +1052,53 @@ stack(shot, title.shift(1), tag, note, text(\"inline\").for(2))";
         };
         assert_eq!(drag(vec![(4, 1, 0)]), (false, false));
         assert_eq!(drag(vec![]), (true, true));
+    }
+
+    // a click on a value in Motion opens it for typing: return or a click elsewhere sets it on the clip it belongs to, escape
+    // or no number leaves it, a value left alone writes nothing, and a drag still changes it
+    #[gpui::test]
+    fn values_can_be_typed(cx: &mut gpui::TestAppContext) {
+        use gpui::{Modifiers, MouseButton, point, px};
+        let src = "stack(\n  text(\"a\").for(4),\n)";
+        let (view, cx) = crate::tests::window(cx, "motion-typed", src);
+        cx.run_until_parked();
+        view.update_in(cx, |o, window, cx| {
+            window.focus(&o.focus);
+            (o.motion, o.mouse) = (true, true);
+            o.pick(o.tl.clips[0].z);
+            cx.notify();
+        });
+        let mut act = |name: &'static str, by: f32, keys: &str| {
+            cx.run_until_parked();
+            let at = cx.debug_bounds(name).unwrap_or_else(|| panic!("{name} is not on screen")).center();
+            cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+            cx.simulate_mouse_move(at + point(px(by), px(0.)), MouseButton::Left, Modifiers::default());
+            cx.simulate_mouse_up(at + point(px(by), px(0.)), MouseButton::Left, Modifiers::default());
+            cx.simulate_keystrokes(keys);
+            view.update(cx, |o, _| (o.lines.join("\n"), o.entry.is_some(), o.note.clone()))
+        };
+        let set = |to: &str| src.replace(".for(4)", &format!(".for(4){to}"));
+        assert!(act("value-scale", 0., "").1);
+        assert_eq!(act("value-scale", 1., "enter").0, src);
+        assert_eq!(act("value-scale", 0., "5 escape").0, src);
+        let (text, open, note) = act("value-scale", 0., "- enter");
+        assert_eq!(
+            (text.as_str(), open, note.as_str()),
+            (src, false, "scale needs a number, so it stays 1.00")
+        );
+        assert_eq!(act("value-scale", 0., "x cmd-a 0 . 4 5 backspace enter").0, set(".scale(0.4)"));
+        assert_eq!(act("value-scale", 0., "1 , 5 enter").0, set(".scale(1.5)"));
+        assert_eq!(act("value-scale", 0., "0 . 4 enter").0, set(".scale(0.4)"));
+        let (text, _, note) = act("value-scale", 0., "1 , 0 8 0 enter");
+        assert_eq!(
+            (text, note.as_str()),
+            (set(".scale(0.4)"), "1,080 could be 1080 or 1.080, so scale stays 0.40")
+        );
+        assert_eq!(act("value-scale", 0., "0 , 4 0 0 enter").0, set(".scale(0.4)"));
+        assert_eq!(act("value-opacity", 0., "7 enter").0, set(".scale(0.4).opacity(1)"));
+        assert_eq!(act("value-rotate", 0., "- 9 0").0, set(".scale(0.4).opacity(1)"));
+        assert_eq!(act("value-scale", 0., "escape").0, set(".scale(0.4).opacity(1).rotate(-90)"));
+        assert_eq!(act("value-scale", 10., "").0, set(".scale(0.5).opacity(1).rotate(-90)"));
     }
 
     // a list of keyframes in the script is read into separate keyframes and written back unchanged,

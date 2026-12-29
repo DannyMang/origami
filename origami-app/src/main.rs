@@ -12,6 +12,7 @@ mod edit;
 mod fade;
 mod feel;
 mod fold;
+mod frame;
 mod full;
 mod graph;
 mod input;
@@ -40,6 +41,7 @@ mod shelf;
 mod ship;
 mod site;
 mod stage;
+mod tracks;
 mod tune;
 mod view;
 mod voice;
@@ -108,6 +110,9 @@ struct Origami {
     drag: Option<(Grab, Clip, f64, f64)>,
     base: Vec<String>,
     sel: Option<u32>,
+    unpicked: bool,
+    follow: Option<(Option<u32>, Clip)>,
+    cuts: Vec<[(Vec<String>, Clip); 2]>,
     held: Option<f64>,
     push: Option<Pixels>,
     again: bool,
@@ -116,6 +121,7 @@ struct Origami {
     cursor: Option<(usize, usize)>,
     anchor: Option<(usize, usize)>,
     picking: Option<Point<Pixels>>,
+    press: Option<Point<Pixels>>,
     offers: (usize, Vec<complete::Offer>),
     pick: usize,
     slide: f32,
@@ -137,9 +143,11 @@ struct Origami {
     cord: Option<motion::Cord>,
     lift: f32,
     climb: (f32, f32),
+    tracks: tracks::Tracks,
     squash: f32,
     key: Option<(u32, &'static str, usize)>,
     slip: Option<motion::Slip>,
+    entry: Option<motion::Entry>,
     stage: Bounds<Pixels>,
     dense: f32,
     finding: Option<String>,
@@ -198,6 +206,9 @@ struct Origami {
     boot: Option<(Instant, bool)>,
     clash: bool,
     agreed: Vec<String>,
+    ours: Option<bool>,
+    known: usize,
+    loose: Vec<((u32, u32), Vec<String>)>,
     origin: Vec<String>,
     rifts: Vec<merge::Rift>,
     rifted: usize,
@@ -229,6 +240,7 @@ struct Origami {
     lost: Vec<u32>,
     landing: Option<(f64, bool)>,
     arrivals: (Vec<PathBuf>, Vec<Clip>),
+    falling: Vec<Vec<PathBuf>>,
     veiled: bool,
     outside: bool,
     trace: Option<Vec<(f64, f64)>>,
@@ -290,7 +302,21 @@ impl Origami {
     }
 
     fn under(&self) -> Vec<&Clip> {
-        self.tl.clips.iter().filter(|c| c.start <= self.t && self.t < c.end).collect()
+        self.tl.clips.iter().filter(|c| self.within(c)).collect()
+    }
+
+    fn like(&self, was: &Clip) -> u32 {
+        let near = |a: f64, b: f64| (a - b).abs() < 0.02;
+        let same = |c: &&Clip| {
+            let bare = clip::between(c);
+            c.z >= was.z && c.kind == was.kind && c.name() == was.name() && near(bare.start, was.start) && near(bare.end, was.end)
+        };
+        let found = self.tl.clips.iter().filter(same).min_by_key(|c| c.z);
+        found.map_or(was.z, |c| c.z)
+    }
+
+    fn within(&self, c: &Clip) -> bool {
+        c.start <= self.t + 1e-6 && self.t + 1e-6 < c.end
     }
 
     fn opened(&self) -> Option<&Clip> {
@@ -298,15 +324,20 @@ impl Origami {
     }
 
     fn focused(&self) -> Option<&Clip> {
-        let under = self.under();
+        let under = if self.unpicked { vec![] } else { self.under() };
         self.opened().or(under.get(self.layer.min(under.len().saturating_sub(1))).copied())
+    }
+
+    fn snapped(&self, t: f64) -> f64 {
+        (t.max(0.).min(self.end()) * self.fps() + 1e-6).round() / self.fps()
     }
 
     fn seek(&mut self, t: f64) {
         let was = self.t;
-        self.t = (t.max(0.).min(self.end()) * self.fps() + 1e-6).round() / self.fps();
+        self.t = self.snapped(t);
         self.back = self.t < was;
-        self.sel = self.sel.filter(|_| self.motion || self.web);
+        let held = self.motion || self.web || self.opened().is_some_and(|c| self.within(c));
+        (self.sel, self.unpicked) = (self.sel.filter(|_| held), false);
         self.sought = (!self.scrubbing).then(|| (Instant::now(), self.t != was));
         match self.scrubbing {
             _ if self.player.is_none() => {}
@@ -368,32 +399,20 @@ impl Origami {
         let (differs, read) = (disk != mine, read.ok());
         self.dirty &= !(self.fresh && mine.is_empty());
         if differs || self.fresh {
-            if (self.drag.is_some() || self.slip.is_some()) && !self.fresh && self.lines != self.base {
-                self.past.push(mem::take(&mut self.base));
-            }
-            (self.drag, self.slip, self.turning) = (None, None, None);
+            self.drop_drag();
+            self.ours = Some(false).filter(|_| !self.fresh);
         }
         if let (true, Some(text), Some(shelf)) = (self.dirty && differs, &read, &self.shelf) {
             shelf.put(text.clone(), Some("changed on disk".into()));
         }
         let held = !self.prefs.reload && differs && !self.fresh && disk != self.agreed;
         if self.dirty && !self.fresh && read.is_some() && self.prefs.merge && (self.prefs.reload || !self.rifts.is_empty()) {
-            let open = !self.rifts.is_empty();
-            let mine = if open { mem::take(&mut self.origin) } else { mine };
-            let (lines, rifts) = merge::merge(&self.agreed, &mine, &disk);
-            (self.clash, self.dirty, self.rifted) = (!rifts.is_empty(), lines != disk || !rifts.is_empty(), rifts.len());
-            if !open && lines != mine {
-                self.past.push(mine.clone());
-                self.future.clear();
-            }
-            match rifts.is_empty() {
-                true => self.agreed = disk,
-                false => self.origin = mine,
-            }
-            (self.lines, self.rifts) = (lines, rifts);
-            if let Some(first) = self.rifts.first().copied() {
-                self.reveal(first.0);
-            }
+            let mine = match self.rifts.is_empty() {
+                true => mine,
+                false => mem::take(&mut self.origin),
+            };
+            let base = mem::take(&mut self.agreed);
+            self.reconcile(base, mine, disk);
         } else if self.dirty || gone || held {
             (self.clash, self.dirty) = (differs && (gone || self.clash || disk != self.agreed), differs);
             if read.is_some() {
@@ -416,11 +435,13 @@ impl Origami {
         if fresh && self.prefs.fold {
             self.fold_all(true);
         }
+        let ours = if self.dirty { None } else { self.ours.take() }.map(|o| (o, self.lines.clone()));
+        let step = self.past.len();
         let (script, path) = (self.script.clone(), self.script.clone());
         let saved = cx.background_executor().spawn(async move { clock(&path) });
         let early = EARLY.lock().unwrap().take_if(|e| e.0 == script && e.1 == self.mtime);
         match early.as_ref().and_then(|e| e.2.try_recv().ok()) {
-            Some(tl) => self.took(tl, cx),
+            Some(tl) => self.heard(tl, ours.clone(), step, cx),
             None => self.reading = true,
         }
         let job = script.clone();
@@ -435,7 +456,7 @@ impl Origami {
                 let tl = eval.await;
                 this.update(cx, |this, cx| {
                     if this.script == script {
-                        this.took(tl, cx);
+                        this.heard(tl, ours, step, cx);
                     }
                 })?;
             }
@@ -452,6 +473,7 @@ impl Origami {
 
     fn took(&mut self, tl: anyhow::Result<Timeline>, cx: &mut Context<Self>) {
         self.reading = false;
+        let follow = self.follow.take();
         let unread = |e: &anyhow::Error| matches!(e.downcast_ref(), Some(origami_lang::Error::Unread { .. }));
         self.retry = tl.as_ref().err().filter(|e| unread(e)).map(|_| Instant::now());
         match tl {
@@ -469,9 +491,10 @@ impl Origami {
                     journal::log(&gone);
                     self.note = gone;
                 }
-                let sel = self.sel;
+                let kept = (self.sel, self.unpicked);
                 self.seek(self.t);
-                self.sel = sel;
+                (self.sel, self.unpicked) = kept;
+                self.sel = follow.filter(|f| f.0 == self.sel).map(|f| self.like(&f.1)).or(self.sel);
                 self.trail();
                 self.redraft(cx);
                 self.refresh(cx);
@@ -630,6 +653,10 @@ impl Origami {
                 .spawn(async move { preview.lock().unwrap().prime(&tl, t, size) })
                 .detach();
         }
+        if self.tl.clips.is_empty() && self.err.is_empty() && !self.reading {
+            self.shown = None;
+            return self.image.take().map(|old| cx.drop_image(old, None)).is_some();
+        }
         if self.sharp() {
             return false;
         }
@@ -739,6 +766,8 @@ impl Origami {
         if (mtime != self.mtime || again) && !self.reading {
             (self.mtime, self.retry) = (mtime, None);
             self.load(cx);
+        } else if !self.reading && self.drag.is_none() {
+            self.tracks.keep(&self.tl.clips, self.tl.fps.max(1) as f64, self.rev);
         }
     }
 
@@ -912,6 +941,9 @@ fn fresh(focus: FocusHandle, recent: Vec<PathBuf>) -> Origami {
         drag: None,
         base: vec![],
         sel: None,
+        unpicked: false,
+        follow: None,
+        cuts: vec![],
         held: None,
         push: None,
         again: false,
@@ -920,6 +952,7 @@ fn fresh(focus: FocusHandle, recent: Vec<PathBuf>) -> Origami {
         cursor: None,
         anchor: None,
         picking: None,
+        press: None,
         offers: (0, vec![]),
         pick: 0,
         slide: 0.,
@@ -941,9 +974,11 @@ fn fresh(focus: FocusHandle, recent: Vec<PathBuf>) -> Origami {
         cord: None,
         lift: 0.,
         climb: (0., 0.),
+        tracks: Default::default(),
         squash: 1.,
         key: None,
         slip: None,
+        entry: None,
         stage: Bounds::default(),
         dense: 1.,
         finding: None,
@@ -1002,6 +1037,9 @@ fn fresh(focus: FocusHandle, recent: Vec<PathBuf>) -> Origami {
         boot: None,
         clash: false,
         agreed: vec![],
+        ours: None,
+        known: 0,
+        loose: vec![],
         origin: vec![],
         rifts: vec![],
         rifted: 0,
@@ -1033,6 +1071,7 @@ fn fresh(focus: FocusHandle, recent: Vec<PathBuf>) -> Origami {
         lost: vec![],
         landing: None,
         arrivals: (vec![], vec![]),
+        falling: vec![],
         veiled: false,
         outside: false,
         trace: None,

@@ -29,22 +29,41 @@ pub const SIZES: [(u32, &str); 4] = [(0, "Timeline"), (2160, "4K"), (1080, "1080
 pub const CODECS: [(Codec, &str); 3] = [(Codec::H264, "H.264"), (Codec::Hevc, "HEVC"), (Codec::ProRes, "ProRes 422")];
 pub const GRADES: [(u8, &str); 3] = [(80, "High"), (70, "Standard"), (50, "Small")];
 
-fn bits(o: &Opts) -> f64 {
-    match (o.codec, o.quality) {
-        (Codec::ProRes, _) => 1.8,
-        (Codec::H264, 80) => 0.48,
-        (Codec::H264, 70) => 0.26,
-        (Codec::Hevc, 80) => 0.33,
-        (Codec::Hevc, 70) => 0.21,
-        _ => 0.08,
-    }
+const MEDIA: [&str; 14] = [
+    "mp4", "mov", "m4v", "mkv", "avi", "webm", "gif", "mp3", "wav", "m4a", "aac", "aif", "aiff", "flac",
+];
+
+fn most(o: &Opts, (w, h): (usize, usize), fps: u32, secs: f64) -> f64 {
+    let (bits, small) = match (o.codec, o.quality) {
+        (Codec::ProRes, _) => (2.6, 0.41),
+        (Codec::H264, 80) => (1.2, 0.25),
+        (Codec::H264, 70) => (0.74, 0.25),
+        (Codec::Hevc, 80) => (0.8, 0.25),
+        (Codec::Hevc, 70) => (0.45, 0.25),
+        _ => (0.23, 0.25),
+    };
+    let area = (w * h) as f64;
+    let sound = if o.audio { 256e3 } else { 0. };
+    (bits * (2e6 / area).max(1.).powf(small) * area * fps as f64 + sound) * secs / 8e6
+}
+
+fn upto(mb: f64) -> String {
+    let step = if mb < 10. { 1. } else { 5. * 10f64.powf(mb.log10().floor() - 1.) };
+    format!("up to {} MB", (mb / step).ceil() * step)
+}
+
+fn format(path: &Path) -> Option<String> {
+    let ext = path.extension()?.to_string_lossy().to_lowercase();
+    MEDIA.contains(&ext.as_str()).then_some(ext)
 }
 
 fn suffix(path: &Path, codec: Codec) -> PathBuf {
-    let film = path
-        .extension()
-        .is_some_and(|e| ["mp4", "mov"].iter().any(|k| e.eq_ignore_ascii_case(k)));
-    let mut name = if film { path.with_extension("") } else { path.to_path_buf() }.into_os_string();
+    let mut name = if format(path).is_some() {
+        path.with_extension("")
+    } else {
+        path.to_path_buf()
+    }
+    .into_os_string();
     name.push(if codec == Codec::ProRes { ".mov" } else { ".mp4" });
     name.into()
 }
@@ -195,6 +214,7 @@ impl Origami {
     }
 
     pub fn ask(&mut self) {
+        self.enact();
         if self.export.is_some() {
             return self.note = "an export is already running: wait for it to finish".into();
         }
@@ -353,6 +373,9 @@ impl Origami {
                 let _ = this.update(cx, |this, cx| {
                     if let Some(s) = &mut this.ship {
                         s.path = suffix(&path, s.opts.codec);
+                        if let Some(ext) = format(&path).filter(|e| Some(e) != format(&s.path).as_ref()) {
+                            this.note = format!("an export is a video, not .{ext}: it will be saved as {}", place(&s.path).0);
+                        }
                     }
                     cx.notify();
                 });
@@ -370,8 +393,7 @@ impl Origami {
             (true, Some(c)) => (c.start, c.end),
             _ => (0., tl.duration),
         };
-        let audio = if o.audio { 256e3 } else { 0. };
-        let mb = (bits(&o) * (w * h) as f64 * tl.fps as f64 + audio) * (to - from) / 8e6;
+        let size = upto(most(&o, (w, h), tl.fps, to - from));
         let name = place(&self.script).1;
         let file = place(&s.path).0;
         let head = format!(
@@ -501,7 +523,7 @@ impl Origami {
                     .flex()
                     .flex_col()
                     .gap(px(2.))
-                    .child(format!("\u{2248} {mb:.0} MB \u{b7} {w}\u{d7}{h} \u{b7} {}", stamp(to - from)))
+                    .child(format!("{size} \u{b7} {w}\u{d7}{h} \u{b7} {}", stamp(to - from)))
                     .child(hint("Remembered for this project")),
             )
             .child(
@@ -658,8 +680,63 @@ pub mod tests {
             ("cut v1.2.mp4", Codec::ProRes, "/a.b/cut v1.2.mov"),
             ("cut.MOV", Codec::Hevc, "/a.b/cut.mp4"),
             ("cut", Codec::ProRes, "/a.b/cut.mov"),
+            ("my podcast.mp3", Codec::H264, "/a.b/my podcast.mp4"),
         ] {
             assert_eq!(named(name, codec), Path::new(want));
+        }
+    }
+
+    // the size in the export box is one that detailed footage stays under, in small frames too, without going far over it,
+    // measured on films full of leaves, water and grass
+    #[test]
+    fn exports_stay_under_the_size_shown() {
+        let with = |codec, quality| Opts {
+            codec,
+            quality,
+            ..Opts::default()
+        };
+        for (o, size, secs, real) in [
+            (with(Codec::H264, 80), (640, 360), 23., 28.84),
+            (with(Codec::H264, 80), (1280, 720), 3.87, 14.06),
+            (with(Codec::H264, 80), (1920, 1080), 3., 26.2),
+            (with(Codec::H264, 70), (640, 360), 3., 3.28),
+            (with(Codec::Hevc, 80), (640, 360), 3., 3.57),
+            (with(Codec::Hevc, 50), (1920, 1080), 3., 3.15),
+            (with(Codec::ProRes, 80), (1920, 1080), 2., 38.),
+            (with(Codec::ProRes, 80), (640, 360), 2., 10.58),
+        ] {
+            let top = most(&o, size, 30, secs);
+            assert!(real <= top && top < real * 2., "{size:?}: {top} MB for {real}");
+        }
+        assert_eq!(
+            [6.2, 19.4, 40.9, 121., 1290.].map(upto).join(", "),
+            "up to 7 MB, up to 20 MB, up to 45 MB, up to 150 MB, up to 1500 MB"
+        );
+    }
+
+    // a name typed with the extension of a sound or another film format says what the export will be called instead
+    #[gpui::test]
+    fn other_formats_say_what_is_saved(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = crate::tests::window(cx, "ship-format", "color('#203040').for(1)");
+        let _ = fs::remove_file(view.update(cx, |o, _| o.kept()));
+        for (name, saved, says) in [
+            (
+                "my podcast.mp3",
+                "my podcast.mp4",
+                "an export is a video, not .mp3: it will be saved as my podcast.mp4",
+            ),
+            ("cut v1.2", "cut v1.2.mp4", ""),
+            ("trip.MP4", "trip.mp4", ""),
+        ] {
+            view.update(cx, |o, cx| {
+                o.note.clear();
+                o.ask();
+                o.locate(cx);
+            });
+            cx.simulate_new_path_selection(|dir| Some(dir.join(name)));
+            cx.run_until_parked();
+            let (path, note) = view.update(cx, |o, _| (o.ship.take().unwrap().path, o.note.clone()));
+            assert_eq!((place(&path).0.as_str(), note.as_str()), (saved, says));
         }
     }
 

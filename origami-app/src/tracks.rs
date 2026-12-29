@@ -1,0 +1,480 @@
+use origami_lang::{Clip, Kind, Val};
+use std::{
+    collections::{HashMap, HashSet, hash_map::DefaultHasher},
+    hash::{Hash, Hasher},
+};
+
+type Spot = [Option<usize>; 2];
+type Seat = (Spot, Spot);
+type Mark = (bool, u64, u64, [i64; 3]);
+type Rows = Vec<Vec<[f64; 2]>>;
+pub type Lanes<'a> = Vec<Vec<(&'a Clip, bool)>>;
+
+#[derive(Default)]
+pub struct Tracks {
+    last: Vec<(Mark, Seat)>,
+    seen: HashMap<u64, Vec<Seat>>,
+    rev: Option<usize>,
+}
+
+pub fn heard(c: &Clip) -> bool {
+    c.kind == Kind::Video && c.audio && c.gain > 0.
+}
+
+fn pictured(c: &Clip) -> bool {
+    c.video || matches!(c.kind, Kind::Camera | Kind::Light)
+}
+
+fn hash(of: impl Hash) -> u64 {
+    let mut h = DefaultHasher::new();
+    of.hash(&mut h);
+    h.finish()
+}
+
+fn worth(v: &Val) -> (u64, usize) {
+    match v {
+        Val::Fixed(v) => (v.to_bits(), 0),
+        Val::Frames(line, run, _) => (
+            hash(run.iter().step_by(run.len() / 8 + 1).map(|v| v.to_bits()).collect::<Vec<_>>()),
+            *line as usize,
+        ),
+    }
+}
+
+fn mark(c: &Clip) -> Mark {
+    let ms = |t: f64| (t * 1e3).round() as i64;
+    let place = c.pos.0.iter().chain(&c.pos.1).map(worth).collect::<Vec<_>>();
+    let look = (
+        worth(&c.opacity),
+        worth(&c.scale),
+        worth(&c.rotate),
+        place,
+        &c.color,
+        &c.blend,
+        c.size.to_bits(),
+    );
+    let sound = (heard(c), c.gain.to_bits(), c.speed.to_bits());
+    (
+        pictured(c),
+        hash((c.kind as u8, &c.src, &c.label)),
+        hash((look, sound)),
+        [c.start, c.end - c.start, c.src_in].map(ms),
+    )
+}
+
+fn part((pictured, name, look, [start, len, from]): Mark, level: usize) -> Mark {
+    match level {
+        0 => (pictured, name, look, [start, len, from]),
+        1 => (pictured, name, look, [0, len, from]),
+        2 => (pictured, name, 0, [0; 3]),
+        _ => (pictured, 0, 0, [start, len, 0]),
+    }
+}
+
+fn clash(a: [f64; 2], b: [f64; 2], frame: f64) -> bool {
+    let over = a[1].min(b[1]) - a[0].max(b[0]);
+    over > 1e-9 && over >= frame.min((a[1] - a[0]) / 2.).min((b[1] - b[0]) / 2.)
+}
+
+fn seat(rows: &mut Rows, c: &Clip, want: usize, frame: f64) -> usize {
+    let new = [c.start, c.end];
+    let free = |i: &usize| {
+        rows.get(*i).is_none_or(|row| {
+            let mut near = row[row.partition_point(|o| o[1] <= c.start)..].iter().take_while(|o| o[0] < c.end);
+            !near.any(|o| clash(*o, new, frame))
+        })
+    };
+    let lane = [want].into_iter().chain(0..).find(free).unwrap();
+    rows.resize(rows.len().max(lane + 1), vec![]);
+    let at = rows[lane].partition_point(|o| o[0] <= c.start);
+    rows[lane].insert(at, new);
+    lane
+}
+
+impl Tracks {
+    fn wants(&self, new: &[Mark]) -> Vec<(u8, Seat)> {
+        if let Some(seats) = self.seen.get(&hash(new)) {
+            return seats.iter().map(|s| (0, *s)).collect();
+        }
+        let (mut a, mut b): (Vec<usize>, Vec<usize>) = ((0..new.len()).collect(), (0..self.last.len()).collect());
+        let mut got: Vec<Option<(u8, Seat)>> = vec![None; new.len()];
+        for level in 0..4 {
+            let (mine, old) = (|i: usize| part(new[i], level), |j: usize| part(self.last[j].0, level));
+            let (n, short) = (a.len(), a.len().min(b.len()));
+            let head = match n == b.len() {
+                true => n,
+                false => (0..short).take_while(|k| mine(a[*k]) == old(b[*k])).count(),
+            };
+            let back = a[head..].iter().rev().zip(b[head..].iter().rev());
+            let tail = back.take_while(|(i, j)| mine(**i) == old(**j));
+            let mut pairs: Vec<(usize, usize)> = a[..head].iter().zip(&b[..head]).chain(tail).map(|(i, j)| (*i, *j)).collect();
+            pairs.retain(|(i, j)| mine(*i) == old(*j));
+            let taken: HashSet<usize> = pairs.iter().map(|p| p.1).collect();
+            b.retain(|j| !taken.contains(j));
+            pairs
+                .iter()
+                .for_each(|(i, j)| got[*i] = Some((level.min(2) as u8, self.last[*j].1)));
+            a.retain(|i| got[*i].is_none());
+            let mut free: HashMap<Mark, Vec<usize>> = HashMap::new();
+            b.iter().rev().for_each(|j| free.entry(old(*j)).or_default().push(*j));
+            for i in &a {
+                let from = free.get_mut(&mine(*i)).and_then(Vec::pop);
+                got[*i] = from.map(|j| (level.min(2) as u8, self.last[j].1));
+            }
+            a.retain(|i| got[*i].is_none());
+            b = free.into_values().flatten().collect();
+            b.sort_unstable();
+        }
+        let mut near: HashMap<Mark, Spot> = HashMap::new();
+        for (m, g) in new.iter().zip(&mut got) {
+            let name = part(*m, 2);
+            *g = g.or_else(|| near.get(&name).map(|s| (2, (*s, Spot::default()))));
+            near.extend(g.map(|g| (name, g.1.0)));
+        }
+        got.into_iter().map(|g| g.unwrap_or((3, Seat::default()))).collect()
+    }
+
+    fn seats(&self, clips: &[Clip], frame: f64) -> (Vec<(Mark, Seat)>, [Rows; 2]) {
+        let marks: Vec<Mark> = clips.iter().map(mark).collect();
+        let (mut wants, mut rows) = (self.wants(&marks), [vec![], vec![]]);
+        let linked = (0..clips.len()).filter(|i| heard(&clips[*i])).map(|i| (i, 1));
+        let mut order: Vec<(usize, usize)> = linked.chain((0..clips.len()).map(|i| (i, 0))).collect();
+        order.sort_by_key(|(i, k)| wants[*i].1.0[*k].map_or(3, |_| wants[*i].0));
+        for (i, k) in order {
+            let sound = k == 1 || !pictured(&clips[i]);
+            let (rank, (lane, home)) = &mut wants[i];
+            let want = if *rank == 1 { home[k] } else { lane[k] };
+            lane[k] = Some(seat(&mut rows[sound as usize], &clips[i], want.unwrap_or(0), frame));
+            home[k] = home[k].or(lane[k]);
+        }
+        (marks.into_iter().zip(wants.into_iter().map(|w| w.1)).collect(), rows)
+    }
+
+    pub fn keep(&mut self, clips: &[Clip], fps: f64, rev: usize) {
+        if self.rev == Some(rev) {
+            return;
+        }
+        (self.rev, self.last) = (Some(rev), self.seats(clips, 1. / fps - 1e-6).0);
+        if self.seen.len() > 200 {
+            self.seen.clear();
+        }
+        let (marks, seats): (Vec<Mark>, _) = self.last.iter().copied().unzip();
+        self.seen.insert(hash(marks), seats);
+    }
+
+    pub fn lay<'a>(&self, clips: &'a [Clip], linked: &'a [Clip], ghosts: impl Iterator<Item = &'a Clip>, fps: f64) -> [Lanes<'a>; 2] {
+        let frame = 1. / fps - 1e-6;
+        let (seats, mut rows) = self.seats(clips, frame);
+        let mut lanes: [Lanes; 2] = [vec![vec![]; rows[0].len()], vec![vec![]; rows[1].len()]];
+        let sources = clips.iter().zip(&seats).filter(|(c, _)| heard(c));
+        for (c, (_, (_, (lane, _)))) in linked.iter().zip(sources) {
+            lanes[1][lane[1].unwrap()].push((c, false));
+        }
+        for (c, (_, (lane, _))) in clips.iter().zip(&seats) {
+            lanes[!pictured(c) as usize][lane[0].unwrap()].push((c, false));
+        }
+        for c in ghosts {
+            let k = !pictured(c) as usize;
+            let lane = seat(&mut rows[k], c, 0, frame);
+            lanes[k].resize(rows[k].len(), vec![]);
+            lanes[k][lane].push((c, true));
+        }
+        lanes
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Origami, tests};
+    use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px, size};
+
+    fn open<'a>(cx: &'a mut TestAppContext, name: &str, src: &str) -> (Entity<Origami>, &'a mut VisualTestContext) {
+        let path = tests::scratch(name).join("edit.js");
+        tests::film(
+            &path.with_file_name("a.mp4"),
+            "color=red:s=64x36:r=30:d=2",
+            &["-f", "lavfi", "-i", "sine=d=2"],
+        );
+        tests::film(&path.with_file_name("voice.wav"), "sine=d=4", &[]);
+        std::fs::write(&path, src).unwrap();
+        let (view, cx) = tests::shown(cx, false, |app, cx| app.open(path, cx));
+        cx.simulate_resize(size(px(1512.), px(900.)));
+        tests::settle(&view, cx);
+        (view, cx)
+    }
+
+    fn rows(view: &Entity<Origami>, cx: &mut VisualTestContext) -> Vec<Vec<i32>> {
+        let spots = view.update_in(cx, |o, window, _| {
+            let x = |t: f64| px(o.lead() + ((t - o.pan) / o.per_px(window)) as f32);
+            o.tl.clips.iter().map(|c| (c.z, x((c.start + c.end) / 2.))).collect::<Vec<_>>()
+        });
+        let mut found = vec![vec![]; spots.len()];
+        for (i, (z, x)) in spots.into_iter().enumerate() {
+            for y in (690..870).step_by(10) {
+                cx.simulate_mouse_down(point(x, px(y as f32)), MouseButton::Left, Modifiers::default());
+                let held = view.update(cx, |o, _| o.drag.as_ref().map(|d| d.1.z));
+                cx.simulate_mouse_up(point(x, px(y as f32)), MouseButton::Left, Modifiers::default());
+                if held == Some(z) {
+                    found[i].push(y);
+                }
+            }
+        }
+        found
+    }
+
+    fn act(view: &Entity<Origami>, cx: &mut VisualTestContext, z: u32, t: f64, f: impl FnOnce(&mut Origami)) -> Vec<Vec<i32>> {
+        view.update(cx, |o, _| {
+            (o.sel, o.t) = (Some(z), t);
+            f(o);
+        });
+        tests::settle(view, cx);
+        rows(view, cx)
+    }
+
+    // clips dropped end to end share a track even when the drop is a few milliseconds early,
+    // and splitting one keeps both halves and every other clip where they were
+    #[gpui::test]
+    fn touching_clips_share_a_track(cx: &mut TestAppContext) {
+        let src = "stack(\n  color('#111').for(6),\n  color('#222').for(8).at(5.99),\n  color('#333').for(10).at(13.96),\n)";
+        let (view, cx) = open(cx, "tracks-touch", src);
+        let was = rows(&view, cx);
+        assert!(!was[0].is_empty() && was.iter().all(|r| *r == was[0]), "{was:?}");
+        let now = act(&view, cx, 1, 9., |o| o.split());
+        assert!(now.len() == 4 && now.iter().all(|r| *r == was[0]), "{now:?}");
+    }
+
+    // splitting, trimming, moving or deleting a clip never moves another one to a different track, and undo puts all back
+    #[gpui::test]
+    fn edits_leave_other_tracks_alone(cx: &mut TestAppContext) {
+        let src = "stack(\n  color('#111').for(6),\n  color('#222').for(6).at(4),\n  color('#333').for(4).at(12),\n)";
+        let (view, cx) = open(cx, "tracks-still", src);
+        let was = rows(&view, cx);
+        assert!(was[0] == was[2] && was[0] != was[1] && !was[1].is_empty(), "{was:?}");
+        let cut = act(&view, cx, 1, 8., |o| o.split());
+        assert_eq!(cut, [&was[0], &was[1], &was[1], &was[2]].map(Vec::clone));
+        assert_eq!(act(&view, cx, 0, 0., |o| o.undo()), was);
+        let line = |i: usize, to: &'static str| move |o: &mut Origami| o.change(|o| o.lines[i] = to.into());
+        assert_eq!(act(&view, cx, 0, 0., line(1, "  color('#111').for(3),")), was);
+        assert_eq!(act(&view, cx, 0, 0., line(1, "  color('#111').for(3).at(0.5),")), was);
+        assert_eq!(act(&view, cx, 0, 0., line(1, "")), was[1..]);
+        assert_eq!(act(&view, cx, 0, 0., |o| o.undo()), was);
+    }
+
+    // a voice-over split past the end of the sound above it keeps both halves on its track
+    #[gpui::test]
+    fn split_sound_keeps_its_track(cx: &mut TestAppContext) {
+        let src = "stack(\n  video('a.mp4'),\n  sound('voice.wav'),\n)";
+        let (view, cx) = open(cx, "tracks-sound", src);
+        let was = rows(&view, cx);
+        let now = act(&view, cx, 1, 3., |o| o.split());
+        assert_eq!(now, [&was[0], &was[1], &was[1]].map(Vec::clone));
+    }
+
+    // adding a video with sound leaves a voice-over that was there on its track
+    #[gpui::test]
+    fn new_sound_goes_below(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, "tracks-below", "stack(\n  sound('voice.wav'),\n)");
+        view.update(cx, |o, _| o.change(|o| o.lines.insert(2, "  video('a.mp4').at(1),".into())));
+        tests::settle(&view, cx);
+        view.update(cx, |o, _| {
+            let linked: Vec<_> = o.tl.clips.iter().filter(|c| super::heard(c)).cloned().collect();
+            let [_, audio] = o.tracks.lay(&o.tl.clips, &linked, [].iter(), 30.);
+            let names: Vec<_> = audio.iter().map(|l| &*l[0].0.label).collect();
+            assert_eq!(names, ["voice", "a"]);
+        });
+    }
+
+    // of two copies of one file on top of each other, moving, trimming or deleting the lower one leaves the upper one alone,
+    // also when they come from a loop or lines are added above them
+    #[gpui::test]
+    fn stacked_copies_keep_their_tracks(cx: &mut TestAppContext) {
+        let dim = "stack(\n  video('a.mp4').opacity(0.5),\n  video('a.mp4'),\n  text('end').for(1).at(9),\n)";
+        let (view, cx) = open(cx, "tracks-copies", dim);
+        let write = |cx: &mut VisualTestContext, src: &str| {
+            let lines = src.lines().map(String::from).collect();
+            view.update(cx, |o, _| o.change(|o| o.lines = lines));
+            tests::settle(&view, cx);
+            view.update(cx, |o, _| {
+                let [video, _] = o.tracks.lay(&o.tl.clips, &[], [].iter(), 30.);
+                let on = |z: u32| video.iter().position(|l| l.iter().any(|c| c.0.z == z)).unwrap();
+                o.tl.clips.iter().map(|c| on(c.z)).collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(write(cx, dim), [0, 1, 0]);
+        for lower in ["video('a.mp4').opacity(0.5).at(2)", "video('a.mp4').opacity(0.5).trim(0, 1)"] {
+            assert_eq!(write(cx, &dim.replace("video('a.mp4').opacity(0.5)", lower)), [0, 1, 0]);
+            assert_eq!(
+                write(
+                    cx,
+                    &format!("// one\n// two\n{}", dim.replace("video('a.mp4').opacity(0.5)", lower))
+                ),
+                [0, 1, 0]
+            );
+            assert_eq!(write(cx, dim), [0, 1, 0]);
+        }
+        assert_eq!(write(cx, &dim.replace("  video('a.mp4').opacity(0.5),\n", "")), [1, 0]);
+        assert_eq!(write(cx, dim), [0, 1, 0]);
+        let twins = dim.replace(".opacity(0.5)", "");
+        assert_eq!(write(cx, &twins), [0, 1, 0]);
+        assert_eq!(write(cx, &twins.replacen("video('a.mp4')", "video('a.mp4').at(3)", 1)), [0, 1, 0]);
+        let looped = "stack(...[0, 0, 0].map((at, i) => video('a.mp4').at(at)))";
+        assert_eq!(write(cx, looped), [0, 1, 2]);
+        assert_eq!(write(cx, &looped.replace("0, 0, 0", "3, 0, 5")), [0, 1, 2]);
+        assert_eq!(write(cx, &format!("// one\n{}", looped.replace("0, 0, 0", "3, 0, 5"))), [0, 1, 2]);
+    }
+
+    // unmuting a video finds its sound a free track and leaves the voice-over where it was
+    #[gpui::test]
+    fn unmuting_moves_no_other_sound(cx: &mut TestAppContext) {
+        let quiet = "stack(\n  video('a.mp4').volume(0),\n  sound('voice.wav'),\n)";
+        let (view, cx) = open(cx, "tracks-unmute", quiet);
+        for (src, want) in [
+            (quiet.replace("volume(0)", "volume(1)"), vec!["voice", "a"]),
+            (quiet.into(), vec!["voice"]),
+            (quiet.replace("volume(0)", "volume(0.5)"), vec!["voice", "a"]),
+        ] {
+            view.update(cx, |o, _| o.change(|o| o.lines = src.lines().map(String::from).collect()));
+            tests::settle(&view, cx);
+            view.update(cx, |o, _| {
+                let linked: Vec<_> = o.tl.clips.iter().filter(|c| super::heard(c)).cloned().collect();
+                let [_, audio] = o.tracks.lay(&o.tl.clips, &linked, [].iter(), 30.);
+                assert_eq!(audio.iter().map(|l| &*l[0].0.label).collect::<Vec<_>>(), want);
+            });
+        }
+    }
+
+    // trimming a clip that is looped thousands of times costs about twice as much for twice the copies
+    #[test]
+    fn long_loops_stay_quick() {
+        let path = tests::scratch("tracks-loop").join("edit.js");
+        let took = |n: usize| {
+            let made = |len: f64| {
+                std::fs::write(
+                    &path,
+                    format!("stack(...Array.from({{ length: {n} }}, (_, i) => text('a').for({len}).at(i)))"),
+                )
+                .unwrap();
+                origami_lang::eval(&path, false, origami_engine::footprint).unwrap().clips
+            };
+            let (was, now) = (made(1.), made(0.8));
+            let mut tracks = super::Tracks::default();
+            tracks.keep(&was, 30., 1);
+            let at = tests::spent();
+            assert_eq!(tracks.lay(&now, &[], [].iter(), 30.)[0].len(), 1);
+            tests::spent() - at
+        };
+        let (few, many) = (took(1000), took(8000));
+        assert!(many < few.max(0.001) * 24., "{few} {many}");
+    }
+
+    // a clip dragged over its neighbour is the only one to change track, and it goes back once it is clear or undone
+    #[gpui::test]
+    fn dragged_clips_come_back(cx: &mut TestAppContext) {
+        let src = "stack(\n  color('#111').for(2),\n  color('#222').for(4).at(5),\n  color('#333').for(1).at(11),\n)";
+        let (view, cx) = open(cx, "tracks-drag", src);
+        let was = rows(&view, cx);
+        let drag = |cx: &mut VisualTestContext, y: i32, times: &[f64]| {
+            let (from, per) = view.update_in(cx, |o, window, _| (o.lead(), o.per_px(window)));
+            let at = |t: f64| point(px(from + (t / per) as f32), px(y as f32));
+            cx.simulate_mouse_down(at(times[0]), MouseButton::Left, Modifiers::default());
+            for t in &times[1..] {
+                cx.simulate_mouse_move(at(*t), MouseButton::Left, Modifiers::default());
+                tests::settle(&view, cx);
+            }
+            cx.simulate_mouse_up(at(times[times.len() - 1]), MouseButton::Left, Modifiers::default());
+            tests::settle(&view, cx);
+            rows(&view, cx)
+        };
+        let over = drag(cx, was[0][1], &[1., 3., 5.]);
+        assert!(over[0] != over[1] && over[1] == over[2] && over[0][0] < over[1][0], "{over:?}");
+        assert_eq!(drag(cx, over[0][1], &[5., 4., 1.]), was);
+        assert_eq!(drag(cx, was[0][1], &[1., 4., 7., 10.]), was);
+        assert_eq!(act(&view, cx, 0, 0., |o| o.undo()), was);
+        assert_eq!(act(&view, cx, 0, 0., |o| o.undo()), over);
+        assert_eq!(act(&view, cx, 0, 0., |o| o.undo()), was);
+    }
+
+    // a script edited by hand or by an agent, with lines added above or a clip renamed, leaves clips on their tracks
+    #[gpui::test]
+    fn script_edits_keep_tracks(cx: &mut TestAppContext) {
+        let whole = "const one = color('#111').for(4)\nconst two = color('#222').for(4)\nconst three = color('#333').for(2)\nstack(\n  one,\n  two.at(2),\n  three.at(7),\n)";
+        let (view, cx) = open(cx, "tracks-script", whole);
+        let write = |cx: &mut VisualTestContext, src: String| {
+            let path = view.update(cx, |o, _| o.script.clone());
+            std::fs::write(&path, src).unwrap();
+            tests::settle(&view, cx);
+            rows(&view, cx)
+        };
+        let was = rows(&view, cx);
+        assert!(was[0] == was[2] && was[0] != was[1], "{was:?}");
+        let apart = whole.replacen("for(4)", "for(1)", 1);
+        assert_eq!(write(cx, apart.clone()), was);
+        assert_eq!(write(cx, format!("// notes\nconst gap = 1\n\n{apart}")), was);
+        assert_eq!(write(cx, apart.replace("two", "title")), was);
+    }
+
+    // an empty track goes when it is the last one, is filled by the next new clip otherwise,
+    // and hundreds of edits never leave more tracks than twice what the clips needed at once
+    #[test]
+    fn empty_tracks_are_used_again() {
+        let path = tests::scratch("tracks-long").join("edit.js");
+        let mut tracks = super::Tracks::default();
+        let mut lay = |rev: usize, items: &[(usize, f64, f64)]| {
+            let item = |(n, at, len): &(usize, f64, f64)| format!("text('{n}').for({len}).at({at})");
+            let src = items.iter().map(item).collect::<Vec<_>>().join(", ");
+            std::fs::write(&path, format!("stack({src})")).unwrap();
+            let clips = origami_lang::eval(&path, false, origami_engine::footprint).unwrap().clips;
+            tracks.keep(&clips, 30., rev);
+            let [lanes, _] = tracks.lay(&clips, &[], [].iter(), 30.);
+            let names = |l: &Vec<(&origami_lang::Clip, bool)>| l.iter().map(|c| c.0.label.clone()).collect::<String>();
+            lanes.iter().map(names).collect::<Vec<_>>()
+        };
+        let (a, b, c) = ((1, 0., 4.), (2, 2., 4.), (3, 1., 2.));
+        assert_eq!(lay(1, &[a, b]), ["1", "2"]);
+        assert_eq!(lay(2, &[b]), ["", "2"]);
+        assert_eq!(lay(3, &[b, c]), ["3", "2"]);
+        assert_eq!(lay(4, &[c]), ["3"]);
+        let (mut items, mut seed, mut most): (Vec<(usize, f64, f64)>, usize, usize) = (vec![], 7, 0);
+        for rev in 5..400 {
+            let mut roll = |n: usize| {
+                seed = (seed * 1103515245 + 12345) % (1 << 31);
+                (seed >> 8) % n
+            };
+            let i = roll(items.len().max(1));
+            match (items.len(), roll(4)) {
+                (n, 0) if n > 4 => drop(items.remove(i)),
+                (n, 1 | 2) if n > 4 => items[i].1 = roll(20) as f64,
+                (n, _) if n < 12 => items.push((rev, roll(20) as f64, 1. + roll(5) as f64)),
+                _ => items[i].2 = 1. + roll(5) as f64,
+            }
+            let busy = |t: f64| items.iter().filter(|x| x.1 < t && t < x.1 + x.2).count();
+            most = (0..60).map(|t| busy(t as f64 / 2. + 0.25)).max().unwrap().max(most);
+            let n = lay(rev, &items).len();
+            assert!(n <= 2 * most, "{n} {most}");
+        }
+    }
+
+    // a file held over the timeline previews on the first free track of its kind, or on a new one when none is free
+    #[test]
+    fn held_files_take_the_first_free_track() {
+        let path = tests::scratch("tracks-held").join("edit.js");
+        std::fs::write(&path, "color('#000').for(1)").unwrap();
+        let base = origami_lang::eval(&path, false, origami_engine::footprint).unwrap().clips[0].clone();
+        let at = |video: bool, start: f64, end: f64| origami_lang::Clip {
+            kind: if video {
+                origami_lang::Kind::Video
+            } else {
+                origami_lang::Kind::Sound
+            },
+            video,
+            start,
+            end,
+            ..base.clone()
+        };
+        let real = [at(false, 0., 3.), at(true, 0., 3.)];
+        let held = [at(false, 3.5, 5.), at(false, 1., 3.), at(true, 1., 2.)];
+        let lanes = super::Tracks::default().lay(&real, &[], held.iter(), 30.);
+        let shape = lanes.map(|l| l.iter().map(|l| l.iter().map(|c| c.1).collect()).collect::<Vec<Vec<bool>>>());
+        assert_eq!(shape, [[vec![false], vec![true]], [vec![false, true], vec![true]]]);
+    }
+}

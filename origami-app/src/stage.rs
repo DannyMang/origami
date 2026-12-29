@@ -138,6 +138,16 @@ impl Origami {
         move |(x, y)| ((cx + x * cos - y * sin) / w, (cy + x * sin + y * cos) / h)
     }
 
+    pub fn carried(&self, c: &Clip) -> impl Fn((f64, f64)) -> (f64, f64) + use<> {
+        let still = Clip {
+            pos: (None, None),
+            ..c.clone()
+        };
+        let ((w, h), (cx, cy)) = ((self.tl.size.0 as f64, self.tl.size.1 as f64), self.quad(&still).0);
+        let (turn, by) = (self.turned(c), c.scale.at(self.frame(c) as usize));
+        move |(x, y)| turn(((x * w - cx) * by, (y * h - cy) * by))
+    }
+
     pub fn hit(&self, at: Point<Pixels>) -> Option<Clip> {
         let (x, y) = share(self.sheet(), at);
         let at = (x * self.tl.size.0 as f64, y * self.tl.size.1 as f64);
@@ -170,7 +180,7 @@ impl Origami {
     }
 
     pub fn marks(&self) -> Option<Marks> {
-        let c = self.opened().filter(|c| loose(c) && c.start <= self.t && self.t < c.end)?;
+        let c = self.opened().filter(|c| loose(c) && self.within(c))?;
         let ((w, h), (len, fps)) = ((self.tl.size.0 as f64, self.tl.size.1 as f64), (cut(c).1, self.fps()));
         if c.depth.is_some() {
             return Some(Marks {
@@ -237,6 +247,185 @@ mod tests {
         assert!(inside(tilted, (30., 30.)) && !inside(tilted, (30., -30.)));
         let leaning = [(10., 10.), (90., 30.), (80., 70.), (0., 50.)];
         assert!(within(leaning, (45., 40.)) && !within(leaning, (80., 15.)) && !within(leaning, (5., 60.)));
+    }
+
+    // the selected clip stays selected while the playhead moves inside it, so a split cuts that clip and not another one
+    // there, and it is let go when the playhead leaves it or j and k choose a track
+    #[gpui::test]
+    fn moving_the_playhead_keeps_the_clip(cx: &mut gpui::TestAppContext) {
+        let src = "stack(\n  color(\"#ffffff\").for(9),\n  text(\"a\").at(1).for(3),\n)";
+        let (view, cx) = crate::tests::window(cx, "stage-held", src);
+        cx.run_until_parked();
+        view.update_in(cx, |o, window, _| {
+            window.focus(&o.focus);
+            o.mouse = false;
+            o.seek(1.);
+            o.sel = Some(0);
+            o.step(15.);
+            assert_eq!((o.sel, o.focused().map(|c| c.z)), (Some(0), Some(0)));
+            o.sel = Some(1);
+            o.step(15.);
+            assert_eq!((o.sel, o.focused().map(|c| c.z)), (Some(1), Some(1)));
+        });
+        cx.simulate_keystrokes("j");
+        view.update(cx, |o, _| {
+            assert_eq!((o.sel, o.focused().map(|c| c.z)), (None, Some(0)));
+            o.sel = Some(1);
+            o.split();
+            assert!(
+                o.lines
+                    .join("\n")
+                    .contains("text(\"a\").at(1).for(1),\n  text(\"a\").at(2).for(2),"),
+                "{:?}",
+                o.lines
+            );
+        });
+        crate::tests::settle(&view, cx);
+        view.update_in(cx, |o, _, cx| {
+            assert_eq!(o.sel.map(|z| (z, o.tl.clips[z as usize].start)), Some((2, 2.)));
+            o.delete(cx);
+        });
+        crate::tests::settle(&view, cx);
+        view.update(cx, |o, _| {
+            assert_eq!(o.lines.join("\n"), src.replace(".for(3)", ".for(1)"));
+            o.sel = Some(1);
+            o.seek(5.);
+            assert_eq!(o.sel, None);
+        });
+    }
+
+    // a split selects the second half on any frame, also one that falls between two decimals, and undoing it selects the
+    // clip that was split, not the one after it
+    #[gpui::test]
+    fn split_halves_stay_picked(cx: &mut gpui::TestAppContext) {
+        let src = "stack(\n  color(\"#fff\").for(9),\n  text(\"a\").for(9),\n  text(\"b\").for(9),\n)";
+        for frame in [20., 21., 22., 60.] {
+            let (view, cx) = crate::tests::window(cx, "stage-halves", src);
+            cx.run_until_parked();
+            view.update(cx, |o, _| {
+                o.seek(frame / 30.);
+                o.sel = Some(1);
+                o.split();
+            });
+            let picked = |cx: &mut gpui::VisualTestContext| {
+                crate::tests::settle(&view, cx);
+                view.update(cx, |o, _| (o.sel, o.opened().map(|c| (c.start * 30.).round())))
+            };
+            assert_eq!(picked(cx), (Some(2), Some(frame)));
+            view.update(cx, |o, _| o.undo());
+            assert_eq!(picked(cx), (Some(1), Some(0.)));
+            view.update(cx, |o, _| o.redo());
+            assert_eq!(picked(cx), (Some(2), Some(frame)));
+            view.update(cx, |o, _| (o.sel, o.t) = (Some(3), 0.));
+            view.update(cx, |o, _| o.undo());
+            assert_eq!(picked(cx), (Some(1), Some(0.)));
+            view.update(cx, |o, cx| o.delete(cx));
+            assert_eq!(
+                view.update(cx, |o, _| o.lines.join("\n")),
+                src.replace("  text(\"a\").for(9),\n", "")
+            );
+        }
+    }
+
+    // the second half is found by its name and time: behind a matte, and after another edit before the script is read again
+    #[gpui::test]
+    fn split_halves_are_found_by_name(cx: &mut gpui::TestAppContext) {
+        let src = "const m = rect(90, 90)\nstack(\n  text(\"a\").for(9)MATTE,\n  text(\"b\").for(9),\n  text(\"c\").for(9),\n)";
+        for (matte, gone) in [("", false), ("", true), (".matte(m)", false)] {
+            let (view, cx) = crate::tests::window(cx, "stage-named", &src.replace("MATTE", matte));
+            cx.run_until_parked();
+            view.update(cx, |o, cx| {
+                o.seek(2. / 3.);
+                o.sel = o.tl.clips.iter().find(|c| c.name() == "a").map(|c| c.z);
+                o.split();
+                if gone {
+                    o.delete(cx);
+                }
+            });
+            crate::tests::settle(&view, cx);
+            let picked = |o: &Origami| o.opened().map(|c| (c.name(), (c.start * 30.).round()));
+            view.update(cx, |o, _| {
+                assert_eq!(picked(o), Some(("a".into(), 20.)), "{matte} {gone}");
+                assert!(o.marks().is_some());
+                o.undo();
+                if gone {
+                    o.undo();
+                }
+            });
+            crate::tests::settle(&view, cx);
+            view.update(cx, |o, _| assert_eq!(picked(o), Some(("a".into(), 0.)), "{matte} {gone}"));
+        }
+    }
+
+    // pieces with one name: undoing a split near the end of the first selects that piece, not the short one after it, and
+    // undoing a long move keeps the piece that was moved
+    #[gpui::test]
+    fn pieces_of_one_name_stay_apart(cx: &mut gpui::TestAppContext) {
+        let src = "const t = text(\"t\")\nstack(\n  t.for(10),\n  t.for(1).at(10),\n)";
+        let (view, cx) = crate::tests::window(cx, "stage-pieces", src);
+        cx.run_until_parked();
+        let picked = |cx: &mut gpui::VisualTestContext| {
+            crate::tests::settle(&view, cx);
+            view.update(cx, |o, _| o.opened().map(|c| (c.start.round(), c.end.round())))
+        };
+        view.update(cx, |o, _| {
+            o.seek(9.);
+            o.sel = Some(0);
+            o.split();
+        });
+        assert_eq!(picked(cx), Some((9., 10.)));
+        view.update(cx, |o, _| o.undo());
+        assert_eq!(picked(cx), Some((0., 10.)));
+        view.update(cx, |o, _| {
+            o.sel = Some(1);
+            o.change(|o| o.lines[3] = "  t.for(1).at(1),".into());
+        });
+        assert_eq!(picked(cx), Some((1., 2.)));
+        view.update(cx, |o, _| o.undo());
+        assert_eq!(picked(cx), Some((10., 11.)));
+    }
+
+    // of two layers with one name and the same times, splitting the upper one selects its own second half, and a dissolve on
+    // the clip does not hide the half
+    #[gpui::test]
+    fn halves_stay_on_their_layer(cx: &mut gpui::TestAppContext) {
+        let layers = "stack(\n  rect(90, 90).for(9),\n  rect(40, 40).for(9),\n)";
+        let joined = "cat(\n  color(\"#111\").for(9),\n  dissolve(1),\n  color(\"#222\").for(9),\n)";
+        for (src, picks) in [(layers, vec![(0, 1), (2, 3)]), (joined, vec![(0, 1)])] {
+            let (view, cx) = crate::tests::window(cx, "stage-layers", src);
+            cx.run_until_parked();
+            for (z, want) in picks {
+                view.update(cx, |o, _| {
+                    o.seek(4.);
+                    o.sel = Some(z);
+                    o.split();
+                    assert_eq!(o.note, "");
+                });
+                crate::tests::settle(&view, cx);
+                assert_eq!(view.update(cx, |o, _| o.sel), Some(want), "{src}");
+            }
+        }
+    }
+
+    // a click on an empty part of the picture plays and stops, and a drag that misses a clip's box does neither
+    #[gpui::test]
+    fn missed_drags_do_not_play(cx: &mut gpui::TestAppContext) {
+        use gpui::{Modifiers, MouseButton};
+        let (view, cx) = crate::tests::window(cx, "stage-press", "stack(\n  color(\"#ffffff\").for(5),\n)");
+        cx.run_until_parked();
+        let at = view.update(cx, |o, cx| {
+            o.mouse = true;
+            cx.notify();
+            o.sheet().center()
+        });
+        cx.run_until_parked();
+        for (by, plays) in [(40., false), (0., true), (40., true), (1., false)] {
+            let to = at + point(px(by), px(0.));
+            cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+            cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
+            cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+            assert_eq!(view.update(cx, |o, _| o.player.is_some()), plays, "{by}");
+        }
     }
 
     // a clip dragged in the preview cannot be dropped completely outside the frame

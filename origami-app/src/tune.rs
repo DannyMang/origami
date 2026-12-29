@@ -6,19 +6,58 @@ use crate::{
 };
 use gpui::{Context, Div, div, prelude::*, px, rgb};
 
+fn quoted(s: &[u8], open: usize) -> usize {
+    let mut i = open + 1;
+    while i < s.len() && s[i] != s[open] && (s[i] != b'\n' || s[open] == b'`') {
+        i = match s[i..] {
+            [b'\\', ..] => i + 2,
+            [b'$', b'{', ..] if s[open] == b'`' => held(s, i + 2),
+            _ => i + 1,
+        };
+    }
+    i.min(s.len())
+}
+
+fn held(s: &[u8], mut i: usize) -> usize {
+    let mut depth = 1;
+    while i < s.len() && depth > 0 {
+        match s[i] {
+            b'"' | b'\'' | b'`' => i = quoted(s, i),
+            b'/' => i = pattern(s, s, i).unwrap_or(i),
+            b'{' => depth += 1,
+            b'}' => depth -= 1,
+            _ => {}
+        }
+        i += 1;
+    }
+    i
+}
+
+fn pattern(s: &[u8], code: &[u8], open: usize) -> Option<usize> {
+    let before = code[..open].trim_ascii_end();
+    let starts = before.last().is_none_or(|c| b"(,=:[!&|?{;+-*%<>~^".contains(c)) || before.ends_with(b"return");
+    let (mut set, mut i) = (false, open + 1);
+    while starts && i < s.len() && s[i] != b'\n' {
+        match s[i] {
+            b'/' if !set => return Some(i),
+            b'\\' => i += 1,
+            b'[' => set = true,
+            b']' => set = false,
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
 pub fn blank(text: &str) -> String {
     let (s, mut out, mut i) = (text.as_bytes(), text.as_bytes().to_vec(), 0);
     while i < s.len() {
         let (a, b, next) = match (s[i], s.get(i + 1)) {
             (b'/', Some(b'/')) => (i, text[i..].find('\n').map_or(s.len(), |n| i + n), 0),
             (b'/', Some(b'*')) => (i, text[i + 2..].find("*/").map_or(s.len(), |n| i + n + 4), 0),
-            (q @ (b'"' | b'\'' | b'`'), _) => {
-                let mut j = i + 1;
-                while j < s.len() && s[j] != q {
-                    j += 1 + (s[j] == b'\\') as usize;
-                }
-                (i + 1, j.min(s.len()), 1)
-            }
+            (b'"' | b'\'' | b'`', _) => (i + 1, quoted(s, i), 1),
+            (b'/', _) if let Some(end) = pattern(s, &out, i) => (i + 1, end, 1),
             _ => (i, i, 1),
         };
         out[a..b].iter_mut().filter(|c| **c != b'\n').for_each(|c| *c = b' ');
@@ -41,8 +80,8 @@ fn trim(code: &str, (a, b): (usize, usize)) -> (usize, usize) {
     (from, from + s.trim().len())
 }
 
-pub fn tuned(text: &str, to: &str) -> Option<String> {
-    let (code, pick) = (blank(text), Some(format!("preview: \"{to}\"")).filter(|_| to != "auto"));
+pub fn tuned(text: &str, name: &str, to: Option<&str>) -> Option<String> {
+    let code = blank(text);
     let word = |c: char| c.is_alphanumeric() || "_$.".contains(c);
     let mut calls = vec![];
     for (i, _) in code.match_indices("settings") {
@@ -57,7 +96,9 @@ pub fn tuned(text: &str, to: &str) -> Option<String> {
         } else {
             0
         };
-        return Some(pick.map_or(text.into(), |p| format!("{}settings({{ {p} }})\n{}", &text[..head], &text[head..])));
+        return Some(to.map_or(text.into(), |to| {
+            format!("{}settings({{ {name}: {to} }})\n{}", &text[..head], &text[head..])
+        }));
     };
     let parse = |&(_, open, close): &(usize, usize, usize)| {
         let (lb, rb) = trim(&code, (open + 1, close));
@@ -77,16 +118,16 @@ pub fn tuned(text: &str, to: &str) -> Option<String> {
     let key = |(a, b): (usize, usize)| {
         let colon = code[a..b].find(':').map(|n| a + n);
         let (ka, kb) = trim(&code, (a, colon.unwrap_or(b)));
-        (text[ka..kb].trim_matches(['[', ']', '"', '\'', '`']) == "preview", colon)
+        (text[ka..kb].trim_matches(['[', ']', '"', '\'', '`']) == name, colon)
     };
     let keyed = |c: &&(usize, usize, usize)| parse(c).is_some_and(|p| p.2.into_iter().any(|e| key(e).0));
     let call = calls.iter().rev().find(keyed).unwrap_or(last);
     let ((i, _, close), (lb, rb, entries)) = (*call, parse(call)?);
     let mut out = text.to_string();
-    match (entries.iter().position(|e| key(*e).0), pick) {
-        (Some(k), Some(_)) => {
+    match (entries.iter().position(|e| key(*e).0), to) {
+        (Some(k), Some(to)) => {
             let (va, vb) = trim(&code, (key(entries[k]).1? + 1, entries[k].1));
-            out.replace_range(va..vb, &format!("\"{to}\""));
+            out.replace_range(va..vb, to);
         }
         (Some(k), None) => {
             let ((s, e), (a, b)) = (entries[k], trim(&code, entries[k]));
@@ -116,9 +157,9 @@ pub fn tuned(text: &str, to: &str) -> Option<String> {
                 out.replace_range(from..end, "");
             }
         }
-        (None, Some(p)) => match entries.iter().map(|e| trim(&code, *e)).rfind(|e| e.0 < e.1) {
-            Some((_, b)) => out.insert_str(b, &format!(", {p}")),
-            None => out.insert_str(lb + 1, &format!(" {p} ")),
+        (None, Some(to)) => match entries.iter().map(|e| trim(&code, *e)).rfind(|e| e.0 < e.1) {
+            Some((_, b)) => out.insert_str(b, &format!(", {name}: {to}")),
+            None => out.insert_str(lb + 1, &format!(" {name}: {to} ")),
         },
         (None, None) => {}
     }
@@ -127,7 +168,8 @@ pub fn tuned(text: &str, to: &str) -> Option<String> {
 
 impl Origami {
     pub fn tune(&mut self, to: &str) {
-        match tuned(&self.lines.join("\n"), to) {
+        let quoted = Some(format!("\"{to}\"")).filter(|_| to != "auto");
+        match tuned(&self.lines.join("\n"), "preview", quoted.as_deref()) {
             Some(text) => self.change(|this| this.lines = text.split('\n').map(String::from).collect()),
             None => self.note = "settings( ) cannot be rewritten safely, edit the script to pick the preview quality".into(),
         }
@@ -155,6 +197,28 @@ mod tests {
     use super::*;
     use gpui::{Modifiers, MouseButton, point};
     use origami_engine::footprint;
+
+    // strings, comments, templates and patterns are blanked in place, and a division is not taken for a pattern
+    #[test]
+    fn blanks_words() {
+        for (text, want) in [
+            ("a('b\\'(') + 1", "a('    ') + 1"),
+            ("a.replace(/'/g, b)", "a.replace(/ /g, b)"),
+            ("a.split(/[/(]\\//)", "a.split(/      /)"),
+            ("(a + b) / 2 + c / (d)", "(a + b) / 2 + c / (d)"),
+            ("`a ${b ? `(` : '}'} c`(d)", "`                    `(d)"),
+            ("`a ${b.replace(/'/g, c)}`(d)", "`                       `(d)"),
+            ("a // it's (\n(b) /* ( */", "a          \n(b)        "),
+            ("'open (\n(a)", "'      \n(a)"),
+        ] {
+            assert_eq!(blank(text), want);
+        }
+    }
+
+    fn tuned(text: &str, to: &str) -> Option<String> {
+        let quoted = format!("\"{to}\"");
+        super::tuned(text, "preview", Some(quoted.as_str()).filter(|_| to != "auto"))
+    }
 
     // while scrubbing, the preview uses the camera's small preview file and returns to the full picture on release,
     // unless that is turned off in the script
@@ -203,7 +267,8 @@ mod tests {
         cx.simulate_mouse_up(point(px(x), px(y)), MouseButton::Left, Modifiers::default());
     }
 
-    // picking a preview quality adds or updates the settings line at the top of the script and keeps the others
+    // picking a preview quality adds or updates the settings line at the top of the script and keeps the others,
+    // and a frame size is written the same way
     #[test]
     fn rewrites_settings() {
         let tuned = |text: &str, to: &str| tuned(text, to).unwrap();
@@ -225,6 +290,8 @@ mod tests {
             format!("// cut\nsettings({{\n  'preview': \"quarter\",\n  fps: 24,\n}})\n{stack}")
         );
         assert_eq!(tuned(&wide, "auto"), format!("// cut\nsettings({{\n  fps: 24,\n}})\n{stack}"));
+        let sized = super::tuned("settings({ fps: 30 })", "size", Some("[64, 36]")).unwrap();
+        assert_eq!(sized, "settings({ fps: 30, size: [64, 36] })");
         let path = std::env::temp_dir().join("origami-tune-eval.js");
         std::fs::write(&path, tuned(&plain, "half")).unwrap();
         let tl = origami_lang::eval(&path, false, footprint).unwrap();

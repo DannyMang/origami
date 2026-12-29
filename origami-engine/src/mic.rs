@@ -83,8 +83,8 @@ impl Mic {
         let host = cpal::default_host();
         let named = |n| host.input_devices().ok()?.find(|d| d.name().is_ok_and(|x| x == n));
         let dev = name.and_then(named).or_else(|| host.default_input_device());
-        let dev = dev.context("no microphone found")?;
-        let config = dev.default_input_config()?;
+        let found = dev.and_then(|d| Some((d.default_input_config().ok()?, d)));
+        let (config, dev) = found.context("no microphone found")?;
         let (rate, channels) = (config.sample_rate().0, config.channels());
         let mut file = File::create_new(path)?;
         file.write_all(&header(rate, channels, 0))?;

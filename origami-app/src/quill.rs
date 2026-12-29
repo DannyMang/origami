@@ -1,34 +1,39 @@
 use crate::{
     Origami,
     feel::lit,
+    pen::onset,
     scene::stroke,
     stage::{rest, share},
+    tune::blank,
     view::{BLUE, INK, TEXT},
-    voice::{defined, top},
+    voice::{defined, last, placed, top},
 };
 use gpui::{Bounds, Context, Div, Pixels, Point, Stateful, Window, point, prelude::*, px, quad, rgb, size};
 
-fn drawn(lines: &mut Vec<String>, points: &[(f64, f64)], open: bool) -> usize {
-    let taken = |n: &String| lines.iter().any(|l| l.starts_with(&format!("const {n} ")));
+fn drawn(lines: &mut Vec<String>, points: &[(f64, f64)], (open, black): (bool, bool), when: &str) -> (usize, String) {
+    let code = blank(&lines.join("\n"));
+    let taken = |n: &String| code.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '$').any(|w| w == n);
     let name = (1..)
         .map(|n| if n == 1 { "shape".into() } else { format!("shape{n}") })
-        .find(|n| !taken(n));
-    let code = |l: &String| top(l) && !l.trim().is_empty() && !l.starts_with("//");
-    let (at, pair) = (lines.iter().rposition(code).unwrap_or(lines.len()), |p: &(f64, f64)| {
+        .find(|n| !taken(n))
+        .unwrap_or_default();
+    let (at, pair) = (last(lines, 0).unwrap_or(lines.len()), |p: &(f64, f64)| {
         format!("[{}, {}]", rest(p.0, 0., 0.), rest(p.1, 0., 0.))
     });
     let rows = points
         .chunks(3)
         .map(|c| format!("  {},", c.iter().map(pair).collect::<Vec<_>>().join(", ")));
-    let head = format!("const {} = path([", name.unwrap_or_default());
-    let tail = if open {
-        "], { curve: true, width: 4 })"
-    } else {
-        "], { curve: true })"
-    };
-    let made = [head].into_iter().chain(rows).chain([tail.into(), String::new()]);
+    let head = format!("const {name} = path([");
+    let (width, color) = (
+        if open { ", width: 4" } else { "" },
+        if black { ", color: \"#000000\"" } else { "" },
+    );
+    let tail = format!("], {{ curve: true{width}{color} }})");
+    let made = [head].into_iter().chain(rows).chain([tail, String::new()]);
+    let was = lines.len();
     lines.splice(at..at, made);
-    at
+    placed(lines, at + lines.len() - was, &format!("{name}{when}"), &["stack("]);
+    (at, name)
 }
 
 fn named(lines: &[String], name: &str) -> Option<usize> {
@@ -88,20 +93,22 @@ impl Origami {
         if self.locked() {
             return;
         }
-        let (points, mut row, was) = (self.trace.take().unwrap_or_default(), 0, self.lines.len());
-        self.change(|this| row = drawn(&mut this.lines, &points, open));
+        let (points, mut made) = (self.trace.take().unwrap_or_default(), Default::default());
+        let when = format!(".at({}).for({})", onset(self.opening()), self.prefs.text);
+        let middle = |axis: fn(&(f64, f64)) -> f64| {
+            let (low, high) = points.iter().map(axis).fold((1., 0.), |(l, h): (f64, f64), v| (l.min(v), h.max(v)));
+            (low + high) / 2.
+        };
+        let black = self.pale((middle(|p| p.0) - 0.125, middle(|p| p.1) - 0.035));
+        self.change(|this| made = drawn(&mut this.lines, &points, (open, black), &when));
+        let (row, name) = made;
+        self.sel = Some(self.tl.clips.len() as u32);
         self.reveal(row);
-        self.flash(row, self.lines.len() - was - 1);
-        self.note = format!(
-            "{} is a {} \u{b7} add it to the stack{}",
-            &self.lines[row][6..].split(' ').next().unwrap_or_default(),
-            if open { "line" } else { "shape" },
-            if open {
-                ", and .shown(keys([0, 0], [1, 1])) draws it on"
-            } else {
-                ", or mask with clip.matte(...)"
-            }
-        );
+        self.flash(row, points.len().div_ceil(3) + 2);
+        self.note = match open {
+            true => format!("{name} is a line on the timeline \u{b7} .shown(keys([0, 0], [1, 1])) draws it on"),
+            false => format!("{name} is on the timeline \u{b7} to use it as a matte, delete it there and write clip.matte({name})"),
+        };
     }
 
     pub fn dot(&mut self, at: Point<Pixels>, clicks: usize) {
@@ -143,7 +150,11 @@ impl Origami {
             }
             self.seek(start);
         }
-        self.ghost = shape;
+        let clip = first.and_then(|(z, _)| self.tl.clips.iter().find(|c| c.z == z && c.depth.is_none()));
+        self.ghost = match clip {
+            Some(c) => shape.map(|points| points.into_iter().map(self.carried(c)).collect()),
+            None => shape,
+        };
         if self.cursor.is_some_and(|c| c.0 != row) {
             self.reveal(row);
             self.flash(row, 1);
@@ -163,7 +174,8 @@ mod tests {
     use std::{env, fs, sync::Arc};
 
     // the pencil tool drops a point per click in the picture; enter makes a line, clicking the first point closes it,
-    // escape cancels, and the shape is written into the script as one undo step
+    // escape cancels, and the shape is written into the script and placed at the playhead, selected, as one undo step; taken
+    // off the timeline it still works as a matte
     #[gpui::test]
     fn draws(cx: &mut TestAppContext) {
         let path = env::temp_dir().join("origami-quill-test.js");
@@ -207,14 +219,41 @@ mod tests {
         assert_eq!(line, (None, "  [0.2, 0.2], [0.8, 0.6],], { curve: true, width: 4 })".into()));
         cx.simulate_keystrokes("cmd-z");
         assert_eq!(view.update(cx, |o, _| o.lines.clone()), lines);
-        view.update(cx, |o, _| o.quill());
+        view.update(cx, |o, _| {
+            o.t = 1.239;
+            o.quill()
+        });
         assert_eq!(
             (spot(cx, 0.25, 0.25), spot(cx, 0.75, 0.25), spot(cx, 0.5, 0.75)),
             (Some(1), Some(2), Some(3))
         );
         assert_eq!(spot(cx, 0.25, 0.25), None);
-        let want = "const shape = path([\n  [0.25, 0.25], [0.75, 0.25], [0.5, 0.75],\n], { curve: true })\n\nstack(\n  color(\"#203040\").for(4),\n)";
+        let want = "const shape = path([\n  [0.25, 0.25], [0.75, 0.25], [0.5, 0.75],\n], { curve: true })\n\nstack(\n  color(\"#203040\").for(4),\n  shape.at(1.23).for(3),\n)";
         assert_eq!(view.update(cx, |o, _| (o.lines.join("\n"), o.past.len())), (want.to_string(), 1));
+        let clip = view.update(cx, |o, cx| {
+            let tl = origami_lang::eval(&path, false, origami_engine::footprint).unwrap();
+            assert_eq!(tl.clips.len(), 2);
+            let clip = tl
+                .clips
+                .iter()
+                .find(|c| Some(c.z) == o.sel)
+                .map(|c| (c.label.clone(), c.start, c.end));
+            o.tl = Arc::new(tl);
+            o.delete(cx);
+            clip
+        });
+        assert_eq!(clip, Some(("shape".into(), 1.23, 4.23)));
+        cx.run_until_parked();
+        let matte = view
+            .update(cx, |o, _| o.lines.join("\n"))
+            .replace(".for(4)", ".for(4).matte(shape)");
+        assert_eq!(
+            matte,
+            want.replace(".for(4)", ".for(4).matte(shape)")
+                .replace("  shape.at(1.23).for(3),\n", "")
+        );
+        assert!(origami_lang::peek(&path, &matte, origami_engine::footprint).is_ok());
+        cx.simulate_keystrokes("cmd-z");
         assert_eq!(fs::read_to_string(&path).unwrap(), format!("{want}\n"));
         assert_eq!(view.update(cx, |o, _| o.lit().map(|l| (l.1, l.2))), Some((0, 3)));
         view.update(cx, |o, _| o.glow.as_mut().unwrap().0 -= std::time::Duration::from_secs(3));
@@ -226,7 +265,7 @@ mod tests {
                 (o.ghost.clone(), o.t)
             })
         };
-        assert_eq!(refer(cx), (Some(vec![(0.25, 0.25), (0.75, 0.25), (0.5, 0.75)]), 0.));
+        assert_eq!(refer(cx), (Some(vec![(0.25, 0.25), (0.75, 0.25), (0.5, 0.75)]), 37. / 30.));
         view.update(cx, |o, _| {
             o.lines.push("const wide = 1920".into());
             (o.anchor, o.cursor, o.ghost) = (Some((7, 6)), Some((7, 10)), None);
@@ -263,6 +302,40 @@ mod tests {
         });
     }
 
+    // the outline that a double-click in the code puts on a shape sits where the shape is drawn, moved and scaled too, and
+    // goes when the shape is grabbed in the picture or another clip is selected
+    #[gpui::test]
+    fn outlines_stay_with_their_shape(cx: &mut TestAppContext) {
+        let shape = "const shape = path([\n  [0.1, 0.2], [0.3, 0.2], [0.3, 0.6],\n  [0.1, 0.6],\n], { curve: false })";
+        let stack = "stack(\n  color(\"#123456\").for(5),\n  shape,\n)";
+        for (chain, want) in [
+            ("", [(0.1, 0.2), (0.3, 0.6)]),
+            (".pos(0.5, 0.4)", [(0.5, 0.4), (0.7, 0.8)]),
+            (".pos(0.5, 0.4).scale(0.5)", [(0.5, 0.4), (0.6, 0.6)]),
+        ] {
+            let (view, cx) = crate::tests::window(cx, "outline", &format!("{shape}{chain}\n{stack}"));
+            cx.run_until_parked();
+            view.update(cx, |o, _| {
+                let refer = |o: &mut Origami| {
+                    (o.anchor, o.cursor) = (Some((0, 6)), Some((0, 11)));
+                    o.refer();
+                    o.ghost.clone().unwrap()
+                };
+                let ghost = refer(o);
+                for (got, want) in [ghost[0], ghost[2]].iter().zip(want) {
+                    assert!((got.0 - want.0).hypot(got.1 - want.1) < 2e-3, "{chain}: {ghost:?}");
+                }
+                let (sheet, (x, y)) = (o.sheet(), want[0]);
+                let at = sheet.origin + point(sheet.size.width * (x as f32 + 0.02), sheet.size.height * (y as f32 + 0.02));
+                assert!(o.clasp(at));
+                assert_eq!((o.sel, &o.ghost), (Some(1), &None));
+                refer(o);
+                o.pick(0);
+                assert_eq!((o.sel, &o.ghost), (Some(0), &None));
+            });
+        }
+    }
+
     // finishing a shape while a conflict is open leaves the code alone and keeps the points, so it can be finished afterwards
     #[gpui::test]
     fn shapes_wait_for_a_conflict(cx: &mut TestAppContext) {
@@ -280,27 +353,74 @@ mod tests {
         });
     }
 
-    // a drawn shape is written into the script under its own name above the last line, and a second shape gets another
+    // a shape or line drawn on a white picture is black, so it can be seen, and one drawn on the last frame ends with the
+    // video instead of making it longer
+    #[gpui::test]
+    fn drawings_show_where_they_are_drawn(cx: &mut TestAppContext) {
+        for (fill, open, look) in [
+            ("ffffff", false, "], { curve: true, color: \"#000000\" })"),
+            ("ffffff", true, "], { curve: true, width: 4, color: \"#000000\" })"),
+            ("203040", false, "], { curve: true })"),
+        ] {
+            let path = crate::tests::scratch("quill-shows").join("edit.js");
+            std::fs::write(&path, crate::menu::STARTER.replace("ffffff", fill)).unwrap();
+            let (view, cx) = crate::tests::shown(cx, true, |app, cx| app.open(path, cx));
+            cx.run_until_parked();
+            view.update(cx, |o, _| {
+                assert!(o.image.is_some());
+                o.t = o.end();
+                o.trace = Some(vec![(0.3, 0.3), (0.9, 0.3), (0.9, 0.7)]);
+                o.ink(open);
+                assert!(o.lines.iter().any(|l| l == look), "{:?}", o.lines);
+                assert!(o.lines.iter().any(|l| l.contains("shape.at(2).for(3)")), "{:?}", o.lines);
+            });
+        }
+    }
+
+    // a drawn shape is written into the script under its own name above the last line and placed in it, and a second shape
+    // gets another name; an empty script and one without a stack get it too
     #[test]
     fn lands_above_the_last_statement() {
         let mut lines: Vec<String> = "const a = color(\"#000\")\n\nstack(\n  a,\n)".lines().map(String::from).collect();
         let points = [(0.1, 0.2), (0.5, 0.12345), (0.9, 0.2), (0.5, 1.2)];
-        assert_eq!(drawn(&mut lines, &points, false), 2);
+        let made = |lines: &mut Vec<String>, n: usize, open: bool| drawn(lines, &points[..n], (open, false), ".at(1).for(3)");
+        assert_eq!(made(&mut lines, 4, false), (2, "shape".into()));
         assert_eq!(
             lines.join("\n"),
-            "const a = color(\"#000\")\n\nconst shape = path([\n  [0.1, 0.2], [0.5, 0.123], [0.9, 0.2],\n  [0.5, 1],\n], { curve: true })\n\nstack(\n  a,\n)"
+            "const a = color(\"#000\")\n\nconst shape = path([\n  [0.1, 0.2], [0.5, 0.123], [0.9, 0.2],\n  [0.5, 1],\n], { curve: true })\n\nstack(\n  a,\n  shape.at(1).for(3),\n)"
         );
-        assert_eq!(drawn(&mut lines, &points[..3], false), 7);
+        assert_eq!(made(&mut lines, 3, false), (7, "shape2".into()));
         assert_eq!(lines[7], "const shape2 = path([");
-        let mut empty = vec![];
-        assert_eq!(
-            (drawn(&mut empty, &points[..3], false), empty[0].as_str()),
-            (0, "const shape = path([")
-        );
-        let mut open = vec![];
-        assert_eq!(
-            (drawn(&mut open, &points[..2], true), open[2].as_str()),
-            (0, "], { curve: true, width: 4 })")
-        );
+        assert_eq!(lines[12..], ["  a,", "  shape.at(1).for(3),", "  shape2.at(1).for(3),", ")"]);
+        for (src, want) in [
+            (
+                "stack(\n  text(`Hello\nWorld`).for(4),\n)",
+                "DEF\nstack(\n  text(`Hello\nWorld`).for(4),\n  shape.at(1).for(3),\n)",
+            ),
+            (
+                "stack(a)\n/* old\nstack(b)\n*/",
+                "DEF\nstack(a, shape.at(1).for(3))\n/* old\nstack(b)\n*/",
+            ),
+            ("let shape = 3\nstack(a)", "let shape = 3\nDEF2\nstack(a, shape2.at(1).for(3))"),
+            (
+                "function shape() {}\nstack(a)",
+                "function shape() {}\nDEF2\nstack(a, shape2.at(1).for(3))",
+            ),
+            (
+                "const b = 1, shape = 2 // shape2\nstack(a)",
+                "const b = 1, shape = 2 // shape2\nDEF2\nstack(a, shape2.at(1).for(3))",
+            ),
+        ] {
+            let mut lines: Vec<String> = src.lines().map(String::from).collect();
+            made(&mut lines, 2, true);
+            let def = |n: &str| format!("const {n} = path([\n  [0.1, 0.2], [0.5, 0.123],\n], {{ curve: true, width: 4 }})\n");
+            assert_eq!(lines.join("\n"), want.replace("DEF2", &def("shape2")).replace("DEF", &def("shape")));
+        }
+        for (src, want) in [("", "shape.at(1).for(3)"), ("cat(a, b)", "stack(cat(a, b), shape.at(1).for(3))")] {
+            let mut lines: Vec<String> = src.lines().map(String::from).collect();
+            assert_eq!(made(&mut lines, 2, true), (0, "shape".into()));
+            let all = format!("const shape = path([\n  [0.1, 0.2], [0.5, 0.123],\n], {{ curve: true, width: 4 }})\n\n{want}");
+            assert_eq!(lines.join("\n"), all);
+        }
     }
 }

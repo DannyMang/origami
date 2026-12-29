@@ -122,7 +122,7 @@ A clip that is in [3D](space.html) also has rotate x and rotate y. Giving any cl
 
 Each row has a dot for connections, the name, the value and a key diamond.
 
-- Drag a number sideways to change it. With keys, that sets the key at the playhead, or adds one.
+- Drag a number sideways to change it, or click it and type a new one. Enter or a click elsewhere sets it, and Esc leaves it as it was. With keys, that sets the key at the playhead, or adds one.
 - Click the diamond to add or remove a key at the playhead. Filled means animated. Removing the last key leaves a plain number. size, width, height and radius take no keys.
 - Keys show as diamonds on the row. Click one to jump to it and open a box with its time, value and ease. Drag it sideways to move it. It snaps to frames, keeps how its time is written, and never passes its neighbours. Delete removes it.
 - color and background open the colour control. font opens the [font list](editor.html#fonts): the font files next to the script or in `fonts/`, and every font installed on this Mac.
