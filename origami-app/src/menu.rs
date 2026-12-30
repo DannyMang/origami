@@ -1,7 +1,9 @@
 use crate::{
     Origami, agent,
     feel::heed,
-    journal, mouse,
+    journal,
+    later::Act,
+    mouse,
     prefs::{COMMANDS, Prefs},
     pulse,
     release::{Update, VERSION, back, latest},
@@ -9,8 +11,9 @@ use crate::{
     windows::{front, label, lift},
 };
 use gpui::{
-    Action, App, Bounds, ClipboardItem, Context, Div, ElementInputHandler, KeyBinding, KeyDownEvent, Keystroke, Menu, MenuItem, OsAction,
-    PathPromptOptions, Pixels, PromptButton, PromptLevel, SharedString, Window, actions, canvas, div, prelude::*, px, rgb, size,
+    Action, App, Bounds, ClipboardItem, Context, Div, ElementInputHandler, KeyBinding, KeyDownEvent, Keystroke, Menu, MenuItem,
+    MouseDownEvent, OsAction, PathPromptOptions, Pixels, PromptButton, PromptLevel, SharedString, Window, actions, canvas, div, prelude::*,
+    px, rgb, size,
 };
 use std::{
     env,
@@ -32,19 +35,22 @@ actions!(
         New,
         Open,
         Import,
+        Ripple,
         Export,
         History,
         Close,
         Minimize,
         Zoom,
         FullScreen,
+        Panel,
         Docs,
         WhatsNew,
         Share,
         Connect,
         Report,
         Reveal,
-        ImportNotes
+        ImportNotes,
+        Split
     ]
 );
 
@@ -56,7 +62,7 @@ pub struct Chord(pub &'static str);
 #[action(namespace = origami, no_json)]
 pub struct Reopen(pub PathBuf);
 
-const CHORDS: [&str; 16] = [
+const CHORDS: [&str; 14] = [
     "cmd-s",
     "cmd-z",
     "shift-cmd-z",
@@ -64,8 +70,6 @@ const CHORDS: [&str; 16] = [
     "cmd-c",
     "cmd-v",
     "cmd-d",
-    "cmd-k",
-    "cmd-b",
     "cmd-a",
     "cmd-f",
     "cmd-=",
@@ -75,7 +79,7 @@ const CHORDS: [&str; 16] = [
     "alt-cmd-]",
 ];
 
-pub const STARTER: &str = "stack(\n  cat(\n    color(\"ffffff\").for(5),\n  ),\n)\n";
+pub const STARTER: &str = "stack(\n)\n";
 
 pub static ARRIVED: Mutex<Option<PathBuf>> = Mutex::new(None);
 
@@ -175,7 +179,8 @@ pub fn menus(recent: &[PathBuf]) -> Vec<Menu> {
                 os("Copy", "cmd-c", OsAction::Copy),
                 os("Paste", "cmd-v", OsAction::Paste),
                 key("Duplicate", "cmd-d"),
-                key("Split at Playhead", "cmd-k"),
+                MenuItem::action("Split at Playhead", Split),
+                MenuItem::action("Delete and Close Gap", Ripple),
                 os("Select All", "cmd-a", OsAction::SelectAll),
                 MenuItem::separator(),
                 key("Find", "cmd-f"),
@@ -185,6 +190,7 @@ pub fn menus(recent: &[PathBuf]) -> Vec<Menu> {
             "View",
             vec![
                 MenuItem::action("Full-screen Preview", FullScreen),
+                MenuItem::action("Show or Hide Code Panel", Panel),
                 MenuItem::separator(),
                 key("Bigger Text", "cmd-="),
                 key("Smaller Text", "cmd--"),
@@ -234,6 +240,7 @@ pub fn bind(cx: &mut App, prefs: &Prefs) {
     cx.bind_keys(key("history").map(|k| KeyBinding::new(&k, History, None)));
     cx.bind_keys(key("settings").map(|k| KeyBinding::new(&k, Settings, None)));
     cx.bind_keys(key("full").map(|k| KeyBinding::new(&k, FullScreen, Some("menu"))));
+    cx.bind_keys(key("ripple").map(|k| KeyBinding::new(&k, Ripple, Some("menu"))));
     cx.bind_keys(CHORDS.iter().filter_map(|&k| Some(KeyBinding::new(&chord(k)?, Chord(k), None))));
 }
 
@@ -347,7 +354,11 @@ impl Origami {
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| this.typed(e, window, cx)))
             .track_focus(&self.focus)
             .children(self.heard.then(|| canvas(|_, _, _| (), hear).absolute()))
-            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.keyed = false))
+            .capture_any_mouse_down(cx.listener(|this, e: &MouseDownEvent, window, _| {
+                this.keyed = false;
+                let up = f32::from(window.viewport_size().height - e.position.y) - 28. - this.dock;
+                this.gap = this.gap.filter(|_| (0. ..34.).contains(&up));
+            }))
             .on_action(cx.listener(|this, _: &Close, window, cx| this.leave(window, cx)))
             .on_action(|_: &Minimize, window, _| window.minimize_window())
             .on_action(|_: &Zoom, window, _| window.zoom_window())
@@ -357,9 +368,19 @@ impl Origami {
                         this.fullscreen();
                         cx.notify();
                     }))
+                    .on_action(cx.listener(|this, _: &Panel, _, cx| {
+                        this.tuck(cx);
+                        cx.notify();
+                    }))
                     .on_action(cx.listener(|this, _: &Import, _, cx| {
                         if this.usher() {
                             this.forage(cx);
+                        }
+                    }))
+                    .on_action(cx.listener(|this, _: &Ripple, _, cx| {
+                        if !this.field() && !this.full && this.usher() {
+                            this.act(Act::Excise, cx);
+                            cx.notify();
                         }
                     }))
                     .on_action(cx.listener(|this, _: &Export, _, cx| {
@@ -368,6 +389,13 @@ impl Origami {
                     }))
                     .on_action(cx.listener(|this, _: &ImportNotes, window, cx| {
                         this.browse(false, Some("Import".into()), window, cx, |this, file, _, cx| this.take(file, cx))
+                    }))
+                    .on_action(cx.listener(|this, _: &Split, _, cx| {
+                        if !this.full && this.usher() {
+                            this.lull();
+                            this.act(Act::Split, cx);
+                            cx.notify();
+                        }
                     }))
                     .on_action(cx.listener(|this, _: &History, _, cx| {
                         this.history(Some(0));
@@ -544,7 +572,8 @@ impl Origami {
     pub fn woke(&mut self, cx: &mut Context<Self>) {
         heed();
         let mut disk = Prefs::load();
-        (disk.window, disk.spot, disk.side, disk.dock) = (self.prefs.window, self.prefs.spot, self.prefs.side, self.prefs.dock);
+        (disk.window, disk.spot) = (self.prefs.window, self.prefs.spot);
+        (disk.side, disk.dock, disk.panel) = (self.prefs.side, self.prefs.dock, self.prefs.panel);
         if disk != self.prefs {
             self.prefs = disk;
             self.tuned(cx);
@@ -607,8 +636,7 @@ pub(crate) mod tests {
     }
 
     // a file opened from finder with spaces or accents in its name resolves to the right path,
-    // and open recent lists only projects that still exist; every key the menus pass on has an item, except cmd+b,
-    // which splits like cmd+k
+    // and open recent lists only projects that still exist; every key the menus pass on has an item
     #[test]
     fn urls_and_menus() {
         let film = local("file:///Users/me/My%20Films/caf%C3%A9.js");
@@ -627,7 +655,6 @@ pub(crate) mod tests {
             .collect();
         let mut keys = CHORDS.to_vec();
         chords.sort();
-        keys.retain(|k| *k != "cmd-b");
         keys.sort();
         assert_eq!(chords, keys);
     }
@@ -658,11 +685,11 @@ pub(crate) mod tests {
         assert_eq!(state(cx).0, "xyxy");
     }
 
-    // cmd+k and cmd+b split at the playhead like s, from the menu too; not in the code, in vim mode or with option or
-    // shift held, and once a key is given to another command it no longer splits
+    // s is the only key that splits; the Edit menu's item splits too, also with the caret in the code or in vim mode, shows no
+    // key, so s still types in the code, and waits while a dialog is open or the picture fills the screen
     #[gpui::test]
-    fn other_editors_keys_split(cx: &mut TestAppContext) {
-        let (view, cx, _) = project(cx, "split-keys", PAIR);
+    fn split_has_one_key(cx: &mut TestAppContext) {
+        let (view, cx, _) = project(cx, "split-key", PAIR);
         let splits = |cx: &mut VisualTestContext, act: &dyn Fn(&mut VisualTestContext)| {
             view.update(cx, |o, _| {
                 (o.t, o.sel, o.lines) = (2., Some(0), PAIR.lines().map(String::from).collect())
@@ -671,23 +698,62 @@ pub(crate) mod tests {
             view.update(cx, |o, _| o.lines.len() - PAIR.lines().count())
         };
         let pressed = |cx: &mut VisualTestContext, keys: &str| splits(cx, &|cx| cx.simulate_keystrokes(keys));
-        assert_eq!(["s", "cmd-k", "cmd-b"].map(|k| pressed(cx, k)), [1; 3]);
-        assert_eq!(["alt-cmd-k", "shift-cmd-k", "shift-cmd-b"].map(|k| pressed(cx, k)), [0; 3]);
+        assert_eq!(["s", "cmd-k", "cmd-b"].map(|k| pressed(cx, k)), [1, 0, 0]);
+        let edit = &menus(&[])[2];
+        assert!(items(edit).iter().any(|i| i.0 == "Split at Playhead" && i.1.partial_eq(&Split)));
+        assert!(cx.update(|_, cx| cx.key_bindings().borrow().bindings_for_action(&Split).next().is_none()));
+        let picked = |cx: &mut VisualTestContext| splits(cx, &|cx| cx.dispatch_action(Split));
+        assert_eq!(picked(cx), 1);
         view.update(cx, |o, _| o.cursor = Some((0, 0)));
-        assert_eq!(["cmd-k", "cmd-b"].map(|k| pressed(cx, k)), [0; 2]);
-        view.update(cx, |o, _| o.cursor = None);
-        assert_eq!([": a cmd-k", "cmd-b"].map(|k| pressed(cx, k)), [0; 2]);
-        cx.simulate_keystrokes("escape");
-        view.update(cx, |o, _| (o.cursor, o.mouse) = (None, false));
-        assert_eq!(["cmd-k", "cmd-b"].map(|k| pressed(cx, k)), [0; 2]);
+        assert_eq!(
+            (pressed(cx, "s"), view.update(cx, |o, _| o.lines[0].clone())),
+            (0, "sstack(".into())
+        );
+        view.update(cx, |o, _| (o.dirty, o.cursor) = (false, Some((0, 0))));
+        assert_eq!(picked(cx), 1);
+        view.update(cx, |o, _| o.mouse = false);
+        assert_eq!(picked(cx), 1);
+        view.update(cx, |o, _| o.create());
+        assert_eq!(picked(cx), 0);
+        view.update(cx, |o, _| (o.begin, o.full) = (None, true));
+        assert_eq!(picked(cx), 0);
+    }
+
+    // shift+delete, the edit menu and a key chosen in settings delete a clip and close its gap; while the caret is in the
+    // code shift+delete removes a letter and the menu item does nothing
+    #[gpui::test]
+    fn ripple_has_a_key_and_an_item(cx: &mut TestAppContext) {
+        let src = "stack(\n  color(\"#111\").for(2),\n  color(\"#222\").for(2).at(3),\n)";
+        let (view, cx, _) = project(cx, "ripple-keys", src);
+        let after = |cx: &mut VisualTestContext, act: &dyn Fn(&mut VisualTestContext)| {
+            view.update(cx, |o, _| (o.sel, o.lines) = (Some(0), src.lines().map(String::from).collect()));
+            act(cx);
+            cx.run_until_parked();
+            view.update(cx, |o, _| o.lines.join("\n"))
+        };
+        let closed = "stack(\n  color(\"#222\").for(2).at(1),\n)";
+        for keys in ["shift-backspace", "shift-delete"] {
+            assert_eq!(after(cx, &|cx| cx.simulate_keystrokes(keys)), closed);
+        }
+        assert_eq!(after(cx, &|cx| cx.dispatch_action(Ripple)), closed);
+        assert_eq!(
+            after(cx, &|cx| cx.simulate_keystrokes("backspace")),
+            src.replace("  color(\"#111\").for(2),\n", "")
+        );
+        view.update(cx, |o, _| o.cursor = Some((0, 6)));
+        assert_eq!(after(cx, &|cx| cx.dispatch_action(Ripple)), src);
+        assert_eq!(
+            after(cx, &|cx| cx.simulate_keystrokes("shift-backspace")),
+            src.replacen("stack(", "stack", 1)
+        );
         view.update(cx, |o, cx| {
-            o.mouse = true;
-            o.prefs.assign("save", "cmd-k");
-            o.prefs.assign("blade", "cmd-j");
+            (o.cursor, o.dirty) = (None, false);
+            o.prefs.assign("ripple", "r");
             bind(cx, &o.prefs);
         });
-        assert_eq!(["cmd-k", "cmd-b", "cmd-j"].map(|k| pressed(cx, k)), [0, 0, 1]);
-        assert_eq!(splits(cx, &|cx| cx.dispatch_action(Chord("cmd-k"))), 1);
+        assert_eq!(after(cx, &|cx| cx.simulate_keystrokes("shift-backspace")), src);
+        assert_eq!(after(cx, &|cx| cx.simulate_keystrokes("r")), closed);
+        assert_eq!(crate::prefs::caps("shift-backspace"), ["\u{21e7}", "\u{232b}"]);
     }
 
     // import is in the File menu under cmd+i once a project is open, and waits while a dialog is open
@@ -727,6 +793,79 @@ pub(crate) mod tests {
         cx.dispatch_action(Report);
         let mail = cx.cx.opened_url().unwrap_or_default();
         assert!(mail.starts_with("mailto:support@origami.video?subject=Origami%20"), "{mail}");
+    }
+
+    // the code panel hides from its button and the View menu, the preview and timeline take its space, and closing the
+    // window remembers it with its width. find, history, assets, a conflict, a click to a line and cmd+0 bring it back
+    #[gpui::test]
+    fn the_code_panel_hides(cx: &mut TestAppContext) {
+        let (view, cx, path) = project(cx, "hide-panel", PAIR);
+        view.update(cx, |o, cx| {
+            (o.side, o.shelf) = (400., Some(Arc::new(crate::shelf::Shelf::new(&path))));
+            cx.notify();
+        });
+        let wide = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            let bar = cx.debug_bounds("tools").unwrap();
+            let all = cx.update(|window, _| window.viewport_size().width);
+            view.update(cx, |o, _| (o.prefs.panel, f32::from(all - bar.right())))
+        };
+        assert_eq!(wide(cx), (true, 400.));
+        let at = cx.debug_bounds("panel").unwrap().center();
+        cx.simulate_click(at, Default::default());
+        assert_eq!(wide(cx), (false, 0.));
+        cx.simulate_click(at, Default::default());
+        assert_eq!(wide(cx), (true, 400.));
+        let hide = |cx: &mut VisualTestContext| {
+            cx.dispatch_action(Panel);
+            assert_eq!(wide(cx), (false, 0.));
+        };
+        for keys in ["cmd-f", "cmd-y"] {
+            hide(cx);
+            cx.simulate_keystrokes(keys);
+            assert_eq!(wide(cx), (true, 400.), "{keys}");
+        }
+        hide(cx);
+        view.update(cx, |o, cx| o.pile(cx));
+        assert_eq!(wide(cx), (true, 400.));
+        hide(cx);
+        cx.dispatch_action(Panel);
+        assert!(wide(cx).0 && view.update(cx, |o, _| o.media.open));
+        hide(cx);
+        view.update(cx, |o, cx| {
+            o.visit(1);
+            cx.notify();
+        });
+        assert!(wide(cx).0 && view.update(cx, |o, _| o.cursor.is_some()));
+        hide(cx);
+        cx.simulate_keystrokes("cmd-0");
+        assert_eq!(wide(cx), (true, 520.));
+        view.update(cx, |o, cx| {
+            o.clash = true;
+            o.tuck(cx);
+            assert!(o.prefs.panel && o.note.contains("choose what to keep"));
+            o.clash = false;
+        });
+        hide(cx);
+        view.update(cx, |o, cx| {
+            o.clash = true;
+            cx.notify();
+        });
+        assert!(wide(cx).0);
+        view.update(cx, |o, _| o.clash = false);
+        hide(cx);
+        fs::write(&path, "stack(\n  color(\"#203040\").for(4),\n  nope(\"a\"),\n)").unwrap();
+        crate::tests::settle(&view, cx);
+        assert_eq!(view.update(cx, |o, _| (o.bad, o.err.is_empty())), (3, false));
+        assert!(!wide(cx).0);
+        let at = cx.debug_bounds("show-error").unwrap().center();
+        cx.simulate_click(at, Default::default());
+        assert_eq!(wide(cx), (true, 520.));
+        hide(cx);
+        view.update(cx, |o, cx| drop(o.keep(cx)));
+        let kept = Prefs::load();
+        assert_eq!((kept.panel, kept.side), (false, 520.));
+        Prefs::default().save();
     }
 
     // after a crash the launch screen says so, and clicking the line starts a bug report

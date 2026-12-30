@@ -136,31 +136,43 @@ pub fn amend(item: &mut String, op: &str, arg: impl Fn(&str) -> String) {
     }
 }
 
-fn items(text: &str, code: &[u8], row: &Range<usize>) -> Vec<(usize, usize)> {
-    let mut out = vec![];
+pub fn lists(code: &[u8]) -> Vec<(usize, usize)> {
     let lists = (0..code.len()).filter(|i| code[*i] == b'(' && [&b"cat"[..], b"stack"].contains(&word(code, *i)));
-    let lists: Vec<(usize, usize)> = lists.filter_map(|i| Some((i, close(code, i)?))).collect();
-    for &(open, shut) in &lists {
-        let (mut depth, mut from) = (0, open + 1);
-        for i in open + 1..=shut {
-            match code[i] {
-                b'(' | b'[' | b'{' => depth += 1,
-                b')' | b']' | b'}' if i < shut => depth -= 1,
-                b',' | b')' if depth == 0 => {
-                    let a = from + code[from..i].iter().take_while(|c| c.is_ascii_whitespace()).count();
-                    let b = i - code[a..i].iter().rev().take_while(|c| c.is_ascii_whitespace()).count();
-                    let (links, end) = links(code, root(code, a));
-                    let call = links
-                        .last()
-                        .map(|l| l.1)
-                        .or(code[a..b].iter().position(|c| *c == b'(').map(|n| a + n));
-                    if end == b && call.is_some_and(|n| row.contains(&n)) && whole(&text[a..b]) && !text[a..b].starts_with("dissolve(") {
-                        out.push((a, root(code, a)));
-                    }
-                    from = i + 1;
-                }
-                _ => {}
+    lists.filter_map(|i| Some((i, close(code, i)?))).collect()
+}
+
+pub fn args(code: &[u8], (open, shut): (usize, usize)) -> Vec<(usize, usize)> {
+    let (mut depth, mut from, mut out) = (0, open + 1, vec![]);
+    for i in open + 1..=shut {
+        match code[i] {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' if i < shut => depth -= 1,
+            b',' | b')' if depth == 0 => {
+                let a = from + code[from..i].iter().take_while(|c| c.is_ascii_whitespace()).count();
+                let b = i - code[a..i].iter().rev().take_while(|c| c.is_ascii_whitespace()).count();
+                out.extend((a < b).then_some((a, b)));
+                from = i + 1;
             }
+            _ => {}
+        }
+    }
+    out
+}
+
+pub fn chain(code: &[u8], start: usize) -> usize {
+    links(code, root(code, start)).1
+}
+
+fn items(text: &str, code: &[u8], row: &Range<usize>) -> Vec<(usize, usize)> {
+    let (mut out, lists) = (vec![], lists(code));
+    for (a, b) in lists.iter().flat_map(|l| args(code, *l)) {
+        let (links, end) = links(code, root(code, a));
+        let call = links
+            .last()
+            .map(|l| l.1)
+            .or(code[a..b].iter().position(|c| *c == b'(').map(|n| a + n));
+        if end == b && call.is_some_and(|n| row.contains(&n)) && whole(&text[a..b]) && !text[a..b].starts_with("dissolve(") {
+            out.push((a, root(code, a)));
         }
     }
     out.sort();

@@ -296,6 +296,10 @@ impl Origami {
     pub fn growing(&self) -> Option<Div> {
         let take = self.take.as_ref()?;
         let (d, heard) = (self.span(), take.mic.as_ref());
+        let wide = match self.tl.clips.is_empty() {
+            true => 1.,
+            false => ((self.t - take.from).max(0.) / d) as f32,
+        };
         let (peaks, secs) = (heard.map(Mic::peaks).unwrap_or_default(), heard.map_or(0., Mic::secs));
         let top = peaks.iter().fold(0.05, |m: f32, &p| m.max(p));
         let bars = peaks
@@ -318,7 +322,7 @@ impl Origami {
                 .top(px(3.))
                 .bottom(px(3.))
                 .left(relative(((take.from - self.pan) / d) as f32))
-                .w(relative(((self.t - take.from).max(0.) / d) as f32))
+                .w(relative(wide))
                 .min_w(px(2.))
                 .rounded(px(3.))
                 .border_1()
@@ -580,6 +584,34 @@ mod tests {
             let now = view.update(cx, |o, _| (o.t, o.rate, o.player.is_some(), o.take.is_some()));
             assert_eq!(now, (2., 1., true, true), "{key}");
         }
+    }
+
+    // a voiceover recorded in a new project, which has no clips to play, goes on the timeline from the start
+    #[gpui::test]
+    fn records_into_an_empty_project(cx: &mut gpui::TestAppContext) {
+        let dir = crate::tests::scratch("voice-empty");
+        fs::create_dir(dir.join("voice")).unwrap();
+        crate::tests::film(&dir.join("voice/take-1.wav"), "sine=d=2", &[]);
+        fs::write(dir.join("edit.js"), crate::menu::STARTER).unwrap();
+        let (view, cx) = crate::tests::shown(cx, true, |o, cx| o.open(dir.join("edit.js"), cx));
+        crate::tests::settle(&view, cx);
+        view.update(cx, |o, cx| {
+            o.play();
+            o.take = Some(Take {
+                n: 1,
+                from: o.t,
+                start: None,
+                mic: None,
+            });
+            cx.notify();
+        });
+        view.update_in(cx, |o, window, cx| o.tick(window, cx));
+        cx.simulate_keystrokes("space");
+        crate::tests::settle(&view, cx);
+        view.update(cx, |o, _| {
+            let want = "const voice_1 = sound(\"voice/take-1.wav\")\nstack(\n  voice_1,\n)";
+            assert_eq!((o.lines.join("\n").as_str(), o.err.as_str(), o.tl.duration), (want, "", 2.));
+        });
     }
 
     // a take file name that is already a link is skipped, so a failed recording never deletes the link

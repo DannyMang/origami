@@ -26,7 +26,7 @@ stack(
 
 3. Press cmd+s to save. The picture changes when the script is saved, not while you type.
 4. Press Esc to leave the code, then Space to play.
-5. Press cmd+shift+e to export. The dialog shows where the video will be saved: in the project folder, named after it. Press Enter.
+5. Press cmd+shift+e to export. The dialog shows where the video will be saved: in the project folder, named after it. Press Enter. When it is done, a box at the bottom right names the file, with Show in Finder and Open.
 
 You get a 3-second H.264 `.mp4`, 1280 by 720, with the title fading in and out.
 

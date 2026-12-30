@@ -140,6 +140,7 @@ pub fn raise(cx: &mut App, prefs: Prefs, frame: Bounds<Pixels>, script: PathBuf,
                 (app.side, app.dock) = (prefs.side, prefs.dock);
             }
             (app.prefs, app.prior) = (prefs.clone(), prefs);
+            app.prefs.panel |= !app.prefs.layout;
             match script.as_os_str().is_empty() {
                 true => app.hoist(cx),
                 false => app.open(script, cx),
@@ -293,6 +294,30 @@ mod tests {
         assert!(held.right() <= list.right() && held.left() > list.left(), "{held:?} {list:?}");
         cx.simulate_click(held.center(), gpui::Modifiers::default());
         assert_eq!(view.update(cx, |o, _| o.menu), "");
+    }
+
+    // a window opens with the code panel hidden when the last one was closed that way, and showing it brings back its
+    // width, while with remembering the layout switched off it opens with the panel
+    #[gpui::test]
+    fn windows_remember_a_hidden_panel(cx: &mut TestAppContext) {
+        let path = crate::tests::scratch("windows-panel").join("edit.js");
+        fs::write(&path, "text(\"a\").for(1)\n").unwrap();
+        for layout in [true, false] {
+            let mut prefs = Prefs::default();
+            (prefs.layout, prefs.panel, prefs.side) = (layout, false, 400.);
+            let frame = Bounds::new(point(px(0.), px(0.)), size(px(1200.), px(700.)));
+            cx.update(|cx| raise(cx, prefs, frame, path.clone(), false)).unwrap();
+            cx.run_until_parked();
+            let window = cx.update(|cx| cx.windows().last().unwrap().downcast::<Origami>().unwrap());
+            let seen = window.update(cx, |o, _, _| {
+                let was = (o.prefs.panel, o.side);
+                o.untuck();
+                (was, o.side)
+            });
+            let want = if layout { ((false, 0.), 400.) } else { ((true, 520.), 520.) };
+            assert_eq!(seen.unwrap(), want);
+            window.update(cx, |_, window, _| window.remove_window()).unwrap();
+        }
     }
 
     // a project opens in its own window, an open one comes to the front instead, windows share the frame memory, closing one keeps the other

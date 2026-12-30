@@ -7,7 +7,7 @@ use std::{
 type Spot = [Option<usize>; 2];
 type Seat = (Spot, Spot);
 type Mark = (bool, u64, u64, [i64; 3]);
-type Rows = Vec<Vec<[f64; 2]>>;
+type Rows = Vec<Vec<[f64; 4]>>;
 pub type Lanes<'a> = Vec<Vec<(&'a Clip, bool)>>;
 
 #[derive(Default)]
@@ -21,8 +21,12 @@ pub fn heard(c: &Clip) -> bool {
     c.kind == Kind::Video && c.audio && c.gain > 0.
 }
 
-fn pictured(c: &Clip) -> bool {
+pub fn pictured(c: &Clip) -> bool {
     c.video || matches!(c.kind, Kind::Camera | Kind::Light)
+}
+
+fn footage(c: &Clip) -> bool {
+    c.video && matches!(c.kind, Kind::Video | Kind::Image)
 }
 
 fn hash(of: impl Hash) -> u64 {
@@ -77,17 +81,21 @@ fn clash(a: [f64; 2], b: [f64; 2], frame: f64) -> bool {
 }
 
 fn seat(rows: &mut Rows, c: &Clip, want: usize, frame: f64) -> usize {
-    let new = [c.start, c.end];
-    let free = |i: &usize| {
-        rows.get(*i).is_none_or(|row| {
-            let mut near = row[row.partition_point(|o| o[1] <= c.start)..].iter().take_while(|o| o[0] < c.end);
-            !near.any(|o| clash(*o, new, frame))
-        })
+    let cuts = if footage(c) {
+        [c.start + c.handles.0, c.end - c.handles.1]
+    } else {
+        [0., 0.]
     };
-    let lane = [want].into_iter().chain(0..).find(free).unwrap();
+    let hits = |row: &Vec<[f64; 4]>, k: usize, span: [f64; 2]| {
+        let mut near = row[row.partition_point(|o| o[1] <= c.start)..].iter().take_while(|o| o[0] < c.end);
+        near.any(|o| clash([o[k], o[k + 1]], span, frame))
+    };
+    let under = rows.iter().rposition(|r| hits(r, 2, cuts)).map_or(0, |i| i + 1);
+    let free = |i: &usize| *i >= under && rows.get(*i).is_none_or(|r| !hits(r, 0, [c.start, c.end]));
+    let lane = [want].into_iter().chain(under..).find(free).unwrap();
     rows.resize(rows.len().max(lane + 1), vec![]);
     let at = rows[lane].partition_point(|o| o[0] <= c.start);
-    rows[lane].insert(at, new);
+    rows[lane].insert(at, [c.start, c.end, cuts[0], cuts[1]]);
     lane
 }
 
@@ -139,7 +147,9 @@ impl Tracks {
         let (mut wants, mut rows) = (self.wants(&marks), [vec![], vec![]]);
         let linked = (0..clips.len()).filter(|i| heard(&clips[*i])).map(|i| (i, 1));
         let mut order: Vec<(usize, usize)> = linked.chain((0..clips.len()).map(|i| (i, 0))).collect();
-        order.sort_by_key(|(i, k)| wants[*i].1.0[*k].map_or(3, |_| wants[*i].0));
+        let fixed = |i: usize, k: usize| self.last.is_empty() || k == 0 && footage(&clips[i]);
+        let rank = |i: usize, k: usize| wants[i].1.0[k].map_or(3, |_| wants[i].0);
+        order.sort_by_key(|(i, k)| if fixed(*i, *k) { 0 } else { rank(*i, *k) });
         for (i, k) in order {
             let sound = k == 1 || !pictured(&clips[i]);
             let (rank, (lane, home)) = &mut wants[i];
@@ -365,6 +375,24 @@ mod tests {
         };
         let (few, many) = (took(1000), took(8000));
         assert!(many < few.max(0.001) * 24., "{few} {many}");
+    }
+
+    // of two videos on screen together the one drawn on top is on the higher track, while shapes and text stay packed
+    #[gpui::test]
+    fn footage_on_top_is_higher(cx: &mut TestAppContext) {
+        let src = "stack(\n  video('a.mp4'),\n  video('a.mp4').at(1.8),\n  video('a.mp4').at(3.6),\n)";
+        let (view, cx) = open(cx, "tracks-top", src);
+        let lanes = |cx: &mut VisualTestContext| view.update(cx, |o, _| o.tracks.lay(&o.tl.clips, &[], [].iter(), 30.)[0].len());
+        assert_eq!(lanes(cx), 3);
+        let was = rows(&view, cx);
+        assert!(was[2][0] < was[1][0] && was[1][0] < was[0][0], "{was:?}");
+        view.update(cx, |o, _| {
+            let shapes = src.replace("video('a.mp4')", "color('#111').for(2)");
+            o.change(|o| o.lines = shapes.lines().map(String::from).collect())
+        });
+        tests::settle(&view, cx);
+        view.update(cx, |o, _| o.tracks = Default::default());
+        assert_eq!(lanes(cx), 2);
     }
 
     // a clip dragged over its neighbour is the only one to change track, and it goes back once it is clear or undone

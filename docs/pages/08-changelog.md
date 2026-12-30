@@ -6,8 +6,22 @@ What changed in each version of Origami. The launch screen shows the version you
 
 ### Dec 29
 
+- A key pressed before the timeline has read the script again, such as cmd+d straight after cmd+z or cmd+v, is kept and done as soon as the script has been read, in order, on what is then selected. A key held down stops as soon as it is let go. Before, it could change a clip that was not selected. After deleting a selection nothing is selected, and duplicating or pasting a merged group selects the whole copy.
+- End, then cmd+v, pastes exactly at the end of the timeline, as a file dropped on the picture there already did. Before, the paste started one frame early, overlapped the last clip and went to a new track.
+- With several clips selected, a looped clip, a matte and the clips inside a merged group move once with the rest. Before, they moved two or three times as far. Moving a selection towards the start stops all its clips together, the selection ends when the Motion or Graph tab opens, and Edit › Split at Playhead waits while the picture fills the screen.
+- Duplicate selects the copy, so pressing cmd+d several times lines the copies up one after another. Before, the original stayed selected and every copy landed at the same time.
+- An empty project shows a black frame at its size, with a line in it that says how to begin: drop a video, or press the type key to add a title. The line is never part of the video, and goes away with the first clip.
+- A new project starts with an empty timeline. Before, it started with five seconds of white, which ended up in exports. Drop a file, add a title, draw a shape or record a voiceover to begin; playing or exporting before that says there is nothing yet. Projects you already have do not change.
+- The first video sets a project's size only when nothing else can be seen in it. A sound does not count. When something can, the project keeps its size, by writing `settings({ size })` in the script. Before, a small video added after a title shrank the project, and the title no longer fit.
+- In the Motion tab every clip's name stays beside its own bar down to the end of the list, and the tab opens at the selected clip. Before, open titles, rectangles and lines pushed the names below them out of step, and the last clip could not be reached.
+- The code panel can be hidden and shown, with a button at the top right or View › Show or Hide Code Panel. The picture and the timeline take its space, and Origami remembers the choice. See [Layout](shortcuts-and-settings.html#layout).
+- When an export is done, a box says "Export finished" with the name of the file, Show in Finder and Open. It stays until you close it and does not interrupt typing. Before, only a line at the bottom of the window said so.
+- Several clips can be selected: shift+click adds a clip or takes it out, and a drag from an empty part of the timeline draws a box that selects the clips it touches. Delete, Shift+Delete, cut, copy, paste, duplicate and a drag then change all of them in one undo step and keep the time between them. If one of them cannot be changed, none is, and the status bar names it. Trimming, Split and the Motion tab use the last clip clicked.
 - A number in the Motion tab can be typed: click it, type and press Enter. Before, it could only be dragged.
 - Delete on an empty part of the timeline removes nothing. Before, it removed the clip under the playhead.
+- Shift+Delete, or Delete and Close Gap in the Edit menu and in a clip's right-click menu, removes a clip and moves the later clips on its track earlier. Clips on other tracks stay. See [Close gaps](editor.html#close-gaps).
+- A click on the empty space between two clips selects that gap, and Delete closes it. Before, Delete did nothing there.
+- Of two videos or images shown at the same time, the one drawn on top is always on the higher track.
 - The last clip can be deleted, which leaves an empty timeline.
 - Files dropped together line up one after another, with sounds in a run of their own. Before, they all started at the same time, each on its own track. A dropped file snaps to the start, the playhead and the edges of clips, and one that cannot be read is named and left out.
 - Files dropped on the picture go on the timeline at the playhead. Before, nothing happened.
@@ -22,7 +36,7 @@ What changed in each version of Origami. The launch screen shows the version you
 - An export name ending in another type, such as `.mp3`, is saved as a video with a note, and a path starting with `~/` goes to your home folder.
 - Home and End go to the start and the end of the video. While you type in the code they still move the caret. Like every shortcut, they can be changed in Settings, and a key you had already given to a command stays with it.
 - The up and down arrows go to the previous and next cut, as in Premiere Pro, Final Cut Pro and DaVinci Resolve.
-- Cmd+K, the key in Premiere Pro, and Cmd+B, the key in Final Cut Pro, DaVinci Resolve and CapCut, split the clip at the playhead, as S does. Edit has a Split at Playhead item too.
+- Edit has a Split at Playhead item, which does what the S key does.
 - Cmd+I and File › Import… pick files to copy into the project, as the Import… button in Assets does.
 - The selected clip stays selected while the playhead moves inside it. Before, stepping one frame let it go, and the next split or delete could change another clip.
 - A clip dragged, trimmed or dropped right after another starts on the exact frame. Before, its start could be rounded up, which left one black frame at the cut.

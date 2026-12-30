@@ -1,11 +1,11 @@
 use crate::{
     Origami, crash,
-    feel::{DIALOG, Hit, enter, group, knob, press, sheen},
+    feel::{DIALOG, ENTER, Hit, enter, group, knob, press, sheen},
     journal,
     keys::stamp,
     menu::place,
     pulse,
-    view::{BAR, BG, BLUE, BORDER, DIM, INK, MUTED, PANEL, TEXT},
+    view::{BAR, BG, BLUE, BORDER, DIM, INK, MUTED, PANEL, TEXT, card},
 };
 use gpui::{
     AnyElement, App, Context, Div, MouseButton, MouseDownEvent, PromptLevel, SharedString, Stateful, Window, div, prelude::*, px, rgb, rgba,
@@ -28,6 +28,8 @@ pub struct Ship {
 pub const SIZES: [(u32, &str); 4] = [(0, "Timeline"), (2160, "4K"), (1080, "1080p"), (720, "720p")];
 pub const CODECS: [(Codec, &str); 3] = [(Codec::H264, "H.264"), (Codec::Hevc, "HEVC"), (Codec::ProRes, "ProRes 422")];
 pub const GRADES: [(u8, &str); 3] = [(80, "High"), (70, "Standard"), (50, "Small")];
+
+const VOID: &str = "nothing to export yet: add a clip first";
 
 const MEDIA: [&str; 14] = [
     "mp4", "mov", "m4v", "mkv", "avi", "webm", "gif", "mp3", "wav", "m4a", "aac", "aif", "aiff", "flac",
@@ -221,6 +223,9 @@ impl Origami {
         if !self.usher() {
             return;
         }
+        if self.bare() {
+            return self.note = VOID.into();
+        }
         let dir = self.script.parent().unwrap_or(Path::new(".")).to_path_buf();
         let name = dir.file_name().map_or("out".into(), |n| n.to_string_lossy().to_string());
         let kept = origami_lang::load(&self.kept()).ok();
@@ -323,9 +328,13 @@ impl Origami {
         if self.export.is_some() {
             return self.note = "an export is already running: wait for it to finish".into();
         }
+        if self.bare() {
+            return self.note = VOID.into();
+        }
         let (tl, job) = (self.tl.clone(), Arc::new(Mutex::new(("exporting 0%".to_string(), false))));
         let (round, text) = self.round(&out);
         self.failed.clear();
+        self.made = Some(PathBuf::from(&out));
         self.export = Some(job.clone());
         let work = async move {
             let mut last = String::new();
@@ -361,6 +370,46 @@ impl Origami {
             *job.lock().unwrap() = (done.map_or_else(|e| e.to_string().replace(&out, &name), told), true);
         };
         cx.background_executor().spawn(work).detach();
+    }
+
+    pub fn finished(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let path = self.made.as_ref().filter(|_| self.export.is_none())?;
+        let shut = self
+            .tool("\u{2715}", cx, |t, _, _| t.made = None)
+            .debug_selector(|| "made-shut".into());
+        let act = |label: &'static str, main: bool, f: fn(&App, &Path)| {
+            let path = path.clone();
+            let run = Self::touch(cx, move |this, _, _, cx| match path.exists() {
+                true => f(cx, &path),
+                false => this.note = format!("{} was moved or deleted", place(&path).0),
+            });
+            button(label, main)
+                .debug_selector(move || format!("made-{label}"))
+                .on_mouse_down(MouseButton::Left, run)
+        };
+        let title = div().flex_1().font_weight(gpui::FontWeight::BOLD).child("Export finished");
+        let panel = card()
+            .absolute()
+            .right(px(12.))
+            .bottom(px(40.))
+            .w(px(320.))
+            .p(px(16.))
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .occlude()
+            .debug_selector(|| "made".into())
+            .child(div().flex().items_center().child(title).child(shut))
+            .child(div().truncate().child(place(path).0))
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap(px(10.))
+                    .child(act("Show in Finder", false, App::reveal_path))
+                    .child(act("Open", true, App::open_with_system)),
+            );
+        Some(enter(panel, "made", ENTER, true))
     }
 
     fn locate(&mut self, cx: &mut Context<Self>) {
@@ -578,6 +627,48 @@ pub mod tests {
         );
     }
 
+    // a finished export says so with the file's name until it is closed, while keys still go to the code being edited,
+    // and a running or failed one never does, also after the message of the failure is dismissed
+    #[gpui::test]
+    fn a_finished_export_says_so(cx: &mut gpui::TestAppContext) {
+        let _one = ONE.lock();
+        let dir = crate::tests::scratch("made");
+        let (view, cx) = crate::tests::window(cx, "made", "settings({ size: [64, 36] })\ncolor('#203040').for(1)");
+        view.update_in(cx, |o, window, _| window.focus(&o.focus));
+        let told = |cx: &mut gpui::VisualTestContext| view.update(cx, |o, cx| o.finished(cx).is_some());
+        let send = |cx: &mut gpui::VisualTestContext, name: &str| {
+            let out = dir.join(name).to_string_lossy().to_string();
+            view.update(cx, |o, cx| {
+                o.send(out, Default::default(), cx);
+                cx.notify();
+            });
+            assert!(!told(cx));
+            cx.run_until_parked();
+            view.update_in(cx, |o, window, cx| o.tick(window, cx));
+            cx.run_until_parked();
+        };
+        view.update(cx, |o, _| o.cursor = Some((1, 0)));
+        send(cx, "trip.mp4");
+        assert!(dir.join("trip.mp4").is_file() && cx.debug_bounds("made").is_some());
+        cx.simulate_keystrokes("x escape");
+        let kept = view.update(cx, |o, _| (o.lines[1][..2].to_string(), o.cursor, o.made.is_some()));
+        assert_eq!(kept, ("xc".into(), None, true));
+        fs::remove_file(dir.join("trip.mp4")).unwrap();
+        let press = |cx: &mut gpui::VisualTestContext, name: &'static str| {
+            let at = cx.debug_bounds(name).unwrap().center();
+            cx.simulate_click(at, Default::default());
+            cx.run_until_parked();
+        };
+        press(cx, "made-Open");
+        assert_eq!(view.update(cx, |o, _| o.note.clone()), "trip.mp4 was moved or deleted");
+        press(cx, "made-shut");
+        assert!(!told(cx));
+        send(cx, "none/trip.mp4");
+        assert!(view.update(cx, |o, _| !o.failed.is_empty()) && !told(cx));
+        cx.simulate_keystrokes("escape");
+        assert!(view.update(cx, |o, _| o.failed.is_empty()) && !told(cx));
+    }
+
     // the export dialog starts from the defaults in settings, enter exports what was picked, escape cancels,
     // and exporting onto an existing file asks whether to cancel, keep both or replace
     #[gpui::test]
@@ -772,7 +863,8 @@ pub mod tests {
         let dir = env::temp_dir().join("origami-ship-test").join("far");
         fs::create_dir_all(dir.join(".origami")).unwrap();
         fs::write(dir.join(".origami/export.json"), r#"["http://127.0.0.1:9/a.ts",0,0,80,true]"#).unwrap();
-        let (view, cx) = crate::tests::shown(cx, false, |app, _| app.script = dir.join("edit.js"));
+        let (view, cx) = crate::tests::window(cx, "far", "color('#ff0000').for(1)");
+        view.update(cx, |o, _| o.script = dir.join("edit.js"));
         let kept = view.update(cx, |o, _| o.kept());
         fs::create_dir_all(kept.parent().unwrap()).unwrap();
         let far = dir.join("x.mp4");

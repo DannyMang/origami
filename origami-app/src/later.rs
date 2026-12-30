@@ -1,0 +1,355 @@
+use crate::Origami;
+use gpui::{Context, KeyDownEvent, Window};
+use std::mem;
+
+pub enum Act {
+    Delete,
+    Excise,
+    Copy(bool),
+    Split,
+    Twin,
+    Lay,
+    Shift(f64),
+    Undo,
+    Key(KeyDownEvent),
+}
+
+impl Origami {
+    pub fn queued(&self) -> bool {
+        !self.later.is_empty() || self.checks > 0
+    }
+
+    pub fn waits(&self) -> bool {
+        self.queued() || self.behind() && self.err.is_empty()
+    }
+
+    pub fn unread(&self, verb: &str) -> String {
+        match self.err.is_empty() {
+            true => format!("the script is still being read, {verb} again in a moment"),
+            false => self.err.clone(),
+        }
+    }
+
+    pub fn park(&mut self, act: Act) {
+        if self.later.len() < 16 {
+            self.later.push(act);
+        }
+    }
+
+    pub fn act(&mut self, act: Act, cx: &mut Context<Self>) {
+        if self.waits() {
+            return self.park(act);
+        }
+        match act {
+            Act::Delete => self.delete(cx),
+            Act::Excise => self.excise(cx),
+            Act::Copy(cut) => self.copy(cut, cx),
+            Act::Split => self.split(),
+            Act::Twin => self.twin(),
+            Act::Lay => self.lay(cx),
+            Act::Shift(dt) => self.shift(dt),
+            Act::Undo => self.undo(),
+            Act::Key(_) => {}
+        }
+    }
+
+    pub fn resume(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.reading || self.checks > 0 {
+            return;
+        }
+        let mut rest = mem::take(&mut self.later).into_iter();
+        while !self.waits()
+            && let Some(act) = rest.next()
+        {
+            match act {
+                Act::Key(e) if !self.posed() => self.key(&e, window, cx),
+                Act::Undo => self.undo(),
+                act if !self.full && !self.field() && !self.posed() => self.act(act, cx),
+                _ => {}
+            }
+        }
+        self.later.extend(rest);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::settle;
+    use gpui::{Entity, KeyDownEvent, TestAppContext, VisualTestContext};
+
+    const SRC: &str = "stack(\n  text(\"a\").for(2),\n  text(\"b\").for(2).at(3),\n)";
+
+    fn reset(view: &Entity<Origami>, cx: &mut VisualTestContext, src: &str) {
+        settle(view, cx);
+        view.update(cx, |o, _| {
+            (o.lines, o.past, o.t) = (src.lines().map(String::from).collect(), Default::default(), 0.5);
+            o.store();
+        });
+        settle(view, cx);
+        view.update(cx, |o, _| (o.sel, o.many, o.unpicked) = (Some(0), vec![], false));
+    }
+
+    fn done(view: &Entity<Origami>, cx: &mut VisualTestContext) -> Vec<String> {
+        for _ in 0..18 {
+            settle(view, cx);
+        }
+        view.update(cx, |o, _| {
+            assert!(o.later.is_empty(), "{} waiting: {} {} {:?}", o.later.len(), o.note, o.err, o.lines);
+            o.lines.clone()
+        })
+    }
+
+    // a press that comes while the timeline is behind the code is kept and done once the script is read, in order
+    // and on what is then selected: three duplicates line up, a split, two steps and a split cut twice, held nudges all
+    // count, and an undo takes back the last press still waiting; Escape forgets them, and at most 16 are kept
+    #[gpui::test]
+    fn presses_wait_their_turn(cx: &mut TestAppContext) {
+        let script = crate::tests::scratch("later-order").join("edit.js");
+        std::fs::write(&script, SRC).unwrap();
+        let (view, cx) = crate::tests::shown(cx, true, |o, cx| o.open(script, cx));
+        let copies = |lines: &[String]| lines.iter().filter(|l| l.contains("text(\"a\")")).count();
+        reset(&view, cx, SRC);
+        cx.simulate_keystrokes("cmd-d cmd-d cmd-d");
+        assert_eq!(
+            view.update(cx, |o, _| (copies(&o.lines), o.later.len(), o.note.clone())),
+            (2, 2, String::new())
+        );
+        let lines = done(&view, cx);
+        assert_eq!(
+            lines[1..5],
+            [
+                "  text(\"a\").for(2),",
+                "  text(\"a\").for(2).at(2),",
+                "  text(\"a\").for(2).at(4),",
+                "  text(\"a\").for(2).at(6),"
+            ]
+        );
+        assert_eq!(view.update(cx, |o, _| o.past.len()), 3);
+        reset(&view, cx, SRC);
+        cx.simulate_keystrokes("s right right s");
+        let lines = done(&view, cx);
+        assert!(copies(&lines) == 3 && lines[2].contains(".for(0.06"), "{lines:?}");
+        reset(&view, cx, SRC);
+        cx.simulate_keystrokes("cmd-d cmd-d cmd-d cmd-z");
+        assert_eq!(copies(&done(&view, cx)), 3);
+        reset(&view, cx, SRC);
+        cx.simulate_keystrokes("cmd-d cmd-d escape");
+        assert_eq!(copies(&done(&view, cx)), 2);
+        reset(&view, cx, SRC);
+        view.update(cx, |o, cx| {
+            for _ in 0..40 {
+                o.act(Act::Shift(1. / 30.), cx);
+            }
+            assert_eq!(o.later.len(), 16);
+        });
+        done(&view, cx);
+        assert_eq!(
+            view.update(cx, |o, _| (o.past.len(), (o.tl.clips[0].start * 30.).round())),
+            (17, 17.)
+        );
+    }
+
+    // the three presses that once changed a clip that was not selected: duplicate, undo, duplicate copies the
+    // first clip again; paste, duplicate copies the pasted clip; delete, delete on pieces with one name removes
+    // only the selected ones; and with an error in the script nothing waits and the note is the error
+    #[gpui::test]
+    fn waiting_presses_keep_to_the_selection(cx: &mut TestAppContext) {
+        let script = crate::tests::scratch("later-safe").join("edit.js");
+        std::fs::write(&script, SRC).unwrap();
+        let (view, cx) = crate::tests::shown(cx, true, |o, cx| o.open(script, cx));
+        reset(&view, cx, SRC);
+        view.update(cx, |o, cx| o.act(Act::Twin, cx));
+        settle(&view, cx);
+        view.update(cx, |o, cx| {
+            o.undo();
+            o.act(Act::Twin, cx);
+            assert_eq!(o.later.len(), 1);
+        });
+        assert_eq!(
+            done(&view, cx)[1..4],
+            [
+                "  text(\"a\").for(2),",
+                "  text(\"a\").for(2).at(2),",
+                "  text(\"b\").for(2).at(3),"
+            ]
+        );
+        reset(&view, cx, SRC);
+        view.update(cx, |o, cx| {
+            o.act(Act::Copy(false), cx);
+            o.t = 3.5;
+            o.act(Act::Lay, cx);
+            o.act(Act::Twin, cx);
+        });
+        assert_eq!(
+            done(&view, cx)[3..5],
+            ["  text(\"a\").for(2).at(3.5),", "  text(\"a\").for(2).at(5.5),"]
+        );
+        let pieces = "cat(\n  text(\"p\").for(1),\n  text(\"p\").for(2),\n  text(\"p\").for(3),\n  text(\"p\").for(4),\n  text(\"p\").for(5),\n  text(\"p\").for(6),\n)";
+        reset(&view, cx, pieces);
+        view.update(cx, |o, cx| {
+            (o.many, o.sel) = (vec![1, 2], Some(2));
+            o.act(Act::Delete, cx);
+            o.act(Act::Delete, cx);
+        });
+        let left = pieces.replace("  text(\"p\").for(2),\n  text(\"p\").for(3),\n", "");
+        assert_eq!(done(&view, cx).join("\n"), left);
+        reset(&view, cx, SRC);
+        view.update(cx, |o, _| {
+            o.lines[1] = "  text(\"a\").for(2,".into();
+            o.store();
+        });
+        settle(&view, cx);
+        view.update(cx, |o, cx| {
+            o.act(Act::Twin, cx);
+            assert!(o.later.is_empty() && !o.err.is_empty() && o.note == o.err, "{} / {}", o.note, o.err);
+        });
+    }
+
+    type End = (Vec<String>, Option<u32>, Vec<u32>, bool, bool);
+
+    fn run(view: &Entity<Origami>, cx: &mut VisualTestContext, src: &str, pick: &[u32], keys: &str, slow: bool) -> End {
+        reset(view, cx, src);
+        view.update(cx, |o, _| {
+            (o.sel, o.full, o.mode, o.player) = (pick.last().copied(), false, crate::Mode::Normal, None);
+            o.many = pick.iter().copied().filter(|_| pick.len() > 1).collect();
+        });
+        let calm = |cx: &mut VisualTestContext| {
+            for _ in 0..40 {
+                settle(view, cx);
+                if view.update(cx, |o, _| !o.waits()) {
+                    break;
+                }
+            }
+        };
+        let key = |k: &str| KeyDownEvent {
+            keystroke: gpui::Keystroke::parse(k).unwrap(),
+            is_held: false,
+        };
+        match slow {
+            true => keys.split(' ').for_each(|k| {
+                view.update_in(cx, |o, window, cx| o.key(&key(k), window, cx));
+                calm(cx);
+            }),
+            false => view.update_in(cx, |o, window, cx| keys.split(' ').for_each(|k| o.key(&key(k), window, cx))),
+        }
+        calm(cx);
+        view.update(cx, |o, _| {
+            assert!(
+                o.later.is_empty() && o.checks == 0 && o.err.is_empty(),
+                "{keys}: {} {}",
+                o.later.len(),
+                o.err
+            );
+            (o.lines.clone(), o.sel, o.many.clone(), o.full, o.mode == crate::Mode::Normal)
+        })
+    }
+
+    // keys pressed faster than the script is read end in the same script, selection and mode as the same keys
+    // pressed one by one with a wait after each, also when a delete is still being checked in the background and
+    // when a key ahead in the line opens full screen or the command line
+    #[gpui::test]
+    fn quick_keys_match_slow_ones(cx: &mut TestAppContext) {
+        let script = crate::tests::scratch("later-table").join("edit.js");
+        std::fs::write(&script, SRC).unwrap();
+        let (view, cx) = crate::tests::shown(cx, true, |o, cx| o.open(script, cx));
+        let texts: String = (0..9).map(|i| format!("  text(\"c{i}\").for(1).at({i}),\n")).collect();
+        let nine = format!("stack(\n{texts})");
+        let mixed = "stack(\n  cat(\n    color('#111').for(2),\n    dissolve(1),\n    color('#222').for(2),\n    color('#333').for(2),\n  ),\n  text(\"t\").for(1).at(6),\n)";
+        let table: [(&str, &[u32], &[&str]); 3] = [
+            (
+                &nine,
+                &[0],
+                &[
+                    "shift-backspace cmd-d",
+                    "shift-backspace shift-backspace",
+                    "shift-backspace backspace",
+                    "cmd-d shift-backspace cmd-d",
+                    "cmd-d cmd-d f backspace",
+                    "cmd-d cmd-d : backspace",
+                    "cmd-d cmd-d cmd-z",
+                    "cmd-d cmd-d cmd-z cmd-shift-z",
+                    "shift-backspace cmd-z",
+                    "shift-backspace cmd-z cmd-d",
+                    "shift-backspace cmd-z cmd-z",
+                    "s right right s",
+                    "s right right s cmd-z backspace",
+                    "cmd-c cmd-v cmd-d",
+                    "cmd-x cmd-v cmd-v",
+                    "cmd-d end cmd-v",
+                    "cmd-d f f backspace",
+                    "backspace cmd-z shift-backspace",
+                ],
+            ),
+            (
+                &nine,
+                &[1, 2],
+                &[
+                    "backspace backspace",
+                    "shift-backspace cmd-d",
+                    "cmd-d shift-backspace",
+                    "shift-backspace cmd-z cmd-d",
+                    "cmd-x cmd-v backspace",
+                ],
+            ),
+            (
+                mixed,
+                &[3],
+                &[
+                    "backspace cmd-d",
+                    "backspace backspace",
+                    "backspace cmd-z cmd-d",
+                    "shift-backspace cmd-d",
+                    "cmd-d backspace cmd-d",
+                ],
+            ),
+        ];
+        for (src, pick, all) in table {
+            for keys in all {
+                let quick = run(&view, cx, src, pick, keys, false);
+                assert_eq!(quick, run(&view, cx, src, pick, keys, true), "{keys}");
+            }
+        }
+        let gone = run(&view, cx, &nine, &[0], "shift-backspace cmd-d", false).0;
+        assert!(!gone.iter().any(|l| l.contains("\"c0\"")) && gone.len() == 11, "{gone:?}");
+    }
+
+    // a key still waiting when a dialog opens is dropped, not typed into it; a held Delete does nothing more once it is
+    // let go; and with the search line open keys edit it at once, even while a gap is being closed
+    #[gpui::test]
+    fn waiting_keys_stay_out_of_fields(cx: &mut TestAppContext) {
+        let script = crate::tests::scratch("later-fields").join("edit.js");
+        std::fs::write(&script, SRC).unwrap();
+        let (view, cx) = crate::tests::shown(cx, true, |o, cx| o.open(script, cx));
+        let key = |k: &str, is_held: bool| KeyDownEvent {
+            keystroke: gpui::Keystroke::parse(k).unwrap(),
+            is_held,
+        };
+        reset(&view, cx, SRC);
+        view.update_in(cx, |o, window, cx| {
+            ["cmd-d", "cmd-d", "s"].iter().for_each(|k| o.key(&key(k, false), window, cx));
+            assert_eq!(o.later.len(), 2);
+            o.create();
+        });
+        let named = |o: &Origami| o.begin.as_ref().unwrap().name.clone();
+        done(&view, cx);
+        assert_eq!(view.update(cx, |o, _| named(o)), "");
+        view.update(cx, |o, _| o.begin = None);
+        let nine: String = (0..9).map(|i| format!("  text(\"c{i}\").for(1).at({i}),\n")).collect();
+        reset(&view, cx, &format!("stack(\n{nine})"));
+        view.update_in(cx, |o, window, cx| {
+            o.key(&key("shift-backspace", false), window, cx);
+            (0..20).for_each(|_| o.key(&key("shift-backspace", true), window, cx));
+            assert!(o.later.is_empty() && o.checks == 1);
+        });
+        assert_eq!(done(&view, cx).len(), 10);
+        reset(&view, cx, &format!("stack(\n{nine})"));
+        view.update_in(cx, |o, window, cx| {
+            o.key(&key("shift-backspace", false), window, cx);
+            o.mode = crate::Mode::Search("ab".into());
+            o.key(&key("backspace", false), window, cx);
+            assert!(matches!(&o.mode, crate::Mode::Search(s) if s == "a") && o.later.is_empty());
+        });
+        done(&view, cx);
+    }
+}

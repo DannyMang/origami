@@ -1,13 +1,15 @@
 use crate::{
     Origami, crash,
     menu::STARTER,
-    tests::{ALONE, MUTE, film, scratch},
+    tests::{ALONE, MUTE, WHITE, film, scratch},
 };
-use gpui::{Entity, Modifiers, MouseButton, Pixels, Point, TestAppContext, VisualTestContext, point, px};
+use gpui::{Entity, FileDropEvent, Modifiers, MouseButton, Pixels, Point, TestAppContext, VisualTestContext, point, px};
 use origami_lang::{Kind, ffprobe, output};
 use std::{
+    cell::Cell,
     fs,
     path::{Path, PathBuf},
+    rc::Rc,
     thread,
     time::{Duration, Instant},
 };
@@ -60,6 +62,15 @@ fn open<'a>(cx: &'a mut TestAppContext, dir: &Path, src: &str) -> (Entity<Origam
     let (view, cx) = launch(cx);
     view.update(cx, |o, cx| o.open(script, cx));
     loaded(&view, cx);
+    (view, cx)
+}
+
+fn empty<'a>(cx: &'a mut TestAppContext, name: &str) -> (Entity<Origami>, &'a mut VisualTestContext) {
+    let script = folder(name).join("edit.js");
+    fs::write(&script, STARTER).unwrap();
+    let (view, cx) = launch(cx);
+    view.update(cx, |o, cx| o.open(script, cx));
+    assert!(until(&view, cx, |o| !o.reading && o.boot.is_none() && o.err.is_empty()));
     (view, cx)
 }
 
@@ -165,11 +176,145 @@ fn space_plays_a_video_without_sound(cx: &mut TestAppContext) {
     plays(&view, cx, space);
 }
 
-// a brand new project, which is only five seconds of a colour, plays and stops with space
+// a new project is empty: playing and exporting say so without an error or a dialog, looping or not, and nothing keeps playing
 #[gpui::test]
-fn space_plays_the_starter_project(cx: &mut TestAppContext) {
-    let (view, cx) = open(cx, &folder("starter"), STARTER);
-    plays(&view, cx, space);
+fn an_empty_project_plays_and_exports_nothing(cx: &mut TestAppContext) {
+    let (view, cx) = empty(cx, "starter");
+    for looping in [false, true] {
+        view.update(cx, |o, _| o.prefs.looping = looping);
+        for (keys, want) in [
+            ("space", "nothing to play yet: add a clip first"),
+            ("l", "nothing to play yet: add a clip first"),
+            ("cmd-shift-e", "nothing to export yet: add a clip first"),
+            (": e x p o r t space a . m p 4 enter", "nothing to export yet: add a clip first"),
+        ] {
+            cx.simulate_keystrokes(keys);
+            tick(&view, cx);
+            tick(&view, cx);
+            view.update(cx, |o, _| {
+                assert_eq!((o.note.as_str(), o.err.as_str(), o.failed.as_str(), o.t), (want, "", "", 0.));
+                assert!(o.player.is_none() && o.ship.is_none() && o.export.is_none());
+            });
+        }
+    }
+}
+
+// into a new project a file dropped anywhere on the timeline starts at 0 and sets the size, also a tall one, a title typed on
+// the picture and a shape drawn on it land at 0, and each then plays; undo empties the project again
+#[gpui::test]
+fn an_empty_project_takes_the_first_clip(cx: &mut TestAppContext) {
+    let typed = |o: &mut Origami, cx: &mut gpui::Context<Origami>| {
+        o.pen();
+        o.print(o.sheet().center(), cx);
+    };
+    let drew = |o: &mut Origami, _: &mut gpui::Context<Origami>| {
+        o.trace = Some(vec![(0.3, 0.3), (0.9, 0.3), (0.9, 0.7)]);
+        o.ink(false);
+    };
+    let dropped = |o: &mut Origami, cx: &mut gpui::Context<Origami>| {
+        let film = o.script.with_file_name("tall.mp4");
+        o.alight(&[film], cx);
+    };
+    let adds: [(&str, fn(&mut Origami, &mut gpui::Context<Origami>), &str, (u32, u32)); 3] = [
+        ("typed", typed, "  text(\"text\").at(0).for(3).pos(0.5, 0.5),", (1920, 1080)),
+        ("drew", drew, "  shape.at(0).for(3),", (1920, 1080)),
+        ("dropped", dropped, "  tall,", (36, 64)),
+    ];
+    for (name, add, want, size) in adds {
+        let (view, cx) = empty(cx, name);
+        film(
+            &view.update(cx, |o, _| o.script.with_file_name("tall.mp4")),
+            "testsrc2=s=36x64:r=30:d=3",
+            &[],
+        );
+        view.update_in(cx, |o, window, cx| {
+            let all = gpui::Bounds::new(point(px(0.), px(0.)), gpui::size(px(1e5), px(1e5)));
+            let at = point(window.viewport_size().width - px(o.side + 13.), px(0.));
+            o.hover(&[PathBuf::from("tall.mp4")], all, at, window, cx);
+            add(o, cx);
+        });
+        cx.simulate_keystrokes("enter");
+        assert!(
+            until(&view, cx, |o| !o.reading && o.tl.duration == 3. && o.image.is_some()),
+            "{name}"
+        );
+        view.update(cx, |o, _| {
+            assert!(o.lines.iter().any(|l| l == want), "{:?}", o.lines);
+            assert_eq!((o.tl.size, o.err.as_str(), o.past.len()), (size, "", 1));
+        });
+        plays(&view, cx, space);
+        cx.simulate_keystrokes("cmd-z");
+        assert!(until(&view, cx, |o| !o.reading && o.tl.clips.is_empty()), "{name}");
+        assert_eq!(disk(&view, cx), STARTER);
+    }
+}
+
+// an empty project shows a black frame with a line that says how to begin, with the type tool's own key; the line goes away
+// while a file is dragged in, a title is typed, a shape is drawn, in full screen, with an error in the script and once there
+// is a clip, comes back when the clip is undone, and is never in the picture; a click on it works as one on a picture
+#[gpui::test]
+fn an_empty_project_says_how_to_begin(cx: &mut TestAppContext) {
+    let (view, cx) = empty(cx, "invite");
+    let seen = |cx: &mut VisualTestContext| {
+        tick(&view, cx);
+        tick(&view, cx);
+        let drawn = cx.debug_bounds("invite").is_some();
+        view.update(cx, |o, _| (o.hollow(), drawn && o.invite().is_some()))
+    };
+    let said = |cx: &mut VisualTestContext| view.update(cx, |o, _| o.invite().unwrap());
+    assert_eq!(seen(cx), (true, true));
+    assert_eq!(said(cx), "Drop a video here, or press T to add a title");
+    assert_eq!(view.update(cx, |o, _| (o.tl.size, o.image.is_some())), ((1920, 1080), false));
+    let (line, sheet) = (cx.debug_bounds("invite").unwrap().center(), view.update(cx, |o, _| o.sheet()));
+    assert!((line - sheet.center()).magnitude() < 2., "{line:?} {sheet:?}");
+    for (key, want) in [
+        ("y", "Drop a video here, or press Y to add a title"),
+        ("space", "Drop a video here, or press Space to add a title"),
+        ("", "Drop a video here"),
+    ] {
+        view.update(cx, |o, _| drop(o.prefs.keys.insert("type".into(), key.into())));
+        assert_eq!(said(cx), want);
+    }
+    view.update(cx, |o, _| o.prefs.keys.clear());
+    let told = Rc::new(Cell::new(0));
+    let count = told.clone();
+    cx.update(|_, cx| cx.observe(&view, move |_, _| count.set(count.get() + 1)).detach());
+    let redrawn = |cx: &mut VisualTestContext| {
+        let was = told.get();
+        tick(&view, cx);
+        told.get() > was
+    };
+    let position = line;
+    cx.simulate_event(FileDropEvent::Entered {
+        position,
+        paths: Default::default(),
+    });
+    assert!(redrawn(cx) && !redrawn(cx));
+    assert_eq!(seen(cx), (true, false));
+    cx.simulate_event(FileDropEvent::Exited);
+    assert!(redrawn(cx));
+    assert_eq!(seen(cx), (true, true));
+    view.update(cx, |o, cx| (o.quill(), cx.notify()));
+    assert_eq!(seen(cx), (true, false));
+    cx.simulate_keystrokes("escape f");
+    assert_eq!(seen(cx), (true, false));
+    cx.simulate_keystrokes("escape");
+    assert_eq!(seen(cx), (true, true));
+    view.update(cx, |o, cx| (o.err = "line 1: broken".into(), cx.notify()));
+    assert_eq!(seen(cx), (true, false));
+    view.update(cx, |o, cx| (o.err.clear(), cx.notify()));
+    click(cx, line);
+    assert_eq!(view.update(cx, |o, _| o.note.clone()), "nothing to play yet: add a clip first");
+    cx.simulate_keystrokes("t");
+    assert_eq!(seen(cx), (true, true));
+    click(cx, line);
+    assert!(view.update(cx, |o, _| o.words.is_some() && o.invite().is_none()));
+    cx.simulate_keystrokes("h i enter");
+    assert!(until(&view, cx, |o| !o.reading && o.image.is_some() && o.tl.clips.len() == 1));
+    assert_eq!(seen(cx), (false, false));
+    cx.simulate_keystrokes("cmd-z");
+    assert!(until(&view, cx, |o| !o.reading && o.tl.clips.is_empty()));
+    assert_eq!(seen(cx), (true, true));
 }
 
 // when no sound device can be opened the app says so and the playhead still moves and stops
@@ -307,7 +452,7 @@ fn dragging_trims_and_moves_a_clip(cx: &mut TestAppContext) {
 // and cmd+z brings it back
 #[gpui::test]
 fn split_delete_and_undo(cx: &mut TestAppContext) {
-    let (view, cx) = open(cx, &folder("split"), STARTER);
+    let (view, cx) = open(cx, &folder("split"), WHITE);
     let cuts = |o: &Origami| o.tl.clips.iter().map(|c| (c.start, c.end)).collect::<Vec<_>>();
     let said = |cx: &mut VisualTestContext| view.update(cx, |o, _| (cuts(o), o.note.clone(), o.lines.clone()));
     let at = spot(&view, cx, "ruler", 0.4);
@@ -366,22 +511,21 @@ fn exports_from_the_dialog(cx: &mut TestAppContext) {
     );
 }
 
-// cmd+n, typing a name and pressing enter makes a new project and opens it, and space plays it
+// cmd+n, typing a name and pressing enter makes a new project with nothing on its timeline and opens it
 #[gpui::test]
-fn a_new_project_opens_and_plays(cx: &mut TestAppContext) {
+fn a_new_project_opens_empty(cx: &mut TestAppContext) {
     let made = crash::home().join("Movies/Origami/basics film");
     let _ = fs::remove_dir_all(&made);
     let (view, cx) = launch(cx);
     cx.simulate_keystrokes("cmd-n");
     cx.simulate_input("basics film");
     cx.simulate_keystrokes("enter");
-    loaded(&view, cx);
+    assert!(until(&view, cx, |o| !o.reading && o.boot.is_none()));
     let script = fs::canonicalize(made.join("edit.js")).unwrap();
     assert_eq!(
-        view.update(cx, |o, _| (o.script.clone(), o.tl.clips.len(), o.tl.duration)),
-        (script, 1, 5.)
+        view.update(cx, |o, _| (o.script.clone(), o.tl.clips.len(), o.err.clone(), o.note.clone())),
+        (script, 0, String::new(), String::new())
     );
-    plays(&view, cx, space);
 }
 
 // typing :e and the name of another script in the same folder opens it and shows its clips

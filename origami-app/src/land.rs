@@ -81,7 +81,9 @@ pub fn call(p: &Path, kind: &str, dir: &Path, secs: f64) -> String {
 impl Origami {
     pub fn hover(&mut self, paths: &[PathBuf], dock: Bounds<Pixels>, at: Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
         let over = dock.contains(&at) && !self.motion && !self.web && !self.posed();
-        let (t, reach) = (self.at(at.x, window).max(0.), 8. * self.per_px(window));
+        let empty = self.tl.clips.is_empty();
+        let t = if empty { 0. } else { self.at(at.x, window).max(0.) };
+        let reach = 8. * self.per_px(window);
         let near = self
             .stops(None)
             .into_iter()
@@ -90,12 +92,16 @@ impl Origami {
         self.approach(paths, over.then_some(near.unwrap_or(t)), cx);
     }
 
+    pub fn tail(&self) -> f64 {
+        let ended = (self.tl.duration - self.t) * self.fps() < 1.5;
+        if ended { self.tl.duration } else { self.t }
+    }
+
     pub fn insert(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
         if self.posed() {
             return;
         }
-        let ended = (self.tl.duration - self.t) * self.fps() < 1.5;
-        self.landing = Some((if ended { self.tl.duration } else { self.t }, true));
+        self.landing = Some((self.tail(), true));
         self.alight(paths, cx);
     }
 

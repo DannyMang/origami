@@ -1,4 +1,4 @@
-use crate::{Mode, Origami, input::text, mouse::Grab};
+use crate::{Mode, Origami, input::text, later::Act, mouse::Grab};
 use gpui::{ClipboardItem, Context, KeyDownEvent, Keystroke, Window};
 use origami_engine::{Opts, shell};
 use origami_lang::{Clip, Kind};
@@ -17,6 +17,13 @@ pub fn named(key: &Keystroke) -> String {
     match key.key.as_str() {
         k @ ("enter" | "escape" | "backspace" | "delete" | "space" | "tab") => k.to_string(),
         k => key.key_char.clone().unwrap_or(k.to_string()),
+    }
+}
+
+pub fn pressed(key: &Keystroke) -> String {
+    match named(key) {
+        k if key.modifiers.shift && ["backspace", "delete"].contains(&k.as_str()) => "shift-backspace".into(),
+        k => k,
     }
 }
 
@@ -58,6 +65,9 @@ impl Origami {
         cx.stop_propagation();
         (self.keyed, self.hover) = (true, None);
         let key = &e.keystroke;
+        if key.key == "escape" || self.cursor.is_some() {
+            self.later.clear();
+        }
         if self.doubt.is_some() {
             return self.waver(key, cx);
         }
@@ -99,6 +109,14 @@ impl Origami {
             self.jot(key, cx);
             return cx.notify();
         }
+        if key.key != "escape" && self.cursor.is_none() && !self.field() {
+            if e.is_held && self.waits() {
+                return;
+            }
+            if self.queued() {
+                return self.park(Act::Key(e.clone()));
+            }
+        }
         let k = named(key);
         let plain = !(key.modifiers.platform || key.modifiers.shift || key.modifiers.alt || save);
         let shown = match self.prefs.plain(&k) {
@@ -134,7 +152,7 @@ impl Origami {
             self.finish(k == "space", false);
             return cx.notify();
         }
-        if k == "escape" && self.media.open {
+        if k == "escape" && self.media.open && self.prefs.panel {
             self.media.open = false;
             return cx.notify();
         }
@@ -150,6 +168,10 @@ impl Origami {
             return cx.notify();
         }
         if k == "escape" && self.key.take().is_some() {
+            return cx.notify();
+        }
+        if k == "escape" && self.gap().is_some() {
+            self.gap = None;
             return cx.notify();
         }
         if k == "escape" && !mem::take(&mut self.failed).is_empty() {
@@ -189,10 +211,9 @@ impl Origami {
                     self.draft(Self::cut);
                 }
             }
-            (true, "c" | "x") if free => self.copy(key.key == "x", cx),
-            (true, "v") if free => self.lay(cx),
-            (true, "d") if free && self.mouse => self.twin(),
-            (true, "k" | "b") if free && !typing && self.mouse && !(key.modifiers.alt || key.modifiers.shift) => self.split(),
+            (true, "c" | "x") if free => self.act(Act::Copy(key.key == "x"), cx),
+            (true, "v") if free => self.act(Act::Lay, cx),
+            (true, "d") if free && self.mouse => self.act(Act::Twin, cx),
             (true, arrow @ ("left" | "right" | "up" | "down")) if self.cursor.is_some() => {
                 let to = ["home", "end", "top", "bottom"][["left", "right", "up", "down"].iter().position(|a| *a == arrow).unwrap_or(0)];
                 self.edit(to, key.modifiers.shift);
@@ -215,7 +236,8 @@ impl Origami {
             }
             (_, "escape") if self.full => self.fullscreen(),
             _ if e.is_held && self.mouse && !typing && self.prefs.plain(&k) == "l" => {}
-            _ => return self.press(&k, window, cx),
+            _ if typing => return self.press(&k, window, cx),
+            _ => return self.press(&pressed(key), window, cx),
         }
         cx.notify();
     }
@@ -250,6 +272,9 @@ impl Origami {
                 let f = self.fps();
                 match self.prefs.plain(k) {
                     _ if !self.mouse => self.normal(k, window, cx),
+                    "backspace" | "delete" => self.act(Act::Delete, cx),
+                    "shift-backspace" => self.act(Act::Excise, cx),
+                    "s" | "S" => self.act(Act::Split, cx),
                     "home" | "end" | "up" | "down" | "j" | "k" | "l" if self.take.is_some() || self.comparing() => {}
                     "home" => self.seek(0.),
                     "end" => self.jump(self.tl.duration),
@@ -261,8 +286,6 @@ impl Origami {
                     "down" => self.leap(true, 1),
                     "f" => self.fullscreen(),
                     "space" => self.toggle(),
-                    "backspace" | "delete" => self.delete(cx),
-                    "s" | "S" => self.split(),
                     "t" => self.pen(),
                     "c" => self.comment(),
                     "left" => self.seek(self.t - 1. / f),
@@ -310,9 +333,9 @@ impl Origami {
                 self.layer = if k == "k" { self.layer + 1 } else { self.layer.saturating_sub(1) }.min(top);
                 (self.sel, self.unpicked) = (self.sel.filter(|_| self.motion || self.web), false);
             }
-            "<" | ">" => self.shift(if k == "<" { -n / f } else { n / f }),
+            "<" | ">" => self.act(Act::Shift(if k == "<" { -n / f } else { n / f }), cx),
             "space" => self.toggle(),
-            "x" => self.delete(cx),
+            "x" => self.act(Act::Delete, cx),
             "t" => self.pen(),
             "c" => self.comment(),
             "i" => (self.mouse, self.mode) = (true, Mode::Normal),
@@ -375,8 +398,13 @@ impl Origami {
 
     pub fn shift(&mut self, dt: f64) {
         self.note.clear();
+        if self.behind() {
+            return self.note = self.unread("move");
+        }
         let Some(c) = self.focused().cloned() else { return };
-        self.change(|this| this.reshape(&Grab::Move, &c, dt));
+        let all = self.party(&c);
+        let dt = all.iter().fold(dt, |dt, c| self.halt(&Grab::Move, c, dt));
+        self.change(|this| this.tow(&Grab::Move, &all, dt));
     }
 
     fn editor(&self) {
