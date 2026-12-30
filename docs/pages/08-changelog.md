@@ -6,6 +6,7 @@ What changed in each version of Origami. The launch screen shows the version you
 
 ### Dec 30
 
+- Adjust sets the fill, width, height and corners of a rectangle. See [Adjust](editor.html#adjust).
 - Adjust sets the position, scale, rotation and opacity of a clip with a picture. A value with keyframes shows how many keys it has and a button that opens the clip in Motion, and is never written over. Before, these were only in the Motion tab and the code. See [Adjust](editor.html#adjust).
 - Adjust sets the font, size, text colour and background of a text or caption, at the top of the tab. The font list shows each name in its own font and can be searched. Before, these were only in the Motion tab and the code. See [Adjust](editor.html#adjust).
 - Stepping through a video with the arrow keys no longer fills the memory. Before, every new frame shown that way stayed in graphics memory until Origami quit.

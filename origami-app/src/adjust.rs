@@ -49,6 +49,7 @@ enum Look {
     Clear,
 }
 
+#[derive(Clone, Copy)]
 struct Row {
     section: &'static str,
     name: &'static str,
@@ -101,13 +102,17 @@ fn dyed(v: f64) -> String {
 }
 
 const ADDED: &str = "Added by you";
-const ROWS: [Row; 26] = [
+const ROWS: [Row; 30] = [
     row("Text", "Font", "font", (0., 0.), 0., Look::Face, |_| 0.),
     row("Text", "Size", "size", (8., 432.), 72., Look::Still, |c| c.size),
     row("Text", "Text colour", "color", (0., 0.), -1., Look::Ink, |c| inked(&c.color)),
     row("Text", "Background", "background", (0., 0.), -1., Look::Ink, |c| {
         inked(&c.background)
     }),
+    row("Shape", "Fill", "color", (0., 0.), -1., Look::Ink, |c| inked(&c.color)),
+    row("Shape", "Width", "width", (1., 1920.), 1., Look::Still, |c| c.w as f64),
+    row("Shape", "Height", "height", (1., 1080.), 1., Look::Still, |c| c.h as f64),
+    row("Shape", "Corners", "radius", (0., 100.), 0., Look::Still, |c| c.radius),
     row("Placement", "Position x", "pos", (0., 1.), 0., Look::Spot, |c| fixed(&c.pos.0)),
     row("Placement", "Position y", "pos", (0., 1.), 0., Look::Spot, |c| fixed(&c.pos.1)),
     row("Placement", "Scale", "scale", (0., 4.), 1., Look::Grow, grown),
@@ -156,7 +161,7 @@ const ROWS: [Row; 26] = [
     }),
 ];
 const FONT: usize = 0;
-const VOLUME: usize = 10;
+const VOLUME: usize = 14;
 const FACES: usize = 8;
 const SHAPES: [(&str, u32, u32); 4] = [("16:9", 16, 9), ("9:16", 9, 16), ("1:1", 1, 1), ("4:5", 4, 5)];
 const SIZES: [(&str, u32); 3] = [("720p", 720), ("1080p", 1080), ("4K", 2160)];
@@ -306,7 +311,11 @@ impl Row {
     }
 
     fn key(&self) -> &'static str {
-        if self.look == Look::Grow { "grow" } else { self.attr() }
+        match self.name {
+            "Scale" => "grow",
+            "Fill" => "fill",
+            _ => self.attr(),
+        }
     }
 
     fn option(&self) -> bool {
@@ -354,7 +363,11 @@ impl Row {
             Look::Percent => (0., 1000.),
             Look::Times => (0.001, 1000.),
             Look::Adds => (0., 16384.),
-            Look::Still => (1., 1000.),
+            Look::Still => match self.call {
+                "size" => (1., 1000.),
+                "radius" => (0., 16384.),
+                _ => (1., 16384.),
+            },
             Look::Grow => (0.01, 16384.),
             Look::Spot | Look::Turn => (-16384., 16384.),
             _ => self.span,
@@ -428,6 +441,7 @@ impl Origami {
             "Sound" => c.audio,
             "Speed" => matches!(c.kind, Kind::Video | Kind::Sound),
             "Text" => c.kind == Kind::Text,
+            "Shape" => c.kind == Kind::Rect,
             _ => c.video && !matches!(c.kind, Kind::Camera | Kind::Light),
         }
     }
@@ -517,7 +531,7 @@ impl Origami {
             let word = &page.text[m[0].0..m[0].1];
             makes(word, c.kind) || word == "captions" && c.kind == Kind::Text
         };
-        let optional = c.kind == Kind::Text;
+        let optional = matches!(c.kind, Kind::Text | Kind::Rect);
         let at = self.root(c, page.text).filter(|_| optional);
         Code {
             place: self.seats(c, page),
@@ -546,7 +560,10 @@ impl Origami {
         let code = self.coded(c, page);
         self.level(c, page, &code, row)?;
         let (Some(made), Some(new)) = (&code.made, new) else {
-            let gone = code.made.and_then(|m| surplus(page.text, &m, row.call));
+            let gone = code
+                .made
+                .filter(|_| !matches!(row.call, "width" | "height"))
+                .and_then(|m| surplus(page.text, &m, row.call));
             return Ok(gone.map(|(a, b)| (a, b, Some(String::new()))));
         };
         if written(page.text, made, row.call) == Some(&new) {
@@ -554,6 +571,17 @@ impl Origami {
         }
         let edit = splice(page.text, made, row.call, &new).ok_or_else(|| row.odd(c))?;
         Ok(Some((edit.0, edit.1, Some(edit.2))))
+    }
+
+    fn scoped(&self, i: usize, all: &[Clip]) -> Row {
+        let (mut row, (w, h)) = (ROWS[i], self.tl.size);
+        row.span.1 = match (row.call, all.last()) {
+            ("width", _) => w.max(2) as f64,
+            ("height", _) => h.max(2) as f64,
+            ("radius", Some(c)) => (c.w.min(c.h) as f64 / 2.).max(1.),
+            _ => row.span.1,
+        };
+        row
     }
 
     fn far(&self, c: &Clip, call: &str) -> String {
@@ -916,7 +944,7 @@ impl Origami {
             let text = self.lines.join("\n");
             let page = Page::new(&text);
             let now = self.level(c, &page, &self.coded(c, &page), &ROWS[i])?;
-            Ok(Some((ROWS[i].part(now), all)))
+            Ok(Some((self.scoped(i, &all).part(now), all)))
         });
         let (from, all) = match began {
             Ok(began) => began?,
@@ -942,7 +970,8 @@ impl Origami {
 
     pub fn twist(&mut self, i: usize, by: f64) {
         if let Some(from) = self.fasten(i) {
-            self.redraw(i, ROWS[i].at(from + by));
+            let row = self.scoped(i, self.hand.as_ref().map_or(&[], |h| &h.all));
+            self.redraw(i, row.at(from + by));
         }
     }
 
@@ -1097,8 +1126,7 @@ impl Origami {
         self.refresh(cx);
     }
 
-    fn slider(&self, i: usize, all: &[Result<f64, String>], held: Hold, room: f32, cx: &Context<Self>) -> Div {
-        let row = &ROWS[i];
+    fn slider(&self, row: Row, i: usize, all: &[Result<f64, String>], held: Hold, room: f32, cx: &Context<Self>) -> Div {
         let first = all.last().and_then(|v| v.as_ref().ok()).copied().unwrap_or(row.rest);
         let same = all.iter().all(|v| v.as_ref().is_ok_and(|v| near(*v, 4) == near(first, 4)));
         let (by, unit) = row.unit();
@@ -1296,7 +1324,7 @@ impl Origami {
             true => dyed(first).trim_matches('"').to_string(),
             false => "none".into(),
         };
-        let chip = press(div(), row.call).size(px(20.)).flex_none().rounded(px(4.));
+        let chip = press(div(), row.key()).size(px(20.)).flex_none().rounded(px(4.));
         let chip = chip.border_1().border_color(rgb(BORDER));
         let chip = chip.when(same && first >= 0., |d| d.bg(rgba(first as u32)));
         let open = Self::touch(cx, move |this, _, _, _| {
@@ -1452,7 +1480,7 @@ impl Origami {
             Look::Switch | Look::Fit => self.choice(i, all, held, cx),
             Look::Ink => self.swatch(i, all, held, cx),
             Look::Face => self.typeset(clips, held, (self.side - 41. - label).max(104.), cx),
-            _ => self.slider(i, all, held, (self.side - 41. - label - 80.).max(24.), cx),
+            _ => self.slider(self.scoped(i, clips), i, all, held, (self.side - 41. - label - 80.).max(24.), cx),
         };
         let ask = || {
             Self::touch(cx, move |this, e: &MouseDownEvent, _, _| {
@@ -2329,6 +2357,78 @@ mod tests {
         rest(&view, cx);
         assert_eq!((fonts(cx), said(&view, cx).1), (vec!["Menlo".into(); 2], 2));
         assert!(view.update(cx, |o, _| o.menu.is_empty()));
+    }
+
+    // the fill, width, height and corners of a rectangle change where it is written, in each way of laying a script out,
+    // and what is not a plain number there is left alone
+    #[gpui::test]
+    fn rectangles_change_shape(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, "shape", "color(\"#000\").for(1)");
+        let head = "settings({ size: [1920, 1080] })\nconst w = 50\n";
+        for (code, z, key, want, new) in [
+            (
+                "stack(rect(9, 8).for(1), rect(40, 30).for(1))",
+                1,
+                "width",
+                50.,
+                "stack(rect(9, 8).for(1), rect(50, 30).for(1))",
+            ),
+            (
+                "stack(\n  rect(9, 8).for(1),\n)",
+                0,
+                "height",
+                50.,
+                "stack(\n  rect(9, 50).for(1),\n)",
+            ),
+            (
+                "stack(\n  rect(9, 8).for(1),\n)",
+                0,
+                "radius",
+                3.,
+                "stack(\n  rect(9, 8, { radius: 3 }).for(1),\n)",
+            ),
+            (
+                "const r = rect(9, 8, { radius: 2 })\nstack(cat(r.for(1)))",
+                0,
+                "fill",
+                0xffcc00ff_u32 as f64,
+                "const r = rect(9, 8, { radius: 2, color: \"#ffcc00\" })\nstack(cat(r.for(1)))",
+            ),
+            ("stack(rect(w, 8).for(1))", 0, "height", 20., "stack(rect(w, 20).for(1))"),
+            ("stack(rect(w, 8).for(1))", 0, "width", 20., ""),
+            ("stack(rect(9, 8, { radius: w / 2 }).for(1))", 0, "radius", 20., ""),
+        ] {
+            let src = format!("{head}{code}");
+            reset(&view, cx, &src, &[z]);
+            view.update(cx, |o, _| {
+                let rows: Vec<_> = o.seen(&o.subjects()).iter().map(|r| ROWS[r.0].key()).take(5).collect();
+                assert_eq!(rows, ["fill", "width", "height", "radius", "x"]);
+                o.dictate(o.holding(), vec![(n(key), Some(want))]);
+            });
+            rest(&view, cx);
+            let (text, steps, note) = said(&view, cx);
+            match new {
+                "" => assert!(text == src && steps == 0 && note.contains("plain number"), "{note}"),
+                new => assert_eq!((text, steps, note), (format!("{head}{new}"), 1, String::new())),
+            }
+            view.update(cx, |o, _| o.dictate(o.holding(), vec![(n("width"), None), (n("height"), None)]));
+            assert!(said(&view, cx).0 == if new.is_empty() { src } else { format!("{head}{new}") });
+        }
+        let src = format!("{head}stack(\n  rect(400, 200).for(1),\n)");
+        for (track, part, new) in [
+            ("adjust-width", 0.25, "rect(880, 200)"),
+            ("adjust-height", 0.25, "rect(400, 470)"),
+            ("adjust-radius", 0.25, "rect(400, 200, { radius: 25 })"),
+        ] {
+            reset(&view, cx, &src, &[0]);
+            drag(&view, cx, track, &[0.1, part]);
+            assert_eq!(
+                (said(&view, cx).0.contains(new), said(&view, cx).1),
+                (true, 1),
+                "{}",
+                said(&view, cx).0
+            );
+        }
     }
 
     // a position is the top left corner as a share of the frame, also where the script has none, and moving a clip one way
