@@ -152,3 +152,14 @@ Click text, a shape (`rect`, `line`, `path` or `star`), or a video or image that
 
 - With no keys, the drag rewrites `.pos(x, y)`. With keys, it sets the key at the playhead, or adds one. A connected axis stays as it is.
 - The selected clip shows a thin box. When its position has keys, a dotted line shows its path, with a dot for each key.
+- A clip with an animated scale and no position grows from its middle. Its first drag also writes `.centered()`, so it still does. It does not when another clip follows its position.
+
+### Resize by a corner
+
+A selected text, caption, image, video or shape has a small square on each corner of its box. Drag one to make the clip bigger or smaller in proportion. The opposite corner stays where it is.
+
+- Text and captions change their `size`, so the letters stay sharp. Text that wraps changes its `width` too when the words would otherwise break differently. Everything else changes its `scale`. The position is rewritten when the opposite corner needs it.
+- With keys on the scale or the position, the drag sets the key at the playhead, or adds one.
+- Of a clip the script uses several times, such as `s` in `stack(s, s.at(3))`, only the one you drag changes: its scale is written where it is used, `s.scale(1.2)`.
+- The squares are grey when the size or scale is a variable, a sum, a function or connected, when a text is used several times, as its size is written once for all of them, and when one line makes several clips in a loop or a `map`. Dragging one then changes nothing, and the status bar says why. The same happens when a group around the clip sets its position and the opposite corner would move.
+- A clip in [3D](space.html), one inside a merged group, a playing video and full screen show no squares.

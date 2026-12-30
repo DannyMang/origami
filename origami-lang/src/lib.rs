@@ -3749,6 +3749,22 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
         assert_eq!(sizes, [Some((7, 5)), Some((7, 5)), Some((7, 5)), None, None, None, None]);
     }
 
+    // a sound at volume 0 stays in the timeline, and a video used as a matte brings no sound of its own
+    #[test]
+    fn silent_sounds_stay() {
+        let dir = media("silent");
+        let seen = |src: &str| {
+            fs::write(dir.join("edit.js"), src).unwrap();
+            let clips = eval(&dir.join("edit.js"), false, size).unwrap().clips;
+            clips.iter().map(|c| (c.kind, c.end, c.gain, c.audio)).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            seen("stack(text('t').for(1), sound('a.wav').mute())")[1],
+            (Kind::Sound, 2., 0., true)
+        );
+        assert_eq!(seen("stack(text('t').for(1).matte(stack(sound('a.wav'))))").len(), 1);
+    }
+
     // opening a project reads its media files once and remembers them, or says it cannot in a read-only folder,
     // after the script's own note, and a file that changed since then is refused
     #[test]
@@ -3820,6 +3836,17 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
         let lock: Lock = serde_json::from_str(&fs::read_to_string(dir.join("origami.lock")).unwrap()).unwrap();
         let song = &lock["song.mp3"];
         assert_eq!((song.video, song.audio, song.w, song.h), (false, true, 0, 0));
+    }
+
+    // a silent sound stays in the timeline, so it can be heard again, but does not make the video longer; the sound of a
+    // matte is left out
+    #[test]
+    fn silent_sounds_keep_their_place() {
+        let dir = media("hushed");
+        let tl = run(&dir, "stack(image('i.png').for(1), sound('a.wav').mute())").unwrap();
+        assert_eq!((tl.clips.len(), tl.clips[1].gain, tl.duration), (2, 0., 1.));
+        let tl = run(&dir, "stack(image('i.png').for(1).matte(stack(rect(9, 9).for(1), sound('a.wav'))))").unwrap();
+        assert!(tl.clips.iter().all(|c| c.kind != Kind::Sound));
     }
 
     // scripts in one folder share its lock file: each keeps what the others recorded, so a file that changed is still

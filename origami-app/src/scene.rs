@@ -4,7 +4,7 @@ use crate::{
     complete::{called, faces},
     feel::{ENTER, enter, lit, press},
     keys::type_into,
-    motion::{ATTRS, Cord, FOLLOWS, Form, Link, Pull, Row, STILL, curve, name, secs},
+    motion::{ATTRS, Cord, Entry, FOLLOWS, Form, Link, Pull, Row, STILL, curve, name, secs},
     ship::hint,
     view::{BAR, BG, BLUE, BORDER, DIM, MUTED, ORANGE, RULER, TEXT, card, tint},
 };
@@ -93,6 +93,15 @@ pub fn field(text: String) -> Div {
         .border_1()
         .border_color(rgb(BORDER))
         .child(text)
+}
+
+pub fn typing(e: &Entry) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .when(e.all, |d| d.bg(rgba(BLUE << 8 | 0x66)))
+        .when(!e.all, |d| d.border_r_1().border_color(rgb(TEXT)))
+        .child(e.text.clone())
 }
 
 pub fn stem(path: &str) -> String {
@@ -378,15 +387,7 @@ impl Origami {
                     .on_mouse_down(MouseButton::Left, Self::tap(cx, move |this, e, _| this.tug(name, e.position)))
                     .children((a.4 == 1.).then(|| slider(row.now as f32, 64., BLUE)))
                     .child(match self.entry.as_ref().filter(|e| e.name == name && self.sel == Some(z)) {
-                        Some(e) => field(String::new()).border_color(rgb(BLUE)).child(
-                            div()
-                                .h(px(11.))
-                                .flex()
-                                .items_center()
-                                .when(e.all, |d| d.bg(rgba(BLUE << 8 | 0x66)))
-                                .when(!e.all, |d| d.border_r_1().border_color(rgb(TEXT)))
-                                .child(e.text.clone()),
-                        ),
+                        Some(e) => field(String::new()).border_color(rgb(BLUE)).child(typing(e).h(px(11.))),
                         None => field(text),
                     }),
             };

@@ -124,7 +124,7 @@ cat(
 
 Scales loudness: 1 leaves it as it is, 0.5 is half, 2 is double, 0 is silent.
 
-Range: 0 to 1000. A volume outside it is an error on the clip's line. It takes a plain number, not keys.
+Range: 0 to 1000. A volume outside it is an error on the clip's line. It takes a plain number, not keys. In the timeline, drag the line on a sound's bar to change it. A sound at 0 keeps its bar and its time.
 
 ```origami
 settings({ size: [640, 360] })

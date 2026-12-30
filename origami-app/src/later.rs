@@ -1,6 +1,9 @@
-use crate::Origami;
+use crate::{
+    Origami,
+    adjust::{Hold, Sets},
+};
 use gpui::{Context, KeyDownEvent, Window};
-use std::mem;
+use std::{mem, path::PathBuf};
 
 pub enum Act {
     Delete,
@@ -8,9 +11,13 @@ pub enum Act {
     Copy(bool),
     Split,
     Twin,
+    Mix,
     Lay,
     Shift(f64),
+    Put(PathBuf),
     Undo,
+    Adjust(Hold, Sets),
+    Frame(&'static str, usize),
     Key(KeyDownEvent),
 }
 
@@ -20,7 +27,7 @@ impl Origami {
     }
 
     pub fn waits(&self) -> bool {
-        self.queued() || self.behind() && self.err.is_empty()
+        self.queued() || self.adding() || self.behind() && self.err.is_empty()
     }
 
     pub fn unread(&self, verb: &str) -> String {
@@ -46,9 +53,13 @@ impl Origami {
             Act::Copy(cut) => self.copy(cut, cx),
             Act::Split => self.split(),
             Act::Twin => self.twin(),
+            Act::Mix => self.mix(cx),
             Act::Lay => self.lay(cx),
             Act::Shift(dt) => self.shift(dt),
+            Act::Put(path) => self.put_down(path, cx),
             Act::Undo => self.undo(),
+            Act::Adjust(held, sets) => self.obey(held, sets),
+            Act::Frame(what, n) => self.reframe(what, n),
             Act::Key(_) => {}
         }
     }
@@ -64,6 +75,8 @@ impl Origami {
             match act {
                 Act::Key(e) if !self.posed() => self.key(&e, window, cx),
                 Act::Undo => self.undo(),
+                Act::Adjust(held, sets) => self.obey(held, sets),
+                Act::Frame(what, n) => self.reframe(what, n),
                 act if !self.full && !self.field() && !self.posed() => self.act(act, cx),
                 _ => {}
             }

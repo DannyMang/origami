@@ -1,0 +1,1640 @@
+use crate::{
+    Origami,
+    clip::{cut, short, takes},
+    feel::{group, press},
+    later::Act,
+    motion::{Entry, Pull},
+    mouse::Grab,
+    scene::typing,
+    several::mark,
+    ship::button,
+    site::{bred, every, outer, without},
+    tune::{told, tuned},
+    view::{BAR, BG, BLUE, BORDER, DIM, MUTED, PANEL, TEXT},
+    windows::label,
+};
+use gpui::{Context, Div, FontWeight, MouseButton, MouseDownEvent, SharedString, Stateful, div, prelude::*, px, rgb};
+use origami_lang::{Clip, Grade, Kind, Timeline, Val};
+use std::{ops::Range, rc::Rc, sync::Arc, time::Instant};
+
+#[derive(Clone, Copy, PartialEq)]
+enum Look {
+    Percent,
+    Times,
+    Plain,
+    Switch,
+    Fit,
+}
+
+struct Row {
+    section: &'static str,
+    name: &'static str,
+    call: &'static str,
+    span: (f64, f64),
+    rest: f64,
+    look: Look,
+    now: fn(&Clip) -> f64,
+}
+
+const fn row(
+    section: &'static str,
+    name: &'static str,
+    call: &'static str,
+    span: (f64, f64),
+    rest: f64,
+    look: Look,
+    now: fn(&Clip) -> f64,
+) -> Row {
+    Row {
+        section,
+        name,
+        call,
+        span,
+        rest,
+        look,
+        now,
+    }
+}
+
+fn dye(c: &Clip, f: fn(&Grade) -> f64, rest: f64) -> f64 {
+    c.grade.as_ref().map_or(rest, f)
+}
+
+const ROWS: [Row; 10] = [
+    row("Size", "In the frame", "scale", (0., 1.), 0., Look::Fit, grown),
+    row("Sound", "Volume", "volume", (0., 2.), 1., Look::Percent, |c| c.gain),
+    row("Sound", "Mute", "mute", (0., 1.), 0., Look::Switch, |c| (c.gain == 0.) as u8 as f64),
+    row("Speed", "Speed", "speed", (0.25, 4.), 1., Look::Times, |c| c.speed),
+    row("Speed", "Backwards", "reverse", (0., 1.), 0., Look::Switch, |c| {
+        c.reverse as u8 as f64
+    }),
+    row("Colour", "Exposure", "exposure", (-5., 5.), 0., Look::Plain, |c| {
+        dye(c, |g| g.exposure, 0.)
+    }),
+    row("Colour", "Contrast", "contrast", (-100., 100.), 0., Look::Plain, |c| {
+        dye(c, |g| g.contrast, 0.)
+    }),
+    row("Colour", "Saturation", "saturation", (0., 200.), 100., Look::Plain, |c| {
+        dye(c, |g| g.saturation.unwrap_or(100.), 100.)
+    }),
+    row("Colour", "Temperature", "temperature", (-100., 100.), 0., Look::Plain, |c| {
+        dye(c, |g| g.temperature, 0.)
+    }),
+    row("Colour", "Tint", "tint", (-100., 100.), 0., Look::Plain, |c| dye(c, |g| g.tint, 0.)),
+];
+const SHAPES: [(&str, u32, u32); 4] = [("16:9", 16, 9), ("9:16", 9, 16), ("1:1", 1, 1), ("4:5", 4, 5)];
+const SIZES: [(&str, u32); 3] = [("720p", 720), ("1080p", 1080), ("4K", 2160)];
+const RATES: [u32; 4] = [24, 25, 30, 60];
+
+pub type Sets = Vec<(usize, Option<f64>)>;
+pub type Seen = Vec<(usize, Vec<Result<f64, String>>)>;
+type Edit = (usize, usize, Option<String>);
+
+struct Site {
+    own: Option<Range<usize>>,
+    end: usize,
+    was: f64,
+    times: f64,
+    keep: bool,
+    now: f64,
+    mutes: Vec<Range<usize>>,
+}
+
+pub struct Held {
+    tl: Arc<Timeline>,
+    all: Vec<Clip>,
+}
+
+pub type Hold = Option<Rc<Held>>;
+
+pub struct Hand {
+    from: Option<f64>,
+    held: Hold,
+    tl: Arc<Timeline>,
+    all: Vec<Clip>,
+}
+
+fn grown(c: &Clip) -> f64 {
+    if let Val::Fixed(v) = c.scale { v } else { f64::NAN }
+}
+
+fn near(v: f64, places: i32) -> f64 {
+    (v * 10f64.powi(places)).round() / 10f64.powi(places) + 0.
+}
+
+fn even(v: f64) -> u32 {
+    (v / 2.).round() as u32 * 2
+}
+
+impl Row {
+    fn part(&self, v: f64) -> f64 {
+        let (lo, hi) = self.span;
+        let part = match self.look {
+            Look::Times => (v / lo).ln() / (hi / lo).ln(),
+            _ => (v - lo) / (hi - lo),
+        };
+        part.clamp(0., 1.)
+    }
+
+    fn at(&self, part: f64) -> f64 {
+        let ((lo, hi), part) = (self.span, part.clamp(0., 1.));
+        match self.look {
+            Look::Times => near(lo * (hi / lo).powf(part), 2),
+            _ => near(lo + (hi - lo) * part, if hi - lo < 50. { 2 } else { 0 }),
+        }
+    }
+
+    fn unit(&self) -> (f64, &'static str) {
+        match self.look {
+            Look::Percent => (100., "%"),
+            Look::Times => (1., "x"),
+            _ => (1., ""),
+        }
+    }
+
+    fn typed(&self, v: f64) -> f64 {
+        let (lo, hi) = match self.look {
+            Look::Percent => (0., 1000.),
+            Look::Times => (0.001, 1000.),
+            _ => self.span,
+        };
+        (v / self.unit().0).clamp(lo, hi)
+    }
+
+    fn edit(&self, site: Site, want: f64) -> Option<Edit> {
+        let gone = |r: Range<usize>| (r.start - self.call.len() - 2, r.end + 1, None);
+        if (want - site.now).abs() < 1e-9 {
+            return None;
+        }
+        let v = near(want / site.times, 4);
+        match (site.own, self.look) {
+            (Some(own), Look::Switch) => Some(gone(own)),
+            (None, Look::Switch) => Some((site.end, site.end, Some(format!(".{}()", self.call)))),
+            (own, _) if v == near(self.start(), 4) && !site.keep => own.map(gone),
+            (Some(own), _) => Some((own.start, own.end, Some(short(v)))),
+            (None, _) => Some((site.end, site.end, Some(format!(".{}({})", self.call, short(v))))),
+        }
+    }
+
+    fn start(&self) -> f64 {
+        if self.look == Look::Fit { 1. } else { self.rest }
+    }
+}
+
+impl Origami {
+    fn cover(&self, c: &Clip) -> Option<f64> {
+        let (w, h) = (self.tl.size.0 as f64, self.tl.size.1 as f64);
+        let shape = (c.w as f64 / c.h.max(1) as f64) / (w / h.max(1.));
+        let by = (shape.max(1. / shape) * 100.).ceil() / 100.;
+        let still = matches!(c.kind, Kind::Video | Kind::Image) && c.video && c.w > 0;
+        Some(by).filter(|_| still && (shape - 1.).abs() > 0.01)
+    }
+
+    fn fits(&self, row: &Row, c: &Clip) -> bool {
+        match row.section {
+            "Size" => self.cover(c).is_some(),
+            "Sound" => c.audio,
+            "Speed" => matches!(c.kind, Kind::Video | Kind::Sound),
+            _ => c.video && !matches!(c.kind, Kind::Camera | Kind::Light),
+        }
+    }
+
+    fn subjects(&self) -> Vec<Clip> {
+        let hand = self.hand.as_ref().and_then(|h| h.held.as_ref());
+        let held = hand.or(self.entry.as_ref().and_then(|e| e.held.as_ref()));
+        held.and_then(|h| self.regained(h).ok()).unwrap_or_else(|| self.outlined())
+    }
+
+    fn regained(&self, held: &Held) -> Result<Vec<Clip>, String> {
+        let (old, new) = (&held.tl.clips, &self.tl.clips);
+        if Arc::ptr_eq(&held.tl, &self.tl) {
+            return Ok(held.all.clone());
+        }
+        let named = |a: &Clip, b: &Clip| a.kind == b.kind && a.name() == b.name();
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-3;
+        let alike = |a: &Clip, b: &Clip| named(a, b) && near(a.src_in, b.src_in) && near(a.end - a.start, b.end - b.start);
+        let steady = old.len() == new.len() && old.iter().zip(new).all(|(a, b)| named(a, b));
+        let find = |was: &Clip| {
+            if steady {
+                return new.iter().find(|c| c.z == was.z);
+            }
+            let lone = old.iter().filter(|c| alike(was, c)).count() == 1;
+            let mut all = new.iter().filter(|c| lone && alike(was, c));
+            let first = all.next()?;
+            match all.next() {
+                None => Some(first),
+                Some(_) => new.iter().find(|c| alike(was, c) && near(c.start, was.start)),
+            }
+        };
+        let lost = |c: &Clip| format!("{} changed in the meantime, so nothing was adjusted: try again", c.name());
+        held.all.iter().map(|c| find(c).cloned().ok_or_else(|| lost(c))).collect()
+    }
+
+    fn unsettled(&self) -> bool {
+        self.follow.as_ref().is_some_and(|f| f.0 == self.sel) || self.many.iter().any(|z| *z as usize >= self.tl.clips.len())
+    }
+
+    fn holding(&self) -> Hold {
+        let (tl, all) = (self.tl.clone(), self.subjects());
+        (!self.unsettled() && !all.is_empty()).then(|| Rc::new(Held { tl, all }))
+    }
+
+    pub fn regrasp(&mut self) {
+        let held = self.holding();
+        if let Some(e) = self.entry.as_mut().filter(|e| e.held.is_none()) {
+            e.held = held;
+        }
+        if self.hand.is_some() || self.behind() {
+            return;
+        }
+        let still = self.hush.take().and_then(|h| self.regained(&h).ok()).unwrap_or_default();
+        if let Some(c) = still.iter().find(|c| c.gain == 0.) {
+            self.note = format!("{} is also silenced somewhere else in the script, change it there", c.name());
+        }
+    }
+
+    fn unmuting(&self, all: &[Clip], sets: &Sets) -> Hold {
+        let loud = |(i, want): &(usize, Option<f64>)| match ROWS[*i].look {
+            Look::Percent => want.is_none_or(|v| v > 0.),
+            _ => ROWS[*i].call == "mute" && want.is_none_or(|v| v == 0.),
+        };
+        self.silent(all.iter().filter(|_| sets.iter().any(loud)))
+    }
+
+    pub fn silent<'a>(&self, all: impl Iterator<Item = &'a Clip>) -> Hold {
+        let (tl, all) = (self.tl.clone(), all.filter(|c| c.gain == 0.).cloned().collect::<Vec<_>>());
+        (!all.is_empty()).then(|| Rc::new(Held { tl, all }))
+    }
+
+    fn outlined(&self) -> Vec<Clip> {
+        match self.banded() {
+            true => self.team(),
+            false => self.focused().cloned().into_iter().collect(),
+        }
+    }
+
+    fn stance(&self, c: &Clip, text: &str, row: &Row) -> Result<Site, String> {
+        let (item, made) = self.seats(c, text)?;
+        let hush = |r: &Range<usize>, op: &str| {
+            every(&text[r.clone()], op)
+                .into_iter()
+                .map(|a| r.start + a.start..r.start + a.end)
+                .collect()
+        };
+        let silent = row.look == Look::Percent && c.gain == 0.;
+        let mut mutes: Vec<Range<usize>> = if silent { hush(&item, "mute") } else { vec![] };
+        mutes.extend(made.iter().filter(|_| silent).flat_map(|m| hush(m, "mute")));
+        let find = |r: &Range<usize>, op: &str| outer(&text[r.clone()], op).map(|a| r.start + a.start..r.start + a.end);
+        let made = made.map(|m| (find(&m, row.call), m));
+        let (own, item) = match (find(&item, row.call), made) {
+            (None, Some((own, made))) if own.is_some() || row.look == Look::Fit => (own, made),
+            (own, _) => (own, item),
+        };
+        let (live, name) = ((row.now)(c), c.name());
+        let odd = format!(
+            "{}( ) of {name} is not written as a plain number, edit the script to change it",
+            row.call
+        );
+        let was = match &own {
+            Some(arg) if row.look != Look::Switch => text[arg.clone()].trim().parse::<f64>().map_err(|_| odd.clone())?,
+            _ => row.start(),
+        };
+        if live.is_nan() {
+            return Err(odd);
+        }
+        let last = |c: &u8| !c.is_ascii_whitespace() && *c != b',';
+        let code = crate::site::blank(&text[item.clone()]);
+        let mut site = Site {
+            end: item.start + code.iter().rposition(last).map_or(0, |i| i + 1),
+            was,
+            times: 1.,
+            keep: false,
+            now: live,
+            own,
+            mutes,
+        };
+        let far = match self.dirty {
+            true => "the code has unsaved changes, cmd+s saves them so you can use Adjust".into(),
+            false => format!("{}( ) of {name} is set somewhere else in the script, change it there", row.call),
+        };
+        match row.look {
+            Look::Switch if row.call == "mute" && live == 1. && site.own.is_none() => {
+                let silent = find(&item, "volume").is_some_and(|a| text[a].trim().parse() == Ok(0.));
+                site.now = if silent { 0. } else { return Err(far) };
+            }
+            Look::Switch => {}
+            Look::Plain => {
+                let bred = bred(text, &item, row.call);
+                let twice = site.own.as_ref().is_some_and(|own| {
+                    let head = item.start..own.start - row.call.len() - 2;
+                    find(&head, row.call).is_some()
+                });
+                let seen = if site.own.is_none() && bred {
+                    live
+                } else {
+                    was.clamp(row.span.0, row.span.1)
+                };
+                if (seen - live).abs() > 1e-6 {
+                    return Err(far);
+                }
+                site.keep = bred || twice;
+            }
+            _ => {
+                if silent && was != 0. && site.mutes.is_empty() {
+                    return Err(far);
+                }
+                site.times = if was == 0. || live == 0. { 1. } else { live / was };
+                site.now = if silent { 0. } else { site.was * site.times };
+            }
+        }
+        Ok(site)
+    }
+
+    fn revise<'a>(&self, all: impl IntoIterator<Item = (&'a Clip, &'a Sets)>) -> Result<Vec<String>, String> {
+        let (text, mut edits) = (self.lines.join("\n"), vec![]);
+        for (c, sets) in all {
+            for (row, want) in sets.iter().map(|(i, want)| (&ROWS[*i], want)) {
+                let site = match self.stance(c, &text, row) {
+                    Err(_) if want.is_none() && !self.calls(c, &text, row) => continue,
+                    site => site?,
+                };
+                let want = match (want, self.cover(c)) {
+                    (None, _) => row.start(),
+                    (Some(v), Some(fill)) if row.look == Look::Fit => {
+                        if *v > 0. {
+                            fill
+                        } else {
+                            1.
+                        }
+                    }
+                    (Some(v), _) => *v,
+                };
+                let (mut paced, by) = (c.clone(), c.speed / want);
+                paced.handles = (c.handles.0 * by, c.handles.1 * by);
+                let (lead, tail) = takes(&paced);
+                if row.look == Look::Times && lead + tail > 0. && cut(c).1 * by < lead + tail {
+                    return Err(format!("{} would be shorter than the dissolve it is in", c.name()));
+                }
+                if (want - site.now).abs() > 1e-9 {
+                    edits.extend(site.mutes.iter().map(|m| (m.start - 6, m.end + 1, None)));
+                }
+                edits.extend(row.edit(site, want));
+            }
+        }
+        edits.sort_by(|a: &Edit, b| b.cmp(a));
+        edits.dedup();
+        if edits.windows(2).any(|w| w[1].1 > w[0].0) {
+            return Err("two of these clips share one piece of code, edit the script to change them".into());
+        }
+        let text = edits.into_iter().fold(text, |mut text, (a, b, new)| match new {
+            None => without(&text, a, b),
+            Some(new) => {
+                text.replace_range(a..b, &new);
+                text
+            }
+        });
+        Ok(text.split('\n').map(String::from).collect())
+    }
+
+    pub fn revolume(&self, all: &[(Clip, f64)]) -> Result<Vec<String>, String> {
+        let row = ROWS.iter().position(|r| r.look == Look::Percent).unwrap_or_default();
+        let all: Vec<(&Clip, Sets)> = all.iter().map(|(c, to)| (c, vec![(row, Some(*to))])).collect();
+        self.revise(all.iter().map(|(c, sets)| (*c, sets)))
+    }
+
+    fn calls(&self, c: &Clip, text: &str, row: &Row) -> bool {
+        self.seats(c, text).is_ok_and(|(item, made)| {
+            [Some(item), made]
+                .into_iter()
+                .flatten()
+                .any(|r| outer(&text[r], row.call).is_some())
+        })
+    }
+
+    fn latch(&mut self) {
+        if !self.unsettled() {
+            self.sel = self.sel.or(self.focused().map(|c| c.z));
+        }
+    }
+
+    fn dictate(&mut self, held: Hold, sets: Sets) {
+        self.latch();
+        let held = held.filter(|_| !self.unsettled());
+        match self.waits() {
+            true => self.park(Act::Adjust(held, sets)),
+            false => self.obey(held, sets),
+        }
+    }
+
+    pub fn obey(&mut self, held: Hold, sets: Sets) {
+        if self.locked() {
+            return;
+        }
+        let all = match held.map_or_else(|| Ok(self.outlined()), |h| self.regained(&h)) {
+            Ok(all) if all.is_empty() => return self.note = "the clip is gone, so nothing was adjusted".into(),
+            Ok(all) => all,
+            Err(why) => return self.note = why,
+        };
+        if self.behind() {
+            return self.note = self.unread("adjust");
+        }
+        match self.revise(all.iter().map(|c| (c, &sets))) {
+            Ok(lines) => {
+                let hush = self.unmuting(&all, &sets);
+                if lines == self.lines {
+                    if let Some(c) = hush.iter().flat_map(|h| &h.all).find(|c| c.gain == 0.) {
+                        self.note = format!("{} is not muted, it is silent because of a volume of 0", c.name());
+                    }
+                    return;
+                }
+                self.hush = hush;
+                self.change(|this| this.lines = lines);
+            }
+            Err(why) if all.len() > 1 => self.note = format!("{why} \u{b7} nothing changed"),
+            Err(why) => self.note = why,
+        }
+    }
+
+    pub fn entered(&mut self, e: &Entry, v: f64) -> bool {
+        let i = ROWS
+            .iter()
+            .position(|r| r.call == e.name && !matches!(r.look, Look::Switch | Look::Fit));
+        if let Some(i) = i {
+            self.dictate(e.held.clone(), vec![(i, Some(ROWS[i].typed(v)))]);
+        }
+        i.is_some()
+    }
+
+    pub fn twist(&mut self, i: usize, by: f64) {
+        let Some(hand) = &self.hand else { return };
+        if hand.from.is_none() {
+            let all = match hand.held.as_ref().map_or_else(|| Ok(self.outlined()), |h| self.regained(h)) {
+                Ok(all) => all,
+                Err(why) if !self.waits() => return self.note = why,
+                Err(_) => return,
+            };
+            let main = all.iter().find(|c| Some(c.z) == self.sel).or(all.last());
+            let Some(c) = main.filter(|_| !self.waits()) else { return };
+            if self.behind() {
+                return self.note = self.unread("adjust");
+            }
+            match self.stance(c, &self.lines.join("\n"), &ROWS[i]) {
+                Err(why) => return self.note = why,
+                Ok(site) => {
+                    let (from, tl) = (Some(ROWS[i].part(site.now)), self.tl.clone());
+                    let held = Some(Rc::new(Held {
+                        tl: tl.clone(),
+                        all: all.clone(),
+                    }));
+                    self.hand = Some(Hand { from, held, tl, all });
+                }
+            }
+            self.base = self.lines.clone();
+        }
+        let Some(hand) = self.hand.take() else { return };
+        let old = std::mem::replace(&mut self.lines, self.base.clone());
+        let now = std::mem::replace(&mut self.tl, hand.tl.clone());
+        let want = ROWS[i].at(hand.from.unwrap_or_default() + by);
+        let sets = vec![(i, Some(want))];
+        let made = self.revise(hand.all.iter().map(|c| (c, &sets)));
+        self.hush = self.unmuting(&hand.all, &sets);
+        (self.tl, self.hand) = (now, Some(hand));
+        self.note.clear();
+        match made {
+            Ok(lines) => {
+                self.lines = lines;
+                self.dials.borrow_mut().1 = Rc::new(self.shown_at(i, want));
+            }
+            Err(why) => (self.lines, self.note) = (old.clone(), why),
+        }
+        if self.lines != old {
+            self.store();
+        }
+    }
+
+    fn shown_at(&self, i: usize, want: f64) -> Seen {
+        let set = |(n, all): &(usize, Vec<Result<f64, String>>)| match *n == i {
+            true => (*n, vec![Ok(want); all.len()]),
+            false => (*n, all.clone()),
+        };
+        self.dials.borrow().1.iter().map(set).collect()
+    }
+
+    fn seen(&self, all: &[Clip]) -> Rc<Seen> {
+        let picked: Vec<u32> = all.iter().map(|c| c.z).collect();
+        let key = (picked, mark(&self.lines), Arc::as_ptr(&self.tl) as usize, self.dirty);
+        let mut kept = self.dials.borrow_mut();
+        let late = self.reading || self.behind() || self.hand.is_some();
+        if kept.0 == key || late && kept.0.0 == key.0 {
+            return kept.1.clone();
+        }
+        let text = self.lines.join("\n");
+        let value = |c: &Clip, row: &Row| {
+            if self.behind() {
+                return Err(self.unread("adjust"));
+            }
+            let now = self.stance(c, &text, row)?.now;
+            Ok(match row.look {
+                Look::Fit if now == 1. => 0.,
+                Look::Fit if self.cover(c).is_some_and(|f| (f - now).abs() < 0.011) => 1.,
+                Look::Fit => -1.,
+                _ => now,
+            })
+        };
+        let rows = ROWS.iter().enumerate().filter(|(_, r)| all.iter().all(|c| self.fits(r, c)));
+        let rows = rows.map(|(i, r)| (i, all.iter().map(|c| value(c, r)).collect()));
+        *kept = (key, Rc::new(rows.collect()));
+        kept.1.clone()
+    }
+
+    fn facing(&mut self, whole: bool) {
+        self.whole = whole;
+        self.unpicked &= whole;
+        if !whole && self.focused().is_none() {
+            let far = |c: &&Clip| (c.start - self.t).max(self.t - c.end).max(0.);
+            let near = self.tl.clips.iter().min_by(|a, b| far(a).total_cmp(&far(b))).map(|c| c.z);
+            self.sel = near;
+        }
+    }
+
+    pub fn adjusting(&mut self, cx: &mut Context<Self>) {
+        self.lull();
+        if !self.adjust {
+            self.whole = self.focused().is_none();
+        }
+        self.blink(cx);
+        (self.finding, self.seeker, self.away, self.saves, self.hover) = (None, None, false, None, None);
+        (self.media.open, self.adjust) = (false, true);
+        self.untuck();
+    }
+
+    pub fn reframe(&mut self, what: &'static str, n: usize) {
+        if self.waits() {
+            return self.park(Act::Frame(what, n));
+        }
+        let (w, h) = (self.tl.size.0 as f64, self.tl.size.1 as f64);
+        let sized = |w: f64, h: f64| Some(format!("[{}, {}]", even(w), even(h)));
+        let (name, to) = match what {
+            "shape" => {
+                let (a, b) = (SHAPES[n].1 as f64, SHAPES[n].2 as f64);
+                let k = w.min(h) / a.min(b);
+                ("size", sized(a * k, b * k))
+            }
+            "size" => {
+                let k = SIZES[n].1 as f64 / w.min(h);
+                ("size", sized(w * k, h * k))
+            }
+            _ => ("fps", Some(RATES[n].to_string()).filter(|_| RATES[n] != 30)),
+        };
+        let text = self.lines.join("\n");
+        let plain = |old: &str| old.chars().all(|c| c.is_ascii_digit() || c.is_whitespace() || "[],.".contains(c));
+        let made = told(&text, name)
+            .filter(|old| plain(old))
+            .and_then(|_| tuned(&text, name, to.as_deref()));
+        let Some(text) = made else {
+            return self.note = format!("{name} in settings( ) is not written as plain numbers, edit the script to change it");
+        };
+        self.change(|this| {
+            this.lines = text.split('\n').map(String::from).collect();
+            this.ours = Some(false);
+        });
+    }
+
+    fn bared(&mut self, picked: &[Clip], cx: &mut Context<Self>) {
+        let mut tl = (*self.tl).clone();
+        for c in tl
+            .clips
+            .iter_mut()
+            .filter(|c| picked.iter().any(|p| (p.id, p.line) == (c.id, c.line)))
+        {
+            c.grade = None;
+        }
+        (self.before, self.rev) = (Some(Arc::new(tl)), self.rev + 1);
+        self.refresh(cx);
+    }
+
+    fn slider(&self, i: usize, all: &[Result<f64, String>], room: f32, cx: &Context<Self>) -> Div {
+        let row = &ROWS[i];
+        let first = all.last().and_then(|v| v.as_ref().ok()).copied().unwrap_or(row.rest);
+        let same = all.iter().all(|v| v.as_ref().is_ok_and(|v| near(*v, 4) == near(first, 4)));
+        let (by, unit) = row.unit();
+        let said = near(first * by, 2).to_string();
+        let (at, rest) = (
+            row.part(first) as f32,
+            if row.look == Look::Plain { row.part(row.rest) as f32 } else { 0. },
+        );
+        let bar = |from: f32, wide: f32, ink: u32| {
+            let bar = div().absolute().top(px(10.)).left(px(from)).w(px(wide)).h(px(4.)).rounded(px(2.));
+            bar.bg(rgb(ink))
+        };
+        let thumb = div().absolute().top(px(6.)).left(px(at * room - 6.)).size(px(12.)).rounded_full();
+        let held = self.holding();
+        let grip = held.clone();
+        let track = div()
+            .debug_selector(|| format!("adjust-{}", row.call))
+            .relative()
+            .w(px(room))
+            .h(px(24.))
+            .flex_none()
+            .cursor_pointer()
+            .child(bar(0., room, BORDER))
+            .when(same, |d| {
+                d.child(bar(at.min(rest) * room, (at - rest).abs() * room, BLUE))
+                    .child(thumb.bg(rgb(TEXT)))
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                Self::touch(cx, move |this, e: &MouseDownEvent, _, _| match e.click_count {
+                    2 => this.dictate(held.clone(), vec![(i, Some(ROWS[i].rest))]),
+                    _ => {
+                        this.latch();
+                        this.hand = Some(Hand {
+                            from: None,
+                            held: held.clone().filter(|_| !this.unsettled()),
+                            tl: this.tl.clone(),
+                            all: vec![],
+                        });
+                        this.seize(e.position, [1. / room as f64, 0., 0.], Pull::Dial(i));
+                    }
+                }),
+            );
+        let entry = self.entry.as_ref().filter(|e| e.name == row.call);
+        let (text, was) = (
+            if same { said.clone() } else { String::new() },
+            if same { said.clone() } else { "\u{2013}".into() },
+        );
+        let field = div()
+            .debug_selector(|| format!("adjust-{}-value", row.call))
+            .w(px(64.))
+            .h(px(22.))
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .rounded(px(4.))
+            .bg(rgb(PANEL))
+            .border_1()
+            .border_color(rgb(if entry.is_some() { BLUE } else { BORDER }))
+            .cursor_text()
+            .child(match entry {
+                Some(e) => typing(e),
+                None if same => div().child(format!("{said}{unit}")),
+                None => div().child("\u{2013}"),
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                Self::touch(cx, move |this, _, _, _| {
+                    this.latch();
+                    this.base = this.lines.clone();
+                    this.entry = Some(Entry {
+                        name: ROWS[i].call,
+                        text: text.clone(),
+                        all: true,
+                        was: was.clone(),
+                        held: grip.clone().filter(|_| !this.unsettled()),
+                    });
+                }),
+            );
+        div().flex().items_center().justify_between().flex_1().child(track).child(field)
+    }
+
+    fn choice(&self, i: usize, all: &[Result<f64, String>], cx: &Context<Self>) -> Div {
+        let row = &ROWS[i];
+        let first = all.first().and_then(|v| v.as_ref().ok()).copied().unwrap_or(-1.);
+        let same = all.iter().all(|v| v.as_ref().is_ok_and(|v| *v == first));
+        let on = Some(first as usize).filter(|_| same && first >= 0.);
+        let parts = if row.look == Look::Fit { ["Fit", "Fill"] } else { ["Off", "On"] };
+        let held = self.holding();
+        let parts = parts.iter().enumerate().map(|(n, label)| {
+            let held = held.clone();
+            let pick = Self::touch(cx, move |this, _, _, _| {
+                this.moved = on.map(|on| (ROWS[i].call, on, Instant::now()));
+                this.dictate(held.clone(), vec![(i, Some(n as f64))]);
+            });
+            (label.to_string(), None, true, Some(Box::new(pick) as _))
+        });
+        let group = group(row.call, parts.collect(), on, self.moved);
+        let dash = div().child("\u{2013}").text_color(rgb(MUTED));
+        let line = div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .child(group.debug_selector(|| format!("adjust-{}", row.call)));
+        line.when(!same && all.len() > 1, |d| d.child(dash))
+    }
+
+    fn control(&self, i: usize, all: &[Result<f64, String>], cx: &Context<Self>) -> Div {
+        let (row, tight) = (&ROWS[i], self.side < 420.);
+        let label = if tight { 104. } else { 124. };
+        let held = all.iter().find_map(|v| v.as_ref().err().cloned());
+        let control = match row.look {
+            Look::Switch | Look::Fit => self.choice(i, all, cx),
+            _ => self.slider(i, all, (self.side - 41. - label - 80.).max(24.), cx),
+        };
+        let line = div().h(px(34.)).flex().flex_none().items_center();
+        let line = line
+            .child(div().w(px(label)).flex_none().text_color(rgb(MUTED)).child(row.name))
+            .child(control);
+        line.when_some(held, |d, why| {
+            let tell = Self::touch(cx, move |this, _, _, _| this.note = why.clone());
+            let cover = div().absolute().inset_0().occlude().on_mouse_down(MouseButton::Left, tell);
+            d.relative()
+                .opacity(0.5)
+                .child(cover.debug_selector(|| format!("adjust-{}-held", row.call)))
+        })
+    }
+
+    fn heading(name: &'static str) -> Div {
+        let line = div().h(px(24.)).mt(px(14.)).flex().flex_none().items_center();
+        line.text_size(px(12.)).text_color(rgb(DIM)).child(name)
+    }
+
+    fn pulled(&self, i: usize, all: &[Clip]) -> Option<Vec<Result<f64, String>>> {
+        let held = matches!(self.drag, Some((Grab::Volume(..), ..))) && ROWS[i].look == Look::Percent;
+        let tl = held.then(|| self.ahead())?;
+        let now = |c: &Clip| tl.clips.iter().find(|o| o.z == c.z).unwrap_or(c).gain;
+        Some(all.iter().map(|c| Ok(now(c))).collect())
+    }
+
+    fn clipped(&self, all: &[Clip], cx: &Context<Self>) -> Vec<Div> {
+        let (rows, mut last, mut out) = (self.seen(all), "", vec![]);
+        for (i, values) in rows.iter() {
+            if last != ROWS[*i].section {
+                last = ROWS[*i].section;
+                out.push(Self::heading(last));
+            }
+            let pulled = self.pulled(*i, all);
+            out.push(self.control(*i, pulled.as_ref().unwrap_or(values), cx));
+        }
+        if last == "Colour" {
+            let (held, seen) = (self.holding(), all.to_vec());
+            let small = |label: &'static str| button(label, false).h(px(28.)).px(px(12.));
+            let hold = small("Hold to see before")
+                .debug_selector(|| "adjust-before".into())
+                .when(self.before.is_some(), |d| d.bg(rgb(BAR)))
+                .on_mouse_down(MouseButton::Left, Self::touch(cx, move |this, _, _, cx| this.bared(&seen, cx)));
+            let reset = small("Reset colour").debug_selector(|| "adjust-reset".into()).on_mouse_down(
+                MouseButton::Left,
+                Self::touch(cx, move |this, _, _, _| {
+                    let shown = ROWS.iter().enumerate().filter(|(_, r)| r.section == "Colour");
+                    this.dictate(held.clone(), shown.map(|(i, _)| (i, None)).collect());
+                }),
+            );
+            out.push(
+                div()
+                    .mt(px(12.))
+                    .flex()
+                    .flex_none()
+                    .flex_wrap()
+                    .gap(px(10.))
+                    .child(hold)
+                    .child(reset),
+            );
+        }
+        out
+    }
+
+    fn card(&self, n: usize, on: bool, cx: &Context<Self>) -> Stateful<Div> {
+        let (name, a, b) = SHAPES[n];
+        let (ink, k) = (if on { BLUE } else { DIM }, (56. / a.max(b) as f32).min(44. / a.min(b) as f32));
+        let shape = div().w(px(a as f32 * k)).h(px(b as f32 * k)).border_1().border_color(rgb(ink));
+        let pick = Self::touch(cx, move |this, _, _, _| this.reframe("shape", n));
+        press(div(), SharedString::from(name))
+            .debug_selector(move || format!("shape-{name}"))
+            .flex_1()
+            .h(px(112.))
+            .pb(px(10.))
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_end()
+            .gap(px(8.))
+            .rounded(px(8.))
+            .bg(rgb(PANEL))
+            .border_1()
+            .border_color(rgb(if on { BLUE } else { BORDER }))
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(BAR)))
+            .child(shape)
+            .child(div().text_color(rgb(if on { TEXT } else { MUTED })).child(name))
+            .on_mouse_down(MouseButton::Left, pick)
+    }
+
+    fn picks(&self, name: &'static str, labels: Vec<String>, on: Option<usize>, real: String, cx: &Context<Self>) -> Div {
+        let pick = |(n, label): (usize, String)| {
+            let hit = Self::touch(cx, move |this, _, _, _| {
+                this.moved = on.map(|on| (name, on, Instant::now()));
+                this.reframe(name, n);
+            });
+            (label, None, true, Some(Box::new(hit) as _))
+        };
+        let (count, mut parts) = (labels.len(), labels.into_iter().enumerate().map(pick).collect::<Vec<_>>());
+        if on.is_none() {
+            parts.push((real, None, true, None));
+        }
+        let group = group(name, parts, on.or(Some(count)), self.moved);
+        div()
+            .flex()
+            .flex_none()
+            .child(group.debug_selector(move || format!("adjust-{name}")))
+    }
+
+    fn framing(&self, cx: &Context<Self>) -> Vec<Div> {
+        let ((w, h), fps) = (self.tl.size, self.tl.fps);
+        if w == 0 {
+            return vec![];
+        }
+        let shape = SHAPES
+            .iter()
+            .position(|s| w.abs_diff(even(h as f64 * s.1 as f64 / s.2 as f64)) <= 2);
+        let size = SIZES.iter().position(|s| s.1 == w.min(h)).filter(|_| shape.is_some());
+        let cards = (0..SHAPES.len()).map(|n| self.card(n, shape == Some(n), cx));
+        let sizes = SIZES.iter().map(|s| s.0.to_string()).collect();
+        let rates = RATES.iter().map(u32::to_string).collect();
+        let rate = RATES.iter().position(|r| *r == fps);
+        vec![
+            Self::heading("Shape").mb(px(6.)),
+            div().flex().flex_none().gap(px(12.)).children(cards),
+            Self::heading("Size").mb(px(6.)),
+            self.picks("size", sizes, size, format!("{w} \u{d7} {h}"), cx),
+            Self::heading("Frames per second").mb(px(6.)),
+            self.picks("fps", rates, rate, fps.to_string(), cx),
+        ]
+    }
+
+    pub fn adjuster(&self, cx: &Context<Self>) -> Option<Stateful<Div>> {
+        let bare = self.tl.clips.is_empty();
+        let whole = self.whole || self.unpicked || bare;
+        let all = self.adjust.then(|| if whole { vec![] } else { self.subjects() })?;
+        let side = ["Clip", "Project"].iter().enumerate().map(|(n, name)| {
+            let turn = Self::touch(cx, move |this, _, _, _| {
+                this.moved = Some(("side", whole as usize, Instant::now()));
+                this.facing(n == 1);
+            });
+            let live = n == 1 || !bare;
+            (name.to_string(), None, live, live.then(|| Box::new(turn) as _))
+        });
+        let side = group("side", side.collect(), Some(whole as usize), self.moved).debug_selector(|| "adjust-side".into());
+        let secs = self.tl.duration.round() as u64;
+        let (name, long) = match &all[..] {
+            [] if !whole => Default::default(),
+            [] => (label(&self.script).0, format!("{}:{:02}", secs / 60, secs % 60)),
+            [c] => (c.name(), format!("{:.2} s", cut(c).1)),
+            all => (format!("{} clips", all.len()), String::new()),
+        };
+        let head = div().h(px(42.)).mb(px(-2.)).flex().flex_none().items_center().gap_3();
+        let head = head
+            .border_b_1()
+            .border_color(rgb(BORDER))
+            .child(side)
+            .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(name))
+            .child(div().flex_none().text_color(rgb(DIM)).child(long));
+        let body = match &all[..] {
+            [] if whole => self.framing(cx),
+            [] => vec![],
+            all => self.clipped(all, cx),
+        };
+        let pane = div().id("adjust").debug_selector(|| "adjust".into()).flex_1().min_h_0();
+        let pane = pane
+            .flex()
+            .flex_col()
+            .overflow_y_scroll()
+            .bg(rgb(BG))
+            .px(px(20.))
+            .pt(px(6.))
+            .pb(px(20.));
+        Some(pane.child(head).children(body))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::{film, scratch, settle, shown};
+    use gpui::{Bounds, Entity, Modifiers, Pixels, Point, TestAppContext, VisualTestContext, point};
+    use std::fs;
+
+    const HEAD: &str = "settings({ size: [72, 128] })\n";
+
+    fn open<'a>(cx: &'a mut TestAppContext, name: &str, src: &str) -> (Entity<Origami>, &'a mut VisualTestContext) {
+        let dir = scratch(&format!("adjust-{name}"));
+        let hum = ["-f", "lavfi", "-i", "sine=d=4", "-shortest"];
+        film(&dir.join("v.mp4"), "color=0x804020:s=128x72:r=30:d=4", &hum);
+        film(&dir.join("a.wav"), "sine=d=4", &[]);
+        fs::write(dir.join("edit.js"), src).unwrap();
+        let (view, cx) = shown(cx, true, |o, cx| o.open(dir.join("edit.js"), cx));
+        view.update(cx, |o, _| (o.adjust, o.prefs.panel) = (true, true));
+        rest(&view, cx);
+        (view, cx)
+    }
+
+    fn rest(view: &Entity<Origami>, cx: &mut VisualTestContext) {
+        for _ in 0..3 {
+            settle(view, cx);
+            view.update(cx, |_, cx| cx.notify());
+        }
+        cx.run_until_parked();
+    }
+
+    fn reset(view: &Entity<Origami>, cx: &mut VisualTestContext, src: &str, picked: &[usize]) {
+        view.update(cx, |o, _| {
+            (o.lines, o.past) = (src.lines().map(String::from).collect(), Default::default());
+            o.store();
+        });
+        rest(view, cx);
+        view.update(cx, |o, cx| {
+            o.many = picked.iter().map(|z| o.tl.clips[*z].z).collect();
+            (o.sel, o.note) = (o.many.last().copied(), String::new());
+            cx.notify();
+        });
+        cx.run_until_parked();
+    }
+
+    fn at(cx: &mut VisualTestContext, name: &'static str) -> Bounds<Pixels> {
+        cx.debug_bounds(name).unwrap_or_else(|| panic!("{name} is not on screen"))
+    }
+
+    fn click(cx: &mut VisualTestContext, at: Point<Pixels>, times: usize) {
+        for click_count in 1..=times {
+            let (button, position, modifiers) = (MouseButton::Left, at, Modifiers::default());
+            cx.simulate_event(gpui::MouseDownEvent {
+                button,
+                position,
+                modifiers,
+                click_count,
+                first_mouse: false,
+            });
+            cx.simulate_event(gpui::MouseUpEvent {
+                button,
+                position,
+                modifiers,
+                click_count,
+            });
+        }
+    }
+
+    fn drag(view: &Entity<Origami>, cx: &mut VisualTestContext, name: &'static str, parts: &[f32]) {
+        let track = at(cx, name);
+        cx.simulate_mouse_down(track.center(), MouseButton::Left, Modifiers::default());
+        for part in parts {
+            let to = track.center() + point(track.size.width * *part, px(0.));
+            cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
+            settle(view, cx);
+        }
+        cx.simulate_mouse_up(track.center(), MouseButton::Left, Modifiers::default());
+        rest(view, cx);
+    }
+
+    fn said(view: &Entity<Origami>, cx: &mut VisualTestContext) -> (String, usize, String) {
+        view.update(cx, |o, _| (o.lines.join("\n"), o.past.len(), o.note.clone()))
+    }
+
+    fn n(call: &str) -> usize {
+        ROWS.iter().position(|r| r.call == call).unwrap()
+    }
+
+    // every control reaches the value asked for in each way of laying a script out, in one undo step and without touching
+    // another clip, and going back to the default brings the script back as it was
+    #[gpui::test]
+    fn values_land_in_any_layout(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, "layouts", "color(\"#000\").for(1)");
+        let layouts = [
+            ("cat(\n  video(\"v.mp4\"),\n  video(\"v.mp4\").trim(0, 2),\n)", 1),
+            ("cat(video(\"v.mp4\"), video(\"v.mp4\").trim(0, 2))", 1),
+            ("const v = video(\"v.mp4\")\nstack(\n  v,\n  v.trim(0, 2).at(1), // two\n)", 1),
+            (
+                "const v = video(\"v.mp4\")\n  .trim(0, 2)\ncat(\n  v,\n  color(\"#fff\").for(1),\n)",
+                0,
+            ),
+            (
+                "cat(\n  video(\"v.mp4\"),\n  video(\"v.mp4\")\n    .trim(0, 2)\n    .fade(0.1),\n)",
+                1,
+            ),
+            (
+                "stack(\n  cat(video(\"v.mp4\"), video(\"v.mp4\").trim(1, 3)).volume(0.5),\n  text(\"a\").for(1),\n)",
+                1,
+            ),
+            (
+                "const v = video(\"v.mp4\").volume(0.5).saturation(50)\ncat(\n  v.trim(0, 1),\n  v.trim(1, 2).volume(0.5),\n)",
+                1,
+            ),
+            (
+                "cat(\n  video(\"v.mp4\").trim(0, 2),\n  dissolve(0.5),\n  video(\"v.mp4\").trim(1, 3),\n)",
+                1,
+            ),
+            (
+                "stack(\n  color(\"#fff\").for(2).matte(rect(9, 9)),\n  video(\"v.mp4\").trim(0, 1).loop(2),\n)",
+                2,
+            ),
+        ];
+        for (layout, z) in layouts {
+            let src = format!("{HEAD}{layout}");
+            for (call, want) in [
+                ("scale", 1.),
+                ("volume", 0.8),
+                ("mute", 1.),
+                ("speed", 1.5),
+                ("reverse", 1.),
+                ("exposure", 0.4),
+                ("saturation", 130.),
+            ] {
+                reset(&view, cx, &src, &[z]);
+                let values = |cx: &mut VisualTestContext| {
+                    let look = |c: &Clip| ((ROWS[n(call)].now)(c), c.gain, c.speed, c.reverse, c.grade.clone(), grown(c));
+                    view.update(cx, |o, _| (o.tl.clips.iter().map(look).collect::<Vec<_>>(), o.err.clone()))
+                };
+                let was = values(cx).0;
+                view.update(cx, |o, _| o.dictate(o.holding(), vec![(n(call), Some(want))]));
+                rest(&view, cx);
+                let ((text, steps, note), (now, err)) = (said(&view, cx), values(cx));
+                let told = format!("{call} in {text}: {note} {err}");
+                let want = if call == "scale" { 3.17 } else { want };
+                assert!((now[z].0 - want).abs() < 1e-3 && steps == 1 && err.is_empty(), "{told}");
+                for (i, (a, b)) in was.iter().zip(&now).enumerate() {
+                    assert!(i == z || layout.contains("loop") && i > 0 || a == b, "clip {i}, {told}");
+                }
+                if layout.contains("volume(0.5)") {
+                    continue;
+                }
+                view.update(cx, |o, _| o.dictate(o.holding(), vec![(n(call), Some(ROWS[n(call)].rest))]));
+                rest(&view, cx);
+                assert_eq!(said(&view, cx).0, src, "{told}");
+                view.update(cx, |o, _| o.undo());
+                view.update(cx, |o, _| o.undo());
+                rest(&view, cx);
+                assert_eq!(said(&view, cx).0, src);
+            }
+        }
+    }
+
+    // a value that is a name, a sum or keys, or that a group sets from outside, is left alone, is shown greyed, and a
+    // click on it says why; with two clips selected neither changes when one cannot
+    #[gpui::test]
+    fn other_values_are_left_alone(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, "held", "color(\"#000\").for(1)");
+        for (layout, call, name, says) in [
+            (
+                "const k = 0.5\ncat(\n  video(\"v.mp4\").volume(k),\n)",
+                "volume",
+                "adjust-volume-held",
+                "plain number",
+            ),
+            (
+                "cat(\n  video(\"v.mp4\").exposure(1 + 1),\n)",
+                "exposure",
+                "adjust-exposure-held",
+                "plain number",
+            ),
+            (
+                "cat(\n  video(\"v.mp4\").scale(keys([0, 1], [1, 2])),\n)",
+                "scale",
+                "adjust-scale-held",
+                "plain number",
+            ),
+            (
+                "cat(\n  video(\"v.mp4\"),\n).tint(20)",
+                "tint",
+                "adjust-tint-held",
+                "somewhere else",
+            ),
+            (
+                "cat(\n  video(\"v.mp4\").tint(5),\n).tint(20)",
+                "tint",
+                "adjust-tint-held",
+                "somewhere else",
+            ),
+        ] {
+            let src = format!("{HEAD}{layout}");
+            reset(&view, cx, &src, &[0]);
+            let spot = at(cx, name).center();
+            click(cx, spot, 1);
+            let (text, steps, note) = said(&view, cx);
+            assert!(text == src && steps == 0 && note.contains(says), "{call}: {note} {text}");
+            view.update(cx, |o, _| o.dictate(o.holding(), vec![(n(call), Some(0.))]));
+            assert!(said(&view, cx).0 == src && said(&view, cx).2.contains(says));
+        }
+        let src = format!("{HEAD}cat(\n  video(\"v.mp4\").trim(3),\n  dissolve(0.5),\n  video(\"v.mp4\"),\n)");
+        reset(&view, cx, &src, &[0]);
+        view.update(cx, |o, _| o.dictate(o.holding(), vec![(n("speed"), Some(4.))]));
+        let (text, _, note) = said(&view, cx);
+        assert!(text == src && note.contains("shorter than the dissolve"), "{note} {text}");
+        let src = format!("{HEAD}const k = 0.5\ncat(\n  video(\"v.mp4\").volume(k),\n  video(\"v.mp4\"),\n)");
+        reset(&view, cx, &src, &[0, 1]);
+        view.update(cx, |o, _| o.dictate(o.holding(), vec![(n("volume"), Some(0.2))]));
+        let (text, steps, note) = said(&view, cx);
+        assert!(text == src && steps == 0 && note.ends_with("nothing changed"), "{note}");
+        view.update(cx, |o, _| o.dictate(o.holding(), vec![(n("contrast"), Some(20.))]));
+        let (text, steps, _) = said(&view, cx);
+        assert_eq!((text.matches(".contrast(20)").count(), steps), (2, 1));
+    }
+
+    // dragging a slider writes one plain number and is one undo step, a double click puts the default back, a typed number
+    // may go past the ends of the slider, and several clips with different values show a dash and then share one value
+    #[gpui::test]
+    fn sliders_drag_and_type(cx: &mut TestAppContext) {
+        let src = format!("{HEAD}cat(\n  video(\"v.mp4\"),\n  video(\"v.mp4\")\n    .volume(0.4),\n)");
+        let (view, cx) = open(cx, "sliders", &src);
+        reset(&view, cx, &src, &[0]);
+        drag(&view, cx, "adjust-volume", &[-0.1, -0.4, -0.25]);
+        let (text, steps, note) = said(&view, cx);
+        assert_eq!(
+            (text.lines().nth(2).unwrap(), steps, note.as_str()),
+            ("  video(\"v.mp4\").volume(0.5),", 1, "")
+        );
+        view.update(cx, |o, _| o.undo());
+        rest(&view, cx);
+        assert_eq!(said(&view, cx).0, src);
+        drag(&view, cx, "adjust-speed", &[0.25]);
+        assert!(said(&view, cx).0.contains(".speed(2)"), "{}", said(&view, cx).0);
+        let speed = at(cx, "adjust-speed").center();
+        click(cx, speed, 2);
+        rest(&view, cx);
+        assert_eq!((said(&view, cx).0, said(&view, cx).1), (src.clone(), 2));
+        let value = at(cx, "adjust-speed-value").center();
+        click(cx, value, 1);
+        cx.simulate_keystrokes("1 2 . 5 enter");
+        rest(&view, cx);
+        assert!(said(&view, cx).0.contains("video(\"v.mp4\").speed(12.5),"), "{}", said(&view, cx).0);
+        reset(&view, cx, &src, &[1]);
+        drag(&view, cx, "adjust-volume", &[0.1, 0.3, 0.2]);
+        assert!(said(&view, cx).0.contains("\n    .volume(0.8),"), "{}", said(&view, cx).0);
+        reset(&view, cx, &src, &[0, 1]);
+        let value = at(cx, "adjust-volume-value").center();
+        click(cx, value, 1);
+        cx.simulate_keystrokes("7 0 enter");
+        rest(&view, cx);
+        let (text, steps, _) = said(&view, cx);
+        assert_eq!((text.matches(".volume(0.7)").count(), steps), (2, 1), "{text}");
+    }
+
+    // a press made before the script is read again waits and is not lost when another press follows it
+    #[gpui::test]
+    fn quick_presses_wait(cx: &mut TestAppContext) {
+        let src = format!("{HEAD}cat(\n  video(\"v.mp4\"),\n)");
+        let (view, cx) = open(cx, "quick", &src);
+        reset(&view, cx, &src, &[0]);
+        let on = |b: Bounds<Pixels>| point(b.left() + px(75.), b.center().y);
+        for name in ["adjust-mute", "adjust-reverse"] {
+            let spot = on(at(cx, name));
+            click(cx, spot, 1);
+        }
+        let speed = at(cx, "adjust-tint").center();
+        click(cx, speed, 1);
+        rest(&view, cx);
+        let (text, steps, note) = said(&view, cx);
+        assert_eq!(
+            (text.lines().nth(2).unwrap(), steps),
+            ("  video(\"v.mp4\").mute().reverse(),", 2),
+            "{note}"
+        );
+    }
+
+    // a muted sound stays on the timeline and selected, so it can be heard again; a sound shows no colour or size, and a
+    // title no sound or speed
+    #[gpui::test]
+    fn rows_fit_the_clip(cx: &mut TestAppContext) {
+        let src = "stack(\n  text(\"a\").for(2),\n  sound(\"a.wav\"),\n)";
+        let (view, cx) = open(cx, "fits", src);
+        let rows =
+            |cx: &mut VisualTestContext| view.update(cx, |o, _| o.seen(&o.subjects()).iter().map(|r| ROWS[r.0].call).collect::<Vec<_>>());
+        reset(&view, cx, src, &[0]);
+        assert_eq!(rows(cx), ["exposure", "contrast", "saturation", "temperature", "tint"]);
+        reset(&view, cx, src, &[1]);
+        assert_eq!(rows(cx), ["volume", "mute", "speed", "reverse"]);
+        view.update(cx, |o, _| o.dictate(o.holding(), vec![(n("mute"), Some(1.))]));
+        rest(&view, cx);
+        assert!(said(&view, cx).0.contains("sound(\"a.wav\").mute(),"));
+        view.update(cx, |o, _| {
+            assert_eq!(o.opened().map(|c| (c.kind, c.gain)), Some((Kind::Sound, 0.)));
+            o.dictate(o.holding(), vec![(n("mute"), Some(0.))]);
+        });
+        rest(&view, cx);
+        assert_eq!(said(&view, cx).0, src);
+    }
+
+    // while the button is held the picture has no colour changes and the script, undo and the file stay as they are;
+    // reset takes away the five colour calls and nothing else, in one step
+    #[gpui::test]
+    fn colour_before_and_reset(cx: &mut TestAppContext) {
+        let src = "cat(\n  video(\"v.mp4\").exposure(2).tint(40).vibrance(9).saturation(0),\n)";
+        let (view, cx) = open(cx, "before", src);
+        reset(&view, cx, src, &[0]);
+        let ink = |cx: &mut VisualTestContext| {
+            for _ in 0..4 {
+                view.update_in(cx, |o, window, cx| o.tick(window, cx));
+                cx.run_until_parked();
+                std::thread::sleep(std::time::Duration::from_millis(80));
+            }
+            view.update(cx, |o, _| o.image.as_ref().unwrap().as_bytes(0).unwrap()[..3].to_vec())
+        };
+        let graded = ink(cx);
+        let spot = at(cx, "adjust-before").center();
+        cx.simulate_mouse_down(spot, MouseButton::Left, Modifiers::default());
+        let bare = ink(cx);
+        assert!(bare != graded && bare.iter().any(|v| *v != bare[0]), "{bare:?} {graded:?}");
+        let disk = |cx: &mut VisualTestContext| view.update(cx, |o, _| fs::read_to_string(&o.script).unwrap());
+        assert_eq!((said(&view, cx).0, said(&view, cx).1, disk(cx).trim_end()), (src.into(), 0, src));
+        cx.simulate_mouse_up(spot, MouseButton::Left, Modifiers::default());
+        assert_eq!(ink(cx), graded);
+        let spot = at(cx, "adjust-reset").center();
+        click(cx, spot, 1);
+        rest(&view, cx);
+        let (text, steps, _) = said(&view, cx);
+        assert_eq!((text.as_str(), steps), ("cat(\n  video(\"v.mp4\").vibrance(9),\n)", 1));
+    }
+
+    // the tab shows the outlined clip, and with none outlined it sets the project's shape, size and speed in settings, each in one undo step, and says
+    // the real size when it is none of the choices; a size picked in an empty project is kept by the first video
+    #[gpui::test]
+    fn projects_take_a_shape(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, "project", "stack(\n)");
+        for name in ["shape-9:16", "shape-4:5"] {
+            let spot = at(cx, name).center();
+            click(cx, spot, 1);
+            rest(&view, cx);
+        }
+        assert_eq!(said(&view, cx).0, "settings({ size: [1080, 1350] })\nstack(\n)");
+        for (what, i) in [("size", 0), ("fps", 1)] {
+            view.update(cx, |o, _| o.reframe(what, i));
+            rest(&view, cx);
+        }
+        let set = "settings({ size: [720, 900], fps: 25 })\nstack(\n)";
+        assert_eq!((said(&view, cx).0.as_str(), said(&view, cx).1), (set, 4));
+        let film = view.update(cx, |o, _| o.script.with_file_name("v.mp4"));
+        view.update(cx, |o, cx| o.insert(&[film], cx));
+        rest(&view, cx);
+        view.update(cx, |o, _| {
+            assert!(o.tl.size == (720, 900) && o.tl.fps == 25 && !o.tl.clips.is_empty())
+        });
+        view.update(cx, |o, _| o.reframe("size", 1));
+        rest(&view, cx);
+        assert_eq!(view.update(cx, |o, _| o.tl.size), (1080, 1350));
+        view.update(cx, |o, _| o.reframe("size", 0));
+        rest(&view, cx);
+        view.update(cx, |o, _| o.reframe("fps", 2));
+        rest(&view, cx);
+        assert!(said(&view, cx).0.contains("settings({ size: [720, 900] })\n"));
+        view.update(cx, |o, _| {
+            (o.t, o.sel, o.many, o.unpicked) = (0., None, vec![], false);
+            assert_eq!(o.subjects().len(), 1);
+            o.unpicked = true;
+            assert!(o.subjects().is_empty());
+        });
+        for (src, want) in [
+            (
+                "const w = 90\nsettings({ size: [w, 160] })\nstack(\n)",
+                "not written as plain numbers",
+            ),
+            ("settings({ size: [100, 90] })\nstack(\n)", ""),
+        ] {
+            reset(&view, cx, src, &[]);
+            view.update(cx, |o, _| o.reframe("size", 1));
+            rest(&view, cx);
+            let (text, _, note) = said(&view, cx);
+            assert!(
+                note.contains(want) && (want.is_empty() == text.contains("[1200, 1080]")),
+                "{text} {note}"
+            );
+        }
+    }
+
+    // the switch opens on the clip when one is outlined, stays on Project while the playhead moves and until a clip is
+    // clicked, boxed or adjusted from its menu, and an empty project has no Clip side
+    #[gpui::test]
+    fn the_switch_stays(cx: &mut TestAppContext) {
+        let src = "stack(\n  color(\"#111\").for(2),\n  color(\"#222\").for(2).at(4),\n)";
+        let (view, cx) = open(cx, "switch", src);
+        reset(&view, cx, src, &[]);
+        view.update(cx, |o, cx| {
+            (o.adjust, o.unpicked) = (false, false);
+            o.seek(1.);
+            o.adjusting(cx);
+            assert!(!o.whole);
+        });
+        cx.run_until_parked();
+        let side = |cx: &mut VisualTestContext, n: f32| {
+            let b = at(cx, "adjust-side");
+            let spot = point(b.left() + b.size.width * (0.25 + n * 0.5), b.center().y);
+            click(cx, spot, 1);
+            cx.run_until_parked();
+        };
+        side(cx, 1.);
+        for t in [0.5, 3., 5.] {
+            view.update(cx, |o, cx| {
+                o.seek(t);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            assert!(view.update(cx, |o, _| o.whole), "{t}");
+        }
+        side(cx, 0.);
+        assert!(view.update(cx, |o, _| !o.whole && o.focused().is_some_and(|c| c.start == 4.)));
+        side(cx, 1.);
+        let first = at(cx, "clip-0").center();
+        click(cx, first, 1);
+        cx.run_until_parked();
+        assert_eq!(view.update(cx, |o, _| (o.whole, o.sel)), (false, Some(0)));
+        view.update(cx, |o, cx| {
+            (o.sel, o.unpicked) = (None, true);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        view.update(cx, |o, _| o.seek(1.));
+        cx.run_until_parked();
+        assert!(view.update(cx, |o, _| o.whole && o.focused().is_some()));
+        view.update(cx, |o, _| {
+            o.seek(3.);
+            o.facing(false);
+            assert_eq!((o.whole, o.sel), (false, Some(0)));
+            o.whole = true;
+            o.prime(1);
+            assert!(!o.whole);
+        });
+        view.update(cx, |o, _| o.whole = true);
+        reset(&view, cx, "stack(\n)", &[]);
+        side(cx, 0.);
+        view.update(cx, |o, cx| {
+            assert!(o.whole && o.tl.clips.is_empty());
+            cx.notify();
+        });
+        at(cx, "shape-9:16");
+    }
+
+    // the volume slider and the line on the clip write the same value in the same place: either one shows what the other
+    // set, also while the line is held, on a muted clip and with several clips selected, each in one undo step
+    #[gpui::test]
+    fn the_volume_line_agrees(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, "agree", "color(\"#000\").for(1)");
+        cx.simulate_resize(gpui::size(px(1512.), px(900.)));
+        let shows = |cx: &mut VisualTestContext| {
+            view.update(cx, |o, _| {
+                let all = o.subjects();
+                let rows = o.seen(&all);
+                let row = rows.iter().find(|r| ROWS[r.0].call == "volume").unwrap();
+                let slider: Vec<f64> = row.1.iter().map(|v| *v.as_ref().unwrap()).collect();
+                assert_eq!(slider, all.iter().map(|c| c.gain).collect::<Vec<_>>(), "{:?}", o.lines);
+                (slider, o.past.len())
+            })
+        };
+        let line = |cx: &mut VisualTestContext, name: &'static str, by: f32| {
+            let spot = at(cx, name).center();
+            let to = spot + point(px(0.), px(by));
+            cx.simulate_mouse_down(spot, MouseButton::Left, Modifiers::default());
+            cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
+            cx.run_until_parked();
+            let held = view.update(cx, |o, _| o.pulled(n("volume"), &o.subjects()).unwrap());
+            assert!(held[0].as_ref().is_ok_and(|v| *v > 1.), "{held:?}");
+            cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+            rest(&view, cx);
+        };
+        let a = "sound(\"a.wav\")";
+        for (src, picked) in [
+            (format!("stack(\n  {a},\n)"), vec![0]),
+            (format!("stack(\n  {a}.volume(0.5).mute(),\n)"), vec![0]),
+            (format!("const s = {a}.volume(0.5)\nstack(\n  s,\n)"), vec![0]),
+            (format!("const s = {a}.volume(0.5)\nstack(\n  s,\n  s.at(5),\n)"), vec![0, 1]),
+            (format!("stack(\n  {a}.volume(0.8),\n  {a}.volume(0.4).at(5),\n)"), vec![0, 1]),
+        ] {
+            reset(&view, cx, &src, &picked);
+            shows(cx);
+            line(cx, "volume-0", -90.);
+            let (up, steps) = shows(cx);
+            assert!(up[0] > 1. && steps == 1, "{up:?} {src}");
+            view.update(cx, |o, _| o.undo());
+            rest(&view, cx);
+            assert_eq!(said(&view, cx).0, src);
+            view.update(cx, |o, _| o.dictate(o.holding(), vec![(n("volume"), Some(0.7))]));
+            rest(&view, cx);
+            assert_eq!(shows(cx), (vec![0.7; picked.len()], 1), "{src}");
+            view.update(cx, |o, _| o.undo());
+            rest(&view, cx);
+            assert_eq!(said(&view, cx).0, src);
+        }
+    }
+
+    fn two(cx: &mut VisualTestContext, view: &Entity<Origami>) -> String {
+        let file = view.update(cx, |o, _| o.script.with_file_name("w.mp4"));
+        fs::copy(file.with_file_name("v.mp4"), file).unwrap();
+        "cat(\n  video(\"v.mp4\").trim(0, 2),\n  video(\"w.mp4\").trim(0, 2),\n)".into()
+    }
+
+    fn play(view: &Entity<Origami>, cx: &mut VisualTestContext, t: f64) {
+        view.update(cx, |o, cx| {
+            o.seek(t);
+            cx.notify();
+        });
+        cx.run_until_parked();
+    }
+
+    // a value being typed, a slider being held and a colour reset go on the clips they were begun on when the playhead
+    // moves on to another clip, also when a clip was added before them in the meantime
+    #[gpui::test]
+    fn a_change_keeps_its_clip(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, "keeps", "color(\"#000\").for(1)");
+        let src = two(cx, &view);
+        let begin = |cx: &mut VisualTestContext, src: &str| {
+            reset(&view, cx, src, &[]);
+            view.update(cx, |o, _| (o.sel, o.unpicked, o.whole) = (None, false, false));
+            play(&view, cx, 1.5);
+        };
+        begin(cx, &src);
+        let value = at(cx, "adjust-volume-value").center();
+        click(cx, value, 1);
+        cx.simulate_keystrokes("5");
+        play(&view, cx, 2.5);
+        cx.simulate_keystrokes("0 enter");
+        rest(&view, cx);
+        let first = |call: &str| src.replacen("trim(0, 2)", &format!("trim(0, 2){call}"), 1);
+        assert_eq!((said(&view, cx).0, said(&view, cx).1), (first(".volume(0.5)"), 1));
+
+        begin(cx, &src);
+        click(cx, value, 1);
+        let more = src.replacen("cat(\n", "cat(\n  color(\"#111\").for(1),\n", 1);
+        view.update(cx, |o, _| {
+            o.lines = more.lines().map(String::from).collect();
+            o.store();
+        });
+        rest(&view, cx);
+        cx.simulate_keystrokes("5 0 enter");
+        rest(&view, cx);
+        assert_eq!(said(&view, cx).0, more.replacen("trim(0, 2)", "trim(0, 2).volume(0.5)", 1));
+
+        begin(cx, &src);
+        let track = at(cx, "adjust-volume");
+        cx.simulate_mouse_down(track.center(), MouseButton::Left, Modifiers::default());
+        play(&view, cx, 2.5);
+        let to = track.center() - point(track.size.width * 0.25, px(0.));
+        cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
+        rest(&view, cx);
+        cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+        rest(&view, cx);
+        assert_eq!((said(&view, cx).0, said(&view, cx).1), (first(".volume(0.5)"), 1));
+
+        let tinted = src.replace("trim(0, 2)", "trim(0, 2).tint(20)");
+        begin(cx, &tinted);
+        let reset = at(cx, "adjust-reset").center();
+        view.update(cx, |o, _| o.seek(2.5));
+        click(cx, reset, 1);
+        rest(&view, cx);
+        assert_eq!(said(&view, cx).0, tinted.replacen(".tint(20)", "", 1));
+
+        begin(cx, &tinted);
+        let hold = at(cx, "adjust-before").center();
+        view.update(cx, |o, _| o.seek(2.5));
+        cx.simulate_mouse_down(hold, MouseButton::Left, Modifiers::default());
+        let bare = view.update(cx, |o, _| {
+            o.before
+                .as_ref()
+                .unwrap()
+                .clips
+                .iter()
+                .map(|c| c.grade.is_none())
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(bare, [true, false]);
+        cx.simulate_mouse_up(hold, MouseButton::Left, Modifiers::default());
+    }
+
+    // a press made before the script is read again is done on the clip it was meant for: after a duplicate, on the copy
+    // that is then selected, after a split on the selected half, and after another clip is picked on that one; when the
+    // clip can no longer be told apart the status bar says so
+    #[gpui::test]
+    fn early_presses_are_kept(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, "early", "color(\"#000\").for(1)");
+        let src = two(cx, &view);
+        let mute = |cx: &mut VisualTestContext, drawn: Hold| {
+            view.update(cx, |o, _| {
+                assert!(o.waits());
+                o.dictate(drawn.or(o.holding()), vec![(n("mute"), Some(1.))]);
+            });
+            rest(&view, cx);
+            said(&view, cx)
+        };
+        reset(&view, cx, &src, &[0]);
+        view.update(cx, |o, _| o.t = 0.5);
+        let drawn = view.update(cx, |o, _| o.holding());
+        cx.simulate_keystrokes("cmd-d");
+        let (text, _, note) = mute(cx, drawn);
+        let rows: Vec<&str> = text.lines().collect();
+        assert!(
+            rows.len() == 5 && !rows[1].contains("mute") && rows[2].contains("mute"),
+            "{note} {text}"
+        );
+        reset(&view, cx, &src, &[0]);
+        view.update(cx, |o, _| o.t = 0.5);
+        cx.simulate_keystrokes("s");
+        let (text, _, note) = mute(cx, None);
+        let rows: Vec<&str> = text.lines().collect();
+        assert!(
+            rows.len() == 5 && text.matches("mute").count() == 1 && !rows[3].contains("mute"),
+            "{note} {text}"
+        );
+        reset(&view, cx, &src, &[0]);
+        cx.simulate_keystrokes("cmd-d");
+        view.update(cx, |o, _| o.prime(1));
+        let (text, _, note) = mute(cx, None);
+        let rows: Vec<&str> = text.lines().collect();
+        assert!(
+            text.matches("mute").count() == 1 && rows[3].contains("w.mp4\").trim(0, 2).mute()"),
+            "{note} {text}"
+        );
+        reset(&view, cx, &src, &[0]);
+        view.update(cx, |o, _| {
+            o.lines.remove(1);
+            o.store();
+        });
+        let (text, _, note) = mute(cx, None);
+        assert!(!text.contains("mute") && note.contains("nothing was adjusted"), "{note} {text}");
+    }
+
+    // a key pressed while a slider is held ends the drag first, so the drag and what the key does are both kept
+    #[gpui::test]
+    fn keys_end_a_slider_drag(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, "keyed", "color(\"#000\").for(1)");
+        let src = two(cx, &view);
+        for (key, moved) in [("backspace", true), ("cmd-t", true), ("escape", true), ("backspace", false)] {
+            reset(&view, cx, &src, &[0]);
+            view.update(cx, |o, _| o.t = 1.9);
+            let track = at(cx, "adjust-volume");
+            let to = |part: f32| track.center() + point(track.size.width * part, px(0.));
+            cx.simulate_mouse_down(to(0.), MouseButton::Left, Modifiers::default());
+            if moved {
+                cx.simulate_mouse_move(to(-0.25), MouseButton::Left, Modifiers::default());
+                assert!(said(&view, cx).0.contains(".volume(0.5)"));
+            }
+            cx.simulate_keystrokes(key);
+            cx.simulate_mouse_move(to(-0.3), MouseButton::Left, Modifiers::default());
+            rest(&view, cx);
+            cx.simulate_mouse_move(to(-0.35), MouseButton::Left, Modifiers::default());
+            cx.simulate_mouse_up(to(-0.35), MouseButton::Left, Modifiers::default());
+            rest(&view, cx);
+            let (text, steps, note) = said(&view, cx);
+            match key {
+                "escape" => assert_eq!((text.as_str(), steps), (src.as_str(), 0)),
+                "cmd-t" => assert!(
+                    text.contains("dissolve(") && text.contains(".volume(0.5)") && steps == 2,
+                    "{note} {text}"
+                ),
+                _ => assert!(!text.contains("v.mp4") && steps == 1 + moved as usize, "{note} {text}"),
+            }
+        }
+    }
+
+    // a sound that stays silent after its volume or mute was changed, because something around it is silent, gets a note
+    #[gpui::test]
+    fn silence_from_elsewhere_is_told(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, "silence", "color(\"#000\").for(1)");
+        let sound = "sound(\"a.wav\")";
+        for (own, group) in [
+            ("", ".volume(0)"),
+            ("", ".mute()"),
+            (".mute()", ".volume(0)"),
+            (".volume(0)", ".mute()"),
+        ] {
+            let src = format!("stack(\n  {sound}{own},\n){group}");
+            for (call, want) in [("volume", 0.7), ("mute", 0.)] {
+                if call == "mute" && own != ".mute()" {
+                    continue;
+                }
+                reset(&view, cx, &src, &[0]);
+                view.update(cx, |o, _| o.dictate(o.holding(), vec![(n(call), Some(want))]));
+                rest(&view, cx);
+                let note = said(&view, cx).2;
+                assert!(note.contains("somewhere else in the script"), "{call} {src}: {note}");
+            }
+        }
+        let src = format!("stack(\n  {sound}.volume(0),\n)");
+        reset(&view, cx, &src, &[0]);
+        view.update(cx, |o, _| o.dictate(o.holding(), vec![(n("mute"), Some(0.))]));
+        let (text, steps, note) = said(&view, cx);
+        assert!(text == src && steps == 0 && note.contains("volume of 0"), "{note}");
+        reset(&view, cx, &format!("stack(\n  {sound}.mute(),\n)"), &[0]);
+        view.update(cx, |o, _| o.dictate(o.holding(), vec![(n("volume"), Some(0.7))]));
+        rest(&view, cx);
+        assert_eq!(said(&view, cx).2, "");
+    }
+
+    // choosing Adjust in a clip's right-click menu opens the tab, also when the code panel is hidden, and Escape or the
+    // script's tab goes back to the code
+    #[gpui::test]
+    fn the_menu_opens_the_tab(cx: &mut TestAppContext) {
+        let src = "cat(\n  video(\"v.mp4\"),\n)";
+        let (view, cx) = open(cx, "menu", src);
+        view.update(cx, |o, cx| {
+            o.adjust = false;
+            o.tuck(cx);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let clip = at(cx, "clip-0").center();
+        cx.simulate_mouse_down(clip, MouseButton::Right, Modifiers::default());
+        cx.run_until_parked();
+        let spot = at(cx, "menu-adjust").center();
+        click(cx, spot, 1);
+        cx.run_until_parked();
+        assert!(view.update(cx, |o, _| o.prefs.panel && o.adjust && o.sel == Some(0)));
+        at(cx, "adjust-volume");
+        cx.simulate_keystrokes("escape");
+        assert!(view.update(cx, |o, _| !o.adjust));
+    }
+}

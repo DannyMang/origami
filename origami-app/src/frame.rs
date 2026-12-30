@@ -24,7 +24,7 @@ impl Origami {
         if (self.drag.is_some() || self.slip.is_some()) && !self.fresh && self.lines != self.base {
             self.past.push(mem::take(&mut self.base));
         }
-        (self.drag, self.slip, self.turning) = (None, None, None);
+        (self.drag, self.slip, self.turning, self.hand) = (None, None, None, None);
     }
 
     pub fn owe(&mut self, lines: Vec<String>) {

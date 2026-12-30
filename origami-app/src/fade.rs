@@ -13,7 +13,9 @@ use origami_engine::level;
 use origami_lang::{Clip, Kind, Timeline};
 use std::mem;
 
-const NEAR: f64 = 10.;
+const NEAR: f64 = 16.;
+const HIGH: f32 = 6.;
+const GRIP: f32 = 16.;
 const FRESH: f64 = 0.7;
 
 struct Side {
@@ -22,13 +24,14 @@ struct Side {
     mid: f64,
     line: u32,
     room: f64,
+    span: f64,
 }
 
-pub fn curve(c: &Clip, dark: bool) -> Div {
+pub fn curve(c: &Clip, dark: bool) -> Option<Div> {
     let mixed = !c.dissolves.is_empty() && !matches!(c.kind, Kind::Camera | Kind::Light);
     let faded = c.fade != (0., 0.) || !c.veils.is_empty() || mixed;
     let c = faded.then(|| c.clone());
-    div().absolute().inset_0().children(c.map(|c| {
+    c.map(|c| {
         let draw = move |b: Bounds<Pixels>, _, window: &mut Window, _: &mut gpui::App| {
             let seen = window.content_mask().bounds.intersect(&b);
             let (left, wide, heard) = (f32::from(b.left()), f32::from(b.size.width), c.kind == Kind::Sound);
@@ -67,8 +70,8 @@ pub fn curve(c: &Clip, dark: bool) -> Div {
             }
             paint(run);
         };
-        canvas(|_, _, _| (), draw).size_full()
-    }))
+        div().absolute().inset_0().child(canvas(|_, _, _| (), draw).size_full())
+    })
 }
 
 impl Origami {
@@ -82,6 +85,7 @@ impl Origami {
                 mid: if len > 0. { pick((bend.0, bend.1)) } else { FRESH },
                 line: bend.2,
                 room: (b - a - pick((fade.1, fade.0))).max(len),
+                span: b - a,
             }
         };
         let span = |c: &Clip| (cut(c).0, cut(c).0 + cut(c).1);
@@ -109,7 +113,7 @@ impl Origami {
         let near = |v: f64| (v * 100.).round() / 100.;
         let len = match dt.abs() < 3. * per {
             true => s.len,
-            false => near((2. * ((s.len / 2.).max(NEAR * per) + dt)).clamp(0., s.room)),
+            false => near((s.len.min(s.span) + dt).clamp(0., s.room)),
         };
         let mid = match up.abs() < 4. {
             true => s.mid,
@@ -152,29 +156,45 @@ impl Origami {
         }
     }
 
-    fn high(&self, video: bool) -> f32 {
+    pub fn high(&self, video: bool) -> f32 {
         if video { 56. * self.squash - 8. } else { 46. * self.squash - 8. }
     }
 
     pub fn dots(&self, c: &Clip, wide: f64, ring: &SharedString, cx: &Context<Self>) -> Vec<Div> {
-        if wide < 48. || !self.mouse {
+        if wide < if c.kind == Kind::Sound { 64. } else { 48. } || !self.mouse {
             return vec![];
         }
         let (len, per) = (c.end - c.start, (c.end - c.start) / wide);
-        let dot = |out: bool| {
+        let tall = self.high(c.kind != Kind::Sound);
+        let seat = |out: bool| {
             let s = self.side(c, out);
-            let at = s.edge + if out { -s.len / 2. } else { s.len / 2. } - c.start;
-            if at < -1e-6 || at > len + 1e-6 || s.len == 0. && (at - if out { len - c.handles.1 } else { c.handles.0 }).abs() > 1e-6 {
-                return None;
-            }
-            let held = matches!(&self.drag, Some((Grab::Fade(o, ..), d, ..)) if *o == out && d.z == c.z && d.kind == c.kind);
-            let tall = self.high(c.kind != Kind::Sound);
-            let y = if s.len > 0. {
-                (1. - s.mid as f32) * tall
-            } else {
-                tall - NEAR as f32
+            let reach = s.len.min(s.span);
+            let at = s.edge + if out { -reach } else { reach } - c.start;
+            let here = match s.len > 0. {
+                true if out => at > -1e-6 && at < len - 1e-6,
+                true => at > 1e-6 && at < len + 1e-6,
+                false => s.room > 4. * per && (at - if out { len - c.handles.1 } else { c.handles.0 }).abs() < 1e-6,
             };
-            let (x, d, z, now) = (at.clamp(NEAR * per, len - NEAR * per), c.clone(), c.z, (s.len, s.mid));
+            let y = if s.len > 0. { HIGH } else { (tall - 12.).max(tall / 2.) };
+            here.then(|| ((at / per).clamp(NEAR, wide - NEAR) as f32, y, s))
+        };
+        let mut seats = [seat(false), seat(true)];
+        if let [Some(a), Some(b)] = &mut seats
+            && (a.0 - b.0).abs() < GRIP
+            && (a.1 - b.1).abs() < GRIP
+        {
+            let mid = ((a.0 + b.0) / 2.).clamp(1.5 * GRIP, wide as f32 - 1.5 * GRIP);
+            (a.0, b.0) = (mid - GRIP / 2., mid + GRIP / 2.);
+        }
+        let dot = |(out, seat): (bool, Option<(f32, f32, Side)>)| {
+            let (x, y, s) = seat?;
+            let same = |d: &Clip| {
+                let from = self.side(d, out);
+                let kin = s.line > 0 && s.line == from.line || self.copies(c).iter().any(|o| o.z == d.z);
+                d.z == c.z || kin && (from.edge - s.edge).abs() < 1e-6
+            };
+            let held = matches!(&self.drag, Some((Grab::Fade(o, ..), d, ..)) if *o == out && d.kind == c.kind && same(d));
+            let (d, z, now) = (c.clone(), c.z, (s.len, s.mid));
             let grab = cx.listener(move |this, e: &MouseDownEvent, window, cx| {
                 if this.mouse {
                     this.drag = Some((Grab::Fade(out, e.position.y, now), d.clone(), this.at(e.position.x, window), 0.));
@@ -187,11 +207,11 @@ impl Origami {
                 div()
                     .debug_selector(move || format!("fade-{}-{z}", if out { "out" } else { "in" }))
                     .absolute()
-                    .left(relative((x / len) as f32))
+                    .left(relative(x / wide as f32))
                     .top(px(y))
-                    .ml(px(-8.))
-                    .mt(px(-8.))
-                    .size(px(16.))
+                    .ml(px(-GRIP / 2.))
+                    .mt(px(-GRIP / 2.))
+                    .size(px(GRIP))
                     .rounded_full()
                     .flex()
                     .items_center()
@@ -205,14 +225,16 @@ impl Origami {
                     .child(core),
             )
         };
-        [false, true].into_iter().filter_map(dot).collect()
+        [false, true].into_iter().zip(seats).filter_map(dot).collect()
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::NEAR;
     use crate::tests::{film, window};
     use gpui::{Modifiers, MouseButton::Left, TestAppContext, point, px};
+    use origami_lang::Kind;
     use std::{env, fs, thread};
 
     fn pull(cx: &mut TestAppContext, src: &str, dot: &'static str, (dx, dy): (f32, f32)) -> (String, usize, usize, String) {
@@ -266,13 +288,13 @@ mod tests {
         let (text, past, _, note) = pull(cx, src, "fade-in-1", (50., 0.));
         let made = args(&text);
         assert!(
-            made[0] > 0.5 && made[1..] == [0., 0.7, 0.5] && past == 1 && note.is_empty(),
+            made[0] > 0.3 && made[1..] == [0., 0.7, 0.5] && past == 1 && note.is_empty(),
             "{text} {note}"
         );
         assert!(text.contains("text(\"a\").for(8).fade("), "{text}");
         let (text, ..) = pull(cx, src, "fade-out-1", (-50., 0.));
         let made = args(&text);
-        assert!(made[0] == 0. && made[1] > 0.5 && made[2..] == [0.5, 0.7], "{text}");
+        assert!(made[0] == 0. && made[1] > 0.3 && made[2..] == [0.5, 0.7], "{text}");
         assert_eq!(pull(cx, src, "fade-in-1", (0., 0.)).0, src);
     }
 
@@ -287,6 +309,112 @@ mod tests {
         assert!((a - b).abs() < px(1.5), "{a} {b}");
         let (text, ..) = pull(cx, &src.replace("for(6)", "for(6).fade(0, 5)"), "fade-in-1", (200., 0.));
         assert_eq!(args(&text)[..2], [1., 5.], "{text}");
+    }
+
+    // the dot sits where the fade ends, at the top of the curve, and moving it a second changes the fade by a second
+    #[gpui::test]
+    fn dots_follow_the_hand(cx: &mut TestAppContext) {
+        for (fade, dot, end, by, want) in [
+            (".fade(2, 3)", "fade-in-0", 2., 1., vec![3., 3.]),
+            (".fade(2, 3)", "fade-in-0", 2., -1., vec![1., 3.]),
+            (".fade(2, 3)", "fade-out-0", 7., -1., vec![2., 4.]),
+            (".fade(2, 3)", "fade-out-0", 7., 1., vec![2., 2.]),
+            (".fade(2, 3, 0.2, 0.9)", "fade-in-0", 2., 1., vec![3., 3., 0.2, 0.9]),
+            (".fade(10, 0)", "fade-in-0", 10., -1., vec![9., 0.]),
+            ("", "fade-in-0", 0., 1., vec![1., 0., 0.7, 0.5]),
+            ("", "fade-out-0", 10., -1., vec![0., 1., 0.5, 0.7]),
+        ] {
+            let src = format!("text(\"a\").for(10){fade}");
+            let (_, shown) = window(cx, "dots-hand", &src);
+            shown.run_until_parked();
+            let (bar, at) = (shown.debug_bounds("clip-0").unwrap(), shown.debug_bounds(dot).unwrap().center());
+            let (second, inset) = (f32::from(bar.size.width) / 10., NEAR as f32);
+            let x = (end * second).clamp(inset, 10. * second - inset);
+            assert!((f32::from(at.x - bar.left()) - x).abs() < 2., "{src} {at:?} {bar:?}");
+            assert_eq!(at.y < bar.top() + px(10.), !fade.is_empty(), "{src} {at:?} {bar:?}");
+            let (text, past, ..) = pull(cx, &src, dot, (by * second, 0.));
+            let got = args(&text);
+            assert!(got.len() == want.len() && past == 1, "{text}");
+            assert!(got.iter().zip(&want).all(|(a, b)| (a - b).abs() < 0.03), "{text} {want:?}");
+        }
+    }
+
+    // on wide and narrow clips and on high and low bars every dot is inside its clip, clear of the trim edges and of the
+    // other dot, also where two fades meet or one is as long as the clip, and a corner dot is clear of a sound's line at
+    // full volume and at silence
+    #[gpui::test]
+    fn dots_keep_apart(cx: &mut TestAppContext) {
+        film(&env::temp_dir().join("origami-dot-apart.wav"), "sine=d=10", &[]);
+        let (sound, text) = ("sound(\"origami-dot-apart.wav\")", "text(\"a\").for(10)");
+        for (item, both) in [
+            (text.to_string(), true),
+            (format!("{text}.fade(5, 5)"), true),
+            (format!("{text}.fade(9.9, 0.1)"), true),
+            (format!("{text}.fade(0.01, 0.01)"), true),
+            (format!("{text}.fade(10, 0)"), false),
+            (format!("{text}.fade(20, 0)"), false),
+            (sound.to_string(), true),
+            (format!("{sound}.volume(0)"), true),
+            (format!("{sound}.fade(5, 5)"), true),
+        ] {
+            for (long, dock) in [(10, 300.), (120, 300.), (10, 70.)] {
+                let (view, cx) = window(cx, "dots-apart", &format!("stack({item}, color(\"#111\").for({long}))"));
+                view.update(cx, |o, cx| {
+                    o.dock = dock;
+                    cx.notify();
+                });
+                cx.run_until_parked();
+                let z = view.update(cx, |o, _| o.tl.clips.iter().find(|c| c.kind != Kind::Color).unwrap().z);
+                assert_eq!(z, 0);
+                let bar = cx.debug_bounds("clip-0").unwrap();
+                let tall = view.update(cx, |o, _| o.high(item.starts_with("text")));
+                let [a, b] = ["fade-in-0", "fade-out-0"].map(|dot| cx.debug_bounds(dot));
+                let all: Vec<_> = a.into_iter().chain(b).collect();
+                assert_eq!(all.len(), 1 + both as usize, "{item} {long} {dock} {bar:?}");
+                for dot in &all {
+                    assert!(
+                        dot.left() >= bar.left() + px(8.) && dot.right() <= bar.right() - px(8.),
+                        "{item} {long} {bar:?} {dot:?}"
+                    );
+                    assert!(
+                        dot.center().y > bar.top() && dot.center().y < bar.bottom(),
+                        "{item} {dock} {bar:?} {dot:?}"
+                    );
+                }
+                assert!(
+                    !both || all[0].right() < all[1].left() + px(1.) || all[0].bottom() < all[1].top() + px(1.),
+                    "{item} {long} {dock} {all:?}"
+                );
+                if item.starts_with("sound") && !item.contains("fade") && tall > 36. {
+                    let line = cx.debug_bounds("volume-0").unwrap();
+                    let over = |d: &gpui::Bounds<gpui::Pixels>| d.top() < line.bottom() - px(1.) && line.top() < d.bottom() - px(1.);
+                    assert!(!all.iter().any(over), "{item} {line:?} {all:?}");
+                }
+            }
+        }
+    }
+
+    // with several clips selected a dot changes only the fade of its own clip
+    #[gpui::test]
+    fn dots_leave_the_selection_alone(cx: &mut TestAppContext) {
+        let src = "stack(\n  text(\"a\").for(8).fade(2, 0),\n  text(\"b\").for(8).fade(2, 0),\n)";
+        let (view, cx) = window(cx, "dots-many", src);
+        view.update(cx, |o, cx| {
+            (o.many, o.sel) = (vec![0, 1], Some(1));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let at = cx.debug_bounds("fade-in-0").unwrap().center();
+        cx.simulate_mouse_move(at, None, Modifiers::default());
+        cx.run_until_parked();
+        cx.simulate_mouse_down(at, Left, Modifiers::default());
+        cx.simulate_mouse_move(at + point(px(60.), px(0.)), Some(Left), Modifiers::default());
+        cx.simulate_mouse_up(at + point(px(60.), px(0.)), Left, Modifiers::default());
+        let lines = view.update(cx, |o, _| o.lines.clone());
+        assert!(
+            args(&lines[1])[0] > 2.2 && lines[2] == "  text(\"b\").for(8).fade(2, 0),",
+            "{lines:?}"
+        );
     }
 
     // a dot changes the fade call that made its curve wherever it is written: on a group, on a definition, on a line of its
@@ -322,7 +450,7 @@ mod tests {
             ),
             (
                 "sound(\"origami-dot-test.wav\").loop(4).fade(0, 3)",
-                "fade-out-3",
+                "fade-out-2",
                 -40.,
                 ".loop(4).fade(0, ",
             ),

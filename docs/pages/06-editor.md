@@ -54,7 +54,8 @@ The Timeline tab shows every clip as a bar: pictures in the lanes above, sound b
 | Move a clip | drag it. With several selected, drag any one of them | `.shift(...)` |
 | Trim a clip | drag an edge | `.trim(...)` on a video or sound, `.for(...)` on anything else, and `.shift(...)` when the left edge moves a clip in a `stack` |
 | Fade a clip in or out | point at it and drag the dot in its bottom corner inwards | `.fade(...)` |
-| Change a fade | drag the dot on its curve: sideways for the length, up or down to bend it | `.fade(...)` |
+| Change a fade | drag the dot where it ends, at the top of its curve, or where a fade out begins: sideways for the length, up or down to bend it | `.fade(...)` |
+| Change a sound's volume | drag the line across its bar up or down, from silent to twice as loud | `.volume(...)` |
 | Add text or a caption | + menu | `text("text")` or `caption("caption")` at the playhead, for 3 seconds |
 | Add files | drag them from Finder | see [Add files](#add-files) |
 | Zoom | scroll, or cmd+scroll when there are more lanes than fit | |
@@ -63,7 +64,8 @@ The Timeline tab shows every clip as a bar: pictures in the lanes above, sound b
 
 - A dragged clip, and a file you drop, snaps to the edges of other clips, the start and the playhead. Hold cmd while you drag to place it freely.
 - Esc while you drag puts the clip back. Any other key ends the drag where it is, as one undo step, and then does its work.
-- Dragging a fade's dot back to the end of its clip takes the fade away. A looped clip fades once over all its repeats, so its corner dots are on the first and the last one. Clips too narrow on screen show no dots: zoom in.
+- Dragging a fade's dot by a second changes the fade by a second. Dragging it back to the end of its clip takes the fade away. A looped clip fades once over all its repeats, so its corner dots are on the first and the last one. Clips too narrow on screen show no dots: zoom in.
+- The line on a sound's bar is its volume, and the waveform is drawn as loud as the clip plays. Full volume is a little above the middle, and the line catches there; hold cmd to pass it freely. The bar of a video's sound changes that video. With several clips selected, the others change by the same ratio. A muted clip has a flat waveform and its line at the bottom: drag it up to hear the clip again. Esc while you drag puts the line back. A grey line is a volume written as a name or a sum, such as `.volume(quiet)`: change it in the code. On low or narrow bars the line only shows the volume: make the timeline taller or zoom in to drag it.
 - A clip is never shorter than 0.04 seconds. Trimming a video or sound removes its `.for(...)`, so the clip is exactly as long as you dragged it.
 - Every selected clip is outlined. Shift+click a selected clip to take it out, click one clip to select only it, and click an empty part to select none. The box selects each clip it touches. Dragging the ruler still moves the playhead.
 - Selecting a clip scrolls the code to it, sideways too when its line is long, and outlines the clip's own code, such as `song.at(3.6)` inside a longer `stack(...)` line. Clicking a line of code moves the playhead to the clip on that line.
@@ -83,6 +85,8 @@ Right-click a clip (a two-finger click) for this menu, or use the [keys](shortcu
 | Copy | copies the clip's code |
 | Paste at playhead | adds the clip last copied to the script's `stack`, starting at the playhead. With the playhead on the last frame, where End puts it, the clip starts exactly at the end, so End then cmd+v appends |
 | Duplicate | adds a copy right after the clip and selects the copy, so pressing it again adds another after that |
+| Dissolve into next | mixes the clip into the one that follows it directly on its track. See [Dissolve two clips](#dissolve-two-clips) |
+| Adjust | opens the [Adjust tab](#adjust) for the clip |
 | Delete | removes the clip from the script. In a `stack` this leaves a hole |
 | Delete and close gap | removes the clip and moves the later clips on its track earlier. See [Close gaps](#close-gaps) |
 
@@ -101,6 +105,32 @@ When a change cannot be written safely, the script is left alone and the status 
 - The code has unsaved lines added or removed. Press cmd+s first.
 - A clip that is looped and then cut short, as in `.loop(3).for(2.5)`, cannot be trimmed by dragging.
 - A video or sound held with `.for` cannot be split.
+
+## Dissolve two clips
+
+Select a clip and press cmd+t, or pick Dissolve into next in its right-click menu or in the Edit menu. The clip then mixes into the one that starts where it ends, over one second, or less when one of the two is too short for that. Their sound mixes too. Every clip keeps its place and the video its length.
+
+- In a `cat`, a `dissolve(1)` is written between the two.
+- In a `stack`, the two clips are put into a `cat` of their own with the dissolve between them, because a dissolve only works in a `cat`. The `cat` takes the start of the first clip. Pressing cmd+t on the second clip adds the next one to the same `cat`.
+- To change the length, edit the number in the script. To take the dissolve away, press cmd+z or delete its line.
+- Nothing changes, and the status bar says why, when no clip follows directly, when the two already dissolve, when the clip is only a sound, or when another clip would move or end up in front of a different one.
+
+## Tracks
+
+The script has no track numbers. Origami lays the clips out from the script: going through the `stack` in order, each clip takes the lowest track that is free at its time, and a video or picture always sits above the videos and pictures it covers. So what the script says about tracks is the order in its `stack`: later is on top, in the picture and in the timeline.
+
+Drag a video or picture up or down to change its track. While you drag, it shows on the track it will land on, and it still snaps in time.
+
+- Dropped above a clip it overlaps, it lands on the track above that clip, and the script moves its item after that clip's in the `stack`. Dropped under one, the item moves before it. Nothing else in the script changes, and one cmd+z takes it back.
+- Dropped on a free stretch of a lower track, it lands there. A clip that stayed on an upper track after the clips under it went away comes down this way.
+- A place that is taken is never overwritten. The clip lands on the nearest track where it can rest: on top of a clip there, or on the lowest free track.
+- A track with nothing under it at that time cannot be written as an order, so a clip dropped there comes down to the lowest free track. Titles, shapes and sounds always take the lowest free track, so for them a drag up or down only brings a clip left on an upper track back down.
+- The sounds of the videos follow their videos: the sound of the upper video is on the lower sound track. Music and voice-overs stay on their tracks, and a track left empty closes up.
+- The clips it overlaps settle with it: each comes down as far as it can, which is where it would be when the project is opened again. Clips elsewhere keep their tracks.
+- With several clips selected, a drag moves them in time and each stays on its track.
+- The new order is written a moment after the drop. Whatever you click or drag in that moment is kept, and the drop is its own undo step before it. A second drag to another track in that moment keeps its track, and so does the clip when the `stack` is changed from outside Origami in that moment; the status bar says so. Escape in that moment takes back the whole drag, the move in time too.
+
+When the order cannot be written safely, the clip keeps its track and the status bar says why: the clip is inside a `cat`, comes from a loop or a list together with other clips, would cross a `dissolve`, or is not in a `stack` at all.
 
 ## Close gaps
 
@@ -133,6 +163,7 @@ Drag video, sound, picture or `.srt` files from Finder onto the timeline and let
 The Assets tab beside the script lists the project's media: every video, sound, picture and `.srt` file in the project's folder and its subfolders, and any the script uses from elsewhere on this Mac, which show their folder instead of a date. Click the script's name, or press Esc, to go back to the code.
 
 - **Use one.** Drag it onto the timeline and let go where it should start, as with a file from Finder.
+- **Without a mouse.** Tab goes to the list, and opens it if the script is showing. The up and down arrows pick a file, and in Gallery left and right do too. Enter puts it on the timeline at the playhead and moves the playhead to its end, so pressing Enter for one file after another lines them up. Tab or Esc gives the arrows back to the playhead. Clicking a file picks it too, and a click anywhere else lets go of the list.
 - **Preview.** Rest the pointer on a row for a card with the picture, which plays, and the file's length, picture size and file size. Double-click to keep the card open, and again, or Esc, to close it.
 - **Views.** Right-click for Compact, with one line for each file, Detailed, with a picture, or Gallery, with only the videos and pictures. In Gallery the video under the pointer plays without sound.
 - **Drop files in.** Drag files from Finder onto the list and let go anywhere in the dashed box. If the script is showing, hold them over the Assets tab and it opens.
@@ -142,9 +173,31 @@ The Assets tab beside the script lists the project's media: every video, sound, 
 
 Hidden files and `node_modules` are left out, folders are read 5 deep, and a script kept directly in your home folder lists only the files beside it.
 
+## Adjust
+
+The Adjust tab beside Assets changes the outlined clip: the one you clicked, or else the one under the playhead. Right-click a clip and choose Adjust to open it, also when the code panel is hidden. It shows only what fits the clip: a sound has no colour, and a title has no sound or speed.
+
+| Control | What it writes in the script |
+|---|---|
+| In the frame: Fit, Fill | Fill makes a video or image cover the frame, with `scale`. Shown when its shape is not the project's |
+| Volume | `volume`, from 0 to 200 %. The line on the clip in the timeline sets the same value, and changing either one turns a muted clip on again |
+| Mute | `mute` |
+| Speed | `speed`, from 0.25x to 4x with 1x in the middle |
+| Backwards | `reverse` |
+| Exposure, Contrast, Saturation, Temperature, Tint | the [colour](color.html) method of that name |
+
+- Click a number to type one, then press Enter. A typed volume or speed may go past the ends of the slider. Double-click a slider to put it back to its default, which takes the method out of the script.
+- One drag is one undo step.
+- Making a clip faster or slower moves no other clip in a `stack`, so a faster clip leaves a hole after it. See [Close gaps](#close-gaps).
+- Hold to see before shows the picture without the clip's colour changes for as long as you press it. Reset colour takes away the five colour values above and leaves curves, looks and other colour methods.
+- With several clips selected, a change goes to all of them in one undo step. If one cannot take it, none changes. A dash means the clips have different values.
+- A control is grey when its value is not a plain number in the script, such as `.volume(level)` or keyframes, or when it is set on a group around the clip. Click it and the status bar says why.
+
+The switch at the top goes between Clip and Project. The tab opens on Clip when a clip is outlined, and on Project when none is. Project stays there while you move the playhead, until you pick a clip. A click on an empty part of the timeline goes to Project too. That side sets the shape (16:9, 9:16, 1:1 or 4:5), the size (720p, 1080p or 4K) and the frames per second (24, 25, 30 or 60), all written in `settings(...)`. When the project has another size or speed, that is shown too. In an empty project, a size chosen here stays when you add the first video.
+
 ## Code
 
-Click in the code to type. The picture does not change until you save with cmd+s. Esc leaves the code, so that keys such as Space and `s` work on the video again.
+Click in the code to type. A click in the empty space below it puts the caret at the end. The picture does not change until you save with cmd+s. Esc leaves the code, so that keys such as Space and `s` work on the video again.
 
 Tab adds 2 spaces, or the tab width from [Settings](shortcuts-and-settings.html#settings). Double-click selects a word and triple-click a line.
 

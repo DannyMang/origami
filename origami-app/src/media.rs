@@ -3,6 +3,7 @@ use crate::{
     crash::home,
     feel::{ENTER, SLIDE, calm, enter, out},
     land::{Carry, Chip, kind},
+    later::Act,
     peek::{Facts, Hold},
     saves::civil,
     scene::stroke,
@@ -12,7 +13,7 @@ use crate::{
 };
 use gpui::{
     Animation, AnimationExt, AnyElement, App, Bounds, ClickEvent, Context, Div, DragMoveEvent, ExternalPaths, FontWeight, MouseButton,
-    MouseDownEvent, ObjectFit, PathPromptOptions, Pixels, Point, ScrollStrategy, SharedString, Stateful, StyledImage,
+    MouseDownEvent, ObjectFit, PathPromptOptions, Pixels, Point, Rgba, ScrollStrategy, SharedString, Stateful, StyledImage,
     UniformListScrollHandle, Window, canvas, div, ease_in_out, img, point, prelude::*, px, relative, rgb, rgba, uniform_list,
 };
 use origami_lang::{ffprobe, literal, output};
@@ -75,6 +76,10 @@ pub struct Media {
     rest: Option<Instant>,
     flight: Option<Flight>,
     rows: UniformListScrollHandle,
+    pub held: bool,
+    picked: Option<PathBuf>,
+    pub adding: bool,
+    pub next: Option<f64>,
 }
 
 pub fn size(bytes: u64) -> String {
@@ -279,7 +284,7 @@ impl Origami {
         self.lull();
         self.blink(cx);
         (self.finding, self.seeker, self.away, self.saves, self.hover) = (None, None, false, None, None);
-        (self.media.open, self.media.seen) = (true, None);
+        (self.media.open, self.media.seen, self.media.held, self.adjust) = (true, None, false, false);
         self.untuck();
         self.repile(cx);
     }
@@ -309,8 +314,8 @@ impl Origami {
 
     pub fn repile(&mut self, cx: &mut Context<Self>) {
         self.attend(cx);
-        if self.media.open && (self.cursor.is_some() || self.finding.is_some() || self.saves.is_some()) {
-            self.media.open = false;
+        if (self.media.open || self.adjust) && (self.cursor.is_some() || self.finding.is_some() || self.saves.is_some()) {
+            (self.media.open, self.adjust) = (false, false);
             cx.notify();
         }
         let fresh = self.media.seen.is_some_and(|s| s.elapsed() < Duration::from_secs(2));
@@ -534,6 +539,62 @@ impl Origami {
         }
     }
 
+    fn listing(&self) -> bool {
+        self.media.held && self.media.open && self.prefs.panel
+    }
+
+    fn chosen_file(&self) -> usize {
+        let picked = self.media.picked.as_ref();
+        self.shown().position(|i| Some(&i.path) == picked).unwrap_or(0)
+    }
+
+    fn mark(&self, n: usize, path: &Path) -> Option<Rgba> {
+        match self.listing() {
+            true => (n == self.chosen_file()).then(|| rgba(BLUE << 8 | 0x4c)),
+            false => (self.media.picked.as_deref() == Some(path)).then(|| rgb(BAR)),
+        }
+    }
+
+    pub fn riffle(&mut self, k: &str, again: bool, cx: &mut Context<Self>) -> bool {
+        if self.prefs.plain(k) == "tab" && self.saves.is_none() {
+            let held = !self.listing();
+            if held && !(self.media.open && self.prefs.panel) {
+                self.pile(cx);
+            }
+            self.media.held = held;
+            return true;
+        }
+        if !self.listing() {
+            return false;
+        }
+        let (at, across, last) = (self.chosen_file(), self.across(), self.shown().count().saturating_sub(1));
+        let to = match k {
+            "escape" => {
+                self.media.held = false;
+                return true;
+            }
+            "enter" => {
+                let path = self.shown().nth(at).map(|i| i.path.clone()).filter(|_| !again);
+                match path {
+                    Some(path) if self.copied(&path).is_some() => self.note = "that file is still being copied".into(),
+                    Some(path) => self.act(Act::Put(path), cx),
+                    None => {}
+                }
+                return true;
+            }
+            "up" => at.checked_sub(across).unwrap_or(at),
+            "down" if at / across < last / across => (at + across).min(last),
+            "left" if across > 1 => at.saturating_sub(1),
+            "right" if across > 1 => (at + 1).min(last),
+            "left" | "right" | "down" | "backspace" | "delete" => at,
+            _ => return false,
+        };
+        let picked = self.shown().nth(to).map(|i| i.path.clone());
+        self.media.picked = picked;
+        self.media.rows.scroll_to_item(to / across, ScrollStrategy::Center);
+        true
+    }
+
     pub fn vista(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.media.open || self.menu != "views" {
             return None;
@@ -588,6 +649,7 @@ impl Origami {
         if self.copied(&i.path).is_some() {
             return row;
         }
+        let path = i.path.clone();
         let (near, shown) = (facts.clone(), i.path.file_name().unwrap_or_default().to_string_lossy().to_string());
         row.cursor_pointer()
             .on_drag(Carry(i.path.clone()), move |_, at, _, cx| cx.new(|_| Chip(shown.clone(), at)))
@@ -596,6 +658,13 @@ impl Origami {
                 this.nears(Facts { top, ..near.clone() }, *on)
             }))
             .on_mouse_down(MouseButton::Right, Self::aimed(cx, Some(i.path.clone())))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    (this.media.picked, this.media.held) = (Some(path.clone()), true);
+                    cx.notify();
+                }),
+            )
             .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
                 if e.click_count() == 2 {
                     let top = f32::from(e.position().y) - 15.;
@@ -614,7 +683,9 @@ impl Origami {
         let cell = |text: String, tone: u32| div().flex_none().text_size(px(12.)).text_color(rgb(tone)).child(text);
         let (detailed, long) = (self.prefs.assets == 1, i.long.clone().unwrap_or_default());
         let row = self.slab(n, i, cx).px(px(8.)).flex().items_center().rounded(px(4.));
-        let row = row.hover(|s| s.bg(rgb(BAR))).when(self.regards(&i.path), |d| d.bg(rgb(BAR)));
+        let mark = self.mark(n, &i.path);
+        let row = row.hover(move |s| s.bg(mark.unwrap_or(rgb(BAR))));
+        let row = row.when_some(mark.or(self.regards(&i.path).then(|| rgb(BAR))), |d, tone| d.bg(tone));
         let share = self.copied(&i.path);
         let row = row.relative().children(share.as_ref().map(|(part, _)| fill(*part).rounded(px(4.))));
         let name = div()
@@ -666,6 +737,11 @@ impl Origami {
             (_, Some(image)) => frame.child(img(image).size_full().object_fit(ObjectFit::Cover)),
             _ => frame.children(self.still(&i.path)),
         };
+        let ring = self.mark(n, &i.path).map(|_| {
+            let ring = div().absolute().inset_0().rounded(px(4.)).border_2();
+            ring.border_color(rgb(if self.listing() { BLUE } else { DIM }))
+        });
+        let frame = frame.relative().children(ring);
         let part = self
             .slab(n, i, cx)
             .w(px(wide))
@@ -1177,5 +1253,81 @@ mod tests {
             assert_eq!(names(o.media.items.as_ref().unwrap()), ["b.mp4", "z.png"]);
             assert_eq!((o.media.taking, o.copied(&b)), (Some((2, 2)), Some((0., "0%".into()))));
         });
+    }
+
+    // Tab reaches the list and leaves it, the arrows pick a file there in every view, and Return adds files one after another;
+    // Escape and a click elsewhere give the arrows back to the playhead, and Delete never reaches a clip from the list
+    #[gpui::test]
+    fn the_keyboard_adds_files(cx: &mut TestAppContext) {
+        let dir = scratch("assets-keys");
+        crate::tests::MUTE.set(true);
+        for (name, long) in [("a.mp4", "1.01"), ("b.mp4", "0.5"), ("c.mp4", "1")] {
+            film(&dir.join(name), &format!("testsrc2=s=64x36:r=100:d={long}"), &["-an"]);
+        }
+        film(&dir.join("d.wav"), "sine=f=220:d=1", &[]);
+        fs::write(dir.join("bad.mp4"), "x").unwrap();
+        fs::write(dir.join("edit.js"), "stack(\n  color(\"#203040\").for(9),\n)\n").unwrap();
+        let path = dir.join("edit.js");
+        let (view, cx) = shown(cx, true, |o, cx| o.open(path, cx));
+        until(&view, cx, "the script never loaded", &|o| o.tl.duration > 0.);
+        view.update(cx, |o, _| (o.mouse, o.t) = (true, 1.));
+        cx.simulate_keystrokes("tab");
+        until(&view, cx, "the list never came", &|o| {
+            o.media.items.as_ref().is_some_and(|i| i.len() == 5)
+        });
+        let state = |cx: &mut VisualTestContext| view.update(cx, |o, _| (o.listing(), o.chosen_file(), (o.t * 30.).round()));
+        assert_eq!(state(cx), (true, 0, 30.));
+        for (key, at) in [
+            ("down", 1),
+            ("down", 2),
+            ("up", 1),
+            ("left", 1),
+            ("delete", 1),
+            ("up", 0),
+            ("up", 0),
+        ] {
+            cx.simulate_keystrokes(key);
+            assert_eq!(state(cx), (true, at, 30.), "{key}");
+        }
+        assert_eq!(
+            view.update(cx, |o, _| (o.past.len(), o.mark(0, Path::new("")).is_some())),
+            (0, true)
+        );
+        cx.simulate_keystrokes("tab right tab right escape right");
+        assert_eq!(state(cx), (false, 0, 32.));
+        assert!(view.update(cx, |o, _| o.media.open));
+        click(cx, "asset-2", MouseButton::Left, 1);
+        assert_eq!(state(cx), (true, 2, 32.));
+        click(cx, "ruler", MouseButton::Left, 1);
+        assert!(!state(cx).0);
+        view.update(cx, |o, _| (o.t, o.media.picked) = (1., None));
+        cx.simulate_keystrokes("tab enter down enter down enter down enter");
+        until(&view, cx, "the files never landed", &|o| {
+            !o.waits() && o.lines.iter().any(|l| l.contains("c.at"))
+        });
+        let said = view.update(cx, |o, _| {
+            assert_eq!(o.past.len(), 3);
+            let at = |n: &str| o.tl.clips.iter().find(|c| c.src.ends_with(n)).map(|c| (c.start, c.end)).unwrap();
+            let (a, b, c) = (at("a.mp4"), at("b.mp4"), at("c.mp4"));
+            assert!(
+                (a.0 - 1.).abs() < 1e-6 && (b.0 - a.1).abs() < 2e-3 && (c.0 - b.1).abs() < 2e-3,
+                "{a:?} {b:?} {c:?}"
+            );
+            assert_eq!((o.t * 30.).round(), (c.1 * 30. - 1e-6).ceil());
+            o.note.clone()
+        });
+        assert!(said.starts_with("added c"), "{said}");
+        for (view_n, right) in [(1, 0), (2, 1)] {
+            view.update(cx, |o, cx| {
+                (o.prefs.assets, o.media.picked, o.side) = (view_n, None, 520.);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            cx.simulate_keystrokes("right");
+            assert_eq!(state(cx).1, right);
+        }
+        let across = view.update(cx, |o, _| o.across());
+        cx.simulate_keystrokes("left down");
+        assert!(across > 1 && state(cx).1 == across, "{across} {:?}", state(cx));
     }
 }

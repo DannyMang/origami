@@ -1,5 +1,6 @@
 use crate::{
     Origami,
+    adjust::Hold,
     clip::cut,
     edit::pasted,
     knob::close,
@@ -71,7 +72,9 @@ pub enum Pull {
     Bend(bool, f64, f64),
     Zoom(f64),
     Wire(&'static str, f64),
-    Place([Option<f64>; 2], [f64; 2]),
+    Place([Option<f64>; 2], [f64; 2], bool),
+    Corner,
+    Dial(usize),
 }
 
 #[derive(Clone, Copy)]
@@ -81,14 +84,15 @@ pub struct Slip {
     lo: f64,
     hi: f64,
     pull: Pull,
-    still: bool,
+    pub still: bool,
 }
 
 pub struct Entry {
     pub name: &'static str,
     pub text: String,
     pub all: bool,
-    was: String,
+    pub was: String,
+    pub held: Hold,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -124,6 +128,7 @@ impl Slip {
             text: was.clone(),
             all: true,
             was,
+            held: None,
         })
     }
 }
@@ -147,7 +152,7 @@ pub struct Row {
     pub now: f64,
 }
 
-type Call = (usize, usize, usize);
+pub type Call = (usize, usize, usize);
 
 struct Slot {
     a: usize,
@@ -355,16 +360,35 @@ fn op(name: &str) -> (&str, usize) {
     }
 }
 
+pub fn makes(word: &str, kind: Kind) -> bool {
+    MAKERS.contains(&(word, kind))
+}
+
 fn chain(s: &str, from: usize, kind: Kind) -> Option<Vec<Call>> {
     let (b, word) = (s.as_bytes(), |c: &u8| c.is_ascii_alphanumeric() || *c == b'_');
     let row = from + s.get(from..)?.find('\n').unwrap_or(s.len() - from);
     let name = |open: usize| open - b[..open].iter().rev().take_while(|c| word(c)).count();
-    let made = |open: &usize| b[*open] == b'(' && MAKERS.contains(&(&s[name(*open)..*open], kind));
+    let made = |open: &usize| b[*open] == b'(' && makes(&s[name(*open)..*open], kind);
     let mut opens = (from..row).filter(made);
     let (open, None) = (opens.next()?, opens.next()) else {
         return None;
     };
-    let mut out = vec![(name(open), open, close(b, open)?)];
+    links(s, (name(open), open, close(b, open)?))
+}
+
+pub fn trail(code: &str, at: usize) -> Option<Vec<Call>> {
+    let word = |c: &u8| c.is_ascii_alphanumeric() || b"_$".contains(c);
+    let open = at + code[at..].bytes().take_while(word).count();
+    let shut = match code[open..].starts_with('(') {
+        true => close(code.as_bytes(), open)?,
+        false => open.checked_sub(1).filter(|end| *end >= at)?,
+    };
+    links(code, (at, open, shut))
+}
+
+fn links(s: &str, first: Call) -> Option<Vec<Call>> {
+    let (b, word) = (s.as_bytes(), |c: &u8| c.is_ascii_alphanumeric() || *c == b'_');
+    let mut out = vec![first];
     loop {
         let tail = s[out[out.len() - 1].2 + 1..].trim_start();
         let (at, n) = (
@@ -418,6 +442,9 @@ fn slot(s: &str, calls: &[Call], name: &str) -> Option<Slot> {
         }
         let mut at = a + 1;
         for e in split(&s[a + 1..b - 1]) {
+            if e.trim() == name {
+                return None;
+            }
             if let Some((k, v)) = e.split_once(':').filter(|(k, _)| k.trim().trim_matches(['"', '\'']) == name) {
                 let from = at + k.len() + 1 + v.len() - v.trim_start().len();
                 return new(from, from + v.trim().len(), String::new(), "");
@@ -537,10 +564,26 @@ pub fn amend(s: &str, from: usize, kind: Kind, name: &str, f: impl FnOnce(&str) 
     let wide = spread(s, from, kind).filter(|_| matches!(name, "x" | "y"));
     let wide = wide.map(|(w, last)| format!("{}{w}{}", &s[..from], &s[last..]));
     let s = wide.as_deref().unwrap_or(s);
-    let (slot, _) = read(s, from, kind, name)?;
+    fill(s, read(s, from, kind, name)?.0, f)
+}
+
+pub fn written<'a>(s: &'a str, calls: &[Call], name: &str) -> Option<&'a str> {
+    slot(s, calls, name).map(|slot| s[slot.a..slot.b].trim())
+}
+
+pub fn set(s: &str, calls: &[Call], name: &str, f: impl FnOnce(&str) -> String) -> Option<String> {
+    fill(s, slot(s, calls, name)?, f)
+}
+
+fn fill(s: &str, slot: Slot, f: impl FnOnce(&str) -> String) -> Option<String> {
     let old = s[slot.a..slot.b].trim();
     let new = Some(f(old)).filter(|new| new != old)?;
     Some(format!("{}{}{new}{}{}", &s[..slot.a], slot.pre, slot.post, &s[slot.b..]))
+}
+
+pub fn centre(s: &str, from: usize, kind: Kind) -> Option<String> {
+    let end = chain(s, from, kind)?.last()?.2 + 1;
+    Some(format!("{}.centered(){}", &s[..end], &s[end..]))
 }
 
 fn omit(s: &str, from: usize, kind: Kind, name: &str) -> Option<String> {
@@ -670,7 +713,7 @@ impl Origami {
         }
     }
 
-    fn put(&mut self, text: &str) {
+    pub fn put(&mut self, text: &str) {
         self.lines = text.split('\n').map(String::from).collect();
     }
 
@@ -759,6 +802,7 @@ impl Origami {
     }
 
     pub fn pick(&mut self, z: u32) {
+        self.whole = false;
         self.ghost = None;
         self.many.clear();
         (self.sel, self.key) = (Some(z).filter(|z| self.sel != Some(*z)), None);
@@ -907,6 +951,9 @@ impl Origami {
         let Ok(v) = point.parse::<f64>() else {
             return self.note = format!("{} needs a number, so it stays {}", title(e.name), e.was);
         };
+        if self.entered(&e, v) {
+            return;
+        }
         if self.lines != self.base {
             return self.note = format!("the script changed meanwhile, so {} was not set to {}", title(e.name), e.text);
         }
@@ -921,7 +968,7 @@ impl Origami {
         let (dx, dy) = (f32::from(at.x - s.from.x) as f64, f32::from(at.y - s.from.y) as f64);
         s.still &= dx.hypot(dy) < 3.;
         let s = *s;
-        if s.still && matches!(s.pull, Pull::Field(..)) {
+        if s.still && !matches!(s.pull, Pull::Zoom(_)) {
             return;
         }
         if let Pull::Zoom(from) = s.pull {
@@ -930,6 +977,9 @@ impl Origami {
         }
         if self.locked() {
             return;
+        }
+        if let Pull::Dial(row) = s.pull {
+            return self.twist(row, dx * s.gain[0]);
         }
         let Some(c) = self.opened().cloned() else { return };
         let (len, fps) = (cut(&c).1, self.fps());
@@ -940,10 +990,13 @@ impl Origami {
                 let (t, v) = (self.frame(&c) / fps, tidy(name, from + dx * s.gain[1]));
                 self.amend(&c, name, |old| assign(old, t, v, len, fps));
             }
-            (Pull::Place(from, size), _) if (dx, dy) != (0., 0.) => {
+            (Pull::Corner, _) if (dx, dy) != (0., 0.) => self.stretch((dx * s.gain[0], dy * s.gain[1])),
+            (Pull::Place(from, size, middle), _) if (dx, dy) != (0., 0.) => {
                 let to = [0, 1].map(|n| from[n].map(|v| rest(v, [dx, dy][n] * s.gain[n], size[n])));
                 if let Some(at) = self.offset(&c) {
-                    let text = drag(&self.lines.join("\n"), at, c.kind, to, (self.frame(&c) / fps, len, fps));
+                    let text = self.lines.join("\n");
+                    let text = centre(&text, at, c.kind).filter(|_| middle).unwrap_or(text);
+                    let text = drag(&text, at, c.kind, to, (self.frame(&c) / fps, len, fps));
                     self.put(&text);
                 }
             }
@@ -1042,7 +1095,7 @@ stack(shot, title.shift(1), tag, note, text(\"inline\").for(2))";
                 o.seize(
                     point(px(0.), px(0.)),
                     [0.001, 0.001, 0.],
-                    Pull::Place([Some(0.5), Some(0.5)], [0.1, 0.1]),
+                    Pull::Place([Some(0.5), Some(0.5)], [0.1, 0.1], false),
                 );
                 o.slide(point(px(50.), px(20.)));
                 let preview = o.lines != was;
@@ -1053,6 +1106,66 @@ stack(shot, title.shift(1), tag, note, text(\"inline\").for(2))";
         };
         assert_eq!(drag(vec![(4, 1, 0)]), (false, false));
         assert_eq!(drag(vec![]), (true, true));
+    }
+
+    // a press that moves less than 3 pixels leaves the script, its file and undo alone for every kind of pull, however it
+    // ends, and a longer one still edits in one undo step
+    #[gpui::test]
+    fn small_slips_change_nothing(cx: &mut gpui::TestAppContext) {
+        use gpui::{point, px};
+        let src = "const a = rect(90, 90).for(3)\nconst b = rect(50, 50).for(3).pos(0.3, 0.3).scale(keys([0, 1], [2, 2])).rotate(add(a.rotate, 5))\nstack(a, b)";
+        let (view, cx) = crate::tests::window(cx, "motion-slips", src);
+        view.update_in(cx, |o, window, _| window.focus(&o.focus));
+        cx.run_until_parked();
+        for pull in [
+            Pull::Corner,
+            Pull::Place([Some(0.3); 2], [0.1; 2], false),
+            Pull::Key,
+            Pull::Bend(true, 0., 1.),
+            Pull::Wire("rotate", 5.),
+            Pull::Field("x", 0.3),
+        ] {
+            let press = |o: &mut Origami, by: f32| {
+                (o.mouse, o.motion, o.t, o.sel, o.key) = (true, true, 1., Some(1), Some((1, "scale", 0)));
+                let from = match pull {
+                    Pull::Corner => {
+                        let (sheet, (x, y)) = (o.sheet(), o.marks().unwrap().corners[2]);
+                        let at = sheet.origin + point(sheet.size.width * x as f32, sheet.size.height * y as f32);
+                        assert!(o.clutch(at), "{}", o.note);
+                        at
+                    }
+                    _ => {
+                        o.seize(point(px(0.), px(0.)), [0.05; 3], pull);
+                        point(px(0.), px(0.))
+                    }
+                };
+                o.slide(from + point(px(by), px(by)));
+            };
+            for end in ["escape", "f9", "release", "blur"] {
+                view.update(cx, |o, _| press(o, 2.));
+                match end {
+                    "release" => view.update(cx, |o, _| o.release()),
+                    "blur" => cx.deactivate_window(),
+                    key => cx.simulate_keystrokes(key),
+                }
+                view.update(cx, |o, _| {
+                    let file = std::fs::read_to_string(&o.script).unwrap();
+                    assert_eq!((o.lines.join("\n").as_str(), file.trim_end(), o.past.len()), (src, src, 0), "{end}");
+                    o.drop_drag();
+                    o.entry = None;
+                });
+            }
+            view.update(cx, |o, _| {
+                press(o, 4.);
+                assert!(o.lines.join("\n") != src);
+                o.release();
+                assert_eq!(o.past.len(), 1);
+                o.undo();
+                assert_eq!(o.lines.join("\n"), src);
+                o.future.clear();
+            });
+            crate::tests::settle(&view, cx);
+        }
     }
 
     // a click on a value in Motion opens it for typing: return or a click elsewhere sets it on the clip it belongs to, escape

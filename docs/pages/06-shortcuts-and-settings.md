@@ -58,12 +58,13 @@ These are the keys Origami starts with. Keys without cmd work while you are not 
 | home, end | start, end of the video. While you type in the code: start, end of the line | yes |
 | ↑ ↓ | previous, next cut: the nearest place where a clip starts or ends. While you type in the code: one line up, down | yes |
 | f | full-screen preview | yes |
-| s | split the clip at the playhead | yes |
+| s | split the clip at the playhead. cmd+k and cmd+b, which do it in other editors, only say so in the status bar | yes |
 | delete | delete the selected clips, or the selected key in the Motion tab. With a gap selected: close it | yes |
 | shift+delete | delete the selected clips and [close the gaps](editor.html#close-gaps) they leave | yes |
 | t | type tool | yes |
 | c | comment tool | yes |
 | cmd+d | duplicate the selected clips | yes |
+| cmd+t | dissolve the selected clip into the next one | yes |
 | cmd+x, cmd+c, cmd+v | cut, copy, paste: text while the caret is in the code, the selected clips otherwise | |
 | cmd+z, cmd+shift+z | undo, redo | |
 | cmd+s | save | yes |
@@ -77,6 +78,7 @@ These are the keys Origami starts with. Keys without cmd work while you are not 
 | cmd+0 | reset the panes, the code size and the timeline's zoom | yes |
 | cmd+n | new project | yes |
 | cmd+o | open a script | yes |
+| tab | go to the [Assets](editor.html#assets) list and back. There the arrows pick a file and enter adds it at the playhead | |
 | cmd+i | import files into the project, as Import… in [Assets](editor.html#assets) does | yes |
 | cmd+shift+e | export | yes |
 | cmd+y | history | yes |
@@ -157,7 +159,7 @@ The menu bar shows each item's shortcut beside it, except for Split at Playhead,
 |---|---|
 | Origami | About Origami, Check for Updates…, Settings…, Share Usage and Crash Reports, Hide Origami, Hide Others, Quit Origami |
 | File | New, Open…, Open Recent, Save, History…, Import…, Export…, Import Notes…, Close Window |
-| Edit | Undo, Redo, Cut, Copy, Paste, Duplicate, Split at Playhead, Delete and Close Gap, Select All, Find |
+| Edit | Undo, Redo, Cut, Copy, Paste, Duplicate, Dissolve into Next, Split at Playhead, Delete and Close Gap, Select All, Find |
 | View | Full-screen Preview, Show or Hide Code Panel, Bigger Text, Smaller Text, Actual Size, Fold, Unfold |
 | Window | Minimize, Zoom |
 | Help | Origami Docs, What's New, Copy Agent Setup Command, Report a Bug…, Show Crash Log |

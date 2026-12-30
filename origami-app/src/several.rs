@@ -64,7 +64,7 @@ impl Origami {
             true => self.many.sort_by_key(|m| *m == z),
             false => self.many.clear(),
         }
-        self.sel = Some(z);
+        (self.sel, self.whole) = (Some(z), false);
     }
 
     pub fn also(&mut self, c: &Clip) {
@@ -85,6 +85,7 @@ impl Origami {
             }
         }
         self.unpicked = self.sel.is_none();
+        self.whole = self.unpicked;
         if let Some(main) = self.opened().cloned() {
             self.show(&main);
         }
@@ -137,6 +138,7 @@ impl Origami {
         many.sort();
         many.dedup();
         (self.sel, self.unpicked) = (many.last().copied(), many.is_empty());
+        self.whole = many.is_empty();
         self.many = many;
     }
 

@@ -1,6 +1,7 @@
 use crate::{
     Origami,
     clip::cut,
+    grip,
     motion::{Form, Pull, amend, assign, secs},
     scene::stroke,
     view::{INK, TEXT},
@@ -13,10 +14,11 @@ use origami_engine::{
 };
 use origami_lang::{Clip, Kind, Val};
 
-type Quad = ((f64, f64), (f64, f64), f64);
+pub type Quad = ((f64, f64), (f64, f64), f64);
 
 pub struct Marks {
-    corners: [(f64, f64); 4],
+    pub grips: Option<bool>,
+    pub corners: [(f64, f64); 4],
     path: Vec<(f64, f64)>,
     keys: Vec<(f64, f64)>,
 }
@@ -90,6 +92,9 @@ pub fn draw(marks: &Marks, sheet: Bounds<Pixels>, window: &mut Window) {
     stroke(window, 1., rgb(TEXT), |line| {
         line.add_polygon(&marks.corners.each_ref().map(to), true)
     });
+    if let Some(free) = marks.grips {
+        grip::draw(marks.corners.each_ref().map(to), free, window);
+    }
 }
 
 impl Origami {
@@ -98,7 +103,7 @@ impl Origami {
         letterbox(self.stage, if self.full { 0. } else { 12. }, size)
     }
 
-    fn quad(&self, c: &Clip) -> Quad {
+    pub fn quad(&self, c: &Clip) -> Quad {
         let (size, i) = ((self.tl.size.0 as f64, self.tl.size.1 as f64), self.frame(c) as usize);
         let ((tw, th, ..), q) = (place(c, size, 1.), c.scale.at(i) / c.scale.max());
         (seat(c, size, (tw, th), i as f64), (tw * q, th * q), c.rotate.at(i))
@@ -162,6 +167,9 @@ impl Origami {
     }
 
     pub fn clasp(&mut self, at: Point<Pixels>) -> bool {
+        if self.clutch(at) {
+            return true;
+        }
         let (sheet, (w, h)) = (self.sheet(), (self.tl.size.0 as f64, self.tl.size.1 as f64));
         let Some(c) = self.hit(at) else {
             return false;
@@ -169,21 +177,28 @@ impl Origami {
         if self.sel != Some(c.z) {
             self.pick(c.z);
         }
+        self.whole = false;
         if c.depth.is_some() {
             return true;
         }
-        let (rows, (_, wide, _)) = (self.rows(&c), self.quad(&c));
-        let from = ["x", "y"].map(|n| rows.iter().find(|r| r.name == n && r.form.free()).map(|r| r.now));
+        let (rows, (mid, wide, _)) = (self.rows(&c), self.quad(&c));
         let gain = [sheet.size.width, sheet.size.height].map(|s| 1. / f32::from(s).max(1.) as f64);
-        self.seize(at, [gain[0], gain[1], 0.], Pull::Place(from, [wide.0 / w, wide.1 / h]));
+        if self.offset(&c).is_some_and(|at| self.adrift(&c, &self.lines.join("\n"), at)) {
+            let from = [mid.0 / w, mid.1 / h].map(Some);
+            self.seize(at, [gain[0], gain[1], 0.], Pull::Place(from, [0.; 2], true));
+            return true;
+        }
+        let from = ["x", "y"].map(|n| rows.iter().find(|r| r.name == n && r.form.free()).map(|r| r.now));
+        self.seize(at, [gain[0], gain[1], 0.], Pull::Place(from, [wide.0 / w, wide.1 / h], false));
         true
     }
 
     pub fn marks(&self) -> Option<Marks> {
-        let c = self.opened().filter(|c| loose(c) && self.within(c))?;
+        let c = self.opened().filter(|c| (loose(c) || self.sized(c)) && self.within(c))?;
         let ((w, h), (len, fps)) = ((self.tl.size.0 as f64, self.tl.size.1 as f64), (cut(c).1, self.fps()));
         if c.depth.is_some() {
             return Some(Marks {
+                grips: None,
                 corners: self.deep(c)?.map(|(x, y)| (x / w, y / h)),
                 path: vec![],
                 keys: vec![],
@@ -203,6 +218,7 @@ impl Origami {
         let keys: Vec<(f64, f64)> = keyed.flatten().map(|k| at((secs(&k.time, len) * fps).round() as usize)).collect();
         let frames = if keys.is_empty() { 0 } else { (len * fps).ceil() as usize };
         Some(Marks {
+            grips: self.grips(c),
             corners: [(-1., -1.), (1., -1.), (1., 1.), (-1., 1.)].map(corner),
             path: (0..frames).map(at).collect(),
             keys,
@@ -546,7 +562,7 @@ stack(shot, tag, keyed, both, note)";
                         let (was, c) = (x(o), o.tl.clips[0].clone());
                         let now = o.rows(&c).iter().find(|r| r.name == "x").unwrap().now;
                         assert!((now - was).abs() < 1e-3, "{src} at {f}: {now} {was}");
-                        for pull in [Pull::Place([Some(now), None], [0.1; 2]), Pull::Field("x", now)] {
+                        for pull in [Pull::Place([Some(now), None], [0.1; 2], false), Pull::Field("x", now)] {
                             o.seize(point(px(0.), px(0.)), [0.01; 3], pull);
                             o.slide(point(px(10.), px(0.)));
                             read(o);
