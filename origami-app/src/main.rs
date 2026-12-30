@@ -317,6 +317,10 @@ fn clock(script: &Path) -> String {
     text
 }
 
+fn shed(image: Arc<RenderImage>, cx: &mut App) {
+    cx.defer(|cx| cx.drop_image(image, None));
+}
+
 fn bitmap(px: Vec<u8>, w: usize, h: usize) -> Arc<RenderImage> {
     Arc::new(RenderImage::new(vec![Frame::new(
         RgbaImage::from_raw(w as u32, h as u32, px).unwrap(),
@@ -682,7 +686,7 @@ impl Origami {
 
     fn swap(&mut self, image: Arc<RenderImage>, cx: &mut Context<Self>) {
         if let Some(old) = self.image.replace(image) {
-            cx.drop_image(old, None);
+            shed(old, cx);
         }
         self.rest = Some(Instant::now());
         cx.notify();
@@ -736,7 +740,7 @@ impl Origami {
         }
         if self.bare() {
             self.shown = None;
-            return self.image.take().map(|old| cx.drop_image(old, None)).is_some();
+            return self.image.take().map(|old| shed(old, cx)).is_some();
         }
         if self.sharp() {
             return false;
