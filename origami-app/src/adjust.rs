@@ -5,7 +5,7 @@ use crate::{
     feel::{ENTER, enter, group, press},
     knob::{SMALL, ink},
     later::Act,
-    motion::{Call, Entry, Pull, literal, makes, parse, splice, split, surplus, trail, written},
+    motion::{Call, Entry, Pull, UNQUOTABLE, arg, bare, literal, makes, parse, splice, surplus, trail, unquotable, written},
     mouse::Grab,
     prefs::Prefs,
     pulse,
@@ -160,6 +160,7 @@ const ROWS: [Row; 30] = [
         dye(c, |g| g.faded_film, 0.)
     }),
 ];
+const UNSAVED: &str = "the code has unsaved changes, cmd+s saves them so you can use Adjust";
 const FONT: usize = 0;
 const VOLUME: usize = 14;
 const FACES: usize = 8;
@@ -181,11 +182,12 @@ pub struct Paint {
     row: usize,
     held: Hold,
     area: Rc<Cell<Bounds<Pixels>>>,
-    wet: Option<f64>,
+    pub wet: Option<f64>,
 }
 
 struct Pose {
     own: Option<Range<usize>>,
+    spans: [Option<(usize, usize)>; 2],
     end: usize,
     args: [String; 2],
     now: f64,
@@ -285,18 +287,27 @@ fn fold(text: String, mut edits: Vec<Edit>) -> Result<Vec<String>, String> {
 }
 
 impl Pose {
-    fn edit(mut self, row: &Row, want: Option<f64>) -> Option<Edit> {
+    fn edit(mut self, text: &str, row: &Row, want: Option<f64>, rest: [&str; 2]) -> Option<Edit> {
         if want.is_some_and(|v| (v - self.now).abs() < 1e-9) {
             return None;
         }
-        self.args[(row.attr() == "y") as usize] = want.map_or("null".into(), |v| short(near(v, 4)));
+        let n = (row.attr() == "y") as usize;
+        let value = want.map_or(rest[n].into(), |v| short(near(v, 4)));
+        self.args[n] = value.clone();
+        let gone = self.args == rest && !self.bred;
         let [x, y] = self.args;
         let new = if y == "null" { x } else { format!("{x}, {y}") };
-        match self.own {
-            Some(own) if new == "null" && !self.bred => Some((own.start - 5, own.end + 1, None)),
-            Some(own) => Some((own.start, own.end, Some(new))),
-            None if want.is_none() && !self.bred => None,
-            None => Some((self.end, self.end, Some(format!(".pos({new})")))),
+        match (self.own, self.spans[0], self.spans[n]) {
+            (Some(own), ..) if gone => Some((own.start - 5, own.end + 1, None)),
+            (Some(_), Some((_, a)), Some((b, end))) if n == 1 && value == "null" && text[a..b].trim() == "," => {
+                Some((a, end, Some(String::new())))
+            }
+            (Some(_), _, Some((a, b))) => Some((a, b, Some(value))),
+            (Some(own), ..) => {
+                let (a, b) = bare(text, own.start, own.end);
+                Some((a, b, Some(new)))
+            }
+            (None, ..) => (!gone).then(|| (self.end, self.end, Some(format!(".pos({new})")))),
         }
     }
 }
@@ -325,8 +336,8 @@ impl Row {
     fn keys(&self, page: &Page, place: &Place) -> Option<usize> {
         let (item, made) = place.as_ref().ok()?;
         let own = find(page.text, item, self.call).or_else(|| find(page.text, made.as_ref()?, self.call))?;
-        let args = split(&page.text[own]);
-        Some(parse(args.get((self.attr() == "y") as usize)?)?.len())
+        let (a, b) = arg(page.text, own.start - 1, own.end, (self.attr() == "y") as usize)?;
+        Some(parse(&page.text[a..b])?.len())
     }
 
     fn unplain(&self, c: &Clip) -> String {
@@ -406,7 +417,7 @@ impl Row {
         (v / self.unit().0).clamp(lo, hi)
     }
 
-    fn edit(&self, site: Site, want: f64) -> Option<Edit> {
+    fn edit(&self, text: &str, site: Site, want: f64) -> Option<Edit> {
         let gone = |r: Range<usize>| (r.start - self.call.len() - 2, r.end + 1, None);
         if (want - site.now).abs() < 1e-9 {
             return None;
@@ -416,7 +427,10 @@ impl Row {
             (Some(own), Look::Switch) => Some(gone(own)),
             (None, Look::Switch) => Some((site.end, site.end, Some(format!(".{}()", self.call)))),
             (own, _) if v == near(self.start(), 4) && !site.keep => own.map(gone),
-            (Some(own), _) => Some((own.start, own.end, Some(short(v)))),
+            (Some(own), _) => {
+                let (a, b) = bare(text, own.start, own.end);
+                Some((a, b, Some(short(v))))
+            }
             (None, _) => Some((site.end, site.end, Some(format!(".{}({})", self.call, short(v))))),
         }
     }
@@ -553,7 +567,32 @@ impl Origami {
             (_, Look::Ink) => literal(old).map(inked).filter(|v| *v >= 0.),
             _ => literal(old).map(|_| 0.),
         };
-        old.and_then(plain).ok_or_else(|| row.odd(c))
+        let Some(v) = old.and_then(plain) else {
+            return Err(match &code.place {
+                Err(why) if c.home as usize > self.sure() => why.clone(),
+                _ => row.odd(c),
+            });
+        };
+        let real = match row.look {
+            _ if matches!(row.call, "width" | "height") => true,
+            Look::Face => self.lettered_as(c, page, code, old.and_then(literal).unwrap_or_default()),
+            _ => (v - (row.now)(c)).abs() < 1e-3,
+        };
+        match (real, self.dirty) {
+            (true, _) => Ok(v),
+            (false, true) => Err(UNSAVED.into()),
+            (false, false) => Err(format!(
+                "the {} of {} is set somewhere else in the script, change it there",
+                row.name.to_lowercase(),
+                c.name()
+            )),
+        }
+    }
+
+    fn lettered_as(&self, c: &Clip, page: &Page, code: &Code, name: &str) -> bool {
+        let mixed = code.made.as_ref().is_some_and(|m| page.code[m[0].1..m[0].2].contains("..."));
+        let dir = self.script.parent().unwrap_or(&self.script);
+        !mixed || name.is_empty() || origami_lang::face(dir, name).is_some_and(|f| f.0.as_os_str() == c.font.as_str() && f.1 == c.face)
     }
 
     fn reword(&self, c: &Clip, page: &Page, row: &Row, new: Option<String>) -> Result<Option<Edit>, String> {
@@ -586,7 +625,7 @@ impl Origami {
 
     fn far(&self, c: &Clip, call: &str) -> String {
         match self.dirty {
-            true => "the code has unsaved changes, cmd+s saves them so you can use Adjust".into(),
+            true => UNSAVED.into(),
             false => format!("{call}( ) of {} is set somewhere else in the script, change it there", c.name()),
         }
     }
@@ -597,15 +636,11 @@ impl Origami {
         let own = find(text, &item, "pos").or_else(|| find(text, made.as_ref()?, "pos"));
         let bred = bred(page, &item, "pos");
         let live = [&c.pos.0, &c.pos.1].map(|v| v.as_ref().map(still));
-        let written = |own: &Range<usize>| {
-            let args = split(&text[own.clone()]);
-            let arg = |n: usize| args.get(n).map(|a| a.trim()).filter(|a| !a.is_empty());
-            [0, 1].map(|n| arg(n).unwrap_or("null").to_string())
-        };
+        let spans = [0, 1].map(|n| own.as_ref().and_then(|own| arg(text, own.start - 1, own.end, n)));
         let (odd, far) = (row.unplain(c), self.far(c, "pos"));
         let free = own.is_some() || bred || live == [None; 2] || c.kind == Kind::Text && live == [None, Some(0.84)];
         let args = match &own {
-            Some(own) => written(own),
+            Some(_) => spans.map(|s| s.map_or("null", |(a, b)| &text[a..b]).to_string()),
             None if live.iter().flatten().any(|v| v.is_nan()) => return Err(odd),
             None => live.map(|v| v.map_or("null".into(), short)),
         };
@@ -617,7 +652,14 @@ impl Origami {
             _ => return Err(far),
         };
         let end = last(text, &item);
-        Ok(Pose { own, end, args, now, bred })
+        Ok(Pose {
+            own,
+            spans,
+            end,
+            args,
+            now,
+            bred,
+        })
     }
 
     fn stance(&self, c: &Clip, page: &Page, place: &Place, row: &Row) -> Result<Site, String> {
@@ -639,7 +681,10 @@ impl Origami {
         };
         let (live, odd) = ((row.now)(c), row.unplain(c));
         let was = match &own {
-            Some(arg) if row.look != Look::Switch => text[arg.clone()].trim().parse::<f64>().map_err(|_| odd.clone())?,
+            Some(arg) if row.look != Look::Switch => {
+                let (a, b) = bare(text, arg.start, arg.end);
+                text[a..b].parse::<f64>().map_err(|_| odd.clone())?
+            }
             _ => row.start(),
         };
         if live.is_nan() {
@@ -704,7 +749,9 @@ impl Origami {
             let place = self.seats(c, &page);
             for (row, want) in rest.iter().map(|(i, want)| (&ROWS[*i], want)) {
                 if row.look == Look::Spot {
-                    edits.extend(self.pose(c, &page, &place, row)?.edit(row, *want));
+                    let caption = want.is_none() && self.root(c, &text).is_some_and(|at| text[at..].starts_with("caption"));
+                    let rest = ["null", if caption { "0.84" } else { "null" }];
+                    edits.extend(self.pose(c, &page, &place, row)?.edit(&text, row, *want, rest));
                     continue;
                 }
                 let site = match self.stance(c, &page, &place, row) {
@@ -738,7 +785,7 @@ impl Origami {
                         c.name()
                     ));
                 }
-                edits.extend(row.edit(site, want));
+                edits.extend(row.edit(&text, site, want));
             }
         }
         fold(text.clone(), edits)
@@ -840,9 +887,10 @@ impl Origami {
         if self.waits() {
             return self.park(Act::Face(held, name));
         }
-        let Some(all) = self.grasped(held).filter(|_| !name.contains(['"', '\\'])) else {
-            return;
-        };
+        if unquotable(&name) {
+            return self.note = UNQUOTABLE.into();
+        }
+        let Some(all) = self.grasped(held) else { return };
         let text = self.lines.join("\n");
         let page = Page::new(&text);
         let new = Some(format!("\"{name}\"")).filter(|_| !name.is_empty());
@@ -1399,9 +1447,10 @@ impl Origami {
 
     fn face_row(&self, n: usize, name: String, now: Option<&str>, cx: &Context<Self>) -> Stateful<Div> {
         let on = now == Some(&stem(&name));
-        let line = press(div(), ("face", n)).h(px(30.)).px(px(10.)).flex().items_center();
+        let line = press(div(), ("face", n)).w_full().h(px(30.)).px(px(10.)).flex().items_center();
         let line = line.rounded(px(4.)).cursor_pointer().child(self.lettered(&name, cx));
-        line.when(n == self.sift.1 as usize, |d| d.bg(rgb(BAR)))
+        line.debug_selector(|| format!("face-{n}"))
+            .when(n == self.sift.1 as usize, |d| d.bg(rgb(BAR)))
             .children(on.then(|| div().text_color(rgb(BLUE)).child("\u{2713}")))
             .on_mouse_move(cx.listener(move |this, _, _, cx| {
                 if this.sift.1 != n as f32 {
@@ -2344,6 +2393,11 @@ mod tests {
             (on.as_str(), at(cx, "faces").size.width),
             ("Menlo", at(cx, "adjust-font").size.width)
         );
+        cx.simulate_keystrokes("m e n l o");
+        cx.run_until_parked();
+        assert_eq!(at(cx, "face-0").size.width, at(cx, "faces").size.width - px(14.));
+        view.update(cx, |o, _| o.reface(o.holding(), "My \"best\" font".into()));
+        assert!(said(&view, cx).0 == src && said(&view, cx).2.contains("quote mark"));
         cx.simulate_keystrokes("escape");
         assert!(view.update(cx, |o, _| o.menu.is_empty() && o.adjust));
         reset(&view, cx, src, &[0, 1]);
@@ -2441,6 +2495,148 @@ mod tests {
         }
     }
 
+    // a comment in the options of a clip, or in the call that places it, stays as it is when a value beside it changes, and a
+    // variable after it is still shown greyed
+    #[gpui::test]
+    fn comments_stay(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, "comments", "color(\"#000\").for(1)");
+        let red = Some(0xff0000ff_u32 as f64);
+        for (src, key, want, new) in [
+            (
+                "stack(text(\"a\", {\n  size: 40, // big\n}).for(2))",
+                "color",
+                red,
+                "stack(text(\"a\", {\n  size: 40, color: \"#ff0000\" // big\n}).for(2))",
+            ),
+            (
+                "stack(rect(20, 30, { color: \"#fff\", // white, plain,\n  radius: 4 }).for(1))",
+                "radius",
+                None,
+                "stack(rect(20, 30, { color: \"#fff\", // white, plain,\n  }).for(1))",
+            ),
+            (
+                "stack(rect(20, 30).for(1).pos(0.1, 0.2 // why\n))",
+                "x",
+                Some(0.5),
+                "stack(rect(20, 30).for(1).pos(0.5, 0.2 // why\n))",
+            ),
+            (
+                "stack(rect(20, 30).for(1).pos(0.1, // left\n  0.2 // top\n))",
+                "y",
+                None,
+                "stack(rect(20, 30).for(1).pos(0.1, // left\n  null // top\n))",
+            ),
+            (
+                "stack(rect(20, 30).for(1).pos(0.1 // left\n))",
+                "y",
+                Some(0.5),
+                "stack(rect(20, 30).for(1).pos(0.1, 0.5 // left\n))",
+            ),
+            (
+                "stack(rect(20, 30).for(1).rotate(10 // turn\n))",
+                "rotate",
+                Some(20.),
+                "stack(rect(20, 30).for(1).rotate(20 // turn\n))",
+            ),
+        ] {
+            reset(&view, cx, src, &[0]);
+            view.update(cx, |o, _| o.dictate(o.holding(), vec![(n(key), want)]));
+            rest(&view, cx);
+            assert_eq!(said(&view, cx), (new.into(), 1, String::new()));
+            assert!(view.update(cx, |o, _| o.err.is_empty() && o.tl.clips.len() == 1), "{new}");
+        }
+        let src = "const BRAND = \"#ff0000\"\nstack(text(\"a\", {\n  size: 40, // big\n  color: BRAND,\n}).for(2))";
+        reset(&view, cx, src, &[0]);
+        assert!(cx.debug_bounds("adjust-color-held").is_some());
+        view.update(cx, |o, _| o.dictate(o.holding(), vec![(n("color"), Some(255.))]));
+        assert_eq!((said(&view, cx).0.as_str(), said(&view, cx).1), (src, 0));
+    }
+
+    // an option that a later part of the options sets again is greyed with the reason, and one above unsaved lines says so
+    #[gpui::test]
+    fn overruled_options_are_greyed(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, "overruled", "color(\"#000\").for(1)");
+        let look = "const st = { size: 60, color: \"#ff0000\", font: \"Georgia\" }\n";
+        let own = "size: 40, color: \"#00ff00\", font: \"Menlo\"";
+        let reasons = |cx: &mut VisualTestContext| {
+            view.update(cx, |o, _| {
+                let rows = o.seen(&o.subjects());
+                ["size", "color", "font"].map(|k| rows.iter().find(|r| r.0 == n(k)).unwrap().1[0].clone().err().unwrap_or_default())
+            })
+        };
+        reset(&view, cx, &format!("{look}stack(text(\"a\", {{ ...st, {own} }}).for(1))"), &[0]);
+        assert_eq!(reasons(cx), [""; 3]);
+        let src = format!("{look}stack(text(\"a\", {{ {own}, ...st }}).for(1))");
+        reset(&view, cx, &src, &[0]);
+        assert!(
+            reasons(cx).iter().all(|why| why.contains("set somewhere else")),
+            "{:?}",
+            reasons(cx)
+        );
+        view.update(cx, |o, _| o.dictate(o.holding(), vec![(n("size"), Some(50.))]));
+        assert_eq!((said(&view, cx).0, said(&view, cx).1), (src, 0));
+        reset(&view, cx, "stack(\n  text(\"a\").for(1),\n)", &[0]);
+        view.update(cx, |o, _| {
+            o.lines.insert(0, "// new".into());
+            o.dirty = true;
+        });
+        assert!(reasons(cx).iter().all(|why| why.contains("unsaved")), "{:?}", reasons(cx));
+    }
+
+    // opening another project closes the font list and the colour picker, so what is typed next is not written into it
+    #[gpui::test]
+    fn another_project_closes_the_lists(cx: &mut TestAppContext) {
+        let src = "stack(\n  text(\"a\").for(1),\n)";
+        let (view, cx) = open(cx, "first", src);
+        let path = view.update(cx, |o, _| o.script.with_file_name("second.js"));
+        fs::write(&path, src).unwrap();
+        for name in ["adjust-font", "adjust-color"] {
+            reset(&view, cx, src, &[0]);
+            let spot = at(cx, name).origin + point(px(10.), px(12.));
+            click(cx, spot, 1);
+            assert!(view.update(cx, |o, _| o.menu == "face" || o.paint.is_some()));
+            view.update(cx, |o, cx| o.open(path.clone(), cx));
+            rest(&view, cx);
+            assert!(view.update(cx, |o, _| o.menu.is_empty() && o.paint.is_none() && o.wiped.is_none()));
+            view.update(cx, |o, cx| {
+                o.open(o.script.with_file_name("edit.js"), cx);
+                o.adjust = true;
+            });
+            rest(&view, cx);
+        }
+        assert_eq!(fs::read_to_string(&path).unwrap(), src);
+    }
+
+    // escape while a colour is dragged takes the drag back and leaves the picker open, and it closes the picker before it
+    // puts down the rectangle tool
+    #[gpui::test]
+    fn escape_takes_a_colour_back(cx: &mut TestAppContext) {
+        let src = "stack(\n  text(\"a\").for(1),\n)";
+        let (view, cx) = open(cx, "colour-back", src);
+        reset(&view, cx, src, &[0]);
+        let spot = at(cx, "adjust-color").origin + point(px(10.), px(12.));
+        click(cx, spot, 1);
+        cx.run_until_parked();
+        let from = at(cx, "palette").origin + point(px(43.), px(43.));
+        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(from + point(px(90.), px(60.)), MouseButton::Left, Modifiers::default());
+        assert_ne!(said(&view, cx).0, src);
+        cx.simulate_keystrokes("escape");
+        assert_eq!((said(&view, cx).0.as_str(), said(&view, cx).1), (src, 0));
+        cx.simulate_mouse_move(from + point(px(20.), px(20.)), MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_up(from, MouseButton::Left, Modifiers::default());
+        rest(&view, cx);
+        assert_eq!((said(&view, cx).0.as_str(), said(&view, cx).1), (src, 0));
+        view.update(cx, |o, _| {
+            assert!(o.paint.is_some());
+            o.oblong();
+        });
+        cx.simulate_keystrokes("escape");
+        assert!(view.update(cx, |o, _| o.paint.is_none() && o.oblong.is_some() && o.adjust));
+        cx.simulate_keystrokes("escape");
+        assert!(view.update(cx, |o, _| o.oblong.is_none() && o.adjust));
+    }
+
     // a position is the top left corner as a share of the frame, also where the script has none, and moving a clip one way
     // keeps the other way as it was, whether that is written at the clip, where it is made or nowhere
     #[gpui::test]
@@ -2519,6 +2715,17 @@ mod tests {
             rest(&view, cx);
             assert_eq!(said(&view, cx), (format!("{frame}{new}"), 1, String::new()));
             assert_eq!(seen(cx)[(call == "y") as usize], want, "{code}");
+        }
+        for (code, key, new) in [
+            ("caption(\"a\").for(1).pos(0.3, 0.5)", "y", "caption(\"a\").for(1).pos(0.3, 0.84)"),
+            ("caption(\"a\").for(1).pos(null, 0.5)", "y", "caption(\"a\").for(1)"),
+            ("caption(\"a\").for(1).pos(0.3, 0.84)", "x", "caption(\"a\").for(1)"),
+            ("text(\"a\").for(1).pos(0.3, 0.5)", "y", "text(\"a\").for(1).pos(0.3)"),
+        ] {
+            reset(&view, cx, &format!("stack({code})"), &[0]);
+            view.update(cx, |o, _| o.dictate(o.holding(), vec![(n(key), None)]));
+            rest(&view, cx);
+            assert_eq!(said(&view, cx), (format!("stack({new})"), 1, String::new()));
         }
     }
 

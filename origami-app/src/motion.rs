@@ -8,6 +8,7 @@ use crate::{
     pulse,
     scene::{stem, title},
     stage::{drag, rest},
+    tune::blank,
 };
 use gpui::{App, Keystroke, Pixels, Point};
 use origami_engine::{held, passed, place, tone};
@@ -158,6 +159,7 @@ pub struct Row {
 pub type Call = (usize, usize, usize);
 
 struct Slot {
+    key: usize,
     a: usize,
     b: usize,
     pre: String,
@@ -368,15 +370,15 @@ pub fn makes(word: &str, kind: Kind) -> bool {
 }
 
 fn chain(s: &str, from: usize, kind: Kind) -> Option<Vec<Call>> {
-    let (b, word) = (s.as_bytes(), |c: &u8| c.is_ascii_alphanumeric() || *c == b'_');
-    let row = from + s.get(from..)?.find('\n').unwrap_or(s.len() - from);
-    let name = |open: usize| open - b[..open].iter().rev().take_while(|c| word(c)).count();
-    let made = |open: &usize| b[*open] == b'(' && makes(&s[name(*open)..*open], kind);
-    let mut opens = (from..row).filter(made);
+    let row = blank(s.get(from..)?.split('\n').next()?);
+    let word = |c: &u8| c.is_ascii_alphanumeric() || *c == b'_';
+    let name = |open: usize| open - row.as_bytes()[..open].iter().rev().take_while(|c| word(c)).count();
+    let made = |open: &usize| makes(&row[name(*open)..*open], kind);
+    let mut opens = row.match_indices('(').map(|o| o.0).filter(made);
     let (open, None) = (opens.next()?, opens.next()) else {
         return None;
     };
-    links(s, (name(open), open, close(b, open)?))
+    links(s, (from + name(open), from + open, close(s.as_bytes(), from + open)?))
 }
 
 pub fn trail(code: &str, at: usize) -> Option<Vec<Call>> {
@@ -389,11 +391,20 @@ pub fn trail(code: &str, at: usize) -> Option<Vec<Call>> {
     links(code, (at, open, shut))
 }
 
+fn past(s: &str) -> &str {
+    let s = s.trim_start();
+    match (s.strip_prefix("//"), s.strip_prefix("/*")) {
+        (Some(rest), _) => past(rest.find('\n').map_or("", |i| &rest[i..])),
+        (_, Some(rest)) => past(rest.split_once("*/").map_or("", |r| r.1)),
+        _ => s,
+    }
+}
+
 fn links(s: &str, first: Call) -> Option<Vec<Call>> {
     let (b, word) = (s.as_bytes(), |c: &u8| c.is_ascii_alphanumeric() || *c == b'_');
     let mut out = vec![first];
     loop {
-        let tail = s[out[out.len() - 1].2 + 1..].trim_start();
+        let tail = past(&s[out[out.len() - 1].2 + 1..]);
         let (at, n) = (
             s.len() - tail.len() + 1,
             tail.strip_prefix('.').map_or(0, |t| t.bytes().take_while(word).count()),
@@ -405,15 +416,23 @@ fn links(s: &str, first: Call) -> Option<Vec<Call>> {
     }
 }
 
-fn arg(s: &str, open: usize, end: usize, n: usize) -> Option<(usize, usize)> {
-    let args = split(&s[open + 1..end]);
+pub fn bare(s: &str, a: usize, b: usize) -> (usize, usize) {
+    let code = blank(&s[a..b]);
+    let a = a + code.len() - code.trim_start().len();
+    (a, a + code.trim().len())
+}
+
+pub fn arg(s: &str, open: usize, end: usize, n: usize) -> Option<(usize, usize)> {
+    let code = blank(&s[open + 1..end]);
+    let args = split(&code);
     let (arg, a) = (args.get(n)?, open + 1 + args[..n].iter().map(|s| s.len() + 1).sum::<usize>());
     let a = a + arg.len() - arg.trim_start().len();
     (!arg.trim().is_empty()).then_some((a, a + arg.trim().len()))
 }
 
 fn tail(s: &str, a: usize, b: usize) -> (usize, &'static str) {
-    let kept = s[a..b].trim_end();
+    let code = blank(&s[a..b]);
+    let kept = code.trim_end();
     let gap = match kept {
         "" => "",
         k if k.ends_with(',') => " ",
@@ -424,7 +443,7 @@ fn tail(s: &str, a: usize, b: usize) -> (usize, &'static str) {
 
 fn slot(s: &str, calls: &[Call], name: &str) -> Option<Slot> {
     let word = |c: &Call| &s[c.0..c.1];
-    let new = |a, b, pre: String, post| Some(Slot { a, b, pre, post });
+    let new = |a, b, pre: String, post| Some(Slot { key: a, a, b, pre, post });
     let (maker, last) = (calls[0], calls[calls.len() - 1]);
     if let ("width" | "height", "rect") = (name, word(&maker)) {
         let (a, b) = arg(s, maker.1, maker.2, (name == "height") as usize)?;
@@ -446,14 +465,17 @@ fn slot(s: &str, calls: &[Call], name: &str) -> Option<Slot> {
         if !s[a..b].starts_with('{') || !s[a..b].ends_with('}') {
             return None;
         }
-        let mut at = a + 1;
-        for e in split(&s[a + 1..b - 1]) {
+        let (code, mut at) = (blank(&s[a + 1..b - 1]), a + 1);
+        for e in split(&code) {
             if e.trim() == name {
                 return None;
             }
-            if let Some((k, v)) = e.split_once(':').filter(|(k, _)| k.trim().trim_matches(['"', '\'']) == name) {
-                let from = at + k.len() + 1 + v.len() - v.trim_start().len();
-                return new(from, from + v.trim().len(), String::new(), "");
+            if let Some(colon) = e.find(':') {
+                let (key, end) = bare(s, at, at + colon);
+                if s[key..end].trim_matches(['"', '\'']) == name {
+                    let (a, b) = bare(s, at + colon + 1, at + e.len());
+                    return new(a, b, String::new(), "").map(|slot| Slot { key, ..slot });
+                }
             }
             at += e.len() + 1;
         }
@@ -506,10 +528,11 @@ fn spread(s: &str, from: usize, kind: Kind) -> Option<(String, usize)> {
     let (&(_, open, end), None) = (found.next()?, found.next()) else {
         return None;
     };
-    let clip = s[open + 1..end].trim().strip_suffix(".pos")?;
+    let (a, b) = bare(s, open + 1, end);
+    let clip = s[a..b].strip_suffix(".pos")?;
     link(&format!("{clip}.pos.x"))?;
     let last = calls[calls.len() - 1].2 + 1;
-    Some((format!("{}{clip}.pos.x, {clip}.pos.y{}", &s[from..open + 1], &s[end..last]), last))
+    Some((format!("{}{clip}.pos.x, {clip}.pos.y{}", &s[from..a], &s[b..last]), last))
 }
 
 pub fn name(s: &str, from: usize, kind: Kind) -> Option<&str> {
@@ -600,6 +623,12 @@ pub fn splice(s: &str, calls: &[Call], name: &str, new: &str) -> Option<(usize, 
     Some((slot.a, slot.b, format!("{}{new}{}", slot.pre, slot.post)))
 }
 
+pub const UNQUOTABLE: &str = "the name of this font file has a quote mark in it, which a script cannot hold: rename the file";
+
+pub fn unquotable(name: &str) -> bool {
+    name.contains(['"', '\\', '\n', '\r'])
+}
+
 pub fn literal(old: &str) -> Option<&str> {
     let quoted = |q: char| old.len() > 1 && old.starts_with(q) && old.ends_with(q) && old.matches(q).count() == 2;
     (quoted('"') || quoted('\'')).then(|| &old[1..old.len() - 1])
@@ -611,14 +640,20 @@ pub fn centre(s: &str, from: usize, kind: Kind) -> Option<String> {
 }
 
 pub fn surplus(s: &str, calls: &[Call], name: &str) -> Option<(usize, usize)> {
-    let slot = slot(s, calls, name)?;
-    let key = s[..slot.a].rfind(name).filter(|_| slot.pre.is_empty())?;
-    let key = key - s[..key].ends_with(['"', '\'']) as usize;
-    let (head, rest) = (s[..key].trim_end(), s[slot.b..].trim_start());
+    let slot = slot(s, calls, name).filter(|slot| slot.key < slot.a)?;
+    let (from, to) = (calls[0].1, calls[0].2 + 1);
+    let code = blank(&s[from..to]);
+    let (head, rest) = (code[..slot.key - from].trim_end(), code[slot.b - from..].trim_start());
     Some(match (rest.strip_prefix(','), head.strip_suffix('{')) {
-        (Some(rest), _) => (key, s.len() - rest.trim_start().len()),
-        (None, Some(lead)) => (lead.trim_end().strip_suffix(',')?.len(), s.len() - rest.strip_prefix('}')?.len()),
-        _ => (head.strip_suffix(',')?.len(), slot.b),
+        (Some(rest), _) => (slot.key, s.len() - s[to - rest.len()..].trim_start().len()),
+        (None, Some(lead)) => (from + lead.trim_end().strip_suffix(',')?.len(), to - rest.strip_prefix('}')?.len()),
+        _ => {
+            let comma = from + head.strip_suffix(',')?.len();
+            match s[comma + 1..slot.key].trim().is_empty() {
+                true => (comma, slot.b),
+                false => (slot.key, s.len() - s[slot.b..].trim_start().len()),
+            }
+        }
     })
 }
 
@@ -973,7 +1008,7 @@ impl Origami {
         let Some((text, from)) = self.site(row) else { return };
         let new = match name {
             "" => omit(&text, from, Kind::Text, "font"),
-            _ if name.contains(['"', '\\', '\n', '\r']) => None,
+            _ if unquotable(name) => return self.note = UNQUOTABLE.into(),
             _ => amend(&text, from, Kind::Text, "font", |_| format!("\"{name}\"")),
         };
         if let Some(new) = new {
@@ -1471,9 +1506,86 @@ stack(shot, title.shift(1), tag, note, text(\"inline\").for(2))";
         assert_eq!(set("\u{feff}text(\"a\")", 0, "x", "0.5"), "\u{feff}text(\"a\").pos(0.5)");
     }
 
+    // a comment between, after or around the options of a clip is neither read nor written into, and a string that looks
+    // like one is still a string
+    #[test]
+    fn comments_are_not_code() {
+        let red = "\"#ff0000\"";
+        for (src, name, new, want) in [
+            (
+                "text(\"a\", {\n  size: 40, // big\n}).for(2)",
+                "color",
+                red,
+                "text(\"a\", {\n  size: 40, color: \"#ff0000\" // big\n}).for(2)",
+            ),
+            (
+                "text(\"a\", {\n  size: 40 // big\n})",
+                "color",
+                red,
+                "text(\"a\", {\n  size: 40, color: \"#ff0000\" // big\n})",
+            ),
+            (
+                "text(\"a\" // word\n)",
+                "color",
+                red,
+                "text(\"a\", { color: \"#ff0000\" } // word\n)",
+            ),
+            (
+                "text(\"a\", { size: 40, // big\n color: BRAND, })",
+                "color",
+                red,
+                "text(\"a\", { size: 40, // big\n color: \"#ff0000\", })",
+            ),
+            (
+                "text(\"a\", { /* color: 1, */ size: S /* s, */ })",
+                "size",
+                "9",
+                "text(\"a\", { /* color: 1, */ size: 9 /* s, */ })",
+            ),
+            (
+                "text(\"http://a.b/*c\", { size: 40 })",
+                "size",
+                "9",
+                "text(\"http://a.b/*c\", { size: 9 })",
+            ),
+            ("text(`a, (b`, { size: 40 })", "size", "9", "text(`a, (b`, { size: 9 })"),
+            ("text(\"a\\\", b\", { size: 40 })", "size", "9", "text(\"a\\\", b\", { size: 9 })"),
+            (
+                "text(\"a\") /* text( */ // title\n  .pos(0.1 // left, up\n)",
+                "x",
+                "0.5",
+                "text(\"a\") /* text( */ // title\n  .pos(0.5 // left, up\n)",
+            ),
+            (
+                "text(\"a\").pos(0.1 // left, up\n)",
+                "y",
+                "0.5",
+                "text(\"a\").pos(0.1, 0.5 // left, up\n)",
+            ),
+        ] {
+            assert_eq!(set(src, 0, name, new), want, "{src}");
+        }
+        let tall = edit("rect(20, 30 // tall\n)", 0, Kind::Rect, "color", |_| red.into());
+        assert_eq!(tall, "rect(20, 30, { color: \"#ff0000\" } // tall\n)");
+    }
+
     // picking the default font removes the font from a text's options and keeps the rest
     #[test]
     fn removes_a_font() {
+        let odd = |src: &str, kind, name| omit(src, 0, kind, name);
+        let kept = "rect(20, 30, { color: \"#fff\", // white, plain,\n radius: 4 })";
+        assert_eq!(
+            odd(kept, Kind::Rect, "radius").as_deref(),
+            Some("rect(20, 30, { color: \"#fff\", // white, plain,\n })")
+        );
+        let first = "text(\"a\", {\n  size: 40, // size, font\n  color: X\n})";
+        assert_eq!(
+            odd(first, Kind::Text, "size").as_deref(),
+            Some("text(\"a\", {\n  // size, font\n  color: X\n})")
+        );
+        let only = "text(\"a\" // size\n, { size: 40 /* } */ })";
+        assert_eq!(odd(only, Kind::Text, "size").as_deref(), Some("text(\"a\" // size\n)"));
+
         let cut = |src: &str| omit(src, 0, Kind::Text, "font");
         let one = "let a = text(\"a\", { font: face }).for(2)";
         assert_eq!(cut(one).as_deref(), Some("let a = text(\"a\").for(2)"));

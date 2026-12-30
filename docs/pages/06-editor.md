@@ -198,7 +198,7 @@ The Adjust tab beside Assets changes the outlined clip: the one you clicked, or 
 | Exposure, Contrast, Saturation, Temperature, Tint | the [colour](color.html) method of that name |
 
 - Click a number to type one, then press Enter. A typed volume, speed, position, scale, rotation, width, height or corner may go past the ends of the slider, but a speed has to be above 0. What is not a plain number, such as `-12 dB`, is not taken. Double-click a slider to put it back to its default, which takes the method out of the script. Width and height have no default, so a double-click leaves them as they are.
-- One drag is one undo step.
+- One drag is one undo step, and Esc while you drag puts the value back.
 - The length at the top is the clip's own, from cut to cut. Beside a [dissolve](#dissolve-two-clips) the timeline draws the clip longer, as it plays on for half the dissolve.
 - Making a clip faster or slower moves no other clip in a `stack`, so a faster clip leaves a hole after it. See [Close gaps](#close-gaps).
 - Hold to see before shows the picture without the clip's colour changes for as long as you press it. Reset colour takes away the five colour values above and the colour controls you [added](#choose-the-controls), and leaves curves, looks and other colour methods. Neither one touches Blur, which is an effect.

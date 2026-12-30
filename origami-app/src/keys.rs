@@ -123,8 +123,19 @@ impl Origami {
         if self.slip.is_some_and(|s| s.still) {
             (self.slip, self.hand) = (None, None);
         }
+        if key.key == "escape" && self.turning.take().is_some() {
+            self.hand = None;
+            if let Some(p) = &mut self.paint {
+                p.wet = None;
+            }
+            match self.past.last() == Some(&self.lines) {
+                true => drop(self.past.pop()),
+                false => self.unwind(),
+            }
+            return cx.notify();
+        }
         if self.spanning() {
-            if key.key == "escape" {
+            if key.key == "escape" || !key.modifiers.platform && self.prefs.plain(&named(key)) == "r" {
                 self.oblong = None;
                 return cx.notify();
             }
@@ -211,6 +222,9 @@ impl Origami {
         if self.sifted(key, cx) || self.narrow(&k, window) || self.sought(&k) {
             return cx.notify();
         }
+        if self.paint.take().is_some() && k == "escape" {
+            return cx.notify();
+        }
         if k == "escape"
             && (mem::take(&mut self.pen)
                 | mem::take(&mut self.commenting)
@@ -230,9 +244,6 @@ impl Origami {
         }
         let bare = !(key.modifiers.platform || key.modifiers.alt || save);
         if bare && !self.full && !self.field() && self.riffle(&k, e.is_held, cx) {
-            return cx.notify();
-        }
-        if self.paint.take().is_some() && k == "escape" {
             return cx.notify();
         }
         if k == "escape" && (self.media.open || self.adjust) && self.prefs.panel {

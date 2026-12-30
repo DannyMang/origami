@@ -182,7 +182,7 @@ mod tests {
     }
 
     // a click without a drag, or a drag that never enters the picture, writes nothing and leaves the tool on; escape turns it
-    // off, also in the middle of a drag, and the other drawing tools take its place
+    // off, in the middle of a drag r does too, and the other drawing tools take its place
     #[gpui::test]
     fn nothing_is_drawn_without_a_drag(cx: &mut TestAppContext) {
         let (view, cx) = open(cx, "oblong-nothing", SRC);
@@ -205,10 +205,13 @@ mod tests {
         cx.simulate_keystrokes("escape");
         view.update(cx, |o, _| assert!(o.oblong.is_none()));
         cx.simulate_keystrokes("r");
-        hold(&view, cx, &[(0.2, 0.2), (0.8, 0.8)]);
-        cx.simulate_keystrokes("escape");
-        view.update(cx, |o, _| assert!(o.oblong.is_none()));
-        drop(&view, cx, (0.8, 0.8));
+        for key in ["escape", "r"] {
+            view.update(cx, |o, _| o.oblong = Some(vec![]));
+            hold(&view, cx, &[(0.2, 0.2), (0.8, 0.8)]);
+            cx.simulate_keystrokes(key);
+            view.update(cx, |o, _| assert!(o.oblong.is_none(), "{key}"));
+            drop(&view, cx, (0.8, 0.8));
+        }
         view.update(cx, |o, _| {
             assert_eq!((o.lines.join("\n").as_str(), o.past.len()), (SRC, 0));
             for other in [Origami::pen, Origami::comment, Origami::quill] {
