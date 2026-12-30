@@ -378,13 +378,15 @@ Origami writes the shape above the script's last statement as a [path](video.htm
 ```js
 const shape = path([
   [0.25, 0.25], [0.75, 0.25], [0.5, 0.75],
-], { curve: true })
+])
 
 stack(
   video("beach.mp4"),
   shape.at(1.5).for(3),
 )
 ```
+
+The points of a shape are straight corners. To round the shape through them, write `], { curve: true })` at its end. A line always curves through its points.
 
 To use the shape as a [matte](arranging.html#matte), delete it from the timeline, which keeps `const shape`, and write `clip.matte(shape)`.
 
