@@ -7,7 +7,7 @@ use std::{
 type Spot = [Option<usize>; 2];
 type Seat = (Spot, Spot);
 type Mark = (bool, u64, u64, [i64; 3]);
-type Rows = Vec<Vec<[f64; 4]>>;
+type Rows = Vec<Vec<[f64; 6]>>;
 pub type Lanes<'a> = Vec<Vec<(&'a Clip, bool)>>;
 
 #[derive(Default)]
@@ -90,25 +90,22 @@ enum How {
 }
 
 fn seat(rows: &mut Rows, c: &Clip, want: usize, frame: f64, how: How) -> usize {
-    let cuts = if footage(c) {
-        [c.start + c.handles.0, c.end - c.handles.1]
-    } else {
-        [0., 0.]
-    };
-    let hits = |row: &Vec<[f64; 4]>, k: usize, span: [f64; 2]| {
+    let cuts = [c.start + c.handles.0, c.end - c.handles.1];
+    let hits = |row: &Vec<[f64; 6]>, k: usize, span: [f64; 2]| {
         let mut near = row[row.partition_point(|o| o[1] <= c.start)..].iter().take_while(|o| o[0] < c.end);
         near.any(|o| clash([o[k], o[k + 1]], span, frame))
     };
-    let under = rows.iter().rposition(|r| hits(r, 2, cuts)).map_or(0, |i| i + 1);
+    let over = |row: &Vec<[f64; 6]>| c.video && hits(row, 2, cuts) || footage(c) && hits(row, 4, cuts);
+    let under = rows.iter().rposition(over).map_or(0, |i| i + 1);
     let free = |i: &usize| *i >= under && rows.get(*i).is_none_or(|r| !hits(r, 0, [c.start, c.end]));
     let lane = match how {
         How::Sink => {
-            let floor = (0..want.min(rows.len())).rev().find(|i| hits(&rows[*i], 2, cuts));
+            let floor = (0..want.min(rows.len())).rev().find(|i| over(&rows[*i]));
             let open = |i: &usize| rows.get(*i).is_none_or(|r| !hits(r, 0, [c.start, c.end]));
             (floor.map_or(0, |i| i + 1)..want).find(open).unwrap_or(want)
         }
         How::Aim => {
-            let tops = (0..rows.len()).filter(|i| hits(&rows[*i], 2, cuts)).map(|i| i + 1);
+            let tops = (0..rows.len()).filter(|i| over(&rows[*i])).map(|i| i + 1);
             let open = |from: usize| (from..).find(|i| rows.get(*i).is_none_or(|r| !hits(r, 0, [c.start, c.end])));
             let lands = [0].into_iter().chain(tops).filter_map(open);
             lands.min_by_key(|i| (i.abs_diff(want), *i < want)).unwrap()
@@ -117,7 +114,8 @@ fn seat(rows: &mut Rows, c: &Clip, want: usize, frame: f64, how: How) -> usize {
     };
     rows.resize(rows.len().max(lane + 1), vec![]);
     let at = rows[lane].partition_point(|o| o[0] <= c.start);
-    rows[lane].insert(at, [c.start, c.end, cuts[0], cuts[1]]);
+    let [film, art] = [footage(c), c.video && !footage(c)].map(|on| if on { cuts } else { [0.; 2] });
+    rows[lane].insert(at, [c.start, c.end, film[0], film[1], art[0], art[1]]);
     lane
 }
 
@@ -175,8 +173,8 @@ impl Tracks {
         }
     }
 
-    pub fn aiming(&self) -> bool {
-        !self.aims.is_empty()
+    pub fn aimed_at(&self) -> Option<usize> {
+        self.aims.first().map(|a| a.1)
     }
 
     pub fn hold(&mut self) {
@@ -201,23 +199,30 @@ impl Tracks {
         let (mut wants, mut rows) = (self.wants(&marks), [vec![], vec![]]);
         let linked = (0..clips.len()).filter(|i| heard(&clips[*i])).map(|i| (i, 1));
         let mut order: Vec<(usize, usize)> = linked.chain((0..clips.len()).map(|i| (i, 0))).collect();
-        let fixed = |i: usize, k: usize| self.last.is_empty() || k == 0 && footage(&clips[i]);
+        let films = clips.iter().scan(0, |n, c| {
+            *n += footage(c) as usize;
+            Some(*n)
+        });
+        let films: Vec<usize> = films.collect();
         let rank = |i: usize, k: usize| wants[i].1.0[k].map_or(3, |_| wants[i].0);
         let aimed = |i: usize, k: usize| aims[i].filter(|_| k == 0);
         let any = aims.iter().any(Option::is_some);
         let loose = |k: usize| k == 1 && any;
+        let last = self.last.iter().map(|l| part(l.0, 2));
+        let free = !self.aims.is_empty() || marks.iter().map(|m| part(*m, 2)).eq(last);
         order.sort_by_key(|(i, k)| match aimed(*i, *k) {
-            Some(_) => 5,
-            None if loose(*k) => 4,
-            None if fixed(*i, *k) => 0,
-            None => [[0, 2, 3, 4], [1, 1, 1, 4]][*k][rank(*i, *k) as usize],
+            Some(_) => (usize::MAX, 1),
+            None if loose(*k) => (usize::MAX, 0),
+            None if *k == 0 && pictured(&clips[*i]) => (films[*i], if footage(&clips[*i]) { 0 } else { rank(*i, *k) }),
+            None if self.last.is_empty() => (0, 0),
+            None => (0, [[0, 2, 3, 4], [1, 1, 1, 4]][*k][rank(*i, *k) as usize]),
         });
         for (i, k) in order {
             let sound = k == 1 || !pictured(&clips[i]);
             let (rank, (lane, home)) = &mut wants[i];
             let want = if *rank == 1 { home[k] } else { lane[k] };
             let want = aimed(i, k).or(want.filter(|_| !loose(k))).unwrap_or(0);
-            let how = if aimed(i, k).is_some() { How::Aim } else { How::Wish };
+            let how = if free && aimed(i, k).is_some() { How::Aim } else { How::Wish };
             lane[k] = Some(seat(&mut rows[sound as usize], &clips[i], want, frame, how));
             home[k] = home[k].filter(|_| aimed(i, k).is_none() && !loose(k)).or(lane[k]);
         }
@@ -387,6 +392,25 @@ mod tests {
                 assert_eq!(on, [vec![0, 1], vec![2]], "{}", o.lines.join("\n"));
                 o.undo()
             });
+            tests::settle(&view, cx);
+        }
+    }
+
+    // a video dropped after a title in the stack is drawn over it, so it goes on the track above it, and a title that
+    // comes after the video stays on top, also when the project is opened again
+    #[gpui::test]
+    fn titles_and_videos_lie_as_drawn(cx: &mut TestAppContext) {
+        let src = "stack(\n  color('#111').for(1),\n  text('hi').for(3),\n)";
+        let (view, cx) = open(cx, "tracks-drawn", src);
+        let on = |cx: &mut VisualTestContext| view.update(cx, |o, _| o.tracks.on(&o.tl.clips, 30.));
+        assert_eq!(on(cx), [0, 1]);
+        for (line, want) in [(3, vec![0, 1, 2]), (2, vec![0, 1, 2]), (1, vec![0, 1, 2])] {
+            view.update(cx, |o, _| o.change(|o| o.lines.insert(line, "  video('a.mp4').at(0.5),".into())));
+            tests::settle(&view, cx);
+            assert_eq!(on(cx), want, "{line}");
+            view.update(cx, |o, _| o.tracks = Default::default());
+            assert_eq!(on(cx), want, "{line}");
+            view.update(cx, |o, _| o.undo());
             tests::settle(&view, cx);
         }
     }

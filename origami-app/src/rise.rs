@@ -4,7 +4,7 @@ use crate::{
     mouse::Grab,
     ripple::kin,
     site::{args, blank, lists, word},
-    tracks::{clash, footage},
+    tracks::{clash, footage, pictured},
 };
 use gpui::Context;
 use origami_engine::footprint;
@@ -157,6 +157,17 @@ fn turned(lines: &[String], nth: usize, from: usize, to: usize) -> Option<Vec<St
     Some(moved(&text, &code, &args, from, to).split('\n').map(String::from).collect())
 }
 
+fn reason(x: &Clip, other: Option<&Clip>, up: bool) -> String {
+    match other {
+        _ if !pictured(x) => "sounds take the lowest free track".into(),
+        Some(o) if !footage(x) && !footage(o) => "titles and shapes take the lowest free track among themselves".into(),
+        Some(o) if !up => format!("{0} is there at that time, drag {0} up to put it on top", o.name()),
+        Some(o) => format!("{} is there at that time, drag it further up", o.name()),
+        _ if up => "a higher track needs a clip under it at that time".into(),
+        _ => "there is no lower track for it".into(),
+    }
+}
+
 pub struct Lift {
     i: usize,
     under: Vec<usize>,
@@ -178,13 +189,14 @@ impl Origami {
     pub fn rise(&mut self) -> Option<u32> {
         let Some((Grab::Move, c, ..)) = &self.drag else { return None };
         let (tl, fps, was) = (self.ahead(), self.fps(), between(c));
-        let i = tl.clips.iter().position(|o| o.z == was.z).filter(|_| self.tracks.aiming())?;
+        let goal = self.tracks.aimed_at()?;
+        let i = tl.clips.iter().position(|o| o.z == was.z)?;
         let (on, x) = (self.tracks.on(&tl.clips, fps), &tl.clips[i]);
         let meets = |j: &usize| {
             let o = &tl.clips[*j];
-            *j != i && o.video && clash([o.start, o.end], [x.start, x.end], 1. / fps - 1e-6)
+            *j != i && o.video && (footage(x) || footage(o)) && clash([o.start, o.end], [x.start, x.end], 1. / fps - 1e-6)
         };
-        let met: Vec<usize> = (0..tl.clips.len()).filter(|j| footage(x) && meets(j)).collect();
+        let met: Vec<usize> = (0..tl.clips.len()).filter(|j| x.video && meets(j)).collect();
         let under: Vec<usize> = met.iter().copied().filter(|j| on[*j] < on[i]).collect();
         let above: Vec<usize> = met.iter().copied().filter(|j| on[*j] > on[i]).collect();
         if self.risen.is_some() {
@@ -220,15 +232,19 @@ impl Origami {
                 edits: vec![],
             });
             self.checks += 1;
-        } else if self.hop.is_some_and(|h| h.2 == on[i]) {
+        } else if self.hop.is_some_and(|hop| hop.2 == on[i]) {
             let shares = |o: &&Clip| o.z != x.z && o.dissolves.iter().any(|v| x.dissolves.iter().any(|w| w.5 == v.5));
-            if let Some(o) = tl.clips.iter().find(shares) {
-                self.note = format!(
+            let there = |j: &usize| on[*j] == goal && *j != i && pictured(&tl.clips[*j]) == pictured(x);
+            let clear = |o: &Clip| !clash([o.start, o.end], [x.start, x.end], 1. / fps - 1e-6);
+            let other = (0..on.len()).filter(there).map(|j| &tl.clips[j]).find(|o| !clear(o));
+            self.note = match tl.clips.iter().find(shares) {
+                Some(o) => format!(
                     "{} and {} share a dissolve( ), which takes two tracks, so no track changed",
                     x.name(),
                     o.name()
-                );
-            }
+                ),
+                None => format!("{} kept its track: {}", x.name(), reason(x, other, goal > on[i])),
+            };
         }
         self.tracks.hold();
         Some(was.z)
@@ -518,16 +534,89 @@ mod tests {
         }
     }
 
-    // a title has only the lowest free track, so dragging it up or dragging a video over it changes nothing
+    // a video dragged over a title covers it and shows above it in the timeline, and a title dragged over a video goes
+    // back on top. A drag that cannot change the track leaves the script alone and says why
     #[gpui::test]
-    fn titles_stay_packed(cx: &mut TestAppContext) {
+    fn titles_change_track(cx: &mut TestAppContext) {
         let src = "stack(\n  video('a.mp4'),\n  text('hi').for(1),\n)";
         let (view, cx) = open(cx, "rise-title", src);
         let was = state(&view, cx);
-        drag(&view, cx, 1, 0., 1.);
+        for (z, up, why) in [
+            (1, 1., "hi kept its track: a higher track needs a clip under it"),
+            (1, -1., "hi kept its track: a is there at that time, drag a up"),
+            (0, -1., "a kept its track: there is no lower track"),
+        ] {
+            drag(&view, cx, z, 0., up);
+            assert_eq!(state(&view, cx), was);
+            view.update(cx, |o, _| assert!(o.note.starts_with(why), "{}", o.note));
+        }
+        drag(&view, cx, 0, 0., 1.);
+        let now = state(&view, cx);
+        assert_eq!(now.0, "stack(\n  text('hi').for(1),\n  video('a.mp4'),\n)");
+        assert_eq!(now.1, [(0., 0), (0., 1)]);
+        drag(&view, cx, 0, 0., 1.);
+        assert_eq!(state(&view, cx).0, src);
+        assert_eq!(state(&view, cx).1, was.1);
+    }
+
+    // a video dragged up onto the track of a picture with a colour on the track above keeps its track and names the picture, and
+    // dragged further up it lands on top
+    #[gpui::test]
+    fn a_full_track_is_named(cx: &mut TestAppContext) {
+        let src = "stack(\n  video('a.mp4'),\n  image('p.png').for(2),\n  color('#111').for(2),\n)";
+        let (view, cx) = open(cx, "rise-full", "stack(video('a.mp4'))");
+        let script = view.update(cx, |o, _| o.script.clone());
+        tests::film(&script.with_file_name("p.png"), "color=blue:s=64x36", &["-frames:v", "1"]);
+        view.update(cx, |o, _| o.change(|o| o.lines = src.lines().map(String::from).collect()));
+        tests::settle(&view, cx);
+        let was = state(&view, cx);
+        drag(&view, cx, 0, 0., 1.);
         assert_eq!(state(&view, cx), was);
+        view.update(cx, |o, _| {
+            assert!(o.note.ends_with("p is there at that time, drag it further up"), "{}", o.note)
+        });
         drag(&view, cx, 0, 0., 2.);
-        assert_eq!(state(&view, cx), was);
+        assert_eq!(
+            state(&view, cx).0,
+            "stack(\n  image('p.png').for(2),\n  color('#111').for(2),\n  video('a.mp4'),\n)"
+        );
+    }
+
+    // a merged group dragged over a video leaves no empty track behind, also after a later edit
+    #[gpui::test]
+    fn merged_groups_close_their_track(cx: &mut TestAppContext) {
+        let src = "stack(\n  color('#111').for(6),\n  stack(\n    text('m').for(2),\n    text('q').for(2),\n  ).merge().at(1),\n  video('a.mp4').at(1.5),\n)";
+        let (view, cx) = open(cx, "rise-merged", src);
+        drag(&view, cx, 1, 0., 2.);
+        for _ in 0..2 {
+            view.update(cx, |o, _| {
+                let mut on = o.tracks.on(&o.tl.clips, 30.);
+                assert_eq!(o.tl.clips[1].kind, origami_lang::Kind::Video, "{}", o.note);
+                assert!(on[1] < on[2], "{on:?}");
+                on.sort();
+                assert_eq!(on, [0, 1, 2, 3, 4]);
+                o.change(|o| o.lines.push("// note".into()));
+            });
+            tests::settle(&view, cx);
+        }
+    }
+
+    // the two clips of a dissolve, a sound and two titles that overlap keep their tracks and say why
+    #[gpui::test]
+    fn refused_drags_say_why(cx: &mut TestAppContext) {
+        let src = "stack(\n  cat(\n    video('a.mp4').trim(0, 1),\n    dissolve(0.5),\n    video('a.mp4').trim(1, 2),\n  ),\n  sound('voice.wav'),\n  text('b').for(2).at(5),\n  text('c').for(2).at(6),\n)";
+        let (view, cx) = open(cx, "rise-why", src);
+        let seen = |cx: &mut VisualTestContext| view.update(cx, |o, _| (o.lines.join("\n"), o.tracks.on(&o.tl.clips, 30.)));
+        let was = seen(cx);
+        for (z, up, why) in [
+            (1, -1., "share a dissolve"),
+            (2, -1., "sounds take"),
+            (4, -1., "titles and shapes take"),
+        ] {
+            drag(&view, cx, z, 0., up);
+            assert_eq!(seen(cx), was, "{z}");
+            view.update(cx, |o, _| assert!(o.note.contains(why), "{z} {}", o.note));
+        }
     }
 
     // a video goes over a cat( ) in the same stack and under one named by a const on a single line, while a clip
@@ -577,7 +666,7 @@ mod tests {
                 view.update(cx, |o, _| assert!(o.tracks.lay(&o.ahead().clips, &[], [].iter(), 30.)[0].len() > 1));
                 laid += tests::spent() - from;
             }
-            assert_eq!(view.update(cx, |o, _| o.tracks.aiming()), up != 0.);
+            assert_eq!(view.update(cx, |o, _| o.tracks.aimed_at().is_some()), up != 0.);
             cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
             tests::settle(&view, cx);
             view.update(cx, |o, _| o.undo());
