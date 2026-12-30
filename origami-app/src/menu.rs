@@ -400,6 +400,7 @@ impl Origami {
                         }
                     }))
                     .on_action(cx.listener(|this, _: &History, _, cx| {
+                        this.menu = "";
                         this.history(Some(0));
                         cx.notify();
                     }))

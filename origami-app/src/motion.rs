@@ -898,7 +898,7 @@ impl Origami {
         }
         self.sift.0.clear();
         let at = self.shelf().iter().position(|n| stem(n) == self.faced(row)).unwrap_or(0);
-        (self.menu, self.sift.1) = ("font", at.saturating_sub(3) as f32);
+        (self.menu, self.sift.1, self.sift.2) = ("font", at.saturating_sub(3) as f32, false);
     }
 
     pub fn face(&mut self, row: usize, name: &str) {

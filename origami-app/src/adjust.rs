@@ -1,27 +1,32 @@
 use crate::{
     Origami,
     clip::{cut, short, takes},
-    feel::{group, press},
+    feel::{ENTER, enter, group, press},
     later::Act,
     motion::{Entry, Pull},
     mouse::Grab,
+    prefs::Prefs,
     scene::typing,
     several::mark,
     ship::button,
     site::{bred, every, outer, without},
     tune::{told, tuned},
-    view::{BAR, BG, BLUE, BORDER, DIM, MUTED, PANEL, TEXT},
+    view::{self, BAR, BG, BLUE, BORDER, DIM, MUTED, PANEL, TEXT},
     windows::label,
 };
-use gpui::{Context, Div, FontWeight, MouseButton, MouseDownEvent, SharedString, Stateful, div, prelude::*, px, rgb};
-use origami_lang::{Clip, Grade, Kind, Timeline, Val};
-use std::{ops::Range, rc::Rc, sync::Arc, time::Instant};
+use gpui::{
+    Anchored, AnyElement, Context, Corner, Div, FontWeight, MouseButton, MouseDownEvent, SharedString, Stateful, Window, anchored,
+    deferred, div, prelude::*, px, rgb, rgba,
+};
+use origami_lang::{Clip, Fx, Grade, Kind, Timeline, Val};
+use std::{collections::BTreeMap, ops::Range, rc::Rc, sync::Arc, time::Instant};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Look {
     Percent,
     Times,
     Plain,
+    Adds,
     Switch,
     Fit,
 }
@@ -60,7 +65,17 @@ fn dye(c: &Clip, f: fn(&Grade) -> f64, rest: f64) -> f64 {
     c.grade.as_ref().map_or(rest, f)
 }
 
-const ROWS: [Row; 10] = [
+fn blurred(c: &Clip) -> f64 {
+    let by = c.fx.iter().map(|f| match f {
+        Fx::Blur(Val::Fixed(v)) => v.max(0.),
+        Fx::Blur(_) => f64::NAN,
+        _ => 0.,
+    });
+    by.sum()
+}
+
+const ADDED: &str = "Added by you";
+const ROWS: [Row; 17] = [
     row("Size", "In the frame", "scale", (0., 1.), 0., Look::Fit, grown),
     row("Sound", "Volume", "volume", (0., 2.), 1., Look::Percent, |c| c.gain),
     row("Sound", "Mute", "mute", (0., 1.), 0., Look::Switch, |c| (c.gain == 0.) as u8 as f64),
@@ -81,6 +96,25 @@ const ROWS: [Row; 10] = [
         dye(c, |g| g.temperature, 0.)
     }),
     row("Colour", "Tint", "tint", (-100., 100.), 0., Look::Plain, |c| dye(c, |g| g.tint, 0.)),
+    row(ADDED, "Blur", "blur", (0., 30.), 0., Look::Adds, blurred),
+    row(ADDED, "Vibrance", "vibrance", (-100., 100.), 0., Look::Plain, |c| {
+        dye(c, |g| g.vibrance, 0.)
+    }),
+    row(ADDED, "Highlights", "highlights", (-100., 100.), 0., Look::Plain, |c| {
+        dye(c, |g| g.highlights, 0.)
+    }),
+    row(ADDED, "Shadows", "shadows", (-100., 100.), 0., Look::Plain, |c| {
+        dye(c, |g| g.shadows, 0.)
+    }),
+    row(ADDED, "Whites", "whites", (-100., 100.), 0., Look::Plain, |c| {
+        dye(c, |g| g.whites, 0.)
+    }),
+    row(ADDED, "Blacks", "blacks", (-100., 100.), 0., Look::Plain, |c| {
+        dye(c, |g| g.blacks, 0.)
+    }),
+    row(ADDED, "Faded film", "fadedFilm", (0., 100.), 0., Look::Plain, |c| {
+        dye(c, |g| g.faded_film, 0.)
+    }),
 ];
 const SHAPES: [(&str, u32, u32); 4] = [("16:9", 16, 9), ("9:16", 9, 16), ("1:1", 1, 1), ("4:5", 4, 5)];
 const SIZES: [(&str, u32); 3] = [("720p", 720), ("1080p", 1080), ("4K", 2160)];
@@ -88,6 +122,7 @@ const RATES: [u32; 4] = [24, 25, 30, 60];
 
 pub type Sets = Vec<(usize, Option<f64>)>;
 pub type Seen = Vec<(usize, Vec<Result<f64, String>>)>;
+pub type Dials = (((Vec<u32>, BTreeMap<String, bool>), u64, usize, bool), Rc<Seen>);
 type Edit = (usize, usize, Option<String>);
 
 struct Site {
@@ -126,7 +161,28 @@ fn even(v: f64) -> u32 {
     (v / 2.).round() as u32 * 2
 }
 
+fn has(text: &str, homes: &[Range<usize>], call: &str) -> bool {
+    homes.iter().any(|r| outer(&text[r.clone()], call).is_some())
+}
+
 impl Row {
+    fn kind(&self) -> &'static str {
+        match self.section {
+            ADDED if self.look == Look::Adds => "Effect",
+            ADDED => "Colour",
+            section => section,
+        }
+    }
+
+    fn widest(&self) -> (f64, f64) {
+        match self.look {
+            Look::Percent => (0., 1000.),
+            Look::Times => (0.001, 1000.),
+            Look::Adds => (0., 16384.),
+            _ => self.span,
+        }
+    }
+
     fn part(&self, v: f64) -> f64 {
         let (lo, hi) = self.span;
         let part = match self.look {
@@ -153,11 +209,7 @@ impl Row {
     }
 
     fn typed(&self, v: f64) -> f64 {
-        let (lo, hi) = match self.look {
-            Look::Percent => (0., 1000.),
-            Look::Times => (0.001, 1000.),
-            _ => self.span,
-        };
+        let (lo, hi) = self.widest();
         (v / self.unit().0).clamp(lo, hi)
     }
 
@@ -202,6 +254,7 @@ impl Origami {
     fn subjects(&self) -> Vec<Clip> {
         let hand = self.hand.as_ref().and_then(|h| h.held.as_ref());
         let held = hand.or(self.entry.as_ref().and_then(|e| e.held.as_ref()));
+        let held = held.or(self.seekers.as_ref().filter(|_| self.menu == "control"));
         held.and_then(|h| self.regained(h).ok()).unwrap_or_else(|| self.outlined())
     }
 
@@ -323,16 +376,16 @@ impl Origami {
                 site.now = if silent { 0. } else { return Err(far) };
             }
             Look::Switch => {}
-            Look::Plain => {
+            Look::Plain | Look::Adds => {
                 let bred = bred(text, &item, row.call);
                 let twice = site.own.as_ref().is_some_and(|own| {
                     let head = item.start..own.start - row.call.len() - 2;
                     find(&head, row.call).is_some()
                 });
-                let seen = if site.own.is_none() && bred {
-                    live
-                } else {
-                    was.clamp(row.span.0, row.span.1)
+                let (shared, (lo, hi)) = (site.own.is_none() && bred, row.widest());
+                let seen = match row.look {
+                    Look::Plain if shared => live,
+                    _ => was.clamp(lo, hi),
                 };
                 if (seen - live).abs() > 1e-6 {
                     return Err(far);
@@ -355,7 +408,7 @@ impl Origami {
         for (c, sets) in all {
             for (row, want) in sets.iter().map(|(i, want)| (&ROWS[*i], want)) {
                 let site = match self.stance(c, &text, row) {
-                    Err(_) if want.is_none() && !self.calls(c, &text, row) => continue,
+                    Err(_) if want.is_none() && !has(&text, &self.homes(c, &text), row.call) => continue,
                     site => site?,
                 };
                 let want = match (want, self.cover(c)) {
@@ -402,13 +455,67 @@ impl Origami {
         self.revise(all.iter().map(|(c, sets)| (*c, sets)))
     }
 
-    fn calls(&self, c: &Clip, text: &str, row: &Row) -> bool {
-        self.seats(c, text).is_ok_and(|(item, made)| {
-            [Some(item), made]
-                .into_iter()
-                .flatten()
-                .any(|r| outer(&text[r], row.call).is_some())
-        })
+    fn homes(&self, c: &Clip, text: &str) -> Vec<Range<usize>> {
+        let seats = self.seats(c, text).ok();
+        seats.into_iter().flat_map(|(item, made)| [Some(item), made]).flatten().collect()
+    }
+
+    fn worn(&self, row: &Row) -> bool {
+        self.prefs.controls.get(row.call).copied().unwrap_or(row.section != ADDED)
+    }
+
+    fn prefer(&mut self, change: impl FnOnce(&mut BTreeMap<String, bool>)) {
+        let mut disk = Prefs::disk().unwrap_or(self.prefs.clone());
+        change(&mut disk.controls);
+        disk.save();
+        self.prefs.controls = disk.controls;
+    }
+
+    fn wear(&mut self, i: usize, on: bool) {
+        let row = &ROWS[i];
+        self.prefer(|all| match on == (row.section != ADDED) {
+            true => drop(all.remove(row.call)),
+            false => drop(all.insert(row.call.into(), on)),
+        });
+        if !on && self.seen(&self.subjects()).iter().any(|r| r.0 == i) {
+            self.note = format!("{} still shows for this clip, because the script uses it", row.name);
+        }
+    }
+
+    fn addable(&self, want: &str) -> Vec<usize> {
+        let (all, want) = (self.subjects(), want.to_lowercase());
+        let shown = self.seen(&all);
+        let free = |i: usize| all.iter().all(|c| self.fits(&ROWS[i], c)) && shown.iter().all(|r| r.0 != i);
+        let added = |i: &usize| ROWS[*i].section != ADDED;
+        let mut out: Vec<usize> = (0..ROWS.len())
+            .filter(|i| free(*i) && ROWS[*i].name.to_lowercase().contains(&want))
+            .collect();
+        out.sort_by_key(added);
+        out
+    }
+
+    pub fn sought(&mut self, k: &str) -> bool {
+        if self.menu != "control" {
+            return false;
+        }
+        let found = self.addable(&self.sift.0);
+        let at = self.sift.1 as usize;
+        match k {
+            "up" | "down" => {
+                let to = if k == "up" { at.saturating_sub(1) } else { at + 1 }.min(found.len().saturating_sub(1));
+                self.sift.1 = to as f32;
+                self.reel.scroll_to_item(to);
+            }
+            "escape" => self.menu = "",
+            "enter" => {
+                if let Some(i) = found.get(at) {
+                    self.wear(*i, true);
+                    self.menu = "";
+                }
+            }
+            _ => self.sieve(k),
+        }
+        true
     }
 
     fn latch(&mut self) {
@@ -438,7 +545,15 @@ impl Origami {
         if self.behind() {
             return self.note = self.unread("adjust");
         }
-        match self.revise(all.iter().map(|c| (c, &sets))) {
+        let text = self.lines.join("\n");
+        let taken = |row: usize| all.iter().find_map(|c| self.stance(c, &text, &ROWS[row]).err());
+        let stuck = || sets.iter().filter(|s| s.1.is_none()).find_map(|s| taken(s.0));
+        let made = self.revise(all.iter().map(|c| (c, &sets)));
+        let made = made.and_then(|lines| match lines == self.lines {
+            true => stuck().map_or(Ok(lines), Err),
+            false => Ok(lines),
+        });
+        match made {
             Ok(lines) => {
                 let hush = self.unmuting(&all, &sets);
                 if lines == self.lines {
@@ -522,7 +637,12 @@ impl Origami {
 
     fn seen(&self, all: &[Clip]) -> Rc<Seen> {
         let picked: Vec<u32> = all.iter().map(|c| c.z).collect();
-        let key = (picked, mark(&self.lines), Arc::as_ptr(&self.tl) as usize, self.dirty);
+        let key = (
+            (picked, self.prefs.controls.clone()),
+            mark(&self.lines),
+            Arc::as_ptr(&self.tl) as usize,
+            self.dirty,
+        );
         let mut kept = self.dials.borrow_mut();
         let late = self.reading || self.behind() || self.hand.is_some();
         if kept.0 == key || late && kept.0.0 == key.0 {
@@ -541,7 +661,20 @@ impl Origami {
                 _ => now,
             })
         };
-        let rows = ROWS.iter().enumerate().filter(|(_, r)| all.iter().all(|c| self.fits(r, c)));
+        let homes: Vec<_> = all.iter().map(|c| self.homes(c, &text)).collect();
+        let used = |row: &Row| {
+            all.iter().zip(&homes).any(|(c, homes)| {
+                let live = (row.now)(c);
+                has(&text, homes, row.call)
+                    || match row.call {
+                        "volume" => live != 0. && live != 1.,
+                        "mute" => live != 0. && !has(&text, homes, "volume"),
+                        _ => live != row.start(),
+                    }
+            })
+        };
+        let fit = |r: &Row| all.iter().all(|c| self.fits(r, c)) && (self.worn(r) || used(r));
+        let rows = ROWS.iter().enumerate().filter(|(_, r)| fit(r));
         let rows = rows.map(|(i, r)| (i, all.iter().map(|c| value(c, r)).collect()));
         *kept = (key, Rc::new(rows.collect()));
         kept.1.clone()
@@ -731,13 +864,24 @@ impl Origami {
             Look::Switch | Look::Fit => self.choice(i, all, cx),
             _ => self.slider(i, all, (self.side - 41. - label - 80.).max(24.), cx),
         };
+        let ask = || {
+            Self::touch(cx, move |this, e: &MouseDownEvent, _, _| {
+                (this.menu, this.pin, this.about) = ("control-menu", e.position, i);
+            })
+        };
         let line = div().h(px(34.)).flex().flex_none().items_center();
         let line = line
+            .debug_selector(|| format!("adjust-{}-row", row.call))
+            .on_mouse_down(MouseButton::Right, ask())
             .child(div().w(px(label)).flex_none().text_color(rgb(MUTED)).child(row.name))
             .child(control);
         line.when_some(held, |d, why| {
-            let tell = Self::touch(cx, move |this, _, _, _| this.note = why.clone());
+            let tell = Self::touch(cx, move |this, _, _, _| {
+                this.lull();
+                this.note = why.clone();
+            });
             let cover = div().absolute().inset_0().occlude().on_mouse_down(MouseButton::Left, tell);
+            let cover = cover.on_mouse_down(MouseButton::Right, ask());
             d.relative()
                 .opacity(0.5)
                 .child(cover.debug_selector(|| format!("adjust-{}-held", row.call)))
@@ -766,9 +910,12 @@ impl Origami {
             let pulled = self.pulled(*i, all);
             out.push(self.control(*i, pulled.as_ref().unwrap_or(values), cx));
         }
-        if last == "Colour" {
+        let tinted = rows.iter().any(|(i, _)| ROWS[*i].kind() == "Colour");
+        let more = !self.addable("").is_empty();
+        let small = |label: &'static str| button(label, false).h(px(28.)).px(px(12.));
+        let mut line = div().relative().mt(px(12.)).flex().flex_none().flex_wrap().gap(px(10.));
+        if tinted {
             let (held, seen) = (self.holding(), all.to_vec());
-            let small = |label: &'static str| button(label, false).h(px(28.)).px(px(12.));
             let hold = small("Hold to see before")
                 .debug_selector(|| "adjust-before".into())
                 .when(self.before.is_some(), |d| d.bg(rgb(BAR)))
@@ -776,22 +923,102 @@ impl Origami {
             let reset = small("Reset colour").debug_selector(|| "adjust-reset".into()).on_mouse_down(
                 MouseButton::Left,
                 Self::touch(cx, move |this, _, _, _| {
-                    let shown = ROWS.iter().enumerate().filter(|(_, r)| r.section == "Colour");
+                    let shown = ROWS.iter().enumerate().filter(|(_, r)| r.kind() == "Colour");
                     this.dictate(held.clone(), shown.map(|(i, _)| (i, None)).collect());
                 }),
             );
-            out.push(
-                div()
-                    .mt(px(12.))
-                    .flex()
-                    .flex_none()
-                    .flex_wrap()
-                    .gap(px(10.))
-                    .child(hold)
-                    .child(reset),
-            );
+            line = line.child(hold).child(reset);
         }
+        if more {
+            let add = small("+ Add control").debug_selector(|| "adjust-add".into()).on_mouse_down(
+                MouseButton::Left,
+                Self::touch(cx, |this, _, _, _| {
+                    if this.shut != "control" {
+                        (this.menu, this.sift, this.seekers) = ("control", Default::default(), this.holding());
+                        this.reel.scroll_to_item(0);
+                    }
+                }),
+            );
+            let list = (self.menu == "control").then(|| deferred(self.finder(cx)));
+            line = line
+                .child(add.border_dashed().text_color(rgb(MUTED)))
+                .child(div().absolute().top(px(2.)).right(px(20.)).children(list));
+        }
+        out.extend((tinted || more).then_some(line));
         out
+    }
+
+    pub fn wanted(&self) -> Div {
+        let line = div().border_r_1().border_color(rgb(TEXT)).child(self.sift.0.clone());
+        line.when(self.sift.2, |d| d.bg(rgba(BLUE << 8 | 0x66)))
+    }
+
+    fn finder(&self, cx: &Context<Self>) -> Anchored {
+        let want = &self.sift.0;
+        let find = div().h(px(26.)).mb(px(6.)).px(px(8.)).flex().flex_none().items_center();
+        let find = find
+            .rounded(px(4.))
+            .bg(rgb(BG))
+            .border_1()
+            .border_color(rgb(BLUE))
+            .cursor_text()
+            .child(match want.is_empty() {
+                true => div().text_color(rgb(DIM)).child("Search controls"),
+                false => self.wanted(),
+            });
+        let items = self.addable(want).into_iter().enumerate().map(|(n, i)| {
+            let row = &ROWS[i];
+            press(div(), SharedString::from(row.call))
+                .debug_selector(|| format!("add-{}", row.call))
+                .h(px(26.))
+                .px(px(8.))
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_between()
+                .rounded(px(4.))
+                .cursor_pointer()
+                .when(n == self.sift.1 as usize, |d| d.bg(rgb(BAR)))
+                .child(row.name)
+                .child(div().text_color(rgb(DIM)).child(row.kind()))
+                .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                    if this.sift.1 != n as f32 {
+                        this.sift.1 = n as f32;
+                        cx.notify();
+                    }
+                }))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    Self::touch(cx, move |this, _, _, _| {
+                        this.lull();
+                        this.wear(i, true);
+                    }),
+                )
+        });
+        let room = self.prefs.window.1 - 62.;
+        let shelf = div().id("found").max_h(px(room)).flex().flex_col().overflow_y_scroll();
+        let items = shelf.track_scroll(&self.reel).children(items);
+        let list = view::card().occlude().w(px(299.)).p(px(6.)).flex().flex_col().text_color(rgb(TEXT));
+        let list = list.debug_selector(|| "controls".into()).child(find).child(items);
+        anchored()
+            .anchor(Corner::BottomRight)
+            .snap_to_window_with_margin(px(8.))
+            .child(enter(list, "control", ENTER, true))
+    }
+
+    pub fn hiding(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let row = ROWS.get(self.about).filter(|_| self.menu == "control-menu")?;
+        let hide = self.tool(format!("Hide {}", row.name), cx, |this, _, _| this.wear(this.about, false));
+        let back = self.tool("Restore defaults", cx, |this, _, _| this.prefer(BTreeMap::clear));
+        let items = vec![
+            hide.text_color(rgb(TEXT)).debug_selector(|| "control-hide".into()),
+            div().id("rule").h(px(1.)).my_1().bg(rgb(BORDER)),
+            back.text_color(rgb(TEXT)).debug_selector(|| "control-restore".into()),
+        ];
+        let (w, h) = (f32::from(window.viewport_size().width), f32::from(window.viewport_size().height));
+        let (x, y) = (f32::from(self.pin.x).min(w - 218.), f32::from(self.pin.y).min(h - 80.));
+        let list = Self::list(items).w(px(210.)).left(px(x)).top(px(y)).bottom_auto();
+        Some(enter(list, "control-menu", ENTER, true))
     }
 
     fn card(&self, n: usize, on: bool, cx: &Context<Self>) -> Stateful<Div> {
@@ -864,7 +1091,8 @@ impl Origami {
 
     pub fn adjuster(&self, cx: &Context<Self>) -> Option<Stateful<Div>> {
         let bare = self.tl.clips.is_empty();
-        let whole = self.whole || self.unpicked || bare;
+        let seeking = self.menu == "control";
+        let whole = (self.whole || self.unpicked || bare) && !seeking;
         let all = self.adjust.then(|| if whole { vec![] } else { self.subjects() })?;
         let side = ["Clip", "Project"].iter().enumerate().map(|(n, name)| {
             let turn = Self::touch(cx, move |this, _, _, _| {
@@ -891,7 +1119,7 @@ impl Origami {
             .child(div().flex_none().text_color(rgb(DIM)).child(long));
         let body = match &all[..] {
             [] if whole => self.framing(cx),
-            [] => vec![],
+            [] if !seeking => vec![],
             all => self.clipped(all, cx),
         };
         let pane = div().id("adjust").debug_selector(|| "adjust".into()).flex_1().min_h_0();
@@ -1037,6 +1265,8 @@ mod tests {
                 ("reverse", 1.),
                 ("exposure", 0.4),
                 ("saturation", 130.),
+                ("blur", 6.),
+                ("highlights", -40.),
             ] {
                 reset(&view, cx, &src, &[z]);
                 let values = |cx: &mut VisualTestContext| {
@@ -1073,6 +1303,30 @@ mod tests {
     fn other_values_are_left_alone(cx: &mut TestAppContext) {
         let (view, cx) = open(cx, "held", "color(\"#000\").for(1)");
         for (layout, call, name, says) in [
+            (
+                "cat(\n  video(\"v.mp4\").blur(keys([0, 1], [1, 2])),\n)",
+                "blur",
+                "adjust-blur-held",
+                "plain number",
+            ),
+            (
+                "cat(\n  video(\"v.mp4\").blur(2),\n).blur(3)",
+                "blur",
+                "adjust-blur-held",
+                "somewhere else",
+            ),
+            (
+                "const v = video(\"v.mp4\").blur(3)\ncat(\n  v.trim(0, 1),\n  v.trim(1, 2),\n)",
+                "blur",
+                "adjust-blur-held",
+                "somewhere else",
+            ),
+            (
+                "cat(\n  video(\"v.mp4\"),\n).highlights(20)",
+                "highlights",
+                "adjust-highlights-held",
+                "somewhere else",
+            ),
             (
                 "const k = 0.5\ncat(\n  video(\"v.mp4\").volume(k),\n)",
                 "volume",
@@ -1213,10 +1467,10 @@ mod tests {
     }
 
     // while the button is held the picture has no colour changes and the script, undo and the file stay as they are;
-    // reset takes away the five colour calls and nothing else, in one step
+    // reset takes away the colour calls that have a control and nothing else, in one step
     #[gpui::test]
     fn colour_before_and_reset(cx: &mut TestAppContext) {
-        let src = "cat(\n  video(\"v.mp4\").exposure(2).tint(40).vibrance(9).saturation(0),\n)";
+        let src = "cat(\n  video(\"v.mp4\").exposure(2).tint(40).tintBalance(9).vibrance(9).sharpen(4).blur(2).saturation(0),\n)";
         let (view, cx) = open(cx, "before", src);
         reset(&view, cx, src, &[0]);
         let ink = |cx: &mut VisualTestContext| {
@@ -1240,7 +1494,10 @@ mod tests {
         click(cx, spot, 1);
         rest(&view, cx);
         let (text, steps, _) = said(&view, cx);
-        assert_eq!((text.as_str(), steps), ("cat(\n  video(\"v.mp4\").vibrance(9),\n)", 1));
+        assert_eq!(
+            (text.as_str(), steps),
+            ("cat(\n  video(\"v.mp4\").tintBalance(9).sharpen(4).blur(2),\n)", 1)
+        );
     }
 
     // the tab shows the outlined clip, and with none outlined it sets the project's shape, size and speed in settings, each in one undo step, and says
@@ -1636,5 +1893,278 @@ mod tests {
         at(cx, "adjust-volume");
         cx.simulate_keystrokes("escape");
         assert!(view.update(cx, |o, _| !o.adjust));
+    }
+
+    fn calls(view: &Entity<Origami>, cx: &mut VisualTestContext) -> Vec<&'static str> {
+        view.update(cx, |o, _| o.seen(&o.subjects()).iter().map(|r| ROWS[r.0].call).collect())
+    }
+
+    const FIRST: [&str; 9] = [
+        "volume",
+        "mute",
+        "speed",
+        "reverse",
+        "exposure",
+        "contrast",
+        "saturation",
+        "temperature",
+        "tint",
+    ];
+
+    // a control picked from the list with the keys or the mouse stays in the tab and works like the others, a hidden one
+    // goes to the list, the script never changes from it, and Restore defaults brings the first set back
+    #[gpui::test]
+    fn the_tab_is_yours(cx: &mut TestAppContext) {
+        let src = "settings({ size: [128, 72] })\ncat(\n  video(\"v.mp4\"),\n  video(\"v.mp4\"),\n)";
+        let (view, cx) = open(cx, "yours", src);
+        reset(&view, cx, src, &[0]);
+        let offers = |cx: &mut VisualTestContext| {
+            let named = |i: usize| (ROWS[i].name, ROWS[i].kind());
+            view.update(cx, |o, _| o.addable(&o.sift.0).into_iter().map(named).collect::<Vec<_>>())
+        };
+        let press = |cx: &mut VisualTestContext, name: &'static str| {
+            let spot = at(cx, name).center();
+            click(cx, spot, 1);
+            rest(&view, cx);
+        };
+        let menu = |cx: &mut VisualTestContext| view.update(cx, |o, _| o.menu);
+        press(cx, "adjust-add");
+        let drawn = [
+            ("Blur", "Effect"),
+            ("Vibrance", "Colour"),
+            ("Highlights", "Colour"),
+            ("Shadows", "Colour"),
+            ("Whites", "Colour"),
+            ("Blacks", "Colour"),
+            ("Faded film", "Colour"),
+        ];
+        assert_eq!((offers(cx), menu(cx)), (drawn.to_vec(), "control"));
+        let list = at(cx, "controls");
+        assert!(list.top() > px(0.) && list.left() > px(0.), "{list:?}");
+        press(cx, "adjust-add");
+        assert_eq!(menu(cx), "");
+        press(cx, "adjust-add");
+        cx.simulate_keystrokes("s h a escape");
+        assert_eq!((menu(cx), calls(&view, cx)), ("", FIRST.to_vec()));
+        press(cx, "adjust-add");
+        cx.simulate_keystrokes("h");
+        assert_eq!(offers(cx), [("Highlights", "Colour"), ("Shadows", "Colour"), ("Whites", "Colour")]);
+        cx.simulate_keystrokes("down down down up enter");
+        rest(&view, cx);
+        assert_eq!((menu(cx), calls(&view, cx)[9..].to_vec()), ("", vec!["shadows"]));
+        press(cx, "adjust-add");
+        assert_eq!(offers(cx).len(), 6);
+        press(cx, "add-blur");
+        assert_eq!((menu(cx), calls(&view, cx)[9..].to_vec()), ("", vec!["blur", "shadows"]));
+        assert_eq!((said(&view, cx).0, said(&view, cx).1), (src.into(), 0));
+        reset(&view, cx, src, &[0, 1]);
+        press(cx, "adjust-blur-value");
+        cx.simulate_keystrokes("4 0 enter");
+        rest(&view, cx);
+        let (text, steps, note) = said(&view, cx);
+        assert_eq!((text.matches(".blur(40)").count(), steps), (2, 1), "{note}");
+        reset(&view, cx, src, &[0]);
+        drag(&view, cx, "adjust-shadows", &[0.1, 0.25]);
+        assert!(said(&view, cx).0.contains(".shadows(50)") && said(&view, cx).1 == 1);
+        let ask = |cx: &mut VisualTestContext, name: &'static str| {
+            let spot = at(cx, name).center();
+            cx.simulate_mouse_down(spot, MouseButton::Right, Modifiers::default());
+            cx.simulate_mouse_up(spot, MouseButton::Right, Modifiers::default());
+            cx.run_until_parked();
+        };
+        ask(cx, "adjust-shadows-row");
+        press(cx, "control-hide");
+        let note = said(&view, cx).2;
+        assert!(
+            calls(&view, cx).contains(&"shadows") && note.starts_with("Shadows still shows"),
+            "{note}"
+        );
+        reset(&view, cx, src, &[0]);
+        assert_eq!(calls(&view, cx)[9..], ["blur"]);
+        ask(cx, "adjust-mute-row");
+        press(cx, "control-hide");
+        assert!(!calls(&view, cx).contains(&"mute") && said(&view, cx).0 == src);
+        press(cx, "adjust-add");
+        assert_eq!(offers(cx).last(), Some(&("Mute", "Sound")));
+        press(cx, "add-mute");
+        assert!(calls(&view, cx).contains(&"mute"));
+        ask(cx, "adjust-tint-row");
+        press(cx, "control-restore");
+        assert_eq!((menu(cx), calls(&view, cx)), ("", FIRST.to_vec()));
+    }
+
+    // a control that is hidden or was never added shows for a clip whose script uses it, on the clip or on a group around
+    // it, and hidden sound controls are not offered for a clip without sound
+    #[gpui::test]
+    fn used_controls_show(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, "used", "color(\"#000\").for(1)");
+        view.update(cx, |o, _| {
+            for call in ["volume", "mute", "speed", "reverse", "exposure", "tint"] {
+                o.prefs.controls.insert(call.into(), false);
+            }
+        });
+        let shows = |cx: &mut VisualTestContext, item: &str, want: &[&str]| {
+            let src = format!("settings({{ size: [128, 72] }})\n{item}");
+            reset(&view, cx, &src, &[0]);
+            assert_eq!(calls(&view, cx), want, "{item}");
+        };
+        let rest = ["contrast", "saturation", "temperature"];
+        for (item, more) in [
+            ("cat(video(\"v.mp4\"))", ""),
+            ("cat(video(\"v.mp4\").volume(0.5))", "volume"),
+            ("cat(video(\"v.mp4\").volume(0))", "volume"),
+            ("cat(video(\"v.mp4\").mute())", "mute"),
+            ("cat(video(\"v.mp4\")).mute()", "mute"),
+            ("cat(video(\"v.mp4\").speed(2))", "speed"),
+            ("cat(video(\"v.mp4\").reverse())", "reverse"),
+            ("cat(video(\"v.mp4\")).exposure(1)", "exposure"),
+        ] {
+            let want: Vec<&str> = [more].into_iter().filter(|m| !m.is_empty()).chain(rest).collect();
+            shows(cx, item, &want);
+        }
+        for (item, more) in [
+            ("cat(video(\"v.mp4\").highlights(0))", "highlights"),
+            ("cat(video(\"v.mp4\").blur(2))", "blur"),
+            ("cat(video(\"v.mp4\")).fadedFilm(20)", "fadedFilm"),
+        ] {
+            shows(cx, item, &[&rest[..], &[more]].concat());
+        }
+        shows(cx, "text(\"a\").for(1)", &rest);
+        view.update(cx, |o, _| {
+            let offers: Vec<_> = o.addable("").into_iter().map(|i| ROWS[i].call).collect();
+            assert!(offers.contains(&"tint") && !offers.contains(&"volume") && !offers.contains(&"speed"));
+        });
+    }
+
+    // a choice goes into the settings file without touching what another window wrote there, and a file that cannot be
+    // read does not cost the other settings
+    #[gpui::test]
+    fn windows_share_the_choice(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, "shared", "color(\"#000\").for(1)");
+        let mut other = Prefs::default();
+        (other.tab, other.controls) = (6, [("whites".to_string(), true)].into());
+        other.save();
+        view.update(cx, |o, _| o.wear(n("blur"), true));
+        let kept = Prefs::load();
+        assert_eq!((kept.tab, kept.controls.len()), (6, 2));
+        view.update(cx, |o, cx| {
+            assert_eq!(o.prefs.controls, kept.controls);
+            other.controls.insert("mute".into(), false);
+            other.save();
+            o.woke(cx);
+            assert!(!o.worn(&ROWS[n("mute")]) && o.prefs.tab == 6);
+            fs::write(crate::prefs::file(), "{ \"tab\": ").unwrap();
+            o.wear(n("tint"), false);
+        });
+        let kept = Prefs::load();
+        assert_eq!((kept.tab, kept.controls["tint"], kept.controls["mute"]), (6, false, false));
+        fs::remove_file(crate::prefs::file()).unwrap();
+    }
+
+    // while the list has the keys no shortcut edits the project: cmd+A and cmd+V act on the search, the others do nothing,
+    // and saving still works
+    #[gpui::test]
+    fn the_search_keeps_the_shortcuts(cx: &mut TestAppContext) {
+        let src = "settings({ size: [128, 72] })\ncat(\n  video(\"v.mp4\").trim(0, 1),\n  video(\"v.mp4\").trim(1, 2),\n)";
+        let (view, cx) = open(cx, "shortcuts", src);
+        reset(&view, cx, src, &[0]);
+        view.update(cx, |o, _| o.dictate(o.holding(), vec![(n("tint"), Some(5.))]));
+        rest(&view, cx);
+        let was = said(&view, cx);
+        let find = |cx: &mut VisualTestContext| view.update(cx, |o, _| (o.menu, o.sift.0.clone(), o.sift.2));
+        let spot = at(cx, "adjust-add").center();
+        click(cx, spot, 1);
+        cx.simulate_keystrokes("s h a cmd-a");
+        assert_eq!(find(cx), ("control", "sha".into(), true));
+        cx.simulate_keystrokes("cmd-x cmd-c cmd-t cmd-d cmd-z shift-cmd-z");
+        assert_eq!((find(cx).0, said(&view, cx)), ("control", was.clone()));
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("bl".into()));
+        cx.simulate_keystrokes("cmd-v u");
+        assert_eq!(find(cx), ("control", "blu".into(), false));
+        cx.simulate_keystrokes("cmd-a backspace");
+        assert_eq!(find(cx), ("control", String::new(), false));
+        assert_eq!(said(&view, cx).0, was.0);
+        cx.simulate_keystrokes("cmd-f");
+        assert_eq!((find(cx).0, view.update(cx, |o, _| o.finding.is_some())), ("", true));
+    }
+
+    // the list and its keys stay when the playhead moves off the clip or the clip goes away
+    #[gpui::test]
+    fn the_list_outlives_its_clip(cx: &mut TestAppContext) {
+        let src = "settings({ size: [128, 72] })\nstack(\n  video(\"v.mp4\").trim(0, 1),\n  video(\"v.mp4\").trim(0, 1).at(2),\n)";
+        let (view, cx) = open(cx, "gap", src);
+        reset(&view, cx, src, &[]);
+        let spot = at(cx, "adjust-add").center();
+        click(cx, spot, 1);
+        view.update(cx, |o, cx| {
+            o.seek(1.5);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(view.update(cx, |o, _| o.subjects().len()), 1);
+        view.update(cx, |o, cx| {
+            (o.unpicked, o.tl) = (true, Default::default());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("s h backspace backspace b l");
+        let state = |cx: &mut VisualTestContext| view.update(cx, |o, _| (o.menu, o.sift.0.clone(), o.lines.join("\n"), o.past.len()));
+        assert_eq!(state(cx), ("control", "bl".into(), src.into(), 0));
+        let spot = at(cx, "add-blur").center();
+        click(cx, spot, 1);
+        assert_eq!(state(cx).0, "");
+        assert!(view.update(cx, |o, _| o.worn(&ROWS[n("blur")])));
+    }
+
+    // in a low window the list scrolls to the row the arrows are on
+    #[gpui::test]
+    fn a_long_list_scrolls(cx: &mut TestAppContext) {
+        let src = "settings({ size: [128, 72] })\ncat(\n  video(\"v.mp4\"),\n)";
+        let (view, cx) = open(cx, "low", src);
+        reset(&view, cx, src, &[0]);
+        view.update(cx, |o, _| {
+            o.prefs.controls = FIRST[..8].iter().map(|call| (call.to_string(), false)).collect();
+        });
+        cx.simulate_resize(gpui::size(px(1200.), px(330.)));
+        rest(&view, cx);
+        view.update(cx, |o, cx| {
+            o.menu = "control";
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let list = at(cx, "controls");
+        assert!(list.top() >= px(8.) && list.bottom() <= px(322.), "{list:?}");
+        for _ in 0..20 {
+            cx.simulate_keystrokes("down");
+        }
+        cx.run_until_parked();
+        let last = at(cx, "add-temperature");
+        assert!(
+            last.top() > list.top() + px(38.) && last.bottom() <= list.bottom(),
+            "{last:?} {list:?}"
+        );
+        let spot = last.center();
+        click(cx, spot, 1);
+        assert!(view.update(cx, |o, _| o.worn(&ROWS[n("temperature")])));
+    }
+
+    // Reset colour says why when the only colour is set on a group around the clip
+    #[gpui::test]
+    fn reset_names_a_group(cx: &mut TestAppContext) {
+        let src = "cat(\n  video(\"v.mp4\"),\n).tint(20)";
+        let (view, cx) = open(cx, "grouped", src);
+        reset(&view, cx, src, &[0]);
+        let spot = at(cx, "adjust-reset").center();
+        click(cx, spot, 1);
+        rest(&view, cx);
+        let (text, steps, note) = said(&view, cx);
+        assert!(
+            text == src && steps == 0 && note.contains("tint( )") && note.contains("somewhere else"),
+            "{note}"
+        );
+        reset(&view, cx, "video(\"v.mp4\")", &[0]);
+        click(cx, spot, 1);
+        rest(&view, cx);
+        assert_eq!(said(&view, cx).2, "");
     }
 }

@@ -189,11 +189,22 @@ The Adjust tab beside Assets changes the outlined clip: the one you clicked, or 
 - Click a number to type one, then press Enter. A typed volume or speed may go past the ends of the slider. Double-click a slider to put it back to its default, which takes the method out of the script.
 - One drag is one undo step.
 - Making a clip faster or slower moves no other clip in a `stack`, so a faster clip leaves a hole after it. See [Close gaps](#close-gaps).
-- Hold to see before shows the picture without the clip's colour changes for as long as you press it. Reset colour takes away the five colour values above and leaves curves, looks and other colour methods.
+- Hold to see before shows the picture without the clip's colour changes for as long as you press it. Reset colour takes away the five colour values above and the colour controls you [added](#choose-the-controls), and leaves curves, looks and other colour methods. Neither one touches Blur, which is an effect.
 - With several clips selected, a change goes to all of them in one undo step. If one cannot take it, none changes. A dash means the clips have different values.
 - A control is grey when its value is not a plain number in the script, such as `.volume(level)` or keyframes, or when it is set on a group around the clip. Click it and the status bar says why.
 
 The switch at the top goes between Clip and Project. The tab opens on Clip when a clip is outlined, and on Project when none is. Project stays there while you move the playhead, until you pick a clip. A click on an empty part of the timeline goes to Project too. That side sets the shape (16:9, 9:16, 1:1 or 4:5), the size (720p, 1080p or 4K) and the frames per second (24, 25, 30 or 60), all written in `settings(...)`. When the project has another size or speed, that is shown too. In an empty project, a size chosen here stays when you add the first video.
+
+### Choose the controls
+
+"+ Add control" below the controls of a clip opens a list you can search. Up and down move, Enter or a click adds, Esc closes. An added control goes under "Added by you".
+
+| Control | What it writes in the script |
+|---|---|
+| Blur | [`blur`](methods.html#blur), from 0 to 30 pixels. A typed number may go up to 16384 |
+| Vibrance, Highlights, Shadows, Whites, Blacks, Faded film | the [colour](color.html) method of that name |
+
+Right-click a control to hide it, which puts it in the list, or to restore the first set. Hiding a control never changes the script, and a clip whose script already uses a hidden control still shows it. The choice is kept on this Mac and used in every project.
 
 ## Code
 

@@ -59,7 +59,7 @@ mod web;
 mod windows;
 mod words;
 
-use gpui::{App, Application, Bounds, Context, FocusHandle, Keystroke, Pixels, Point, RenderImage, Window, point, px, size};
+use gpui::{App, Application, Bounds, Context, FocusHandle, Keystroke, Pixels, Point, RenderImage, ScrollHandle, Window, point, px, size};
 use image::{Frame, RgbaImage};
 use mouse::Grab;
 use origami_engine::{Film, Look, Player, Preview, film, fontless, footprint, halt, near, peaks, thumb, warm};
@@ -157,9 +157,10 @@ struct Origami {
     web: bool,
     adjust: bool,
     whole: bool,
-    dials: RefCell<((Vec<u32>, u64, usize, bool), Rc<adjust::Seen>)>,
+    dials: RefCell<adjust::Dials>,
     hand: Option<adjust::Hand>,
     hush: adjust::Hold,
+    seekers: adjust::Hold,
     before: Option<Arc<Timeline>>,
     roam: (f32, f32),
     open: Vec<u32>,
@@ -200,8 +201,10 @@ struct Origami {
     dock: f32,
     pull: Option<bool>,
     menu: &'static str,
-    sift: (String, f32),
+    sift: (String, f32, bool),
+    reel: ScrollHandle,
     pin: Point<Pixels>,
+    about: usize,
     copied: Vec<(f64, String)>,
     shut: &'static str,
     count: String,
@@ -1072,6 +1075,7 @@ fn fresh(focus: FocusHandle, recent: Vec<PathBuf>) -> Origami {
         dials: RefCell::default(),
         hand: None,
         hush: None,
+        seekers: None,
         before: None,
         roam: (0., 0.),
         open: vec![],
@@ -1112,8 +1116,10 @@ fn fresh(focus: FocusHandle, recent: Vec<PathBuf>) -> Origami {
         dock: 214.,
         pull: None,
         menu: "",
-        sift: (String::new(), 0.),
+        sift: Default::default(),
+        reel: ScrollHandle::new(),
         pin: Point::default(),
+        about: 0,
         copied: vec![],
         shut: "",
         count: String::new(),
