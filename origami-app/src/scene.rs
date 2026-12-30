@@ -57,7 +57,7 @@ pub fn lozenge(window: &mut Window, p: Point<Pixels>, r: f32, ink: u32, solid: b
     }
 }
 
-fn gem(solid: bool, ink: u32) -> Div {
+pub fn gem(solid: bool, ink: u32) -> Div {
     let draw = move |b: Bounds<Pixels>, _, window: &mut Window, _: &mut App| lozenge(window, b.center(), 4.5, ink, solid);
     div().size(px(12.)).flex_none().child(canvas(|_, _, _| (), draw).size_full())
 }

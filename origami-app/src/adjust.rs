@@ -5,11 +5,11 @@ use crate::{
     feel::{ENTER, enter, group, press},
     knob::{SMALL, ink},
     later::Act,
-    motion::{Call, Entry, Pull, literal, makes, splice, surplus, trail, written},
+    motion::{Call, Entry, Pull, literal, makes, parse, splice, split, surplus, trail, written},
     mouse::Grab,
     prefs::Prefs,
     pulse,
-    scene::{stem, title, typing},
+    scene::{gem, stem, title, typing},
     several::mark,
     ship::button,
     site::{Page, Place, blank, bred, every, outer, without},
@@ -43,6 +43,10 @@ enum Look {
     Still,
     Ink,
     Face,
+    Spot,
+    Grow,
+    Turn,
+    Clear,
 }
 
 struct Row {
@@ -97,13 +101,20 @@ fn dyed(v: f64) -> String {
 }
 
 const ADDED: &str = "Added by you";
-const ROWS: [Row; 21] = [
+const ROWS: [Row; 26] = [
     row("Text", "Font", "font", (0., 0.), 0., Look::Face, |_| 0.),
     row("Text", "Size", "size", (8., 432.), 72., Look::Still, |c| c.size),
     row("Text", "Text colour", "color", (0., 0.), -1., Look::Ink, |c| inked(&c.color)),
     row("Text", "Background", "background", (0., 0.), -1., Look::Ink, |c| {
         inked(&c.background)
     }),
+    row("Placement", "Position x", "pos", (0., 1.), 0., Look::Spot, |c| fixed(&c.pos.0)),
+    row("Placement", "Position y", "pos", (0., 1.), 0., Look::Spot, |c| fixed(&c.pos.1)),
+    row("Placement", "Scale", "scale", (0., 4.), 1., Look::Grow, grown),
+    row("Placement", "Rotation", "rotate", (-180., 180.), 0., Look::Turn, |c| {
+        still(&c.rotate)
+    }),
+    row("Placement", "Opacity", "opacity", (0., 1.), 1., Look::Clear, |c| still(&c.opacity)),
     row("Size", "In the frame", "scale", (0., 1.), 0., Look::Fit, grown),
     row("Sound", "Volume", "volume", (0., 2.), 1., Look::Percent, |c| c.gain),
     row("Sound", "Mute", "mute", (0., 1.), 0., Look::Switch, |c| (c.gain == 0.) as u8 as f64),
@@ -145,14 +156,14 @@ const ROWS: [Row; 21] = [
     }),
 ];
 const FONT: usize = 0;
-const VOLUME: usize = 5;
+const VOLUME: usize = 10;
 const FACES: usize = 8;
 const SHAPES: [(&str, u32, u32); 4] = [("16:9", 16, 9), ("9:16", 9, 16), ("1:1", 1, 1), ("4:5", 4, 5)];
 const SIZES: [(&str, u32); 3] = [("720p", 720), ("1080p", 1080), ("4K", 2160)];
 const RATES: [u32; 4] = [24, 25, 30, 60];
 
 pub type Sets = Vec<(usize, Option<f64>)>;
-pub type Seen = Vec<(usize, Vec<Result<f64, String>>)>;
+pub type Seen = Vec<(usize, Vec<Result<f64, String>>, usize)>;
 pub type Dials = (((Vec<u32>, BTreeMap<String, bool>), u64, usize, bool), Rc<Seen>);
 type Edit = (usize, usize, Option<String>);
 
@@ -166,6 +177,14 @@ pub struct Paint {
     held: Hold,
     area: Rc<Cell<Bounds<Pixels>>>,
     wet: Option<f64>,
+}
+
+struct Pose {
+    own: Option<Range<usize>>,
+    end: usize,
+    args: [String; 2],
+    now: f64,
+    bred: bool,
 }
 
 struct Site {
@@ -192,8 +211,25 @@ pub struct Hand {
     all: Vec<Clip>,
 }
 
+fn still(v: &Val) -> f64 {
+    if let Val::Fixed(v) = v { *v } else { f64::NAN }
+}
+
+fn fixed(v: &Option<Val>) -> f64 {
+    v.as_ref().map_or(0., still)
+}
+
 fn grown(c: &Clip) -> f64 {
-    if let Val::Fixed(v) = c.scale { v } else { f64::NAN }
+    still(&c.scale)
+}
+
+fn last(text: &str, item: &Range<usize>) -> usize {
+    let solid = |c: &u8| !c.is_ascii_whitespace() && *c != b',';
+    item.start + blank(&text[item.clone()]).iter().rposition(solid).map_or(0, |i| i + 1)
+}
+
+fn find(text: &str, r: &Range<usize>, op: &str) -> Option<Range<usize>> {
+    outer(&text[r.clone()], op).map(|a| r.start + a.start..r.start + a.end)
 }
 
 fn near(v: f64, places: i32) -> f64 {
@@ -224,7 +260,7 @@ pub fn units(call: &str) -> &'static [&'static str] {
 }
 
 pub fn marks(i: usize) -> &'static [&'static str] {
-    units(ROWS[i].call)
+    if ROWS[i].look == Look::Clear { &["%"] } else { units(ROWS[i].call) }
 }
 
 fn fold(text: String, mut edits: Vec<Edit>) -> Result<Vec<String>, String> {
@@ -243,9 +279,53 @@ fn fold(text: String, mut edits: Vec<Edit>) -> Result<Vec<String>, String> {
     Ok(text.split('\n').map(String::from).collect())
 }
 
+impl Pose {
+    fn edit(mut self, row: &Row, want: Option<f64>) -> Option<Edit> {
+        if want.is_some_and(|v| (v - self.now).abs() < 1e-9) {
+            return None;
+        }
+        self.args[(row.attr() == "y") as usize] = want.map_or("null".into(), |v| short(near(v, 4)));
+        let [x, y] = self.args;
+        let new = if y == "null" { x } else { format!("{x}, {y}") };
+        match self.own {
+            Some(own) if new == "null" && !self.bred => Some((own.start - 5, own.end + 1, None)),
+            Some(own) => Some((own.start, own.end, Some(new))),
+            None if want.is_none() && !self.bred => None,
+            None => Some((self.end, self.end, Some(format!(".pos({new})")))),
+        }
+    }
+}
+
 impl Row {
+    fn attr(&self) -> &'static str {
+        match self.name {
+            "Position x" => "x",
+            "Position y" => "y",
+            _ => self.call,
+        }
+    }
+
+    fn key(&self) -> &'static str {
+        if self.look == Look::Grow { "grow" } else { self.attr() }
+    }
+
     fn option(&self) -> bool {
         matches!(self.look, Look::Still | Look::Ink | Look::Face)
+    }
+
+    fn keys(&self, page: &Page, place: &Place) -> Option<usize> {
+        let (item, made) = place.as_ref().ok()?;
+        let own = find(page.text, item, self.call).or_else(|| find(page.text, made.as_ref()?, self.call))?;
+        let args = split(&page.text[own]);
+        Some(parse(args.get((self.attr() == "y") as usize)?)?.len())
+    }
+
+    fn unplain(&self, c: &Clip) -> String {
+        format!(
+            "{}( ) of {} is not written as a plain number, edit the script to change it",
+            self.call,
+            c.name()
+        )
     }
 
     fn odd(&self, c: &Clip) -> String {
@@ -275,6 +355,8 @@ impl Row {
             Look::Times => (0.001, 1000.),
             Look::Adds => (0., 16384.),
             Look::Still => (1., 1000.),
+            Look::Grow => (0.01, 16384.),
+            Look::Spot | Look::Turn => (-16384., 16384.),
             _ => self.span,
         }
     }
@@ -292,13 +374,15 @@ impl Row {
         let ((lo, hi), part) = (self.span, part.clamp(0., 1.));
         match self.look {
             Look::Times => near(lo * (hi / lo).powf(part), 2),
+            Look::Grow => near(hi * part, 2).max(self.widest().0),
             _ => near(lo + (hi - lo) * part, if hi - lo < 50. { 2 } else { 0 }),
         }
     }
 
     fn unit(&self) -> (f64, &'static str) {
         match self.look {
-            Look::Percent => (100., "%"),
+            Look::Percent | Look::Clear => (100., "%"),
+            Look::Turn => (1., "\u{b0}"),
             Look::Times => (1., "x"),
             _ => (1., ""),
         }
@@ -442,6 +526,9 @@ impl Origami {
     }
 
     fn level(&self, c: &Clip, page: &Page, code: &Code, row: &Row) -> Result<f64, String> {
+        if row.look == Look::Spot {
+            return Ok(self.pose(c, page, &code.place, row)?.now);
+        }
         if !row.option() {
             return Ok(self.stance(c, page, &code.place, row)?.now);
         }
@@ -469,6 +556,42 @@ impl Origami {
         Ok(Some((edit.0, edit.1, Some(edit.2))))
     }
 
+    fn far(&self, c: &Clip, call: &str) -> String {
+        match self.dirty {
+            true => "the code has unsaved changes, cmd+s saves them so you can use Adjust".into(),
+            false => format!("{call}( ) of {} is set somewhere else in the script, change it there", c.name()),
+        }
+    }
+
+    fn pose(&self, c: &Clip, page: &Page, place: &Place, row: &Row) -> Result<Pose, String> {
+        let (text, n) = (page.text, (row.attr() == "y") as usize);
+        let (item, made) = place.clone()?;
+        let own = find(text, &item, "pos").or_else(|| find(text, made.as_ref()?, "pos"));
+        let bred = bred(page, &item, "pos");
+        let live = [&c.pos.0, &c.pos.1].map(|v| v.as_ref().map(still));
+        let written = |own: &Range<usize>| {
+            let args = split(&text[own.clone()]);
+            let arg = |n: usize| args.get(n).map(|a| a.trim()).filter(|a| !a.is_empty());
+            [0, 1].map(|n| arg(n).unwrap_or("null").to_string())
+        };
+        let (odd, far) = (row.unplain(c), self.far(c, "pos"));
+        let free = own.is_some() || bred || live == [None; 2] || c.kind == Kind::Text && live == [None, Some(0.84)];
+        let args = match &own {
+            Some(own) => written(own),
+            None if live.iter().flatten().any(|v| v.is_nan()) => return Err(odd),
+            None => live.map(|v| v.map_or("null".into(), short)),
+        };
+        let now = match (args[n].parse::<f64>(), live[n]) {
+            (Ok(v), Some(l)) if free && (v - l).abs() < 1e-3 => v,
+            (Ok(_), _) => return Err(far),
+            _ if args[n] != "null" || args[0].ends_with(".pos") => return Err(odd),
+            (_, None) => self.centre(c, row.attr()),
+            _ => return Err(far),
+        };
+        let end = last(text, &item);
+        Ok(Pose { own, end, args, now, bred })
+    }
+
     fn stance(&self, c: &Clip, page: &Page, place: &Place, row: &Row) -> Result<Site, String> {
         let text = page.text;
         let (item, made) = place.clone()?;
@@ -481,17 +604,12 @@ impl Origami {
         let silent = row.look == Look::Percent && c.gain == 0.;
         let mut mutes: Vec<Range<usize>> = if silent { hush(&item, "mute") } else { vec![] };
         mutes.extend(made.iter().filter(|_| silent).flat_map(|m| hush(m, "mute")));
-        let find = |r: &Range<usize>, op: &str| outer(&text[r.clone()], op).map(|a| r.start + a.start..r.start + a.end);
-        let made = made.map(|m| (find(&m, row.call), m));
-        let (own, item) = match (find(&item, row.call), made) {
+        let made = made.map(|m| (find(text, &m, row.call), m));
+        let (own, item) = match (find(text, &item, row.call), made) {
             (None, Some((own, made))) if own.is_some() || row.look == Look::Fit => (own, made),
             (own, _) => (own, item),
         };
-        let (live, name) = ((row.now)(c), c.name());
-        let odd = format!(
-            "{}( ) of {name} is not written as a plain number, edit the script to change it",
-            row.call
-        );
+        let (live, odd) = ((row.now)(c), row.unplain(c));
         let was = match &own {
             Some(arg) if row.look != Look::Switch => text[arg.clone()].trim().parse::<f64>().map_err(|_| odd.clone())?,
             _ => row.start(),
@@ -499,10 +617,8 @@ impl Origami {
         if live.is_nan() {
             return Err(odd);
         }
-        let last = |c: &u8| !c.is_ascii_whitespace() && *c != b',';
-        let chain = blank(&text[item.clone()]);
         let mut site = Site {
-            end: item.start + chain.iter().rposition(last).map_or(0, |i| i + 1),
+            end: last(text, &item),
             was,
             times: 1.,
             keep: false,
@@ -510,25 +626,22 @@ impl Origami {
             own,
             mutes,
         };
-        let far = match self.dirty {
-            true => "the code has unsaved changes, cmd+s saves them so you can use Adjust".into(),
-            false => format!("{}( ) of {name} is set somewhere else in the script, change it there", row.call),
-        };
+        let far = self.far(c, row.call);
         match row.look {
             Look::Switch if row.call == "mute" && live == 1. && site.own.is_none() => {
-                let silent = find(&item, "volume").is_some_and(|a| text[a].trim().parse() == Ok(0.));
+                let silent = find(text, &item, "volume").is_some_and(|a| text[a].trim().parse() == Ok(0.));
                 site.now = if silent { 0. } else { return Err(far) };
             }
             Look::Switch => {}
-            Look::Plain | Look::Adds => {
+            Look::Plain | Look::Adds | Look::Turn => {
                 let bred = bred(page, &item, row.call);
                 let twice = site.own.as_ref().is_some_and(|own| {
                     let head = item.start..own.start - row.call.len() - 2;
-                    find(&head, row.call).is_some()
+                    find(text, &head, row.call).is_some()
                 });
                 let (shared, (lo, hi)) = (site.own.is_none() && bred, row.widest());
                 let seen = match row.look {
-                    Look::Plain if shared => live,
+                    Look::Plain | Look::Turn if shared => live,
                     _ => was.clamp(lo, hi),
                 };
                 if (seen - live).abs() > 1e-6 {
@@ -537,7 +650,8 @@ impl Origami {
                 site.keep = bred || twice;
             }
             _ => {
-                if silent && was != 0. && site.mutes.is_empty() {
+                let hidden = matches!(row.look, Look::Grow | Look::Clear) && live == 0.;
+                if (silent && site.mutes.is_empty() || hidden) && was != 0. {
                     return Err(far);
                 }
                 site.times = if was == 0. || live == 0. { 1. } else { live / was };
@@ -561,6 +675,10 @@ impl Origami {
             }
             let place = self.seats(c, &page);
             for (row, want) in rest.iter().map(|(i, want)| (&ROWS[*i], want)) {
+                if row.look == Look::Spot {
+                    edits.extend(self.pose(c, &page, &place, row)?.edit(row, *want));
+                    continue;
+                }
                 let site = match self.stance(c, &page, &place, row) {
                     Err(_) if want.is_none() && !has(&text, &homes(&place), row.call) => continue,
                     site => site?,
@@ -585,6 +703,13 @@ impl Origami {
                 if (want - site.now).abs() > 1e-9 {
                     edits.extend(site.mutes.iter().map(|m| (m.start - 6, m.end + 1, None)));
                 }
+                if row.look == Look::Clear && want / site.times > 1. + 1e-9 {
+                    let most = near(site.times * 100., 0);
+                    return Err(format!(
+                        "{} cannot show more than {most}%: opacity( ) is also set somewhere else in the script",
+                        c.name()
+                    ));
+                }
                 edits.extend(row.edit(site, want));
             }
         }
@@ -604,7 +729,7 @@ impl Origami {
     }
 
     fn worn(&self, row: &Row) -> bool {
-        self.prefs.controls.get(row.call).copied().unwrap_or(row.section != ADDED)
+        self.prefs.controls.get(row.key()).copied().unwrap_or(row.section != ADDED)
     }
 
     fn prefer(&mut self, change: impl FnOnce(&mut BTreeMap<String, bool>)) {
@@ -617,8 +742,8 @@ impl Origami {
     fn wear(&mut self, i: usize, on: bool) {
         let row = &ROWS[i];
         self.prefer(|all| match on == (row.section != ADDED) {
-            true => drop(all.remove(row.call)),
-            false => drop(all.insert(row.call.into(), on)),
+            true => drop(all.remove(row.key())),
+            false => drop(all.insert(row.key().into(), on)),
         });
         if !on && self.seen(&self.subjects()).iter().any(|r| r.0 == i) {
             self.note = format!("{} still shows for this clip, because the script uses it", row.name);
@@ -843,9 +968,9 @@ impl Origami {
     }
 
     fn shown_at(&self, i: usize, want: f64) -> Seen {
-        let set = |(n, all): &(usize, Vec<Result<f64, String>>)| match *n == i {
-            true => (*n, vec![Ok(want); all.len()]),
-            false => (*n, all.clone()),
+        let set = |(n, all, keys): &(usize, Vec<Result<f64, String>>, usize)| match *n == i {
+            true => (*n, vec![Ok(want); all.len()], *keys),
+            false => (*n, all.clone(), *keys),
         };
         self.dials.borrow().1.iter().map(set).collect()
     }
@@ -896,7 +1021,12 @@ impl Origami {
         };
         let fit = |r: &Row| all.iter().all(|c| self.fits(r, c)) && (self.worn(r) || used(r));
         let rows = ROWS.iter().enumerate().filter(|(_, r)| fit(r));
-        let rows = rows.map(|(i, r)| (i, all.iter().zip(&codes).map(|c| value(c, r)).collect()));
+        let keys = |r: &Row| {
+            let mut found = codes.iter().map(|code| r.keys(&page, &code.place));
+            let first = found.next().flatten().filter(|_| r.section == "Placement" && !behind);
+            first.filter(|n| found.all(|m| m == Some(*n))).unwrap_or(0)
+        };
+        let rows = rows.map(|(i, r)| (i, all.iter().zip(&codes).map(|c| value(c, r)).collect(), keys(r)));
         *kept = (key, Rc::new(rows.collect()));
         kept.1.clone()
     }
@@ -972,11 +1102,14 @@ impl Origami {
         let first = all.last().and_then(|v| v.as_ref().ok()).copied().unwrap_or(row.rest);
         let same = all.iter().all(|v| v.as_ref().is_ok_and(|v| near(*v, 4) == near(first, 4)));
         let (by, unit) = row.unit();
-        let said = near(first * by, 2).to_string();
+        let said = match row.look {
+            Look::Spot => format!("{:.2}", near(first, 2)),
+            _ => near(first * by, 2).to_string(),
+        };
         let at = row.part(first) as f32;
         let rest = match row.look {
-            Look::Plain => row.part(row.rest) as f32,
-            Look::Still => at,
+            Look::Plain | Look::Grow | Look::Turn => row.part(row.rest) as f32,
+            Look::Still | Look::Spot => at,
             _ => 0.,
         };
         let bar = |from: f32, wide: f32, ink: u32| {
@@ -986,7 +1119,7 @@ impl Origami {
         let thumb = div().absolute().top(px(6.)).left(px(at * room - 6.)).size(px(12.)).rounded_full();
         let grip = held.clone();
         let track = div()
-            .debug_selector(|| format!("adjust-{}", row.call))
+            .debug_selector(|| format!("adjust-{}", row.key()))
             .relative()
             .w(px(room))
             .h(px(24.))
@@ -1019,7 +1152,7 @@ impl Origami {
             if same { said.clone() } else { "\u{2013}".into() },
         );
         let field = div()
-            .debug_selector(|| format!("adjust-{}-value", row.call))
+            .debug_selector(|| format!("adjust-{}-value", row.key()))
             .w(px(64.))
             .h(px(22.))
             .flex()
@@ -1042,7 +1175,7 @@ impl Origami {
                     this.latch();
                     this.base = this.lines.clone();
                     this.entry = Some(Entry {
-                        name: ROWS[i].call,
+                        name: ROWS[i].attr(),
                         text: text.clone(),
                         all: true,
                         was: was.clone(),
@@ -1074,7 +1207,7 @@ impl Origami {
             .flex()
             .items_center()
             .gap_3()
-            .child(group.debug_selector(|| format!("adjust-{}", row.call)));
+            .child(group.debug_selector(|| format!("adjust-{}", row.key())));
         line.when(!same && all.len() > 1, |d| d.child(dash))
     }
 
@@ -1179,7 +1312,7 @@ impl Origami {
         });
         let sheet = self.paint.as_ref().filter(|p| p.row == i).map(|p| deferred(self.palette(p, cx)));
         div()
-            .debug_selector(|| format!("adjust-{}", row.call))
+            .debug_selector(|| format!("adjust-{}", row.key()))
             .relative()
             .h(px(24.))
             .flex()
@@ -1292,11 +1425,30 @@ impl Origami {
             .child(div().absolute().top(px(26.)).left(px(-1.)).children(list))
     }
 
-    fn control(&self, i: usize, all: &[Result<f64, String>], clips: &[Clip], held: Hold, cx: &Context<Self>) -> Div {
+    fn animated(&self, keys: usize, z: u32, cx: &Context<Self>) -> Div {
+        let show = Self::touch(cx, move |this, _, _, _| {
+            this.pick(z);
+            if !this.motion {
+                this.unveil();
+            }
+            (this.motion, this.web) = (true, false);
+        });
+        let button = button("Show in Motion", false).h(px(24.)).px(px(10.)).flex_none();
+        let line = div().flex().items_center().gap(px(10.)).whitespace_nowrap().child(gem(true, BLUE));
+        line.child(format!("animated, {keys} {}", if keys == 1 { "key" } else { "keys" }))
+            .child(
+                button
+                    .debug_selector(|| "adjust-motion".into())
+                    .on_mouse_down(MouseButton::Left, show),
+            )
+    }
+
+    fn control(&self, i: usize, (all, keys): (&[Result<f64, String>], usize), clips: &[Clip], held: Hold, cx: &Context<Self>) -> Div {
         let (row, tight) = (&ROWS[i], self.side < 420.);
         let label = if tight { 104. } else { 124. };
-        let why = all.iter().find_map(|v| v.as_ref().err().cloned());
+        let why = all.iter().find_map(|v| v.as_ref().err().cloned()).filter(|_| keys == 0);
         let control = match row.look {
+            _ if keys > 0 => self.animated(keys, clips.last().map_or(0, |c| c.z), cx),
             Look::Switch | Look::Fit => self.choice(i, all, held, cx),
             Look::Ink => self.swatch(i, all, held, cx),
             Look::Face => self.typeset(clips, held, (self.side - 41. - label).max(104.), cx),
@@ -1309,7 +1461,7 @@ impl Origami {
         };
         let line = div().h(px(34.)).flex().flex_none().items_center();
         let line = line
-            .debug_selector(|| format!("adjust-{}-row", row.call))
+            .debug_selector(|| format!("adjust-{}-row", row.key()))
             .on_mouse_down(MouseButton::Right, ask())
             .child(div().w(px(label)).flex_none().text_color(rgb(MUTED)).child(row.name))
             .child(control);
@@ -1322,7 +1474,7 @@ impl Origami {
             let cover = cover.on_mouse_down(MouseButton::Right, ask());
             d.relative()
                 .opacity(0.5)
-                .child(cover.debug_selector(|| format!("adjust-{}-held", row.call)))
+                .child(cover.debug_selector(|| format!("adjust-{}-held", row.key())))
         })
     }
 
@@ -1340,15 +1492,15 @@ impl Origami {
 
     fn clipped(&self, all: &[Clip], cx: &Context<Self>) -> Vec<Div> {
         let (rows, held, mut last, mut out) = (self.seen(all), self.holding(), "", vec![]);
-        for (i, values) in rows.iter() {
+        for (i, values, keys) in rows.iter() {
             if last != ROWS[*i].section {
                 last = ROWS[*i].section;
                 out.push(Self::heading(last));
             }
             let pulled = self.pulled(*i, all);
-            out.push(self.control(*i, pulled.as_ref().unwrap_or(values), all, held.clone(), cx));
+            out.push(self.control(*i, (pulled.as_ref().unwrap_or(values), *keys), all, held.clone(), cx));
         }
-        let tinted = rows.iter().any(|(i, _)| ROWS[*i].kind() == "Colour");
+        let tinted = rows.iter().any(|(i, ..)| ROWS[*i].kind() == "Colour");
         let more = !self.addable(all, "").is_empty();
         let small = |label: &'static str| button(label, false).h(px(28.)).px(px(12.));
         let mut line = div().relative().mt(px(12.)).flex().flex_none().flex_wrap().gap(px(10.));
@@ -1406,8 +1558,8 @@ impl Origami {
             });
         let items = self.addable(&self.subjects(), want).into_iter().enumerate().map(|(n, i)| {
             let row = &ROWS[i];
-            press(div(), SharedString::from(row.call))
-                .debug_selector(|| format!("add-{}", row.call))
+            press(div(), SharedString::from(row.key()))
+                .debug_selector(|| format!("add-{}", row.key()))
                 .h(px(26.))
                 .px(px(8.))
                 .flex()
@@ -1656,7 +1808,7 @@ mod tests {
     }
 
     fn n(call: &str) -> usize {
-        ROWS.iter().position(|r| r.call == call).unwrap()
+        ROWS.iter().position(|r| r.key() == call).unwrap()
     }
 
     // every control reaches the value asked for in each way of laying a script out, in one undo step and without touching
@@ -1705,10 +1857,26 @@ mod tests {
                 ("saturation", 130.),
                 ("blur", 6.),
                 ("highlights", -40.),
+                ("x", 0.3),
+                ("y", -0.2),
+                ("grow", 0.5),
+                ("rotate", 30.),
+                ("opacity", 0.4),
             ] {
                 reset(&view, cx, &src, &[z]);
                 let values = |cx: &mut VisualTestContext| {
-                    let look = |c: &Clip| ((ROWS[n(call)].now)(c), c.gain, c.speed, c.reverse, c.grade.clone(), grown(c));
+                    let spot = |c: &Clip| (fixed(&c.pos.0), fixed(&c.pos.1), still(&c.rotate), still(&c.opacity));
+                    let look = |c: &Clip| {
+                        (
+                            (ROWS[n(call)].now)(c),
+                            c.gain,
+                            c.speed,
+                            c.reverse,
+                            c.grade.clone(),
+                            grown(c),
+                            spot(c),
+                        )
+                    };
                     view.update(cx, |o, _| (o.tl.clips.iter().map(look).collect::<Vec<_>>(), o.err.clone()))
                 };
                 let was = values(cx).0;
@@ -1724,7 +1892,12 @@ mod tests {
                 if layout.contains("volume(0.5)") {
                     continue;
                 }
-                view.update(cx, |o, _| o.dictate(o.holding(), vec![(n(call), Some(ROWS[n(call)].rest))]));
+                view.update(cx, |o, _| {
+                    o.dictate(
+                        o.holding(),
+                        vec![(n(call), Some(ROWS[n(call)].rest).filter(|_| call != "x" && call != "y"))],
+                    )
+                });
                 rest(&view, cx);
                 assert_eq!(said(&view, cx).0, src, "{told}");
                 view.update(cx, |o, _| o.undo());
@@ -1784,6 +1957,30 @@ mod tests {
                 "plain number",
             ),
             (
+                "const k = 0.5\ncat(\n  video(\"v.mp4\").pos(k, 0.2),\n)",
+                "x",
+                "adjust-x-held",
+                "plain number",
+            ),
+            (
+                "const t = text(\"a\").for(1)\nstack(\n  video(\"v.mp4\").pos(t.pos),\n)",
+                "y",
+                "adjust-y-held",
+                "plain number",
+            ),
+            (
+                "cat(\n  video(\"v.mp4\").opacity(1 - 0.5),\n)",
+                "opacity",
+                "adjust-opacity-held",
+                "plain number",
+            ),
+            (
+                "cat(\n  video(\"v.mp4\").scale(2),\n).scale(0)",
+                "grow",
+                "adjust-grow-held",
+                "somewhere else",
+            ),
+            (
                 "cat(\n  video(\"v.mp4\"),\n).tint(20)",
                 "tint",
                 "adjust-tint-held",
@@ -1836,6 +2033,13 @@ mod tests {
         view.update(cx, |o, _| o.undo());
         rest(&view, cx);
         assert_eq!(said(&view, cx).0, src);
+        drag(&view, cx, "adjust-rotate", &[0.1, 0.25]);
+        assert_eq!(
+            (said(&view, cx).0.contains("video(\"v.mp4\").rotate(90),"), said(&view, cx).1),
+            (true, 1)
+        );
+        view.update(cx, |o, _| o.undo());
+        rest(&view, cx);
         drag(&view, cx, "adjust-speed", &[0.25]);
         assert!(said(&view, cx).0.contains(".speed(2)"), "{}", said(&view, cx).0);
         let speed = at(cx, "adjust-speed").center();
@@ -2127,6 +2331,138 @@ mod tests {
         assert!(view.update(cx, |o, _| o.menu.is_empty()));
     }
 
+    // a position is the top left corner as a share of the frame, also where the script has none, and moving a clip one way
+    // keeps the other way as it was, whether that is written at the clip, where it is made or nowhere
+    #[gpui::test]
+    fn positions_keep_the_other_way(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, "positions", "color(\"#000\").for(1)");
+        let frame = "settings({ size: [128, 72] })\n";
+        for (code, z, shows, call, want, new) in [
+            (
+                "stack(video(\"v.mp4\"))",
+                0,
+                [0., 0.],
+                "x",
+                0.25,
+                "stack(video(\"v.mp4\").pos(0.25))",
+            ),
+            (
+                "stack(video(\"v.mp4\"))",
+                0,
+                [0., 0.],
+                "y",
+                0.25,
+                "stack(video(\"v.mp4\").pos(null, 0.25))",
+            ),
+            (
+                "stack(rect(64, 18).for(1).pos(0.1, 0.2))",
+                0,
+                [0.1, 0.2],
+                "x",
+                0.5,
+                "stack(rect(64, 18).for(1).pos(0.5, 0.2))",
+            ),
+            (
+                "stack(rect(64, 18).for(1).pos(0.1))",
+                0,
+                [0.1, 0.375],
+                "y",
+                0.5,
+                "stack(rect(64, 18).for(1).pos(0.1, 0.5))",
+            ),
+            (
+                "stack(rect(64, 18).for(1).pos(0.1, keys([0, 0], [1, 1])))",
+                0,
+                [0.1, -1.],
+                "x",
+                0.5,
+                "stack(rect(64, 18).for(1).pos(0.5, keys([0, 0], [1, 1])))",
+            ),
+            (
+                "stack(caption(\"a\").for(1))",
+                0,
+                [-1., 0.84],
+                "x",
+                0.5,
+                "stack(caption(\"a\").for(1).pos(0.5, 0.84))",
+            ),
+            (
+                "const r = rect(64, 18).for(1).pos(0.1, 0.2)\nstack(\n  r,\n  r.at(1),\n)",
+                1,
+                [0.1, 0.2],
+                "y",
+                0.5,
+                "const r = rect(64, 18).for(1).pos(0.1, 0.2)\nstack(\n  r,\n  r.at(1).pos(0.1, 0.5),\n)",
+            ),
+        ] {
+            let src = format!("{frame}{code}");
+            reset(&view, cx, &src, &[z]);
+            let seen = |cx: &mut VisualTestContext| {
+                view.update(cx, |o, _| {
+                    let rows = o.seen(&o.subjects());
+                    ["x", "y"].map(|k| rows.iter().find(|r| r.0 == n(k)).unwrap().1[0].clone().unwrap_or(-1.))
+                })
+            };
+            let now = seen(cx);
+            assert!(shows.iter().zip(now).all(|(a, b)| *a == -1. || *a == b), "{code}: {now:?}");
+            view.update(cx, |o, _| o.dictate(o.holding(), vec![(n(call), Some(want))]));
+            rest(&view, cx);
+            assert_eq!(said(&view, cx), (format!("{frame}{new}"), 1, String::new()));
+            assert_eq!(seen(cx)[(call == "y") as usize], want, "{code}");
+        }
+    }
+
+    // a value with keys shows how many it has and a button that opens the clip in Motion, and Adjust never writes over it,
+    // also when only one of several selected clips has keys
+    #[gpui::test]
+    fn keys_are_left_to_motion(cx: &mut TestAppContext) {
+        let src = "settings({ size: [128, 72] })\nconst v = video(\"v.mp4\").scale(keys([0, 1], [2, 1.2]))\nstack(\n  v,\n  text(\"a\").for(1),\n)";
+        let (view, cx) = open(cx, "with-keys", src);
+        reset(&view, cx, src, &[0]);
+        let keys = |cx: &mut VisualTestContext| {
+            view.update(cx, |o, _| {
+                let rows = o.seen(&o.subjects());
+                rows.iter().filter(|r| r.2 > 0).map(|r| (ROWS[r.0].key(), r.2)).collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(keys(cx), [("grow", 2)]);
+        assert!(cx.debug_bounds("adjust-grow-held").is_none() && cx.debug_bounds("adjust-grow").is_none());
+        for picked in [vec![0], vec![0, 1]] {
+            reset(&view, cx, src, &picked);
+            view.update(cx, |o, _| o.dictate(o.holding(), vec![(n("grow"), Some(2.))]));
+            let (text, steps, note) = said(&view, cx);
+            assert!(text == src && steps == 0 && note.contains("plain number"), "{note}");
+        }
+        assert!(keys(cx).is_empty());
+        reset(&view, cx, src, &[0]);
+        let spot = at(cx, "adjust-motion").center();
+        click(cx, spot, 1);
+        rest(&view, cx);
+        assert_eq!(
+            view.update(cx, |o, _| (o.motion, o.sel, o.adjust, o.open.contains(&0))),
+            (true, Some(0), true, true)
+        );
+        assert_eq!((said(&view, cx).0.as_str(), said(&view, cx).1), (src, 0));
+    }
+
+    // opacity is typed in percent, and a group that is half seen through lets the clips in it show no more than half
+    #[gpui::test]
+    fn opacity_counts_in_percent(cx: &mut TestAppContext) {
+        let src = "settings({ size: [128, 72] })\nstack(\n  video(\"v.mp4\"),\n).opacity(0.5)";
+        let (view, cx) = open(cx, "opacity", src);
+        let mut act = |keys: &str| {
+            reset(&view, cx, src, &[0]);
+            let value = at(cx, "adjust-opacity-value").center();
+            click(cx, value, 1);
+            cx.simulate_keystrokes(keys);
+            rest(&view, cx);
+            said(&view, cx)
+        };
+        assert!(act("2 5 % enter").0.contains("video(\"v.mp4\").opacity(0.5),"));
+        let (text, steps, note) = act("8 0 enter");
+        assert!(text == src && steps == 0 && note.contains("more than 50%"), "{note}");
+    }
+
     // a press made before the script is read again waits and is not lost when another press follows it
     #[gpui::test]
     fn quick_presses_wait(cx: &mut TestAppContext) {
@@ -2156,10 +2492,21 @@ mod tests {
         let src = "stack(\n  text(\"a\").for(2),\n  sound(\"a.wav\"),\n)";
         let (view, cx) = open(cx, "fits", src);
         let rows =
-            |cx: &mut VisualTestContext| view.update(cx, |o, _| o.seen(&o.subjects()).iter().map(|r| ROWS[r.0].call).collect::<Vec<_>>());
+            |cx: &mut VisualTestContext| view.update(cx, |o, _| o.seen(&o.subjects()).iter().map(|r| ROWS[r.0].key()).collect::<Vec<_>>());
         reset(&view, cx, src, &[0]);
-        let colour = ["exposure", "contrast", "saturation", "temperature", "tint"];
-        assert_eq!(rows(cx), [&["font", "size", "color", "background"][..], &colour].concat());
+        let picture = [
+            "x",
+            "y",
+            "grow",
+            "rotate",
+            "opacity",
+            "exposure",
+            "contrast",
+            "saturation",
+            "temperature",
+            "tint",
+        ];
+        assert_eq!(rows(cx), [&["font", "size", "color", "background"][..], &picture].concat());
         reset(&view, cx, src, &[1]);
         assert_eq!(rows(cx), ["volume", "mute", "speed", "reverse"]);
         view.update(cx, |o, _| o.dictate(o.holding(), vec![(n("mute"), Some(1.))]));
@@ -2658,10 +3005,15 @@ mod tests {
     }
 
     fn calls(view: &Entity<Origami>, cx: &mut VisualTestContext) -> Vec<&'static str> {
-        view.update(cx, |o, _| o.seen(&o.subjects()).iter().map(|r| ROWS[r.0].call).collect())
+        view.update(cx, |o, _| o.seen(&o.subjects()).iter().map(|r| ROWS[r.0].key()).collect())
     }
 
-    const FIRST: [&str; 9] = [
+    const FIRST: [&str; 14] = [
+        "x",
+        "y",
+        "grow",
+        "rotate",
+        "opacity",
         "volume",
         "mute",
         "speed",
@@ -2715,11 +3067,11 @@ mod tests {
         assert_eq!(offers(cx), [("Highlights", "Colour"), ("Shadows", "Colour"), ("Whites", "Colour")]);
         cx.simulate_keystrokes("down down down up enter");
         rest(&view, cx);
-        assert_eq!((menu(cx), calls(&view, cx)[9..].to_vec()), ("", vec!["shadows"]));
+        assert_eq!((menu(cx), calls(&view, cx)[FIRST.len()..].to_vec()), ("", vec!["shadows"]));
         press(cx, "adjust-add");
         assert_eq!(offers(cx).len(), 6);
         press(cx, "add-blur");
-        assert_eq!((menu(cx), calls(&view, cx)[9..].to_vec()), ("", vec!["blur", "shadows"]));
+        assert_eq!((menu(cx), calls(&view, cx)[FIRST.len()..].to_vec()), ("", vec!["blur", "shadows"]));
         assert_eq!((said(&view, cx).0, said(&view, cx).1), (src.into(), 0));
         reset(&view, cx, src, &[0, 1]);
         press(cx, "adjust-blur-value");
@@ -2744,7 +3096,7 @@ mod tests {
             "{note}"
         );
         reset(&view, cx, src, &[0]);
-        assert_eq!(calls(&view, cx)[9..], ["blur"]);
+        assert_eq!(calls(&view, cx)[FIRST.len()..], ["blur"]);
         ask(cx, "adjust-mute-row");
         press(cx, "control-hide");
         assert!(!calls(&view, cx).contains(&"mute") && said(&view, cx).0 == src);
@@ -2763,16 +3115,15 @@ mod tests {
     fn used_controls_show(cx: &mut TestAppContext) {
         let (view, cx) = open(cx, "used", "color(\"#000\").for(1)");
         view.update(cx, |o, _| {
-            for call in ["volume", "mute", "speed", "reverse", "exposure", "tint"] {
-                o.prefs.controls.insert(call.into(), false);
+            let shown = ["contrast", "saturation", "temperature"];
+            for row in ROWS.iter().filter(|r| r.section != ADDED && !shown.contains(&r.key())) {
+                o.prefs.controls.insert(row.key().into(), false);
             }
         });
         let shows = |cx: &mut VisualTestContext, item: &str, want: &[&str]| {
             let src = format!("settings({{ size: [128, 72] }})\n{item}");
             reset(&view, cx, &src, &[0]);
-            let mut all = calls(&view, cx);
-            all.retain(|c| !["font", "size", "color", "background"].contains(c));
-            assert_eq!(all, want, "{item}");
+            assert_eq!(calls(&view, cx), want, "{item}");
         };
         let rest = ["contrast", "saturation", "temperature"];
         for (item, more) in [
@@ -2784,8 +3135,13 @@ mod tests {
             ("cat(video(\"v.mp4\").speed(2))", "speed"),
             ("cat(video(\"v.mp4\").reverse())", "reverse"),
             ("cat(video(\"v.mp4\")).exposure(1)", "exposure"),
+            ("cat(video(\"v.mp4\").pos(0.2))", "x y"),
+            ("cat(video(\"v.mp4\")).scale(0.5)", "grow"),
+            ("cat(video(\"v.mp4\").rotate(keys([0, 0], [1, 9])))", "rotate"),
+            ("cat(video(\"v.mp4\").opacity(0))", "opacity"),
+            ("text(\"a\", { size: 40, color: \"#fff\" }).for(1)", "size color"),
         ] {
-            let want: Vec<&str> = [more].into_iter().filter(|m| !m.is_empty()).chain(rest).collect();
+            let want: Vec<&str> = more.split_whitespace().chain(rest).collect();
             shows(cx, item, &want);
         }
         for (item, more) in [
@@ -2797,7 +3153,7 @@ mod tests {
         }
         shows(cx, "text(\"a\").for(1)", &rest);
         view.update(cx, |o, _| {
-            let offers: Vec<_> = o.addable(&o.subjects(), "").into_iter().map(|i| ROWS[i].call).collect();
+            let offers: Vec<_> = o.addable(&o.subjects(), "").into_iter().map(|i| ROWS[i].key()).collect();
             assert!(offers.contains(&"tint") && !offers.contains(&"volume") && !offers.contains(&"speed"));
         });
     }
@@ -2889,7 +3245,7 @@ mod tests {
         let (view, cx) = open(cx, "low", src);
         reset(&view, cx, src, &[0]);
         view.update(cx, |o, _| {
-            o.prefs.controls = FIRST[..8].iter().map(|call| (call.to_string(), false)).collect();
+            o.prefs.controls = FIRST[..FIRST.len() - 1].iter().map(|call| (call.to_string(), false)).collect();
         });
         cx.simulate_resize(gpui::size(px(1200.), px(330.)));
         rest(&view, cx);
