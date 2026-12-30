@@ -1,5 +1,5 @@
 use crate::{Mode, Origami, edit::pasted, input::text, later::Act, mouse::Grab};
-use gpui::{ClipboardItem, Context, KeyDownEvent, Keystroke, Window};
+use gpui::{ClipboardItem, Context, KeyDownEvent, Keystroke, ScrollStrategy, Window};
 use origami_engine::{Opts, shell};
 use origami_lang::{Clip, Kind};
 use std::{
@@ -81,6 +81,7 @@ impl Origami {
         type_into(&mut self.sift.0, k);
         self.sift.1 = 0.;
         self.reel.scroll_to_item(0);
+        self.rack.scroll_to_item(0, ScrollStrategy::Top);
     }
 
     pub fn typed(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -218,6 +219,9 @@ impl Origami {
         }
         let bare = !(key.modifiers.platform || key.modifiers.alt || save);
         if bare && !self.full && !self.field() && self.riffle(&k, e.is_held, cx) {
+            return cx.notify();
+        }
+        if self.paint.take().is_some() && k == "escape" {
             return cx.notify();
         }
         if k == "escape" && (self.media.open || self.adjust) && self.prefs.panel {

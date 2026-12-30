@@ -179,6 +179,9 @@ The Adjust tab beside Assets changes the outlined clip: the one you clicked, or 
 
 | Control | What it writes in the script |
 |---|---|
+| Font | `font` of a text or caption. The list shows each name in its own font and has a search field: type a part of the name, then press Enter or click one. "default" takes the font out of the script |
+| Size | `size` of a text or caption. A typed size may go up to 1000 |
+| Text colour, Background | `color` and `background` of a text or caption. Click the square to pick a colour. A background says "none" until one is picked |
 | In the frame: Fit, Fill | Fill makes a video or image cover the frame, with `scale`. Shown when its shape is not the project's |
 | Volume | `volume`, from 0 to 200 %. The line on the clip in the timeline sets the same value, and changing either one turns a muted clip on again |
 | Mute | `mute` |
@@ -191,6 +194,7 @@ The Adjust tab beside Assets changes the outlined clip: the one you clicked, or 
 - The length at the top is the clip's own, from cut to cut. Beside a [dissolve](#dissolve-two-clips) the timeline draws the clip longer, as it plays on for half the dissolve.
 - Making a clip faster or slower moves no other clip in a `stack`, so a faster clip leaves a hole after it. See [Close gaps](#close-gaps).
 - Hold to see before shows the picture without the clip's colour changes for as long as you press it. Reset colour takes away the five colour values above and the colour controls you [added](#choose-the-controls), and leaves curves, looks and other colour methods. Neither one touches Blur, which is an effect.
+- Font, Size and the colours are kept once, where the text is made. A text the script uses several times, the texts of a loop and the captions of one `.srt` file therefore change together.
 - With several clips selected, a change goes to all of them in one undo step. If one cannot take it, none changes. A dash means the clips have different values.
 - A control is grey when its value is not a plain number in the script, such as `.volume(level)` or keyframes, or when it is set on a group around the clip. Click it and the status bar says why.
 

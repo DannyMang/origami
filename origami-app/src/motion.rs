@@ -1,6 +1,6 @@
 use crate::{
     Origami,
-    adjust::{Hold, units},
+    adjust::{Hold, marks, units},
     clip::cut,
     edit::pasted,
     grip::Berth,
@@ -94,6 +94,7 @@ pub struct Entry {
     pub all: bool,
     pub was: String,
     pub held: Hold,
+    pub dial: Option<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -130,6 +131,7 @@ impl Slip {
             all: true,
             was,
             held: None,
+            dial: None,
         })
     }
 }
@@ -593,21 +595,36 @@ fn fill(s: &str, slot: Slot, f: impl FnOnce(&str) -> String) -> Option<String> {
     Some(format!("{}{}{new}{}{}", &s[..slot.a], slot.pre, slot.post, &s[slot.b..]))
 }
 
+pub fn splice(s: &str, calls: &[Call], name: &str, new: &str) -> Option<(usize, usize, String)> {
+    let slot = slot(s, calls, name)?;
+    Some((slot.a, slot.b, format!("{}{new}{}", slot.pre, slot.post)))
+}
+
+pub fn literal(old: &str) -> Option<&str> {
+    let quoted = |q: char| old.len() > 1 && old.starts_with(q) && old.ends_with(q) && old.matches(q).count() == 2;
+    (quoted('"') || quoted('\'')).then(|| &old[1..old.len() - 1])
+}
+
 pub fn centre(s: &str, from: usize, kind: Kind) -> Option<String> {
     let end = chain(s, from, kind)?.last()?.2 + 1;
     Some(format!("{}.centered(){}", &s[..end], &s[end..]))
 }
 
-fn omit(s: &str, from: usize, kind: Kind, name: &str) -> Option<String> {
-    let (slot, _) = read(s, from, kind, name)?;
+pub fn surplus(s: &str, calls: &[Call], name: &str) -> Option<(usize, usize)> {
+    let slot = slot(s, calls, name)?;
     let key = s[..slot.a].rfind(name).filter(|_| slot.pre.is_empty())?;
     let key = key - s[..key].ends_with(['"', '\'']) as usize;
     let (head, rest) = (s[..key].trim_end(), s[slot.b..].trim_start());
     Some(match (rest.strip_prefix(','), head.strip_suffix('{')) {
-        (Some(rest), _) => format!("{}{}", &s[..key], rest.trim_start()),
-        (None, Some(lead)) => format!("{}{}", lead.trim_end().strip_suffix(',')?, rest.strip_prefix('}')?),
-        _ => format!("{}{}", head.strip_suffix(',')?, &s[slot.b..]),
+        (Some(rest), _) => (key, s.len() - rest.trim_start().len()),
+        (None, Some(lead)) => (lead.trim_end().strip_suffix(',')?.len(), s.len() - rest.strip_prefix('}')?.len()),
+        _ => (head.strip_suffix(',')?.len(), slot.b),
     })
+}
+
+fn omit(s: &str, from: usize, kind: Kind, name: &str) -> Option<String> {
+    let (a, b) = surplus(s, &chain(s, from, kind)?, name)?;
+    Some(format!("{}{}", &s[..a], &s[b..]))
 }
 
 pub fn named(c: &Clip) -> impl Iterator<Item = &'static str> {
@@ -711,11 +728,10 @@ impl Origami {
         let text = self.lines.join("\n");
         let (s, _) = read(&text, self.offset(c)?, c.kind, name)?;
         let old = text[s.a..s.b].trim();
-        let quoted = |q: char| old.len() > 1 && old.starts_with(q) && old.ends_with(q) && old.matches(q).count() == 2;
-        match old {
-            "" => Some(String::new()),
-            _ if quoted('"') || quoted('\'') => Some(old[1..old.len() - 1].into()),
-            _ => None,
+        if old.is_empty() {
+            Some(String::new())
+        } else {
+            literal(old).map(String::from)
         }
     }
 
@@ -997,7 +1013,13 @@ impl Origami {
             return;
         };
         let text = e.text.trim();
-        let text = units(e.name).iter().find_map(|u| text.strip_suffix(u)).unwrap_or(text).trim_end();
+        let text = e
+            .dial
+            .map_or(units(e.name), marks)
+            .iter()
+            .find_map(|u| text.strip_suffix(u))
+            .unwrap_or(text)
+            .trim_end();
         let point = text.replace(',', ".");
         if text
             .split_once(',')

@@ -476,6 +476,7 @@ impl Origami {
         } else if matches!(self.turning, Some(crate::knob::Turn::Shade | crate::knob::Turn::Hue)) {
             self.stash();
         }
+        self.dried();
         (self.scrubbing, self.pull, self.picking, self.turning, self.held, self.push) = (false, None, None, None, None, None);
         (self.orbit, self.lasso, self.hand) = (None, None, None);
         if self.before.take().is_some() {

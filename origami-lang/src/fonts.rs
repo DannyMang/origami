@@ -41,6 +41,16 @@ pub fn face(dir: &Path, name: &str) -> Option<(PathBuf, u32)> {
     })
 }
 
+pub fn lineage(dir: &Path, name: &str) -> Option<(PathBuf, String, u16, bool)> {
+    let (path, face) = face(dir, name)?;
+    let own = owns(&path)?;
+    let (_, family, _) = own.into_iter().find(|((family, ..), _, at)| *family && *at == face)?;
+    let file = fs::File::open(&path).ok()?;
+    let start = long(&starts(&file)?, 4 * face as usize)?;
+    let (slant, _, weight) = build(table(&file, start as u64, b"OS/2").as_deref());
+    Some((path, family, weight, slant))
+}
+
 pub fn fonts() -> Vec<Font> {
     listed(&known())
 }
@@ -150,13 +160,30 @@ fn long(data: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_be_bytes(data.get(at..at + 4)?.try_into().ok()?))
 }
 
+fn starts(file: &fs::File) -> Option<Vec<u8>> {
+    let head = part(file, 0, 12)?;
+    match head.starts_with(b"ttcf") {
+        true => part(file, 12, 4 * long(&head, 8)?.min(256) as usize),
+        false => Some(vec![0; 4]),
+    }
+}
+
+fn table(file: &fs::File, at: u64, tag: &[u8]) -> Option<Vec<u8>> {
+    let count = u16::from_be_bytes(part(file, at + 4, 2)?.try_into().ok()?);
+    let rows = part(file, at + 12, 16 * count as usize)?;
+    let row = rows.chunks_exact(16).find(|r| r.starts_with(tag))?;
+    part(file, long(row, 8)? as u64, long(row, 12)?.min(1 << 18) as usize)
+}
+
+fn build(look: Option<&[u8]>) -> (bool, u16, u16) {
+    look.and_then(os2::Table::parse).map_or((false, 5, 400), |l| {
+        (l.style() != Style::Normal, l.width().to_number(), l.weight().to_number())
+    })
+}
+
 fn owns(path: &Path) -> Option<Vec<(Rank, String, u32)>> {
     let file = fs::File::open(path).ok()?;
-    let head = part(&file, 0, 12)?;
-    let starts = match head.starts_with(b"ttcf") {
-        true => part(&file, 12, 4 * long(&head, 8)?.min(256) as usize)?,
-        false => vec![0; 4],
-    };
+    let starts = starts(&file)?;
     let faces = (0..starts.len() / 4).filter_map(|i| {
         let names = named(&file, long(&starts, 4 * i)? as u64)?;
         Some(names.into_iter().map(move |(rank, name)| (rank, name, i as u32)))
@@ -165,22 +192,10 @@ fn owns(path: &Path) -> Option<Vec<(Rank, String, u32)>> {
 }
 
 fn named(file: &fs::File, at: u64) -> Option<Vec<(Rank, String)>> {
-    let count = u16::from_be_bytes(part(file, at + 4, 2)?.try_into().ok()?);
-    let rows = part(file, at + 12, 16 * count as usize)?;
-    let table = |tag: &[u8]| {
-        let row = rows.chunks_exact(16).find(|r| r.starts_with(tag))?;
-        part(file, long(row, 8)? as u64, long(row, 12)?.min(1 << 18) as usize)
-    };
-    let (names, look) = (table(b"name")?, table(b"OS/2"));
+    let (names, look) = (table(file, at, b"name")?, table(file, at, b"OS/2"));
     let names = name::Table::parse(&names)?.names;
-    let look = look.as_deref().and_then(os2::Table::parse);
-    let (slant, wide, heavy) = look.map_or((false, 0, 0), |l| {
-        (
-            l.style() != Style::Normal,
-            l.width().to_number().abs_diff(5),
-            l.weight().to_number().abs_diff(400),
-        )
-    });
+    let (slant, wide, weight) = build(look.as_deref());
+    let (wide, heavy) = (wide.abs_diff(5), weight.abs_diff(400));
     let pick = |id: u16| {
         let all = || names.into_iter().filter(move |n| n.name_id == id && n.name.len() <= 256);
         let said = || all().filter_map(|n| Some((english(&n), spell(&n)?)));
@@ -315,6 +330,22 @@ mod tests {
             ("Trees", "Trees.ttc", 0),
         ];
         assert_eq!(list(&dir), want.map(|(n, f, at)| (n.into(), f.into(), at)));
+    }
+
+    // a font's family, weight and slant are read from its own file, for the project's fonts and for each face of a file
+    #[test]
+    fn faces_know_their_family() {
+        let dir = scratch("families");
+        let ttc = made(&[
+            (&[(3, 0x409, 4, "Gale Sans Regular"), (3, 0x409, 1, "Gale Sans")], 400, false),
+            (&[(3, 0x409, 4, "Gale Sans Bold"), (3, 0x409, 1, "Gale Sans")], 700, true),
+        ]);
+        fs::write(dir.join("Gale.ttc"), ttc).unwrap();
+        let gale = |weight| Some((dir.join("Gale.ttc"), "Gale Sans".into(), weight, false));
+        assert_eq!((lineage(&dir, "Gale"), lineage(&dir, "Gale.ttc")), (gale(400), gale(400)));
+        let menlo = lineage(&dir, "Menlo Bold").unwrap();
+        assert_eq!((menlo.1.as_str(), menlo.2, menlo.3), ("Menlo", 700, false));
+        assert!(lineage(&dir, "Menlo Italic").unwrap().3 && lineage(&dir, "Nothing").is_none());
     }
 
     // a name that hides the style it draws gives way to that style's full name, but only where the full name draws the

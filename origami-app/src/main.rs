@@ -61,7 +61,10 @@ mod web;
 mod windows;
 mod words;
 
-use gpui::{App, Application, Bounds, Context, FocusHandle, Keystroke, Pixels, Point, RenderImage, ScrollHandle, Window, point, px, size};
+use gpui::{
+    App, Application, Bounds, Context, FocusHandle, Keystroke, Pixels, Point, RenderImage, ScrollHandle, UniformListScrollHandle, Window,
+    point, px, size,
+};
 use image::{Frame, RgbaImage};
 use mouse::Grab;
 use origami_engine::{Film, Look, Player, Preview, film, fontless, footprint, halt, near, peaks, thumb, warm};
@@ -153,6 +156,8 @@ struct Origami {
     since: Instant,
     tipped: bool,
     knobbed: Option<(usize, usize)>,
+    paint: Option<adjust::Paint>,
+    wiped: Option<adjust::Paint>,
     kept: Option<(usize, usize)>,
     caret: Option<(usize, usize)>,
     turning: Option<knob::Turn>,
@@ -208,6 +213,7 @@ struct Origami {
     menu: &'static str,
     sift: (String, f32, bool),
     reel: ScrollHandle,
+    rack: UniformListScrollHandle,
     pin: Point<Pixels>,
     about: usize,
     copied: Vec<(f64, String)>,
@@ -1116,6 +1122,8 @@ fn fresh(focus: FocusHandle, recent: Vec<PathBuf>) -> Origami {
         since: Instant::now(),
         tipped: false,
         knobbed: None,
+        paint: None,
+        wiped: None,
         kept: None,
         caret: None,
         turning: None,
@@ -1171,6 +1179,7 @@ fn fresh(focus: FocusHandle, recent: Vec<PathBuf>) -> Origami {
         menu: "",
         sift: Default::default(),
         reel: ScrollHandle::new(),
+        rack: UniformListScrollHandle::new(),
         pin: Point::default(),
         about: 0,
         copied: vec![],

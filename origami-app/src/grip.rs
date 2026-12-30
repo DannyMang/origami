@@ -175,7 +175,7 @@ impl Origami {
         true
     }
 
-    fn root(&self, c: &Clip, text: &str) -> Option<usize> {
+    pub fn root(&self, c: &Clip, text: &str) -> Option<usize> {
         self.offset(c).and_then(|_| start(text, c))
     }
 
