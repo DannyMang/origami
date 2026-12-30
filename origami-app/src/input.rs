@@ -12,6 +12,10 @@ fn units(s: &str) -> usize {
 }
 
 impl Origami {
+    pub fn sifting(&self) -> bool {
+        ["font", "control"].contains(&self.menu)
+    }
+
     pub fn field(&self) -> bool {
         if let Some(page) = &self.desk {
             return page.hearing.is_none() && page.clash.is_none();
@@ -23,7 +27,7 @@ impl Origami {
             return false;
         }
         let line = matches!(self.mode, Mode::Command(_) | Mode::Search(_));
-        let code = self.menu == "font" || self.finding.is_some() && !self.away || self.cursor.is_some() || line;
+        let code = self.sifting() || self.finding.is_some() && !self.away || self.cursor.is_some() || line;
         self.words.is_some() || self.writing.is_some() || !self.full && code
     }
 
@@ -40,7 +44,7 @@ impl Origami {
         if let Some(w) = &self.writing {
             return w.text.clone();
         }
-        if self.menu == "font" {
+        if self.sifting() {
             return self.sift.0.clone();
         }
         if let Some(q) = self.finding.as_ref().filter(|_| !self.away) {

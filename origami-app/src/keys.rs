@@ -1,4 +1,4 @@
-use crate::{Mode, Origami, input::text, later::Act, mouse::Grab};
+use crate::{Mode, Origami, edit::pasted, input::text, later::Act, mouse::Grab};
 use gpui::{ClipboardItem, Context, KeyDownEvent, Keystroke, Window};
 use origami_engine::{Opts, shell};
 use origami_lang::{Clip, Kind};
@@ -49,6 +49,38 @@ impl Origami {
         let src = |t: f64| stamp(c.src_in + if c.reverse { c.end - t } else { t - c.start } * c.speed);
         let (a, b) = if c.reverse { (b, a) } else { (a, b) };
         format!("{}.trim(\"{}\", \"{}\")", c.label, src(a), src(b))
+    }
+
+    fn sifted(&mut self, key: &Keystroke, cx: &Context<Self>) -> bool {
+        if !self.sifting() || !key.modifiers.platform {
+            return false;
+        }
+        match key.key.as_str() {
+            "a" => self.sift.2 = !self.sift.0.is_empty(),
+            "v" => {
+                let text = pasted(cx);
+                text.chars().filter(|c| !c.is_control()).for_each(|c| self.sieve(&c.to_string()));
+            }
+            "z" if self.menu == "font" => {
+                self.menu = "";
+                return false;
+            }
+            "c" | "x" | "z" | "d" | "t" | "k" | "b" => {}
+            _ => {
+                self.menu = "";
+                return false;
+            }
+        }
+        true
+    }
+
+    pub fn sieve(&mut self, k: &str) {
+        if mem::take(&mut self.sift.2) && (["backspace", "space"].contains(&k) || k.chars().count() == 1) {
+            self.sift.0.clear();
+        }
+        type_into(&mut self.sift.0, k);
+        self.sift.1 = 0.;
+        self.reel.scroll_to_item(0);
     }
 
     pub fn typed(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -143,7 +175,7 @@ impl Origami {
         if self.full && !(shown || key.modifiers.platform && key.key == "s") {
             return;
         }
-        if k == "escape" && !["", "font"].contains(&self.menu) {
+        if k == "escape" && !self.menu.is_empty() && !self.sifting() {
             self.menu = "";
             return cx.notify();
         }
@@ -151,8 +183,8 @@ impl Origami {
             self.blink(cx);
             return cx.notify();
         }
-        let typing = self.menu == "font" || matches!(self.mode, Mode::Command(_) | Mode::Search(_));
-        if self.narrow(&k, key.modifiers.platform, window) {
+        let typing = self.sifting() || matches!(self.mode, Mode::Command(_) | Mode::Search(_));
+        if self.sifted(key, cx) || self.narrow(&k, window) || self.sought(&k) {
             return cx.notify();
         }
         if k == "escape"

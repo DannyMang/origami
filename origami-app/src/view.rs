@@ -1801,6 +1801,7 @@ impl Render for Origami {
         .children(self.keyed(window, cx))
         .children(self.fonts(window, cx))
         .children(self.actions(window, cx))
+        .children(self.hiding(window, cx))
         .children(self.band())
         .children(self.vista(window, cx))
         .children(self.wires(window, cx))

@@ -3,7 +3,6 @@ use crate::{
     clip::cut,
     complete::{called, faces},
     feel::{ENTER, enter, lit, press},
-    keys::type_into,
     motion::{ATTRS, Cord, Entry, FOLLOWS, Form, Link, Pull, Row, STILL, curve, name, secs},
     ship::hint,
     view::{BAR, BG, BLUE, BORDER, DIM, MUTED, ORANGE, RULER, TEXT, card, tint},
@@ -781,12 +780,8 @@ impl Origami {
         (self.menu == "font").then(|| self.roost(window).map(code).or_else(motion).map(clear))?
     }
 
-    pub fn narrow(&mut self, k: &str, held: bool, window: &Window) -> bool {
+    pub fn narrow(&mut self, k: &str, window: &Window) -> bool {
         let Some((row, ..)) = self.fount(window) else { return false };
-        if held {
-            self.menu = "";
-            return false;
-        }
         match k {
             "escape" => self.menu = "",
             "enter" => {
@@ -795,9 +790,8 @@ impl Origami {
                 }
                 self.menu = "";
             }
-            _ => type_into(&mut self.sift.0, k),
+            _ => self.sieve(k),
         }
-        self.sift.1 = 0.;
         true
     }
 
@@ -817,7 +811,7 @@ impl Origami {
         let items: Vec<_> = items.collect();
         let find = match want.is_empty() {
             true => field("type to filter".into()).text_color(rgb(DIM)),
-            false => field(format!("{want}\u{2502}")),
+            false => field(String::new()).child(self.wanted()),
         }
         .cursor_text();
         let note = match all.len() {
@@ -1031,6 +1025,8 @@ stack(a, b, c)";
             view.update(cx, |o, _| (o.sift.0.clone(), o.shelf()[..2].to_vec())),
             ("menl".into(), vec!["Menlo".to_string(), "Menlo Bold".to_string()])
         );
+        cx.simulate_keystrokes("cmd-x cmd-d");
+        assert_eq!(state(cx, 2), (lines[2].clone(), 0, "font"));
         cx.simulate_keystrokes("enter");
         let typed = "let b = text(\"text\", { font: \"Menlo\" }).at(1).for(3).pos(0.5, 0.5)";
         assert_eq!(state(cx, 2), (typed.into(), 1, ""));

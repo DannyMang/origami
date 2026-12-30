@@ -94,6 +94,7 @@ pub struct Prefs {
     pub keys: BTreeMap<String, String>,
     pub swatches: Vec<u32>,
     pub assets: usize,
+    pub controls: BTreeMap<String, bool>,
 }
 
 impl Default for Prefs {
@@ -137,12 +138,16 @@ impl Default for Prefs {
             keys: BTreeMap::new(),
             swatches: vec![],
             assets: 0,
+            controls: BTreeMap::new(),
         }
     }
 }
 
 pub fn file() -> PathBuf {
-    crash::home().join("Library/Application Support/Origami/settings.json")
+    let home = crash::home();
+    #[cfg(test)]
+    let home = home.join(format!("{:?}", std::thread::current().id()));
+    home.join("Library/Application Support/Origami/settings.json")
 }
 
 pub fn chord(k: &Keystroke) -> String {
@@ -203,6 +208,10 @@ impl Prefs {
         p.history = p.history.clamp(1, 4096);
         p.keys.retain(|id, _| COMMANDS.iter().any(|c| c.0 == id));
         Some(p)
+    }
+
+    pub fn disk() -> Option<Self> {
+        Self::read(&origami_lang::load(&file()).ok()?)
     }
 
     pub fn load() -> Self {
@@ -298,6 +307,10 @@ mod tests {
         assert_eq!((odd.font, odd.port, odd.fps, odd.side, odd.dock), (28., 1024, 1, 260., 70.));
         let part = Prefs::read(r#"{ "vim": "yes", "tab": 8, "later": 1, "spot": [10, 20] }"#).unwrap();
         assert_eq!((part.vim, part.tab, part.spot), (false, 8, Some((10., 20.))));
+        let odd = Prefs::read(r#"{ "tab": 8, "controls": { "blur": "yes" } }"#).unwrap();
+        assert!(odd.tab == 8 && odd.controls.is_empty());
+        let kept = Prefs::read(r#"{ "controls": { "blur": true, "gone": true } }"#).unwrap();
+        assert!(kept.controls["blur"] && kept.controls["gone"]);
         assert!(Prefs::read("not json").is_none() && Prefs::read("[1]").is_none());
     }
 
