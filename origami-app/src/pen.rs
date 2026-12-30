@@ -21,7 +21,7 @@ fn typed(lines: &mut Vec<String>, t: f64, secs: f64, (x, y): (f64, f64), look: &
         rest(x, 0., 0.),
         rest(y, 0., 0.)
     );
-    let row = placed(lines, 0, &item, &["stack("]);
+    let row = placed(lines, &item, &["stack("]);
     (row, lines[row].rfind(&item).unwrap_or(0))
 }
 
@@ -68,7 +68,9 @@ impl Origami {
             none if none.is_empty() => none,
             some => format!(", {{ {some} }}"),
         };
-        self.change(|this| (row, from) = typed(&mut this.lines, t, secs, share(sheet, at), &look));
+        if !self.graft(|this| (row, from) = typed(&mut this.lines, t, secs, share(sheet, at), &look)) {
+            return;
+        }
         self.pen = false;
         pulse::beat("type tool used");
         self.reveal(row);

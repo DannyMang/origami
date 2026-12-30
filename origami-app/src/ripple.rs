@@ -294,13 +294,13 @@ impl Origami {
         if held.is_some() {
             (self.sel, self.unpicked) = (None, true);
         }
-        let work = async move { shut(&script, &old, new, &clips.clips, &gone, &goals) };
+        let (work, sel) = (async move { shut(&script, &old, new, &clips.clips, &gone, &goals) }, self.sel);
         self.checks += 1;
         Self::job(cx, work, move |this, made, cx| {
             this.checks -= 1;
             match made {
                 _ if this.lines != was => this.note = "the script changed meanwhile, so nothing was closed".into(),
-                Ok(text) => this.change(|this| this.lines = text.split('\n').map(String::from).collect()),
+                Ok(text) => this.drop_clips(text.split('\n').map(String::from).collect(), sel),
                 Err(why) => {
                     this.note = why;
                     if let Some(held) = held.filter(|_| this.sel.is_none() && this.unpicked) {

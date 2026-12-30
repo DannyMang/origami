@@ -86,7 +86,7 @@ Calls of `each` stack, in any order: a letter takes every part it is in, the sma
 
 ## Connections
 
-A property can follow another clip's. Write the clip's name and the property.
+A property can follow another clip's. Write the clip's name and the property. `clips/waterfall.mp4` stands for a video of your own.
 
 ```origami
 const title = text("yosemite", { size: 72 }).for(4)
@@ -108,7 +108,7 @@ stack(video("clips/waterfall.mp4").trim(0, 4), title, tag)
 
 ## Motion tab
 
-The Motion tab sits beside Timeline in the timeline bar. Every clip is a row with a bar across its time. Click a clip, or its arrow, to open its properties. Every change rewrites the script, and cmd+z undoes one whole drag.
+The Motion tab sits beside Timeline in the timeline bar. Every clip is a row with a bar across its time. Click a clip, or its arrow, to open its properties. The bars show when a clip plays; move and trim clips in Timeline. Every change rewrites the script, and cmd+z undoes one whole drag.
 
 | Clip | Rows |
 |---|---|
@@ -122,11 +122,12 @@ A clip that is in [3D](space.html) also has rotate x and rotate y. Giving any cl
 
 Each row has a dot for connections, the name, the value and a key diamond.
 
-- Drag a number sideways to change it, or click it and type a new one. Enter or a click elsewhere sets it, and Esc leaves it as it was. With keys, that sets the key at the playhead, or adds one.
+- Drag a number sideways to change it, or click it and type a new one. Enter, Tab or a click elsewhere sets it, and Esc leaves it as it was. With keys, that sets the key at the playhead, or adds one.
 - Click the diamond to add or remove a key at the playhead. Filled means animated. Removing the last key leaves a plain number. size, width, height and radius take no keys.
 - Keys show as diamonds on the row. Click one to jump to it and open a box with its time, value and ease. Drag it sideways to move it. It snaps to frames, keeps how its time is written, and never passes its neighbours. Delete removes it.
 - color and background open the colour control. font opens the [font list](editor.html#fonts): the font files next to the script or in `fonts/`, and every font installed on this Mac.
 - A value that is a function, a variable, or written twice shows `code` and cannot be dragged.
+- Of a clip the script uses several times, such as `s` in `stack(s, s.at(3))`, the rows show and change the copy you opened: a turn of the second one becomes `s.at(3).rotate(20)`. `size`, `width`, `height`, `radius`, `color`, `background` and `font` are written once for all copies, so a change there changes them all. So does a change to a `scale` or `opacity` with keys where the clip is made, and any change to clips that a loop or a `map` makes. When the place where a copy is used, or a group around it, sets the same thing again, nothing changes and the status bar says why.
 - Scroll over the names to scroll the rows. Scroll over the keys, or use the slider at the bottom, to zoom.
 
 ## Graph Editor
@@ -150,7 +151,8 @@ Shows what follows what. One box per clip lists its animated, connected and foll
 
 Click text, a shape (`rect`, `line`, `path` or `star`), or a video or image that is scaled or placed, to select it. Drag it to move it. A clip in [3D](space.html) is selected and outlined the same way but cannot be dragged.
 
-- With no keys, the drag rewrites `.pos(x, y)`. With keys, it sets the key at the playhead, or adds one. A connected axis stays as it is.
+- With no keys, the drag rewrites `.pos(x, y)`. With keys, it sets the key at the playhead, or adds one. Each axis counts for itself: when only x has keys, the drag adds a key for x, and y moves for the whole clip. A connected axis stays as it is.
+- Of a clip the script uses several times, such as a pasted `s` in `stack(s, s.at(3))`, only the one you drag moves: its place is written where it is used, `s.at(3).pos(0.4, 0.2)`. Clips that a loop or a `map` makes have one place in the script and move together. When a group around the clip sets its position, or lines were added in the code and not saved, nothing moves and the status bar says why.
 - The selected clip shows a thin box. When its position has keys, a dotted line shows its path, with a dot for each key.
 - A clip with an animated scale and no position grows from its middle. Its first drag also writes `.centered()`, so it still does. It does not when another clip follows its position.
 
@@ -159,7 +161,7 @@ Click text, a shape (`rect`, `line`, `path` or `star`), or a video or image that
 A selected text, caption, image, video or shape has a small square on each corner of its box. Drag one to make the clip bigger or smaller in proportion. The opposite corner stays where it is.
 
 - Text and captions change their `size`, so the letters stay sharp. Text that wraps changes its `width` too when the words would otherwise break differently. Everything else changes its `scale`. The position is rewritten when the opposite corner needs it.
-- With keys on the scale or the position, the drag sets the key at the playhead, or adds one.
+- With keys on the scale or the position, the drag sets the key at the playhead, or adds one. Text is the exception: its `size` takes no keys and changes for the whole clip. To make a title grow, set keys on its scale in the [Motion tab](#motion-tab).
 - Of a clip the script uses several times, such as `s` in `stack(s, s.at(3))`, only the one you drag changes: its scale is written where it is used, `s.scale(1.2)`.
 - The squares are grey when the size or scale is a variable, a sum, a function or connected, when a text is used several times, as its size is written once for all of them, and when one line makes several clips in a loop or a `map`. Dragging one then changes nothing, and the status bar says why. The same happens when a group around the clip sets its position and the opposite corner would move.
 - A clip in [3D](space.html), one inside a merged group, a playing video and full screen show no squares.

@@ -327,6 +327,122 @@ mod tests {
         assert!(!gone.iter().any(|l| l.contains("\"c0\"")) && gone.len() == 11, "{gone:?}");
     }
 
+    // a clip clicked after a delete, duplicate, split, paste or move is the one Delete takes after undo and redo, or Delete
+    // takes nothing, among clips that look alike, with and without a wait after each step and with a click before the
+    // delete is read; redo of a duplicate or split picks the new half of the clip as before; without a click the deleted
+    // clip is picked again by undo, and nothing is after redo
+    #[gpui::test]
+    fn undo_keeps_the_pick(cx: &mut TestAppContext) {
+        let script = crate::tests::scratch("later-undo").join("edit.js");
+        std::fs::write(&script, SRC).unwrap();
+        let (view, cx) = crate::tests::shown(cx, true, |o, cx| o.open(script, cx));
+        let rows = [
+            "  text(\"a\").for(2),",
+            "  text(\"b\").for(2),",
+            "  text(\"a\").for(2).at(5),",
+            "  text(\"b\").for(2),",
+            "  text(\"c\").for(2).at(8),",
+        ];
+        let src = format!("stack(\n{}\n)", rows.join("\n"));
+        let make = |cx: &mut VisualTestContext, how: &str, on: usize| {
+            view.update(cx, |o, cx| {
+                o.single(on as u32);
+                o.t = o.tl.clips[on].start + 1.;
+                match how {
+                    "delete" => o.act(Act::Delete, cx),
+                    "close" => o.act(Act::Excise, cx),
+                    "duplicate" => o.act(Act::Twin, cx),
+                    "split" => o.act(Act::Split, cx),
+                    "move" => o.act(Act::Shift(1.), cx),
+                    _ => {
+                        o.act(Act::Copy(false), cx);
+                        o.act(Act::Lay, cx);
+                    }
+                }
+            })
+        };
+        let (mut kept, mut all) = (0, 0);
+        for how in ["delete", "close", "duplicate", "split", "paste", "move"] {
+            for (on, back, slow, soon) in (0..24).map(|i| ([0, 1, 3][i / 8], i & 1 > 0, i & 2 > 0, i & 4 > 0)) {
+                if soon && !(back && matches!(how, "delete" | "close")) {
+                    continue;
+                }
+                for pick in 0..rows.len() + 1 {
+                    reset(&view, cx, &src);
+                    make(cx, how, on);
+                    if !soon {
+                        done(&view, cx);
+                    }
+                    if !back {
+                        view.update(cx, |o, _| o.undo());
+                        done(&view, cx);
+                    }
+                    let Some(own) = view.update(cx, |o, _| {
+                        let c = o.tl.clips.get(pick)?.clone();
+                        o.single(c.z);
+                        let line = &o.pages[0][c.line as usize - 1];
+                        Some(rows.iter().find(|r| *r == line).unwrap_or(&rows[on]).to_string())
+                    }) else {
+                        continue;
+                    };
+                    if soon && (own == rows[on] || slow) {
+                        done(&view, cx);
+                    }
+                    if soon && own == rows[on] {
+                        continue;
+                    }
+                    let before = view.update(cx, |o, _| {
+                        if back {
+                            o.undo()
+                        } else {
+                            o.redo()
+                        }
+                        o.lines.clone()
+                    });
+                    if slow {
+                        done(&view, cx);
+                    }
+                    view.update(cx, |o, cx| o.act(Act::Delete, cx));
+                    let after = done(&view, cx);
+                    let case = format!("{how} {on}, pick {pick}, undo {back}, slow {slow}, soon {soon}");
+                    all += 1;
+                    if after == before {
+                        continue;
+                    }
+                    kept += 1;
+                    let gone = (0..before.len()).find(|i| before.get(*i) != after.get(*i)).unwrap();
+                    if how == "close" {
+                        let row = pick + (back && !soon && pick >= on) as usize;
+                        let mut left = before.clone();
+                        left.remove(1 + row - (!back && row > on) as usize);
+                        assert_eq!(after, left, "{case}: {before:#?}");
+                        continue;
+                    }
+                    let moved = own == rows[on];
+                    assert!(
+                        before[gone] == own || moved && !rows.contains(&&*before[gone]),
+                        "{case}: {before:#?} {after:#?}"
+                    );
+                }
+            }
+        }
+        assert!(kept * 10 > all * 7, "{kept} of {all}");
+        for slow in [false, true] {
+            reset(&view, cx, &src);
+            make(cx, "delete", 0);
+            for want in [Some(0), None] {
+                if slow {
+                    done(&view, cx);
+                }
+                view.update(cx, |o, _| if want.is_some() { o.undo() } else { o.redo() });
+                if slow || want.is_none() {
+                    done(&view, cx);
+                }
+                assert_eq!(view.update(cx, |o, _| o.sel), want, "slow {slow}");
+            }
+        }
+    }
+
     // a key still waiting when a dialog opens is dropped, not typed into it; a held Delete does nothing more once it is
     // let go; and with the search line open keys edit it at once, even while a gap is being closed
     #[gpui::test]

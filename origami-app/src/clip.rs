@@ -8,6 +8,7 @@ use crate::{
     mouse::down,
     pen::onset,
     site::{amend, blank, kind, outer, word},
+    tune,
     view::{BORDER, DIM, RED},
     voice::{defined, last, placed},
 };
@@ -192,7 +193,7 @@ fn exact(v: f64) -> String {
     format!("{:.*}", places(v), v)
 }
 
-fn plain(line: &str) -> &str {
+pub fn plain(line: &str) -> &str {
     let line = line.trim();
     line.strip_suffix(',').unwrap_or(line)
 }
@@ -207,7 +208,7 @@ pub fn split(text: &str) -> Vec<String> {
 }
 
 pub fn clean(lines: &[String]) -> Vec<String> {
-    split(&String::from_utf8_lossy(&blank(&lines.join("\n"))))
+    split(&tune::blank(&lines.join("\n")))
 }
 
 pub fn block(code: &[String], row: usize) -> Range<usize> {
@@ -259,6 +260,10 @@ impl Origami {
     }
 
     pub fn used(&mut self, c: Clip, verb: &str) -> Option<(Clip, Spot, String)> {
+        self.using(c, verb, &clean(&self.lines))
+    }
+
+    pub fn using(&mut self, c: Clip, verb: &str, code: &[String]) -> Option<(Clip, Spot, String)> {
         if c.line as usize > self.sure() {
             self.note = format!(
                 "the code has unsaved lines added or removed, cmd+s saves it so you can {verb} {}",
@@ -267,18 +272,28 @@ impl Origami {
             return None;
         }
         let (line, label) = (c.line, c.name());
-        let found = self.seat(c, verb);
+        let made = |call: &str| code.get(c.home.max(1) as usize - 1).is_some_and(|l| l.contains(call));
+        let filed = c.kind == Kind::Text && made("captions(") && !made("caption(") && !made("text(");
+        let found = self.seated(c, verb, code);
         if found.is_none() {
-            self.note = format!("line {line} holds more than {label}, edit the script to {verb} it");
+            self.note = match filed {
+                true => {
+                    format!("line {line} reads its subtitles from a file: edit that file to {verb} one, or the script to {verb} them all")
+                }
+                false => format!("line {line} holds more than {label}, edit the script to {verb} it"),
+            };
         }
         found
     }
 
-    pub fn seat(&self, mut c: Clip, verb: &str) -> Option<(Clip, Spot, String)> {
+    pub fn seat(&self, c: Clip, verb: &str) -> Option<(Clip, Spot, String)> {
+        self.seated(c, verb, &clean(&self.lines))
+    }
+
+    pub fn seated(&self, mut c: Clip, verb: &str, code: &[String]) -> Option<(Clip, Spot, String)> {
         let line = (c.line as usize).checked_sub(1).filter(|i| *i < self.lines.len())?;
         let first = (0..=line).rev().find(|i| !self.lines[*i].trim_start().starts_with('.'))?;
-        let code = clean(&self.lines);
-        let rows = block(&code, line);
+        let rows = block(code, line);
         let item: String = code[rows.clone()].iter().map(|l| l.trim()).collect();
         let item = plain(&item);
         let body = item.split_once('=').filter(|_| named(item).is_some()).map(|p| p.1.trim());
@@ -508,11 +523,18 @@ impl Origami {
             false => vec![spot.clone()],
         });
         for spot in merged(spots.collect()) {
-            let bare = last(&lines, 0) == Some(spot.0.start) && depth(&String::from_utf8_lossy(&blank(&self.before(&spot)))) == 0;
+            let bare = last(&lines) == Some(spot.0.start) && depth(&String::from_utf8_lossy(&blank(&self.before(&spot)))) == 0;
             let left = if bare { vec![vec!["stack()".into()]] } else { vec![] };
             put(&mut lines, &spot, left);
         }
         lines
+    }
+
+    pub fn drop_clips(&mut self, lines: Vec<String>, held: Option<u32>) {
+        self.change(|this| {
+            this.strange |= this.sel != held;
+            (this.lines, this.stale) = (lines, held.filter(|_| this.sel == held));
+        });
     }
 
     pub fn remove(&mut self, all: Vec<(Clip, Spot)>, cx: &mut Context<Self>) {
@@ -520,13 +542,13 @@ impl Origami {
             (self.sel, self.unpicked) = (None, true);
         }
         self.many.clear();
-        let (was, lines) = (self.lines.clone(), self.pared(&all));
+        let (was, lines, held) = (self.lines.clone(), self.pared(&all), self.sel);
         let (stays, it) = match &all[..] {
             [one] => (format!("{} stays", one.0.name()), "it"),
             all => (format!("{} clips stay", all.len()), "them"),
         };
         if self.tl.clips.iter().all(|c| c.dissolves.is_empty()) {
-            return self.change(|this| this.lines = lines);
+            return self.drop_clips(lines, held);
         }
         let (script, src) = (self.script.clone(), lines.join("\n"));
         let stops = async move { origami_lang::peek(&script, &src, footprint).err() };
@@ -537,7 +559,7 @@ impl Origami {
                 _ if this.lines == lines => {}
                 _ if this.lines != was => this.note = format!("{stays}, the script changed meanwhile"),
                 Some(why) => this.note = format!("{stays}, the script would stop without {it}: {why}"),
-                None => this.change(|this| this.lines = lines),
+                None => this.drop_clips(lines, held),
             }
             cx.notify();
         });
@@ -603,12 +625,15 @@ impl Origami {
             item
         };
         let (items, mut row): (Vec<String>, _) = (items.into_iter().map(timed).collect(), 0);
-        self.change(|this| {
+        let grown = self.graft(|this| {
             for item in &items {
-                row = placed(&mut this.lines, 0, item, &["stack("]);
+                row = placed(&mut this.lines, item, &["stack("]);
             }
             this.lines = split(&this.lines.join("\n"));
         });
+        if !grown {
+            return;
+        }
         let first = self.tl.clips.len() as u32;
         self.many = (first..first + items.len() as u32).collect();
         self.sel = self.many.last().copied();

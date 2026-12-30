@@ -320,7 +320,7 @@ impl Origami {
         let kept = (&self.script, &s.path, s.opts.height, codec, s.opts.quality, s.opts.audio);
         let _ = self.kept().parent().map(fs::create_dir_all);
         let _ = origami_lang::save(&self.kept(), serde_json::to_string(&kept).unwrap_or_default());
-        s.opts.range = self.opened().filter(|_| s.clip).map(|c| (c.start, c.end));
+        s.opts.range = self.focused().filter(|_| s.clip).map(|c| (c.start, c.end));
         self.send(out.unwrap_or(s.path).to_string_lossy().to_string(), s.opts, cx);
     }
 
@@ -437,7 +437,7 @@ impl Origami {
         let s = self.ship.as_ref()?;
         let (tl, o) = (&self.tl, s.opts);
         let (_, (w, h)) = sized(tl, &o);
-        let clip = self.opened();
+        let clip = self.focused();
         let (from, to) = match (s.clip, clip) {
             (true, Some(c)) => (c.start, c.end),
             _ => (0., tl.duration),
@@ -733,6 +733,33 @@ pub mod tests {
         assert!(dir.join("trip 2.mov").exists() && fs::metadata(&out).unwrap().modified().unwrap() == before);
         assert_eq!(again(cx, "doubt-Replace"), (false, true));
         assert!(fs::metadata(&out).unwrap().modified().unwrap() > before);
+    }
+
+    // "Selected clip" exports the clip outlined in the timeline: the one clicked, or else the one under the playhead,
+    // and none after a click on an empty part
+    #[gpui::test]
+    fn exports_the_outlined_clip(cx: &mut gpui::TestAppContext) {
+        let _one = ONE.lock();
+        let dir = crate::tests::scratch("ship-outlined");
+        let src = "settings({ size: [64, 36] })\ncat(color('#ff0000').for(1), color('#00ff00').for(1))";
+        fs::write(dir.join("edit.js"), src).unwrap();
+        let tl = origami_lang::eval(&dir.join("edit.js"), false, origami_engine::footprint).unwrap();
+        let (view, cx) = crate::tests::shown(cx, true, |app, _| (app.script, app.tl) = (dir.join("edit.js"), Arc::new(tl)));
+        for (sel, unpicked, want) in [(None, false, 1.), (Some(0), false, 1.), (None, true, 2.)] {
+            view.update(cx, |o, cx| {
+                (o.sel, o.unpicked, o.t, o.export, o.ship) = (sel, unpicked, 1.5, None, None);
+                o.ask();
+                let s = o.ship.as_mut().unwrap();
+                (s.clip, s.path) = (true, dir.join(format!("{sel:?}{unpicked}.mp4")));
+                o.ship_out(None, cx);
+            });
+            cx.run_until_parked();
+            let out = dir.join(format!("{sel:?}{unpicked}.mp4"));
+            let args = ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0"];
+            let long = origami_lang::output(origami_lang::ffprobe().args(args).arg(&out)).unwrap().stdout;
+            let long: f64 = String::from_utf8(long).unwrap().trim().parse().unwrap();
+            assert!((long - want).abs() < 0.1, "{sel:?} {unpicked}: {long}");
+        }
     }
 
     // a broken project opened after a working one exports nothing, rather than the previous project's video

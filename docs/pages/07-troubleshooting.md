@@ -18,15 +18,18 @@ Help › Show Crash Log shows the log, `~/Library/Logs/Origami/origami.log`, in 
 
 ## The script has an error
 
-The status bar shows the error with its line. The timeline and preview stay on the last version that worked. [Problems](editor.html#problems) explains how lines are marked.
+The status bar shows the error with its line. The timeline and preview stay on the last version that worked. [Problems](editor.html#problems) explains how lines are marked. Only some mistakes are marked as you type: one that Origami finds by running the script, such as a misspelled method or a colour name, shows after you save with cmd+s.
 
 | Message | Fix |
 |---|---|
-| `SyntaxError: abrupt end` | Close the bracket that is still open. The line named is the last one, not where the bracket is |
+| `this ( is never closed` | Close that bracket. The line named is the one that opens it |
+| `SyntaxError: abrupt end` | The script stops in the middle of something, such as `const a =`. Finish it |
+| `SyntaxError: unexpected token '.'` | A method was added after the comma at the end of the line. Move the comma behind it: `video("a.mp4").scale(0.5),` |
 | `SyntaxError: unterminated string literal` | Close the quote on that line |
 | `ReferenceError: txt is not defined` | Correct the name, or define it first |
 | `morph is not a clip method: check the spelling` | Correct the name, or use one from [Methods](methods.html). A script written for a later version of Origami may need an update: see the [changelog](changelog.html) |
 | `text has no option "colour": did you mean color?` | Use the name it suggests |
+| `"red" is not a colour: write hex` | Write the colour as hex, such as `"#ff0000"`, and click it for the colour wheel |
 | `script must end with a clip` | Make the last line the clip to show, such as `stack(title, tag)` |
 | `b is defined below, on line 2; a clip can only follow one defined above it` | Move that definition above the clip that follows it |
 | `a loop ran more than 100 million times, so the script was stopped: check that it can end` | Give the loop a way to end, or fewer passes |
@@ -35,6 +38,10 @@ The status bar shows the error with its line. The timeline and preview stay on t
 | `script used too much memory: stopped at 2048 MB` | Build shorter lists and fewer clips |
 
 The number of seconds in a message can differ.
+
+## The script is empty or was changed by mistake
+
+Press cmd+z in the code. If that does not bring it back, open [History](editor.html#history) with cmd+y, click the version you want and then **Restore this version**.
 
 ## A file is not found or will not play
 

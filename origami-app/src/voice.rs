@@ -1,9 +1,8 @@
 use crate::{
     Origami,
-    clip::{clean, short},
+    clip::{short, split},
     edit::links,
     feel::{ENTER, enter},
-    fold::depth,
     knob::close,
     pulse,
     tune::blank,
@@ -11,7 +10,7 @@ use crate::{
 };
 use gpui::{Context, Div, Stateful, deferred, div, prelude::*, px, relative, rgb, rgba};
 use origami_engine::{Mic, inputs};
-use std::{fs, path::Path};
+use std::{fs, ops::Range, path::Path};
 
 pub struct Take {
     n: usize,
@@ -61,24 +60,76 @@ pub fn bare(l: &str) -> usize {
     l.trim_end().len()
 }
 
-pub fn last(lines: &[String], from: usize) -> Option<usize> {
-    let (code, mut open) = (blank(&lines.join("\n")), 0);
-    let starts = code.split('\n').zip(lines).enumerate().filter(|(i, (code, l))| {
-        let free = open == 0;
-        open += depth(code);
-        free && *i >= from && top(l) && !code.trim().is_empty()
-    });
-    starts.last().map(|s| s.0)
+fn ended(code: &str, end: usize, at: usize) -> bool {
+    let (was, next) = (&code[..end], &code[at..]);
+    let word = next.split(|c: char| !(c.is_alphanumeric() || "_$".contains(c))).next();
+    let joins = ["else", "catch", "finally", "in", "instanceof"].iter().any(|w| word == Some(*w));
+    let asks = was.ends_with(|c: char| ".,=+-*%<>&|^?:!~".contains(c)) && !was.ends_with("++") && !was.ends_with("--");
+    !joins
+        && match code[end..at].contains('\n') {
+            true => !asks && !next.starts_with(|c: char| ".,([{`+-*/%<>=&|^?:".contains(c)),
+            false => was.ends_with('}') && word != Some(""),
+        }
 }
 
-pub fn placed(lines: &mut Vec<String>, from: usize, item: &str, groups: &[&str]) -> usize {
-    let Some(head) = last(lines, from) else {
+fn statements(code: &str) -> Vec<Range<usize>> {
+    let (mut all, mut depth, mut open): (Vec<Range<usize>>, i32, bool) = (vec![], 0, false);
+    for (i, c) in code.char_indices().filter(|c| !c.1.is_whitespace()) {
+        if depth == 0 && c == ';' {
+            open = false;
+            continue;
+        }
+        if !open || depth == 0 && all.last().is_some_and(|s| ended(code, s.end, i)) {
+            all.push(i..i);
+        }
+        open = true;
+        depth = (depth + "([{".contains(c) as i32 - ")]}".contains(c) as i32).max(0);
+        all.last_mut().unwrap().end = i + c.len_utf8();
+    }
+    all
+}
+
+fn tail(code: &str) -> Option<Range<usize>> {
+    let made = |s: &str| {
+        defined(s).is_some()
+            || ["function ", "function*", "async function", "class "]
+                .iter()
+                .any(|k| s.starts_with(k))
+    };
+    statements(code).into_iter().rfind(|s| !made(&code[s.clone()]))
+}
+
+fn row(code: &str, at: usize) -> usize {
+    code[..at].matches('\n').count()
+}
+
+pub fn last(lines: &[String]) -> Option<usize> {
+    let code = blank(&lines.join("\n"));
+    tail(&code).map(|s| row(&code, s.start))
+}
+
+fn clear(text: &str) -> bool {
+    blank(&format!("{text}x")).ends_with('x')
+}
+
+pub fn seam(lines: &[String], from: usize) -> usize {
+    let text = lines.join("\n") + "\n";
+    let (all, low) = (statements(&blank(&text)), text.starts_with("#!") as usize);
+    let free = |row: &usize| {
+        let at = lines[..*row].iter().map(|l| l.len() + 1).sum();
+        clear(&text[..at]) && !all.iter().any(|s| s.start < at && at < s.end)
+    };
+    (low..=from).rev().find(free).unwrap_or(low)
+}
+
+pub fn placed(lines: &mut Vec<String>, item: &str, groups: &[&str]) -> usize {
+    let mut text = lines.join("\n");
+    let code = blank(&text);
+    let Some(own) = tail(&code) else {
         lines.push(item.into());
         return lines.len() - 1;
     };
-    let code = blank(&lines.join("\n"));
-    let code: Vec<&str> = code.split('\n').collect();
-    let body = code[head..].join("\n");
+    let body = &code[own.clone()];
     let group = groups.iter().find(|k| body.starts_with(**k));
     let chained = |end: &usize| {
         links(&body[end + 1..])
@@ -87,31 +138,26 @@ pub fn placed(lines: &mut Vec<String>, from: usize, item: &str, groups: &[&str])
             .any(|l| l.starts_with('.') && !l.starts_with(".at(") && !l.starts_with(".shift("))
     };
     let Some(end) = group.and_then(|k| close(body.as_bytes(), k.len() - 1)).filter(|e| !chained(e)) else {
-        let last = code.iter().rposition(|l| !l.trim().is_empty()).unwrap_or(head);
-        let (body, note) = lines[last].split_at(code[last].trim_end().len());
-        lines[last] = format!("{}, {item}){note}", body.trim_end_matches(';'));
-        lines[head].insert_str(0, "stack(");
-        return last;
+        let rest = code[own.end..].split('\n').next().unwrap_or_default().trim_end();
+        let cut = if rest.trim() == ";" { rest.len() } else { 0 };
+        text.replace_range(own.end..own.end + cut, &format!(", {item})"));
+        text.insert_str(own.start, "stack(");
+        *lines = split(&text);
+        return row(&code, own.end);
     };
-    let (row, col) = (
-        head + body[..end].matches('\n').count(),
-        end - body[..end].rfind('\n').map_or(0, |i| i + 1),
-    );
+    let end = own.start + end;
+    let (row, from) = (row(&code, end), code[..end].rfind('\n').map_or(0, |i| i + 1));
     let open = |l: &str| l.trim_end().ends_with([',', '(']);
-    if !lines[row][..col].trim().is_empty() {
-        let item = if open(&lines[row][..col]) {
-            item.into()
-        } else {
-            format!(", {item}")
-        };
-        lines[row].insert_str(col, &item);
+    if !code[from..end].trim().is_empty() || !clear(&text[..from]) {
+        let item = if open(&code[..end]) { item.into() } else { format!(", {item}") };
+        lines[row].insert_str(end - from, &item);
         return row;
     }
-    let above = clean(&lines[..row]);
+    let above = split(&code[..from]);
     if let Some(i) = above.iter().rposition(|l| !l.trim().is_empty()).filter(|i| !open(&above[*i])) {
         lines[i].insert(above[i].trim_end().len(), ',');
     }
-    lines.insert(row, format!("{}{item},", " ".repeat(col + 2)));
+    lines.insert(row, format!("{}{item},", " ".repeat(end - from + 2)));
     row
 }
 
@@ -120,24 +166,21 @@ pub fn cents(t: f64) -> f64 {
 }
 
 pub fn added(lines: &mut Vec<String>, name: &str, call: &str, at: f64) -> usize {
-    let media = |l: &String| defined(l).is_some() && ["video(", "sound(", "image("].iter().any(|k| l.contains(k));
-    let rows: Vec<i32> = blank(&lines.join("\n")).split('\n').map(depth).collect();
-    let after = |i: usize| {
-        let mut open = 0;
-        let end = (i..lines.len()).find(|j| {
-            open += rows[*j];
-            open <= 0 && lines.get(j + 1).is_none_or(top)
-        });
-        end.map_or(lines.len(), |j| j + 1)
+    let text = lines.join("\n");
+    let code = blank(&text);
+    let media = |s: &Range<usize>| {
+        let head = text[s.clone()].split('\n').next().and_then(defined);
+        head.is_some_and(|l| ["video(", "sound(", "image("].iter().any(|k| l.contains(k)))
     };
-    let def = lines.iter().rposition(media).map_or(0, after);
+    let after = statements(&code).into_iter().rfind(media).map_or(0, |s| row(&code, s.end) + 1);
+    let def = seam(lines, after.min(last(lines).unwrap_or(lines.len())));
     lines.insert(def, format!("const {name} = {call}"));
     let item = if at > 0. {
         format!("{name}.at({})", short(at))
     } else {
         name.to_string()
     };
-    placed(lines, def + 1, &item, &["stack(", "cat("])
+    placed(lines, &item, &["stack(", "cat("])
 }
 
 impl Origami {
@@ -210,7 +253,9 @@ impl Origami {
         }
         let mut row = 0;
         let (name, call) = (format!("voice_{}", take.n), format!("sound(\"voice/take-{}.wav\")", take.n));
-        self.change(|this| row = added(&mut this.lines, &name, &call, cents(take.start.unwrap_or(take.from))));
+        if !self.graft(|this| row = added(&mut this.lines, &name, &call, cents(take.start.unwrap_or(take.from)))) {
+            return self.note = format!("voice/take-{}.wav is recorded but not added: add {call} in the code", take.n);
+        }
         self.sel = Some(self.tl.clips.len() as u32);
         self.reveal(row);
         pulse::beat("voiceover recorded");
@@ -425,8 +470,87 @@ mod tests {
             assert_eq!(after(src, 1.), want);
         }
         let mut lines = vec!["cat(a, b); // x".to_string()];
-        placed(&mut lines, 0, "c.at(2)", &["stack("]);
+        placed(&mut lines, "c.at(2)", &["stack("]);
         assert_eq!(lines, ["stack(cat(a, b), c.at(2)) // x"]);
+    }
+
+    // a sound or title added to a script of any layout is one more clip and keeps the others: statements on one line or
+    // several, with and without semicolons, indented, with comments in every place a comment can stand
+    #[test]
+    fn random_layouts_take_a_clip() {
+        let dir = crate::tests::scratch("voice-random");
+        crate::tests::film(&dir.join("v.mp4"), "color=red:s=64x36:r=30:d=2", &[]);
+        let path = dir.join("edit.js");
+        fs::write(&path, "stack()").unwrap();
+        let mut seed = 11u64;
+        let mut pick = |all: &[&'static str]| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            all[(seed >> 33) as usize % all.len()]
+        };
+        for n in 0..100 {
+            let mut src = pick(&[
+                "",
+                "// top\n",
+                "/* top\n */ ",
+                "settings({ size: [64, 36] })\n",
+                "settings({ size: [64, 36] }); ",
+            ])
+            .to_string();
+            for def in [
+                pick(&[
+                    "const v = video('v.mp4')",
+                    "const v = video(\n  'v.mp4',\n)",
+                    "const v = video('v.mp4')\n    .trim(0, 1)",
+                ]),
+                pick(&[
+                    "const t = text('(a')\n  .for(1)",
+                    "let t = color('#111')\n\n  .for(1)",
+                    "function t2() { return 1 }\nvar t = text(`a\n)`)",
+                ]),
+            ] {
+                src += pick(&["", "", "  ", "\t"]);
+                src += def;
+                src += pick(&["\n", "\n", "; ", ";\n", " // it's )\n", " /* a\n ( b */\n", "\n\n\n"]);
+            }
+            src += pick(&["", "", "    "]);
+            src += pick(&[
+                "stack(v, t)",
+                "stack(\n  v,\n  t\n)",
+                "stack(\n    v,\n    t, // last\n  )",
+                "stack(\n  v,\n  t // last\n)",
+                "stack(v, t, /* last */)",
+                "stack(\n  v,\n  t,\n  /* old\n  a */)",
+                "cat(v, t)",
+                "cat(\n  v,\n  t,\n)\n  .speed(2)",
+                "stack(v, t)\n  .fade(0.1)",
+                "stack(\n  v, t)\n  .at(1)",
+            ]);
+            src += pick(&[
+                "",
+                "\n",
+                ";",
+                "; // end",
+                " // end",
+                "\n/* end\n */",
+                "\nfunction late() {\n  return 1\n}",
+                "; const end = 1",
+                "\nconst end = [\n  1,\n]",
+            ]);
+            let count = |src: &str| origami_lang::peek(&path, src, origami_engine::footprint).map(|tl| tl.clips.len());
+            assert_eq!(count(&src).ok(), Some(2), "{src}");
+            for sound in [true, false] {
+                let mut lines: Vec<String> = src.lines().map(String::from).collect();
+                match sound {
+                    true => added(&mut lines, "w", "video(\"v.mp4\")", 1.),
+                    false => placed(&mut lines, "text(\"new\").at(1)", &["stack("]),
+                };
+                let now = lines.join("\n");
+                match count(&now) {
+                    Ok(clips) => assert_eq!(clips, 3, "{n}\n{src}\n--\n{now}"),
+                    Err(e) => panic!("{n} {e}\n{src}\n--\n{now}"),
+                }
+            }
+        }
     }
 
     // stopping a recording adds the take and saves, undo removes it,

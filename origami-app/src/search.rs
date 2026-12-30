@@ -44,7 +44,7 @@ impl Origami {
         let (r, c, n) = hits[self.hit.min(hits.len() - 1)];
         (self.anchor, self.cursor) = (Some((r, c)), Some((r, c + n)));
         self.reveal(r);
-        if let Some(t) = self.tl.clips.iter().find(|c| c.label == q).map(|c| c.start) {
+        if let Some(t) = self.tl.clips.iter().find(|c| c.label == q).map(|c| self.first(c.start)) {
             self.seek(t);
         }
     }

@@ -1,8 +1,9 @@
 use crate::{
     Origami,
-    adjust::Hold,
+    adjust::{Hold, units},
     clip::cut,
     edit::pasted,
+    grip::Berth,
     knob::close,
     pulse,
     scene::{stem, title},
@@ -72,7 +73,7 @@ pub enum Pull {
     Bend(bool, f64, f64),
     Zoom(f64),
     Wire(&'static str, f64),
-    Place([Option<f64>; 2], [f64; 2], bool),
+    Place([Option<f64>; 2], [f64; 2], bool, Option<Berth>),
     Corner,
     Dial(usize),
 }
@@ -530,11 +531,11 @@ pub fn ties(s: &str, from: usize, kind: Kind) -> Vec<(&'static str, Link)> {
     FOLLOWS.iter().filter_map(tied).collect()
 }
 
-pub fn follow(s: &str, to: (usize, Kind, &str), from: (usize, Kind, &'static str)) -> Result<String, String> {
+fn source(s: &str, to: usize, from: (usize, Kind, &'static str)) -> Result<Link, String> {
     let Some(clip) = name(s, from.0, from.1) else {
         return Err("give that clip a name (const name = ...) so it can be followed".into());
     };
-    if from.0 >= to.0 {
+    if from.0 >= to {
         return Err(format!(
             "{clip} must come first in the script: a clip can only follow one defined above it"
         ));
@@ -542,11 +543,15 @@ pub fn follow(s: &str, to: (usize, Kind, &str), from: (usize, Kind, &'static str
     if !FOLLOWS[..8].contains(&from.2) {
         return Err("pos, depth, scale, the rotations and opacity can be followed".into());
     }
-    let new = Link {
+    Ok(Link {
         clip: clip.into(),
         attr: from.2,
         wire: None,
-    };
+    })
+}
+
+pub fn follow(s: &str, to: (usize, Kind, &str), from: (usize, Kind, &'static str)) -> Result<String, String> {
+    let new = source(s, to.0, from)?;
     if ties(s, to.0, to.1).iter().any(|t| t.0 == to.2 && t.1 == new) {
         return Ok(s.into());
     }
@@ -570,8 +575,12 @@ pub fn amend(s: &str, from: usize, kind: Kind, name: &str, f: impl FnOnce(&str) 
     fill(s, read(s, from, kind, name)?.0, f)
 }
 
+pub fn spanned(s: &str, calls: &[Call], name: &str) -> Option<(usize, usize)> {
+    slot(s, calls, name).map(|slot| (slot.a, slot.b))
+}
+
 pub fn written<'a>(s: &'a str, calls: &[Call], name: &str) -> Option<&'a str> {
-    slot(s, calls, name).map(|slot| s[slot.a..slot.b].trim())
+    spanned(s, calls, name).map(|(a, b)| s[a..b].trim())
 }
 
 pub fn set(s: &str, calls: &[Call], name: &str, f: impl FnOnce(&str) -> String) -> Option<String> {
@@ -601,6 +610,17 @@ fn omit(s: &str, from: usize, kind: Kind, name: &str) -> Option<String> {
     })
 }
 
+pub fn named(c: &Clip) -> impl Iterator<Item = &'static str> {
+    let fits = |name: &&str| match (c.kind, *name) {
+        (Kind::Sound, _) | (Kind::Camera | Kind::Light, "scale" | "opacity") => false,
+        (Kind::Video, _) if !c.video => false,
+        (_, "rotateX" | "rotateY") => c.depth.is_some(),
+        (Kind::Text, "shown" | "size") | (Kind::Rect, "width" | "height" | "radius") | (Kind::Line, "width") => true,
+        (_, name) => !STILL.contains(&name) && name != "shown",
+    };
+    ATTRS.iter().map(|a| a.0).filter(fits)
+}
+
 impl Origami {
     pub fn offset(&self, c: &Clip) -> Option<usize> {
         let row = (c.home as usize).checked_sub(1).filter(|r| *r < self.lines.len())?;
@@ -622,28 +642,40 @@ impl Origami {
         passed(c, held(c, self.t), self.fps()).clamp(0., (cut(c).1 * self.fps()).round())
     }
 
-    fn centre(&self, c: &Clip, name: &str) -> f64 {
+    pub fn centre(&self, c: &Clip, name: &str) -> f64 {
         let (w, h) = (self.tl.size.0 as f64, self.tl.size.1 as f64);
+        if matches!(c.kind, Kind::Camera | Kind::Light) {
+            return 0.5;
+        }
         let (.., x, y) = place(c, (w, h), 1.);
         round(if name == "x" { x / w } else { y / h }, 3)
     }
 
     pub fn rows(&self, c: &Clip) -> Vec<Row> {
-        self.rows_at(c, &self.lines.join("\n"), self.offset(c))
+        let text = self.lines.join("\n");
+        let rows = self.rows_at(c, &text, self.offset(c));
+        if self.kin(c) < 2 {
+            return rows;
+        }
+        let own = |name: &str| self.place_of(c, &text, name);
+        let used = self.listed(c, |name| own(name).ok()??.read(&text, name));
+        let pick = |(made, used): (Row, Row)| if matches!(own(made.name), Ok(None)) { made } else { used };
+        rows.into_iter().zip(used).map(pick).collect()
     }
 
     pub fn rows_at(&self, c: &Clip, text: &str, from: Option<usize>) -> Vec<Row> {
-        let (wide, frame) = (from.and_then(|from| spread(text, from, c.kind)), self.frame(c) as usize);
+        let wide = from.and_then(|from| spread(text, from, c.kind));
         let (text, from) = wide.as_ref().map_or((text, from), |w| (w.0.as_str(), Some(0)));
         let calls = from.and_then(|from| chain(text, from, c.kind));
-        let fits = |a: &&(&str, &str, f64, f64, f64, usize)| match (c.kind, a.0) {
-            (Kind::Sound, _) | (Kind::Camera | Kind::Light, "scale" | "opacity") => false,
-            (Kind::Video, _) if !c.video => false,
-            (_, "rotateX" | "rotateY") => c.depth.is_some(),
-            (Kind::Text, "shown" | "size") | (Kind::Rect, "width" | "height" | "radius") | (Kind::Line, "width") => true,
-            (_, name) => !STILL.contains(&name) && name != "shown",
-        };
-        let row = |&(name, ..): &(&'static str, &str, f64, f64, f64, usize)| {
+        self.listed(c, |name| {
+            let (s, caption) = sited(text, calls.as_ref()?, name)?;
+            Some((text[s.a..s.b].trim().into(), caption))
+        })
+    }
+
+    fn listed(&self, c: &Clip, read: impl Fn(&str) -> Option<(String, bool)>) -> Vec<Row> {
+        let frame = self.frame(c) as usize;
+        let row = |name| {
             let val = c.vals().find(|v| v.0 == name).map(|v| v.1);
             let live = match name {
                 "width" if c.kind == Kind::Rect => c.w as f64,
@@ -652,8 +684,8 @@ impl Origami {
                 "radius" => c.radius,
                 _ => val.map_or(0., |v| v.at(frame)),
             };
-            let site = calls.as_ref().and_then(|calls| sited(text, calls, name));
-            let (form, now) = match site.as_ref().map(|(s, caption)| (text[s.a..s.b].trim(), *caption)) {
+            let site = read(name);
+            let (form, now) = match site.as_ref().map(|(old, caption)| (old.as_str(), *caption)) {
                 None => (Form::Code, live),
                 Some(("" | "null", caption)) => match (name, val) {
                     (name, _) if STILL.contains(&name) => (Form::Plain, live),
@@ -672,7 +704,7 @@ impl Origami {
             };
             Row { name, form, now }
         };
-        ATTRS.iter().filter(fits).map(row).collect()
+        named(c).map(row).collect()
     }
 
     pub fn option(&self, c: &Clip, name: &str) -> Option<String> {
@@ -710,9 +742,11 @@ impl Origami {
     }
 
     fn amend(&mut self, c: &Clip, name: &str, f: impl FnOnce(&str) -> String) {
-        let text = self.offset(c).and_then(|from| amend(&self.lines.join("\n"), from, c.kind, name, f));
-        if let Some(text) = text {
-            self.put(&text);
+        let text = self.lines.join("\n");
+        match self.change_at(c, &text, name, f) {
+            Ok(Some(text)) => self.put(&text),
+            Ok(None) => {}
+            Err(why) => self.note = why,
         }
     }
 
@@ -726,7 +760,7 @@ impl Origami {
                 .clips
                 .iter()
                 .find(|c| c.z == z)
-                .and_then(|c| Some((self.offset(c)?, c.kind)))
+                .and_then(|c| Some((self.offset(c)?, c.kind, c)))
         };
         let (Some(a), Some(b)) = (at(to.0), at(from.0)) else {
             return Err(String::new());
@@ -736,7 +770,13 @@ impl Origami {
             (t, "") => vec![(t, t)],
             (t, f) => vec![(t, f)],
         };
-        let tied = |s: String, (t, f)| follow(&s, (a.0, a.1, t), (b.0, b.1, f));
+        let tied = |s: String, (t, f)| match self.place_of(a.2, &s, t)? {
+            None => follow(&s, (a.0, a.1, t), (b.0, b.1, f)),
+            Some(_) => {
+                let new = tie(&source(&s, a.0, (b.0, b.1, f))?);
+                Ok(self.change_at(a.2, &s, t, |_| new)?.unwrap_or(s))
+            }
+        };
         pairs.into_iter().try_fold(self.lines.join("\n"), tied)
     }
 
@@ -758,6 +798,9 @@ impl Origami {
     pub fn sever(&mut self, at: (u32, &'static str)) {
         let Some((c, rows)) = self.tied(at) else { return };
         let now = |n: &str| rows.iter().find(|r| r.name == n).map_or(0., |r| r.now);
+        if !matches!(self.place_of(&c, &self.lines.join("\n"), at.1), Ok(None)) {
+            return self.change(|this| this.amend(&c, at.1, |_| tidy(at.1, now(at.1)).to_string()));
+        }
         if let Some(text) = self.offset(&c).map(|from| sever(&self.lines.join("\n"), from, c.kind, at.1, now)) {
             self.change(|this| this.put(&text));
         }
@@ -805,11 +848,12 @@ impl Origami {
     }
 
     pub fn pick(&mut self, z: u32) {
-        self.whole = false;
+        (self.whole, self.unpicked) = (false, false);
         self.ghost = None;
+        self.repick();
         self.many.clear();
-        (self.sel, self.key) = (Some(z).filter(|z| self.sel != Some(*z)), None);
-        if self.sel.is_some() && !self.open.contains(&z) {
+        (self.sel, self.key) = (Some(z), None);
+        if !self.open.contains(&z) {
             self.open.push(z);
         }
         if let Some(row) = self.opened().map(|c| (c.home as usize).saturating_sub(1)) {
@@ -839,15 +883,23 @@ impl Origami {
         Some((c, row))
     }
 
+    pub fn refuse(&mut self, name: &str) {
+        if let Some(why) = self.opened().and_then(|c| self.refusal(c, name)) {
+            self.note = why;
+        }
+    }
+
     pub fn tug(&mut self, name: &'static str, from: Point<Pixels>) {
         if let (Some((_, row)), Some(a)) = (self.live(name), ATTRS.iter().find(|a| a.0 == name)) {
             self.seize(from, [0., a.2, 0.], Pull::Field(name, row.now));
+        } else {
+            self.refuse(name);
         }
     }
 
     pub fn pin(&mut self, name: &'static str) {
         let Some((c, row)) = self.live(name).filter(|_| !STILL.contains(&name)) else {
-            return;
+            return self.refuse(name);
         };
         let (len, fps) = (cut(&c).1, self.fps());
         let (t, now) = (
@@ -919,17 +971,18 @@ impl Origami {
         let (cmd, name) = (key.modifiers.platform || key.modifiers.control, key.key.as_str());
         let typed = match name {
             "escape" => return self.entry = None,
-            "enter" | "tab" => return self.enact(),
+            "enter" => return self.enact(),
+            "tab" => {
+                self.enact();
+                return self.spent = true;
+            }
             "s" if cmd => return self.enact(),
             "a" if cmd => return e.all = true,
             "v" if cmd => pasted(cx),
             _ if cmd => return,
             _ => key.key_char.clone().unwrap_or_default(),
         };
-        let typed: String = typed
-            .chars()
-            .filter(|c| c.is_ascii_digit() || matches!(c, '.' | ',' | '-'))
-            .collect();
+        let typed: String = typed.chars().filter(|c| !c.is_control()).collect();
         let wipe = matches!(name, "backspace" | "delete");
         if (wipe || !typed.is_empty()) && mem::take(&mut e.all) {
             e.text.clear();
@@ -943,15 +996,17 @@ impl Origami {
         let Some(e) = self.entry.take().filter(|e| e.text != e.was) else {
             return;
         };
-        let point = e.text.replace(',', ".");
-        if e.text
+        let text = e.text.trim();
+        let text = units(e.name).iter().find_map(|u| text.strip_suffix(u)).unwrap_or(text).trim_end();
+        let point = text.replace(',', ".");
+        if text
             .split_once(',')
             .is_some_and(|(a, b)| b.len() == 3 && !matches!(a, "" | "-" | "0" | "-0"))
         {
-            let whole = e.text.replace(',', "");
-            return self.note = format!("{} could be {whole} or {point}, so {} stays {}", e.text, title(e.name), e.was);
+            let whole = text.replace(',', "");
+            return self.note = format!("{text} could be {whole} or {point}, so {} stays {}", title(e.name), e.was);
         }
-        let Ok(v) = point.parse::<f64>() else {
+        let Some(v) = point.parse::<f64>().ok().filter(|v| v.is_finite()) else {
             return self.note = format!("{} needs a number, so it stays {}", title(e.name), e.was);
         };
         if self.entered(&e, v) {
@@ -994,12 +1049,17 @@ impl Origami {
                 self.amend(&c, name, |old| assign(old, t, v, len, fps));
             }
             (Pull::Corner, _) if (dx, dy) != (0., 0.) => self.stretch((dx * s.gain[0], dy * s.gain[1])),
-            (Pull::Place(from, size, middle), _) if (dx, dy) != (0., 0.) => {
+            (Pull::Place(from, size, middle, berth), _) if (dx, dy) != (0., 0.) => {
                 let to = [0, 1].map(|n| from[n].map(|v| rest(v, [dx, dy][n] * s.gain[n], size[n])));
-                if let Some(at) = self.offset(&c) {
-                    let text = self.lines.join("\n");
+                let when = (self.frame(&c) / fps, len, fps);
+                let text = self.lines.join("\n");
+                if let Some(berth) = berth {
+                    if let Some(text) = berth.put(&text, middle, to, when) {
+                        self.put(&text);
+                    }
+                } else if let Some(at) = self.offset(&c) {
                     let text = centre(&text, at, c.kind).filter(|_| middle).unwrap_or(text);
-                    let text = drag(&text, at, c.kind, to, (self.frame(&c) / fps, len, fps));
+                    let text = drag(&text, at, c.kind, to, when);
                     self.put(&text);
                 }
             }
@@ -1098,7 +1158,7 @@ stack(shot, title.shift(1), tag, note, text(\"inline\").for(2))";
                 o.seize(
                     point(px(0.), px(0.)),
                     [0.001, 0.001, 0.],
-                    Pull::Place([Some(0.5), Some(0.5)], [0.1, 0.1], false),
+                    Pull::Place([Some(0.5), Some(0.5)], [0.1, 0.1], false, None),
                 );
                 o.slide(point(px(50.), px(20.)));
                 let preview = o.lines != was;
@@ -1122,7 +1182,7 @@ stack(shot, title.shift(1), tag, note, text(\"inline\").for(2))";
         cx.run_until_parked();
         for pull in [
             Pull::Corner,
-            Pull::Place([Some(0.3); 2], [0.1; 2], false),
+            Pull::Place([Some(0.3); 2], [0.1; 2], false, None),
             Pull::Key,
             Pull::Bend(true, 0., 1.),
             Pull::Wire("rotate", 5.),
@@ -1204,6 +1264,16 @@ stack(shot, title.shift(1), tag, note, text(\"inline\").for(2))";
             (src, false, "scale needs a number, so it stays 1.00")
         );
         assert_eq!(act("value-scale", 0., "x cmd-a 0 . 4 5 backspace enter").0, set(".scale(0.4)"));
+        for (name, keys, note) in [
+            ("scale", "- 1 2 space d B enter", "scale needs a number, so it stays 0.40"),
+            ("scale", "1 / 2 enter", "scale needs a number, so it stays 0.40"),
+            ("scale", "i n f enter", "scale needs a number, so it stays 0.40"),
+            ("opacity", "5 0 % enter", "opacity needs a number, so it stays 1.00"),
+        ] {
+            let name = if name == "scale" { "value-scale" } else { "value-opacity" };
+            let (text, open, said) = act(name, 0., keys);
+            assert_eq!((text, open, said.as_str()), (set(".scale(0.4)"), false, note), "{keys}");
+        }
         assert_eq!(act("value-scale", 0., "1 , 5 enter").0, set(".scale(1.5)"));
         assert_eq!(act("value-scale", 0., "0 . 4 enter").0, set(".scale(0.4)"));
         let (text, _, note) = act("value-scale", 0., "1 , 0 8 0 enter");
@@ -1216,6 +1286,24 @@ stack(shot, title.shift(1), tag, note, text(\"inline\").for(2))";
         assert_eq!(act("value-rotate", 0., "- 9 0").0, set(".scale(0.4).opacity(1)"));
         assert_eq!(act("value-scale", 0., "escape").0, set(".scale(0.4).opacity(1).rotate(-90)"));
         assert_eq!(act("value-scale", 10., "").0, set(".scale(0.5).opacity(1).rotate(-90)"));
+        for (field, keys, call) in [
+            ("value-rotate", "4 5 \u{b0} enter", ".rotate(45)"),
+            ("value-rotate", "3 0 space d e g enter", ".rotate(30)"),
+            ("value-scale", "2 x enter", ".scale(2)"),
+        ] {
+            assert!(act(field, 0., keys).0.contains(call), "{keys}");
+        }
+        assert!(act("value-size", 0., "4 0 p x enter").0.contains("{ size: 40 }"));
+        for (field, keys, note) in [
+            ("value-rotate", "4 5 p x enter", "rotate needs a number, so it stays 30"),
+            ("value-scale", "4 p x enter", "scale needs a number, so it stays 2.00"),
+            ("value-scale", "4 % enter", "scale needs a number, so it stays 2.00"),
+            ("value-size", "4 x enter", "size needs a number, so it stays 40"),
+            ("value-x", "4 p x enter", "pos x needs a number, so it stays"),
+        ] {
+            let (_, _, said) = act(field, 0., keys);
+            assert!(said.starts_with(note), "{keys}: {said}");
+        }
     }
 
     // a list of keyframes in the script is read into separate keyframes and written back unchanged,
@@ -1720,7 +1808,28 @@ stack(shot, title.at(1), tag, twin, text(\"inline\"))";
                         });
                         cx.run_until_parked();
                     }
-                    view.update(cx, |o, _| {
+                    view.update(cx, |o, cx| {
+                        let edits: [fn(&mut Origami, &mut gpui::Context<Origami>); 5] = [
+                            |o, _| o.split(),
+                            |o, _| o.twin(),
+                            |o, cx| o.delete(cx),
+                            |o, cx| o.excise(cx),
+                            |o, cx| o.mix(cx),
+                        ];
+                        for (z, edit) in tl.clips.iter().flat_map(|c| edits.map(|e| (c.z, e))) {
+                            o.sel = Some(z);
+                            edit(o, cx);
+                            o.put(text);
+                            (o.tl, o.dirty) = (tl.clone(), dirty);
+                            o.later.clear();
+                        }
+                        for (row, line) in o.lines.iter().enumerate() {
+                            for (col, (at, _)) in line.char_indices().enumerate() {
+                                crate::knob::knobs(line, at);
+                                crate::complete::offers(&o.lines, (row, col), std::path::Path::new(""));
+                            }
+                        }
+                        o.sel = tl.clips.last().map(|c| c.z);
                         let Some(m) = o.marks().filter(|m| m.grips.is_some()) else { return };
                         let sheet = o.sheet();
                         let at =

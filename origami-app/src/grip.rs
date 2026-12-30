@@ -1,7 +1,7 @@
 use crate::{
     Origami,
     clip::cut,
-    motion::{Pull, assign, makes, name, parse, set, trail, written},
+    motion::{Call, Pull, assign, link, makes, name, parse, set, spanned, trail, written},
     stage::Quad,
     tune::blank,
     uses::{Step, end, paths},
@@ -10,6 +10,7 @@ use crate::{
 use gpui::{Bounds, Div, Pixels, Point, Window, div, point, prelude::*, px, quad, rgb, size};
 use origami_engine::place;
 use origami_lang::{Clip, Kind, Val};
+use std::{collections::HashMap, rc::Rc};
 
 const WAYS: [(f64, f64); 4] = [(-1., -1.), (1., -1.), (1., 1.), (-1., 1.)];
 
@@ -18,6 +19,29 @@ pub struct Grip {
     way: (f64, f64),
     quad: Quad,
     hold: Hold,
+}
+
+#[derive(Clone, Copy)]
+pub struct Berth {
+    at: usize,
+    pub from: [Option<f64>; 2],
+    was: [(usize, usize); 2],
+}
+
+impl Berth {
+    pub fn put(&self, text: &str, middle: bool, to: [Option<f64>; 2], (t, len, fps): (f64, f64, f64)) -> Option<String> {
+        let mut out = text.to_string();
+        if middle {
+            out.insert_str(end(&trail(&blank(text), self.at)?), ".centered()");
+        }
+        for (n, name) in ["x", "y"].into_iter().enumerate() {
+            let old = &text[self.was[n].0..self.was[n].1];
+            let new = to[n].map_or(old.into(), |v| assign(old, t, v, len, fps));
+            let calls = trail(&blank(&out), self.at)?;
+            out = set(&out, &calls, name, |_| new).unwrap_or(out);
+        }
+        Some(out)
+    }
 }
 
 struct Hold {
@@ -29,8 +53,31 @@ struct Hold {
     pos: [Option<f64>; 2],
 }
 
-fn has(text: &str, step: &Step, op: &str) -> bool {
+pub fn joint(ways: &[Vec<Step>], path: &[Step]) -> bool {
+    let at = path.iter().rfind(|s| s.own).map(|s| s.calls[0].0);
+    let holds = |p: &&Vec<Step>| p.iter().any(|s| Some(s.calls[0].0) == at);
+    ways.iter().filter(holds).count() > 1
+}
+
+pub fn named(text: &str, maker: usize, word: &str) -> bool {
+    let line = &text[text[..maker].rfind('\n').map_or(0, |i| i + 1)..maker];
+    let known = |l: &str| {
+        l.strip_prefix("const ")
+            .and_then(|l| l.strip_prefix(word))
+            .is_some_and(|l| l.starts_with(" ="))
+    };
+    !word.is_empty() && line.starts_with("const ") && !line.contains("=>") && text.lines().any(known)
+}
+
+pub fn has(text: &str, step: &Step, op: &str) -> bool {
     step.calls[1..].iter().any(|c| &text[c.0..c.1] == op)
+}
+
+fn start(text: &str, c: &Clip) -> Option<usize> {
+    let row = (c.home as usize).checked_sub(1)?;
+    let home: usize = text.split('\n').take(row).map(|l| l.len() + 1).sum();
+    let col = text.get(home..)?.char_indices().nth((c.col as usize).saturating_sub(1));
+    Some(home + col.map_or(0, |i| i.0))
 }
 
 fn dial(c: &Clip) -> &'static str {
@@ -128,60 +175,152 @@ impl Origami {
         true
     }
 
+    fn root(&self, c: &Clip, text: &str) -> Option<usize> {
+        self.offset(c).and_then(|_| start(text, c))
+    }
+
+    pub fn made(&self, c: &Clip, text: &str, code: &str) -> Option<(usize, Vec<Call>)> {
+        let maker = self.root(c, text)?;
+        let calls = trail(code, maker).filter(|m| makes(&text[m[0].0..m[0].1], c.kind))?;
+        Some((maker, calls))
+    }
+
+    pub fn ways(&self, code: &str, maker: usize) -> Rc<Vec<Vec<Step>>> {
+        let mut kept = self.traced.borrow_mut();
+        if kept.0 != code {
+            *kept = (code.into(), HashMap::new());
+        }
+        let found = || Rc::new(paths(code, maker).unwrap_or_default());
+        kept.1.entry(maker).or_insert_with(found).clone()
+    }
+
+    fn nth(&self, c: &Clip, text: &str, ways: &[Vec<Step>]) -> Option<usize> {
+        let line = |p: &Vec<Step>| {
+            let last = p.iter().rev().find(|s| s.own && s.calls.len() > 1).unwrap_or(&p[0]);
+            text.as_bytes()[..last.calls[last.calls.len() - 1].1]
+                .iter()
+                .filter(|b| **b == b'\n')
+                .count() as u32
+                + 1
+        };
+        let twins: Vec<usize> = (0..ways.len()).filter(|i| line(&ways[*i]) == c.line).collect();
+        if let [one] = twins[..] {
+            return Some(one);
+        }
+        let kin = |o: &&Clip| (o.home, o.col, o.kind, o.line) == (c.home, c.col, c.kind, c.line);
+        let peers: Vec<u32> = self.tl.clips.iter().filter(kin).map(|o| o.z).collect();
+        let n = peers.iter().position(|z| *z == c.z).filter(|_| twins.len() == peers.len())?;
+        Some(twins[n])
+    }
+
+    fn unread_lines(&self, c: &Clip, verb: &str) -> String {
+        format!(
+            "the code has unsaved lines added or removed, cmd+s saves it so you can {verb} {}",
+            c.name()
+        )
+    }
+
+    pub fn kin(&self, c: &Clip) -> usize {
+        let kin = |o: &&Clip| (o.home, o.col, o.kind) == (c.home, c.col, c.kind);
+        self.tl.clips.iter().filter(kin).count()
+    }
+
+    fn many(&self, c: &Clip, verb: &str) -> String {
+        format!(
+            "{} is one of {} clips that line {} makes, and a change there would {verb} them all: write it out on its own to {verb} it",
+            c.name(),
+            self.kin(c),
+            c.home
+        )
+    }
+
+    pub fn route(&self, c: &Clip, text: &str, calls: Vec<Call>, ways: &[Vec<Step>], verb: &str) -> Result<Vec<Step>, String> {
+        match ways {
+            [] => return Ok(vec![Step { calls, own: true }]),
+            [way] => return Ok(way.clone()),
+            _ if self.sure() != usize::MAX => {
+                return Err(self.unread_lines(c, verb));
+            }
+            _ => {}
+        }
+        let nth = match self.behind() {
+            false => self.nth(c, text, ways),
+            true => {
+                let was = self.pages[0].join("\n");
+                let old = start(&was, c).and_then(|at| paths(&blank(&was), at)).unwrap_or_default();
+                self.nth(c, &was, &old).filter(|_| old.len() == ways.len())
+            }
+        };
+        nth.map(|n| ways[n].clone()).ok_or_else(|| self.many(c, verb))
+    }
+
+    pub fn berth(&self, c: &Clip) -> Result<Option<Berth>, String> {
+        let (text, name) = (self.lines.join("\n"), c.name());
+        let code = blank(&text);
+        if self.offset(c).is_none() && self.sure() != usize::MAX {
+            return Err(self.unread_lines(c, "move"));
+        }
+        if self.jointly(c, &text)? {
+            return Ok(None);
+        }
+        let Some((maker, calls)) = self.made(c, &text, &code).filter(|_| c.into == 0) else {
+            return Ok(None);
+        };
+        let ways = self.ways(&code, maker);
+        let moved = |s: &Step| s.own && s.calls[0].0 != maker && has(&text, s, "pos");
+        let apart = ways.iter().flatten().any(moved);
+        let path = self.route(c, &text, calls, &ways, "move")?;
+        let last = path.iter().rposition(|s| s.own).unwrap_or(0);
+        if path[last + 1..].iter().any(|s| has(&text, s, "pos")) {
+            return Err(format!("the position of {name} is set around it, change it in the script"));
+        }
+        if ways.len() < 2 && !apart {
+            return Ok(None);
+        }
+        let from = path[..=last].iter().rposition(|s| has(&text, s, "pos"));
+        let spot = from.filter(|_| ways.len() == 1).unwrap_or(last);
+        let fresh = from != Some(spot);
+        let odd = || format!("the position of {name} is not a plain number, change it in the script");
+        let i = self.frame(c) as usize;
+        let axis = |name: &'static str, live: &Option<Val>| {
+            let old = from
+                .map_or(Some((0, 0)), |n| spanned(&text, &path[n].calls, name))
+                .ok_or_else(odd)?;
+            let word = &text[old.0..old.1];
+            let live = || live.as_ref().map_or_else(|| self.centre(c, name), |v| v.at(i));
+            let now = match word.parse::<f64>() {
+                Ok(v) => Some(v),
+                _ if matches!(word, "" | "null") || parse(word).is_some() => Some(live()),
+                _ if word.ends_with(".pos") || fresh && link(word).is_none() && !named(&text, maker, word) => return Err(odd()),
+                _ => None,
+            };
+            Ok((now, old))
+        };
+        let (x, y) = match (axis("x", &c.pos.0), axis("y", &c.pos.1)) {
+            (Ok(x), Ok(y)) => (x, y),
+            _ if !path[1..=last].iter().any(|s| has(&text, s, "pos")) => return Ok(None),
+            (x, y) => (x?, y?),
+        };
+        Ok(Some(Berth {
+            at: path[spot].calls[0].0,
+            from: [x.0, y.0],
+            was: [x.1, y.1],
+        }))
+    }
+
     fn footing(&self, c: &Clip) -> Result<Hold, String> {
         let (text, name) = (self.lines.join("\n"), c.name());
         let odd = || format!("the {} of {name} is not a plain number, change it in the script", dial(c));
-        let (code, home) = (blank(&text), self.offset(c).ok_or_else(odd)?);
-        let col = text[home..]
-            .char_indices()
-            .nth((c.col as usize).saturating_sub(1))
-            .map_or(0, |i| i.0);
-        let maker = home + col;
+        let (code, maker) = (blank(&text), self.root(c, &text).ok_or_else(odd)?);
+        let ways = self.ways(&code, maker);
+        let (known, shared) = (!ways.is_empty(), ways.len() > 1);
         let calls = trail(&code, maker)
             .filter(|m| makes(&text[m[0].0..m[0].1], c.kind))
             .ok_or_else(odd)?;
-        let kin = |o: &&Clip| (o.home, o.col, o.kind) == (c.home, c.col, c.kind);
-        let kin: Vec<&Clip> = self.tl.clips.iter().filter(kin).collect();
-        let many = || {
-            format!(
-                "{name} is one of {} clips that line {} makes, and a change there would resize them all: write it out on its own to resize it",
-                kin.len(),
-                c.home
-            )
-        };
-        let mut ways = paths(&code, maker).unwrap_or_default();
-        let (known, shared) = (!ways.is_empty(), ways.len() > 1);
-        let path = match ways.len() {
-            0 if kin.len() > 1 => return Err(many()),
-            0 => vec![Step { calls, own: true }],
-            1 => ways.remove(0),
-            _ if self.sure() != usize::MAX => {
-                return Err(format!(
-                    "the code has unsaved lines added or removed, cmd+s saves it so you can resize {name}"
-                ));
-            }
-            _ => {
-                let line = |p: &Vec<Step>| {
-                    let last = p.iter().rev().find(|s| s.own && s.calls.len() > 1).unwrap_or(&p[0]);
-                    text[..last.calls[last.calls.len() - 1].1].matches('\n').count() as u32 + 1
-                };
-                let twins: Vec<usize> = (0..ways.len()).filter(|i| line(&ways[*i]) == c.line).collect();
-                let peers: Vec<u32> = kin.iter().filter(|o| o.line == c.line).map(|o| o.z).collect();
-                let nth = if twins.len() == 1 {
-                    Some(0)
-                } else {
-                    peers.iter().position(|z| *z == c.z)
-                };
-                let way = nth.filter(|_| twins.len() == 1 || twins.len() == peers.len()).map(|n| twins[n]);
-                let path = ways[way.ok_or_else(many)?].clone();
-                let at = path.iter().rfind(|s| s.own).map(|s| s.calls[0].0);
-                let holds = |p: &&Vec<Step>| p.iter().any(|s| Some(s.calls[0].0) == at);
-                if ways.iter().filter(holds).count() > 1 {
-                    return Err(many());
-                }
-                path
-            }
-        };
+        let path = self.route(c, &text, calls, &ways, "resize")?;
+        if ways.is_empty() && self.kin(c) > 1 || joint(&ways, &path) {
+            return Err(self.many(c, "resize"));
+        }
         if shared && c.kind == Kind::Text {
             return Err(format!(
                 "the size of {name} is written once for the {} places that use it, write a text( ) of its own to resize it",
@@ -621,6 +760,171 @@ mod tests {
                 assert!(o.lines[0].contains(want), "{}", o.lines[0]);
             });
         }
+    }
+
+    // a clip dragged in the picture moves alone when the script uses it several times, also with keys or a place of its own, and
+    // a copy made by paste or duplicate is the one that moves; a place that cannot be written there moves nothing and says why
+    #[gpui::test]
+    fn drags_move_one_copy(cx: &mut TestAppContext) {
+        let def = |more: &str| format!("const s = rect(300, 200).for(3){more}");
+        for (n, (src, z, want)) in [
+            (
+                format!("{}\nstack(\n  s,\n  s,\n)", def(".pos(0.2, 0.3)")),
+                1,
+                "  s,\n  s.pos(0.3, 0.3),",
+            ),
+            (
+                format!("{}\nstack(\n  s,\n  s,\n)", def(".pos(0.2, 0.3)")),
+                0,
+                "  s.pos(0.3, 0.3),\n  s,",
+            ),
+            (
+                format!(
+                    "{}\nstack(\n  s.at(0),\n  s.pos(0.3, 0.2).at(0),\n)",
+                    def(".centered().pos(0.5, 0.2)")
+                ),
+                1,
+                "  s.at(0),\n  s.pos(0.4, 0.2).at(0),",
+            ),
+            (
+                format!(
+                    "{}\nstack(\n  s.at(0),\n  s.pos(0.3, 0.2).at(0),\n)",
+                    def(".centered().pos(0.5, 0.2)")
+                ),
+                0,
+                "  s.at(0).pos(0.6, 0.2),\n  s.pos(0.3, 0.2).at(0),",
+            ),
+            (
+                format!("{}\nstack(s.pos(0.4, 0.4))", def(".pos(0.2, 0.3)")),
+                0,
+                "stack(s.pos(0.5, 0.4))",
+            ),
+            (
+                format!("{}\nstack(\n  s,\n  s,\n)", def(".pos(keys([0, 0.1], [1, 0.2]), 0.3)")),
+                1,
+                "  s,\n  s.pos(keys([0, 0.1], [1, 0.3]), 0.3),",
+            ),
+            (
+                format!("const y = 0.2\n{}\nstack(\n  s,\n  s,\n)", def(".pos(0.3, y)")),
+                1,
+                "  s,\n  s.pos(0.4, y),",
+            ),
+            (
+                format!("{}\nstack(\n  s,\n  s,\n)", def(".pos(0.3, 0.1 + 0.1)")),
+                1,
+                "for(3).pos(0.4, 0.1 + 0.1)",
+            ),
+            (format!("{}\nstack(s, s).pos(0.2, 0.2)", def("")), 1, ""),
+            (format!("{}\nstack(s.pos(0.3, 0.4), s).pos(0.2, 0.2)", def("")), 0, ""),
+            (
+                format!("{}\nconst g = stack(s)\nstack(g, g.at(3))", def(".pos(0.2, 0.3)")),
+                0,
+                "for(3).pos(0.3, 0.3)",
+            ),
+            (
+                format!("{}\nstack([0, 1].map(() => s))", def(".pos(0.2, 0.3)")),
+                1,
+                "for(3).pos(0.3, 0.3)",
+            ),
+            (
+                format!("{}\nstack([0, 1].map(() => s.pos(0.4, 0.4)))", def(".pos(0.2, 0.3)")),
+                1,
+                "",
+            ),
+            (
+                format!("{}\nconst g = stack(s.pos(0.4, 0.4))\nstack(g, g)", def(".pos(0.2, 0.3)")),
+                1,
+                "",
+            ),
+            (
+                "const t = text(\"one\").for(3).pos(0.2, 0.3)\nstack(\n  t,\n  t\n    .at(0),\n)".into(),
+                1,
+                "  t\n    .at(0)\n    .pos(0.3, 0.3),",
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (view, cx) = crate::tests::window(cx, &format!("grip-copy-{n}"), &src);
+            cx.run_until_parked();
+            view.update(cx, |o, _| {
+                (o.mouse, o.t) = (true, 1.);
+                shove(o, z);
+                assert_eq!(o.sel, Some(z));
+                let text = o.lines.join("\n");
+                if want.is_empty() {
+                    return assert!(text == src && !o.note.is_empty(), "{src:?} {text:?} {:?}", o.note);
+                }
+                let made = want.starts_with("for") || text.lines().next() == src.lines().next();
+                assert!(text.contains(want) && made, "{text} {}", o.note);
+                assert_eq!(o.past.len(), 1);
+            });
+        }
+        let src = "const s = rect(300, 200).for(3).pos(0.2, 0.3)\nstack(\n  s,\n  s,\n)";
+        let (view, cx) = crate::tests::window(cx, "grip-copy-typed", src);
+        cx.run_until_parked();
+        view.update(cx, |o, _| {
+            (o.mouse, o.t) = (true, 1.);
+            o.draft(|o| o.lines.push("const more = 1".into()));
+            shove(o, 1);
+            assert_eq!(o.lines.join("\n"), format!("{src}\nconst more = 1"));
+            assert!(o.note.contains("unsaved lines"), "{}", o.note);
+        });
+        view.update(cx, |o, _| {
+            o.lines = src.lines().map(String::from).collect();
+            o.draft(|o| o.lines.insert(0, "const more = 1".into()));
+            o.note.clear();
+            shove(o, 1);
+            assert_eq!(o.lines.join("\n"), format!("const more = 1\n{src}"));
+            assert!(o.note.contains("unsaved lines"), "{}", o.note);
+        });
+        for twin in [false, true] {
+            let src = "const s = rect(300, 200).for(3).pos(0.2, 0.3)\nstack(\n  s,\n)";
+            let (view, cx) = crate::tests::window(cx, &format!("grip-pasted-{twin}"), src);
+            cx.run_until_parked();
+            view.update(cx, |o, cx| {
+                (o.mouse, o.t, o.sel) = (true, 0., Some(0));
+                match twin {
+                    true => o.twin(),
+                    false => {
+                        o.copy(false, cx);
+                        o.lay(cx);
+                    }
+                }
+            });
+            crate::tests::settle(&view, cx);
+            view.update(cx, |o, _| {
+                assert_eq!(o.sel, Some(1));
+                let was = o.tl.clips[0].pos.clone();
+                o.seek(o.tl.clips[1].start + 1.);
+                o.sel = Some(1);
+                shove(o, 1);
+                read(o);
+                assert!(o.tl.clips[0].pos == was && o.tl.clips[1].pos != was, "{:?}", o.lines);
+            });
+        }
+    }
+
+    fn shove(o: &mut Origami, z: u32) {
+        let (c, sheet) = (o.tl.clips[z as usize].clone(), o.sheet());
+        o.sel = Some(z);
+        let mid = o.quad(&c).0;
+        let at = sheet.origin
+            + point(
+                sheet.size.width * (mid.0 / 1920.) as f32,
+                sheet.size.height * (mid.1 / 1080.) as f32,
+            );
+        if o.hit(at).is_some_and(|c| c.z != z) {
+            let mut tl = (*o.tl).clone();
+            tl.clips.iter_mut().filter(|c| c.z != z).for_each(|c| c.end = c.start);
+            let all = std::mem::replace(&mut o.tl, Arc::new(tl));
+            assert!(o.clasp(at));
+            o.tl = all;
+        } else {
+            assert!(o.clasp(at));
+        }
+        o.slide(at + point(sheet.size.width * 0.1, px(0.)));
+        o.release();
     }
 
     // the handles sit on the box of what is drawn, turned or wrapped, and a clip in 3D, a clip of a merged group, a playing

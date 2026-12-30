@@ -7,6 +7,7 @@ mod carry;
 mod clip;
 mod comment;
 mod complete;
+mod copies;
 mod crash;
 mod doubt;
 mod edit;
@@ -37,6 +38,7 @@ mod plug;
 mod prefs;
 mod pulse;
 mod quill;
+mod regain;
 mod release;
 mod ripple;
 mod rise;
@@ -64,6 +66,7 @@ use image::{Frame, RgbaImage};
 use mouse::Grab;
 use origami_engine::{Film, Look, Player, Preview, film, fontless, footprint, halt, near, peaks, thumb, warm};
 use origami_lang::{Clip, Fx, Kind, Timeline};
+use regain::Page;
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
@@ -109,6 +112,7 @@ struct Origami {
     rev: usize,
     scans: RefCell<(u64, Rc<view::Scans>)>,
     linted: RefCell<Vec<(String, f64, Vec<lint::Issue>)>>,
+    traced: RefCell<uses::Traced>,
     err: String,
     bad: u32,
     note: String,
@@ -150,6 +154,7 @@ struct Origami {
     tipped: bool,
     knobbed: Option<(usize, usize)>,
     kept: Option<(usize, usize)>,
+    caret: Option<(usize, usize)>,
     turning: Option<knob::Turn>,
     tint: (f64, (f32, f32, f32)),
     motion: bool,
@@ -235,8 +240,12 @@ struct Origami {
     clash: bool,
     agreed: Vec<String>,
     ours: Option<bool>,
+    strange: bool,
+    stale: Option<u32>,
     known: usize,
     asked: u64,
+    spent: bool,
+    pages: [Vec<String>; 2],
     later: Vec<later::Act>,
     checks: usize,
     read: Option<(usize, u64)>,
@@ -343,12 +352,13 @@ impl Origami {
         self.tl.clips.iter().filter(|c| self.within(c)).collect()
     }
 
+    fn akin(&self, c: &Clip, was: &Clip) -> bool {
+        let (near, bare) = (|a: f64, b: f64| (a - b).abs() < 0.02, clip::between(c));
+        c.kind == was.kind && c.name() == was.name() && near(bare.start, was.start) && near(bare.end, was.end)
+    }
+
     fn like(&self, was: &Clip) -> u32 {
-        let near = |a: f64, b: f64| (a - b).abs() < 0.02;
-        let same = |c: &&Clip| {
-            let bare = clip::between(c);
-            c.z >= was.z && c.kind == was.kind && c.name() == was.name() && near(bare.start, was.start) && near(bare.end, was.end)
-        };
+        let same = |c: &&Clip| c.z >= was.z && self.akin(c, was);
         let found = self.tl.clips.iter().filter(same).min_by_key(|c| c.z);
         found.map_or(was.z, |c| c.z)
     }
@@ -368,6 +378,10 @@ impl Origami {
 
     fn snapped(&self, t: f64) -> f64 {
         (t.max(0.).min(self.end()) * self.fps() + 1e-6).round() / self.fps()
+    }
+
+    fn first(&self, t: f64) -> f64 {
+        self.snapped((t * self.fps() - 1e-6).ceil() / self.fps())
     }
 
     fn seek(&mut self, t: f64) {
@@ -446,14 +460,20 @@ impl Origami {
         let disk: Vec<String> = read.as_deref().unwrap_or_default().lines().map(String::from).collect();
         let mine: Vec<String> = self.mine().cloned().collect();
         self.asked = several::mark(&disk);
+        self.pages[1].clone_from(&disk);
         let (differs, read) = (disk != mine, read.ok());
         self.dirty &= !(self.fresh && mine.is_empty());
         if differs || self.fresh {
             self.drop_drag();
             self.ours = Some(false).filter(|_| !self.fresh);
+            self.strange = !self.fresh;
         }
-        if let (true, Some(text), Some(shelf)) = (self.dirty && differs, &read, &self.shelf) {
-            shelf.put(text.clone(), Some("changed on disk".into()));
+        if let (true, Some(_), Some(shelf)) = (differs || self.fresh, &read, &self.shelf) {
+            let text: String = disk.iter().flat_map(|l| [l.as_str(), "\n"]).collect();
+            match self.dirty && differs {
+                true => shelf.put(text, Some(shelf::DISK.into())),
+                false => shelf.find(text),
+            }
         }
         let held = !self.prefs.reload && differs && !self.fresh && disk != self.agreed;
         if self.dirty && !self.fresh && read.is_some() && self.prefs.merge && (self.prefs.reload || !self.rifts.is_empty()) {
@@ -533,6 +553,32 @@ impl Origami {
                 }
                 tl.proxy &= self.prefs.proxy;
                 let (was, now) = (&self.tl.clips, &tl.clips);
+                let led = follow.as_ref().is_some_and(|f| f.0 == self.sel);
+                let strange = mem::take(&mut self.strange) && !led && self.words.is_none();
+                if strange {
+                    let (old, new) = (
+                        Page {
+                            lines: &self.pages[0],
+                            clips: was,
+                        },
+                        Page {
+                            lines: &self.pages[1],
+                            clips: now,
+                        },
+                    );
+                    let rows = regain::rows(old.lines, new.lines);
+                    let steady = regain::steady(&old, &new, &rows);
+                    let undone = self.future.last().is_some();
+                    let find = |z: u32| match (z as usize) < was.len() {
+                        true if !steady => regain::regain(&old, &new, &rows, z),
+                        false if undone => Some(z).filter(|z| (*z as usize) < now.len()),
+                        _ => Some(z),
+                    };
+                    let held = self.sel;
+                    self.many = self.many.iter().filter_map(|z| find(*z)).collect();
+                    self.sel = held.and_then(|z| find(z).or(self.many.last().copied()));
+                    self.unpicked |= held.is_some() && self.sel.is_none();
+                }
                 let same = |z: &u32| {
                     let pair = was.get(*z as usize).zip(now.get(*z as usize));
                     pair.is_some_and(|(o, n)| {
@@ -544,11 +590,12 @@ impl Origami {
                 let added = new && now.len() >= was.len() + self.many.len();
                 match added {
                     true => self.many = (was.len() as u32..now.len() as u32).collect(),
-                    false if now.len() == was.len() && self.many.iter().all(same) => {}
+                    false if strange || now.len() == was.len() && self.many.iter().all(same) => {}
                     false => self.many.clear(),
                 }
                 (self.tl, self.rev, self.before) = (Arc::new(tl), self.rev + 1, None);
                 self.read = Some((Arc::as_ptr(&self.tl) as usize, self.asked));
+                self.pages[0] = self.pages[1].clone();
                 if added {
                     self.sel = self.many.last().copied();
                     if let Some(main) = self.team().last() {
@@ -568,7 +615,7 @@ impl Origami {
                 match self.media.next.filter(|_| !self.behind()) {
                     Some(t) => {
                         self.media.next = None;
-                        self.seek((t * self.fps() - 1e-6).ceil() / self.fps());
+                        self.seek(self.first(t));
                     }
                     None => {
                         self.seek(self.t);
@@ -596,6 +643,10 @@ impl Origami {
                     .unwrap_or(0);
                 let said = text.split(" (").next().unwrap_or_default().trim_start_matches("Error: ");
                 self.err = said.chars().take(1000).collect();
+                let cut = !self.dirty && self.err.ends_with("abrupt end");
+                if let Some((line, said)) = lint::unclosed(&self.lines).filter(|_| cut) {
+                    (self.bad, self.err) = (line as _, said);
+                }
                 self.unfold((self.bad as usize).saturating_sub(1));
             }
         }
@@ -1024,6 +1075,7 @@ fn fresh(focus: FocusHandle, recent: Vec<PathBuf>) -> Origami {
         rev: 0,
         scans: RefCell::default(),
         linted: RefCell::default(),
+        traced: RefCell::default(),
         err: String::new(),
         bad: 0,
         note: String::new(),
@@ -1065,6 +1117,7 @@ fn fresh(focus: FocusHandle, recent: Vec<PathBuf>) -> Origami {
         tipped: false,
         knobbed: None,
         kept: None,
+        caret: None,
         turning: None,
         tint: Default::default(),
         motion: false,
@@ -1150,8 +1203,12 @@ fn fresh(focus: FocusHandle, recent: Vec<PathBuf>) -> Origami {
         clash: false,
         agreed: vec![],
         ours: None,
+        strange: false,
+        stale: None,
         known: 0,
         asked: 0,
+        spent: false,
+        pages: Default::default(),
         later: vec![],
         checks: 0,
         read: None,

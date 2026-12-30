@@ -4,6 +4,7 @@ use crate::{
     later::Act,
     menu::place,
     pen::onset,
+    voice::placed,
 };
 use gpui::{App, Context, Pixels, Point, Window};
 use origami_lang::Clip;
@@ -156,6 +157,7 @@ impl Origami {
             self.drop_drag();
         }
         let old = self.lines.clone();
+        self.stale = None;
         f(self);
         let changed = self.lines != old;
         if changed {
@@ -172,9 +174,24 @@ impl Origami {
         }
     }
 
+    pub fn graft(&mut self, f: impl FnOnce(&mut Self)) -> bool {
+        let old = self.lines.clone();
+        self.change(|this| {
+            f(this);
+            if !origami_lang::reads(&this.lines.join("\n")) && origami_lang::reads(&old.join("\n")) {
+                this.lines.clone_from(&old);
+            }
+        });
+        let grown = self.lines != old;
+        if !grown && self.rifts.is_empty() {
+            self.note = "nothing was added: there is no safe place for it in this script, add it in the code".into();
+        }
+        grown
+    }
+
     pub fn draft(&mut self, f: impl FnOnce(&mut Self)) {
         if self.mutate(f) {
-            (self.dirty, self.ours) = (true, Some(false));
+            (self.dirty, self.ours, self.strange) = (true, Some(false), true);
         }
     }
 
@@ -193,10 +210,11 @@ impl Origami {
             (r, c.min(self.lines.get(r).map_or(0, |l| l.chars().count())))
         };
         (self.cursor, self.anchor) = (self.cursor.map(fix), self.anchor.map(fix));
+        self.sway(0.);
     }
 
     pub fn undo(&mut self) {
-        if self.queued() {
+        if self.queued() || self.stale.is_some() && self.future.last().is_some() && self.waits() {
             return self.park(Act::Undo);
         }
         match self.falling.pop() {
@@ -205,15 +223,26 @@ impl Origami {
         }
     }
 
-    fn cross(&mut self, back: bool) {
+    fn cross(&mut self, back: bool, late: bool, first: bool) {
+        match self.stale.filter(|z| self.sel == Some(*z)) {
+            Some(_) if back && first => return,
+            Some(_) if late => (self.sel, self.unpicked) = (None, true),
+            _ => {}
+        }
+        (self.stale, self.strange) = (None, true);
         let was = if back { self.future.last() } else { self.past.last() };
         let over = |cut: &&[(Vec<String>, Clip); 2]| Some(&cut[back as usize].0) == was && cut[!back as usize].0 == self.lines;
-        if let Some(cut) = self.cuts.iter().rev().find(over) {
+        let ours = |cut: &&[(Vec<String>, Clip); 2]| {
+            let was = &cut[(back != late) as usize].1;
+            self.opened().is_some_and(|c| self.like(was) == c.z && self.akin(c, was))
+        };
+        if let Some(cut) = self.cuts.iter().rev().find(over).filter(ours) {
             self.follow = Some((self.sel, cut[!back as usize].1.clone()));
         }
     }
 
     pub fn unwind(&mut self) {
+        let (late, first) = (self.behind(), self.future.last().is_none());
         if self.rifts.is_empty()
             && let Some(lines) = self.past.pop()
         {
@@ -221,18 +250,19 @@ impl Origami {
                 self.owe(self.lines.clone());
             }
             self.future.push(mem::replace(&mut self.lines, lines));
-            self.cross(true);
+            self.cross(true, late, first);
             self.apply();
         }
     }
 
     pub fn redo(&mut self) {
         self.later.clear();
+        let late = self.behind();
         if self.rifts.is_empty()
             && let Some(lines) = self.future.pop()
         {
             self.past.push(mem::replace(&mut self.lines, lines));
-            self.cross(false);
+            self.cross(false, late, false);
             self.apply();
         }
     }
@@ -245,29 +275,6 @@ impl Origami {
             top += 1;
         }
         self.top = top as f32;
-    }
-
-    pub fn add(&mut self, code: &str, cat: bool) -> Option<usize> {
-        let close = |l: &String| l.trim_start().starts_with(')');
-        let at = match self.lines.iter().position(|l| cat && l.contains("cat(")) {
-            Some(a) => self.lines[a..].iter().position(close).map(|i| a + i),
-            None => self.lines.iter().rposition(close),
-        };
-        let Some(at) = at else {
-            self.note = "no stack( ) block to add to, edit the script".into();
-            return None;
-        };
-        let pad = self.lines[at].len() - self.lines[at].trim_start().len() + 2;
-        self.change(|this| {
-            if let Some(prev) = this.lines[..at]
-                .last_mut()
-                .filter(|l| !l.trim_end().ends_with([',', '(']) && !l.trim().is_empty())
-            {
-                prev.push(',');
-            }
-            this.lines.insert(at, format!("{}{code},", " ".repeat(pad)));
-        });
-        Some(at)
     }
 
     pub fn flash(&mut self, row: usize, rows: usize) {
@@ -286,9 +293,12 @@ impl Origami {
 
     pub fn write(&mut self, word: &str) {
         let code = format!("{word}(\"{word}\").at({:.2}).for({})", onset(self.t), self.prefs.text);
-        if let Some(row) = self.add(&code, false) {
-            let col = self.lines[row].find('"').map_or(0, |i| i + 1);
-            self.cursor = Some((row, col));
+        let mut row = 0;
+        if self.graft(|this| row = placed(&mut this.lines, &code, &["stack(", "cat("])) {
+            let col = self.lines[row]
+                .rfind(&code)
+                .map_or(0, |i| self.lines[row][..i].chars().count() + word.len() + 2);
+            (self.anchor, self.cursor) = (Some((row, col)), Some((row, col + word.len())));
             self.reveal(row);
             self.flash(row, 1);
         }
@@ -402,6 +412,17 @@ impl Origami {
         self.lines[a.0].push_str(&tail);
         self.lines.drain(a.0 + 1..=b.0);
         (self.cursor, self.anchor) = (Some(a), None);
+        self.chase();
+    }
+
+    fn chase(&mut self) {
+        let Some((_, c)) = self.cursor else { return };
+        let x = c as f32 * self.glyph();
+        let far = (x - self.side + self.gutter() + 40.).max(0.);
+        self.left = match x < self.left && far == 0. {
+            true => 0.,
+            false => self.left.clamp(far, x),
+        };
     }
 
     pub fn all(&mut self) {
@@ -430,7 +451,7 @@ impl Origami {
         let c = c.min(len(self, r));
         let i = self.byte((r, c));
         let (r, c) = match k {
-            "escape" => return (self.cursor, self.anchor) = (None, None),
+            "escape" => return (self.cursor, self.anchor, self.left) = (None, None, 0.),
             "left" => (r, c.saturating_sub(1)),
             "right" => (r, c + 1),
             "up" => (r.saturating_sub(1), c),
@@ -486,8 +507,7 @@ impl Origami {
         let r = r.min(self.lines.len() - 1);
         self.cursor = Some((r, c.min(len(self, r))));
         self.reveal(r);
-        let x = c.min(len(self, r)) as f32 * self.glyph();
-        self.left = self.left.clamp((x - self.side + self.gutter() + 40.).max(0.), x);
+        self.chase();
     }
 
     pub fn paste(&mut self, cx: &mut Context<Self>) {
@@ -644,7 +664,7 @@ mod tests {
             ("stack(a,\n  text(\"c\", { size: \"big\" }).for(1))", 3),
             ("stack(a,\n  5)", 2),
             ("\n42", 3),
-            ("stack(a,\n  text(\"c\".for(1))", 3),
+            ("stack(a,\n  text(\"c\".for(1))", 2),
             ("const b = text(\"b).for(1)\nstack(a, b)", 2),
             ("stack(a, color().for(1))", 2),
             ("stack(a,\n  text(\"c\").for(1).scale(t => { throw new Error(\"x\") }))", 3),
@@ -807,5 +827,116 @@ mod tests {
                 assert!(!o.full && o.lines.len() == 4);
             });
         }
+    }
+
+    // shift+click selects from the caret to the click, also below the last line, a second one moves only that end, and
+    // backspace then removes just what is selected
+    #[gpui::test]
+    fn shift_click_extends_the_selection(cx: &mut TestAppContext) {
+        let src = "stack(\n  color('#203040').for(4),\n)";
+        let (view, cx) = crate::tests::window(cx, "shift-click", src);
+        cx.run_until_parked();
+        let mut click = |row: f32, col: f32, modifiers: gpui::Modifiers| {
+            let at = view.update_in(cx, |o, window, _| {
+                window.focus(&o.focus);
+                let left = window.viewport_size().width - gpui::px(o.side - o.inset() - col * o.glyph());
+                gpui::point(left, gpui::px(o.head() + (row + 0.5) * o.row()))
+            });
+            cx.simulate_click(at, modifiers);
+            view.update(cx, |o, _| o.chosen())
+        };
+        let (plain, shift) = (gpui::Modifiers::default(), gpui::Modifiers::shift());
+        assert_eq!(click(0., 2., shift), None);
+        assert_eq!(click(1., 2., plain), None);
+        assert_eq!(click(1., 7., shift), Some(((1, 2), (1, 7))));
+        assert_eq!(click(0., 5., shift), Some(((0, 5), (1, 2))));
+        assert_eq!(click(9., 0., shift), Some(((1, 2), (2, 1))));
+        assert_eq!(click(1., 7., shift), Some(((1, 2), (1, 7))));
+        cx.simulate_keystrokes("backspace");
+        assert_eq!(view.update(cx, |o, _| o.lines[1].clone()), "  ('#203040').for(4),");
+    }
+
+    // a click on a clip's line and a search for its name show the first frame of that clip, also when it starts between two
+    // frames, not the last frame of the clip before it
+    #[gpui::test]
+    fn a_code_line_shows_its_own_clip(cx: &mut TestAppContext) {
+        let src = "stack(\n  text('a').for(1.009),\n  text('b').at(1.009).for(1),\n)";
+        let (view, cx) = crate::tests::window(cx, "line-frame", src);
+        cx.run_until_parked();
+        let at = view.update_in(cx, |o, window, _| {
+            o.mouse = true;
+            let left = window.viewport_size().width - gpui::px(o.side - o.inset() - 4. * o.glyph());
+            gpui::point(left, gpui::px(o.head() + 2.5 * o.row()))
+        });
+        cx.simulate_click(at, gpui::Modifiers::default());
+        assert_eq!(view.update(cx, |o, _| o.t), 31. / 30.);
+        view.update(cx, |o, _| {
+            (o.t, o.query) = (0., "b".into());
+            o.find(true);
+            assert_eq!(o.t, 31. / 30.);
+        });
+    }
+
+    // a title added to a project that is one sequence goes at the end of the sequence, not over its clips
+    #[gpui::test]
+    fn titles_join_a_sequence(cx: &mut TestAppContext) {
+        let src = "cat(\n  text(\"a\").for(1),\n  text(\"b\").for(1),\n)";
+        let (view, cx) = crate::tests::window(cx, "write-cat", src);
+        view.update(cx, |o, _| {
+            o.write("text");
+            let own = o.lines[3].trim_start().to_string();
+            assert!(own.starts_with("text(\"text\")") && o.lines.len() == 5, "{:?}", o.lines);
+            assert_eq!(o.lines[0], "cat(");
+        });
+    }
+
+    // Escape scrolls the code back to the start of its lines after a long line was typed and saved, with a conflict open too
+    #[gpui::test]
+    fn escape_scrolls_the_code_back(cx: &mut TestAppContext) {
+        let (view, cx) = crate::tests::window(cx, "escape-left", "color('#203040').for(4)");
+        for rifts in [vec![], vec![(0, 1, 0)]] {
+            view.update_in(cx, |o, window, _| {
+                window.focus(&o.focus);
+                (o.lines, o.cursor, o.mouse) = (vec!["// ".into()], Some((0, 3)), true);
+                (0..120).for_each(|_| o.edit("x", false));
+                assert!(o.left > 0.);
+                o.rifts = rifts;
+            });
+            cx.simulate_keystrokes("escape");
+            view.update(cx, |o, _| assert_eq!((o.left, o.cursor), (0., None)));
+        }
+    }
+
+    // after a long line scrolled the code sideways, writing something else over it, deleting it or undoing it shows the
+    // start of the lines again
+    #[gpui::test]
+    fn code_scrolls_back_when_a_long_line_goes(cx: &mut TestAppContext) {
+        let (view, cx) = crate::tests::window(cx, "sideways", "stack(color('#203040').for(4))");
+        let long = format!("  video(\"{}\"),", "folder/".repeat(40));
+        view.update(cx, |o, _| {
+            let write = |o: &mut crate::Origami, text: &str| {
+                o.draft(|o| {
+                    for c in text.chars().map(String::from) {
+                        o.edit(if c == "\n" { "enter" } else { &c }, false);
+                    }
+                })
+            };
+            o.all();
+            write(o, &format!("stack(\n{long}"));
+            assert!(o.left > 0.);
+            write(o, "\ntext(\"day one\")");
+            assert_eq!(o.left, 0.);
+            write(o, &long);
+            assert!(o.left > 0.);
+            o.all();
+            o.draft(|o| o.edit("backspace", false));
+            assert_eq!((o.left, o.lines.len()), (0., 1));
+            write(o, &long);
+            assert!(o.left > 0.);
+            (o.past, o.future) = Default::default();
+            o.past.push(vec!["stack()".into()]);
+            o.undo();
+            assert_eq!((o.left, o.lines.len()), (0., 1));
+        });
     }
 }

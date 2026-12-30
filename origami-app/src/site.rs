@@ -1,13 +1,13 @@
 use crate::{
     Origami,
-    clip::{nest, put, whole},
+    clip::{nest, put, split, whole},
     keys::secs,
     knob::close,
     tune,
     voice::defined,
 };
 use origami_lang::{Clip, Kind};
-use std::ops::Range;
+use std::{collections::HashMap, ops::Range};
 
 fn turn(op: &str, old: &str, new: &str) -> String {
     let (was, by) = (old.trim(), new.parse::<f64>().unwrap_or(0.));
@@ -48,6 +48,41 @@ fn faded(old: &str, new: &str) -> String {
         (_, true) => args[..2].join(", "),
         _ => args.join(", "),
     }
+}
+
+pub type Place = Result<(Range<usize>, Option<Range<usize>>), String>;
+
+pub struct Page<'a> {
+    pub text: &'a str,
+    code: Vec<u8>,
+    rows: Vec<String>,
+    made: HashMap<&'a str, usize>,
+}
+
+impl<'a> Page<'a> {
+    pub fn new(text: &'a str) -> Self {
+        let (code, mut made) = (tune::blank(text), HashMap::new());
+        for head in ["const ", "let ", "var "] {
+            for (at, _) in text.match_indices(head) {
+                let rest = &text[at + head.len()..];
+                let name = &rest[..named(rest.as_bytes())];
+                if rest[name.len()..].starts_with(" =") {
+                    made.entry(name).or_insert(at + head.len() + name.len() + 2);
+                }
+            }
+        }
+        let rows = split(&code);
+        Page {
+            text,
+            code: code.into_bytes(),
+            rows,
+            made,
+        }
+    }
+}
+
+fn named(code: &[u8]) -> usize {
+    code.iter().take_while(|c| c.is_ascii_alphanumeric() || b"_$".contains(c)).count()
 }
 
 pub fn blank(src: &str) -> Vec<u8> {
@@ -164,30 +199,20 @@ pub fn args(code: &[u8], (open, shut): (usize, usize)) -> Vec<(usize, usize)> {
     out
 }
 
-pub fn bred(text: &str, item: &Range<usize>, op: &str) -> bool {
-    let (code, held) = (blank(text), |s: &str| s.len() - s.trim_start().len());
-    let named = |at: usize| {
-        code[at..]
-            .iter()
-            .take_while(|c| c.is_ascii_alphanumeric() || b"_$".contains(c))
-            .count()
-    };
+pub fn bred(page: &Page, item: &Range<usize>, op: &str) -> bool {
+    let (text, held) = (page.text, |s: &str| s.len() - s.trim_start().len());
     let mut at = item.start + held(&text[item.clone()]);
     if let Some((head, _)) = text[at..item.end].split_once('=').filter(|_| defined(&text[at..]).is_some()) {
         at += head.len() + 1;
         at += held(&text[at..]);
     }
     for _ in 0..16 {
-        let name = &text[at..at + named(at)];
-        let made = ["const", "let", "var"].iter().find_map(|k| {
-            let head = format!("{k} {name} =");
-            Some(text.find(&head)? + head.len())
-        });
-        let Some(from) = made.filter(|_| !name.is_empty()) else {
+        let name = &text[at..at + named(&page.code[at..])];
+        let Some(from) = page.made.get(name).filter(|_| !name.is_empty()) else {
             return false;
         };
-        at = from + held(&text[from..]);
-        if outer(&text[at..chain(&code, at)], op).is_some() {
+        at = from + held(&text[*from..]);
+        if outer(&text[at..chain(&page.code, at)], op).is_some() {
             return true;
         }
     }
@@ -299,22 +324,22 @@ impl Origami {
         }
     }
 
-    pub fn seats(&self, c: &Clip, text: &str) -> Result<(Range<usize>, Option<Range<usize>>), String> {
+    pub fn seats(&self, c: &Clip, page: &Page) -> Place {
+        let (text, code) = (page.text, &page.code[..]);
         if c.line.max(c.home) as usize > self.sure() {
             return Err(format!(
                 "the code has unsaved lines added or removed, cmd+s saves it so you can change {}",
                 c.name()
             ));
         }
-        let code = blank(text);
-        let chain = |root: usize| root..links(&code, root).1;
+        let chain = |root: usize| root..links(code, root).1;
         let start = |row: usize| self.lines[..row].iter().map(|l| l.len() + 1).sum::<usize>();
-        let seat = self.seat(c.clone(), "change").map(|(_, (rows, span), _)| match span {
+        let seat = self.seated(c.clone(), "change", &page.rows).map(|(_, (rows, span), _)| match span {
             Some(s) => start(rows.start) + s.start..start(rows.start) + s.end,
             None => start(rows.start)..start(rows.end) - 1,
         });
-        let item = seat.or_else(|| self.item(c, text, &code).map(|(_, root)| chain(root)));
-        let made = self.maker(c, text, &code, "change").map(chain);
+        let item = seat.or_else(|| self.item(c, text, code).map(|(_, root)| chain(root)));
+        let made = self.maker(c, text, code, "change").map(chain);
         match item {
             Some(item) => Ok((item, made.ok())),
             None => made.map(|made| (made, None)),

@@ -285,15 +285,11 @@ pub fn card() -> Div {
 }
 
 impl Origami {
-    fn timecode(&self) -> String {
-        let (f, s) = ((self.t * self.fps()).round() as u64, self.t as u64);
-        format!(
-            "{:02}:{:02}:{:02}:{:02}",
-            s / 3600,
-            s / 60 % 60,
-            s % 60,
-            f % self.tl.fps.max(1) as u64
-        )
+    pub fn timecode(&self) -> String {
+        let fps = self.tl.fps.max(1) as u64;
+        let f = (self.t * fps as f64).round() as u64;
+        let s = f / fps;
+        format!("{:02}:{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60, f % fps)
     }
 
     fn clip(&mut self, c: &Clip, focused: bool, per: f64, cx: &mut Context<Self>) -> Div {
@@ -414,6 +410,7 @@ impl Origami {
     }
 
     pub fn lull(&mut self) {
+        self.caret = self.anchor.or(self.cursor);
         (self.cursor, self.anchor) = (None, None);
         self.kept = self.knobbed.take();
         self.offers.1.clear();
@@ -953,15 +950,21 @@ impl Origami {
                             return;
                         }
                         this.blink(cx);
+                        let from = this.caret.filter(|_| e.modifiers.shift && e.click_count == 1);
                         this.place(e.position, window);
-                        (this.anchor, this.picking) = (this.cursor, Some(e.position).filter(|_| e.click_count == 1));
+                        (this.anchor, this.picking) = (from.or(this.cursor), Some(e.position).filter(|_| e.click_count == 1));
                         this.away = true;
                         this.widen(e.click_count);
                         if e.click_count == 3 {
                             this.glance(i, cx);
                         }
                         this.grasp();
-                        let hit = this.tl.clips.iter().filter(|c| c.line as usize == i + 1).map(|c| c.start);
+                        let hit = this
+                            .tl
+                            .clips
+                            .iter()
+                            .filter(|c| c.line as usize == i + 1)
+                            .map(|c| this.first(c.start));
                         if let Some(t) = hit.min_by(f64::total_cmp) {
                             this.seek(t);
                         }
@@ -1143,7 +1146,7 @@ impl Origami {
                     )
                 };
                 let (told, mine, theirs) = match self.rifts.is_empty() {
-                    true => ("changed on disk while you were editing", "keep mine", "use disk"),
+                    true => ("your code differs from the file on disk", "keep mine", "use disk"),
                     false => ("changed on disk", "accept all current", "accept all incoming"),
                 };
                 strip()
@@ -1237,8 +1240,9 @@ impl Origami {
                             if this.mouse && this.line_at(e.position).is_none() {
                                 this.blink(cx);
                                 this.reveal(usize::MAX);
+                                let from = this.caret.filter(|_| e.modifiers.shift);
                                 this.all();
-                                (this.anchor, this.picking, this.away) = (this.cursor, Some(e.position), true);
+                                (this.anchor, this.picking, this.away) = (from.or(this.cursor), Some(e.position), true);
                                 cx.notify();
                             }
                         }),
@@ -1669,7 +1673,7 @@ impl Render for Origami {
                 this.pinned();
                 this.lull();
                 this.later.retain(|act| matches!(act, Act::Adjust(..) | Act::Frame(..)));
-                (this.press, this.media.held) = (None, false);
+                (this.press, this.media.held, this.spent) = (None, false, false);
                 this.stir = Instant::now();
                 cx.notify();
             }))
@@ -1811,7 +1815,7 @@ impl Render for Origami {
                 MouseButton::Left,
                 cx.listener(move |this, _, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-                    this.note = "copied".into();
+                    this.note = format!("copied the note: {text}");
                     cx.notify();
                 }),
             ))

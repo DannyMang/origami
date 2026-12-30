@@ -6,7 +6,7 @@ use crate::{
     stage::{rest, share},
     tune::blank,
     view::{BLUE, INK, TEXT},
-    voice::{defined, last, placed, top},
+    voice::{defined, last, placed, seam, top},
 };
 use gpui::{Bounds, Context, Div, Pixels, Point, Stateful, Window, point, prelude::*, px, quad, rgb, size};
 
@@ -17,7 +17,7 @@ fn drawn(lines: &mut Vec<String>, points: &[(f64, f64)], (open, black): (bool, b
         .map(|n| if n == 1 { "shape".into() } else { format!("shape{n}") })
         .find(|n| !taken(n))
         .unwrap_or_default();
-    let (at, pair) = (last(lines, 0).unwrap_or(lines.len()), |p: &(f64, f64)| {
+    let (at, pair) = (seam(lines, last(lines).unwrap_or(lines.len())), |p: &(f64, f64)| {
         format!("[{}, {}]", rest(p.0, 0., 0.), rest(p.1, 0., 0.))
     });
     let rows = points
@@ -30,9 +30,8 @@ fn drawn(lines: &mut Vec<String>, points: &[(f64, f64)], (open, black): (bool, b
     );
     let tail = format!("], {{ curve: true{width}{color} }})");
     let made = [head].into_iter().chain(rows).chain([tail, String::new()]);
-    let was = lines.len();
     lines.splice(at..at, made);
-    placed(lines, at + lines.len() - was, &format!("{name}{when}"), &["stack("]);
+    placed(lines, &format!("{name}{when}"), &["stack("]);
     (at, name)
 }
 
@@ -100,7 +99,9 @@ impl Origami {
             (low + high) / 2.
         };
         let black = self.pale((middle(|p| p.0) - 0.125, middle(|p| p.1) - 0.035));
-        self.change(|this| made = drawn(&mut this.lines, &points, (open, black), &when));
+        if !self.graft(|this| made = drawn(&mut this.lines, &points, (open, black), &when)) {
+            return;
+        }
         let (row, name) = made;
         self.sel = Some(self.tl.clips.len() as u32);
         self.reveal(row);

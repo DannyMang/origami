@@ -204,8 +204,10 @@ pub fn offers(lines: &[String], (row, col): (usize, usize), dir: &Path) -> (usiz
         let files = found.filter(|(n, d)| {
             *d || if font {
                 !named && typeface(n)
+            } else if look {
+                n.ends_with(".cube")
             } else {
-                !look || n.ends_with(".cube")
+                !n.ends_with(".js")
             }
         });
         let files = files.map(|(n, d)| if d { n + "/" } else { n });
@@ -437,7 +439,8 @@ mod tests {
         assert!(at("text(\"a\", { font: \"").len() > 20 && at("text(\"a\", { font: \"../").contains(&"src/".to_string()));
     }
 
-    // inside a file path a folder reached through a link is offered as a folder, a link to a file or to nothing as a file
+    // inside a file path a folder reached through a link is offered as a folder, a link to a file or to nothing as a file, and
+    // a script is not offered
     #[test]
     fn linked_folders() {
         let dir = std::env::temp_dir().join("origami-complete-test");
@@ -445,6 +448,7 @@ mod tests {
         fs::create_dir_all(dir.join("shots")).unwrap();
         fs::write(dir.join("a.mp4"), "").unwrap();
         fs::write(dir.join(".hidden"), "").unwrap();
+        fs::write(dir.join("edit.js"), "").unwrap();
         for (to, link) in [("shots", "takes"), ("a.mp4", "b.mp4"), ("gone", "c.mp4")] {
             std::os::unix::fs::symlink(dir.join(to), dir.join(link)).unwrap();
         }

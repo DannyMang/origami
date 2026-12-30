@@ -220,6 +220,15 @@ impl Origami {
                 edits: vec![],
             });
             self.checks += 1;
+        } else if self.hop.is_some_and(|h| h.2 == on[i]) {
+            let shares = |o: &&Clip| o.z != x.z && o.dissolves.iter().any(|v| x.dissolves.iter().any(|w| w.5 == v.5));
+            if let Some(o) = tl.clips.iter().find(shares) {
+                self.note = format!(
+                    "{} and {} share a dissolve( ), which takes two tracks, so no track changed",
+                    x.name(),
+                    o.name()
+                );
+            }
         }
         self.tracks.hold();
         Some(was.z)
@@ -309,6 +318,7 @@ impl Origami {
         self.lines = new.pop().unwrap_or_default();
         new.into_iter().for_each(|l| self.past.push(l));
         self.future.clear();
+        self.ours = Some(self.ours != Some(false));
         self.store();
     }
 
@@ -439,6 +449,73 @@ mod tests {
             now.0
         );
         assert_eq!((now.1[1].1, now.2), (0, was.2 + 1));
+    }
+
+    // a dissolve takes two tracks, so either of its clips dragged to another track keeps its own and the status bar says why,
+    // also when the same drag moves the clip in time
+    #[gpui::test]
+    fn dissolved_clips_say_why_they_stay(cx: &mut TestAppContext) {
+        let src = "cat(\n  video('a.mp4').trim(0, 1.5),\n  dissolve(0.5),\n  video('a.mp4').trim(0.5, 2),\n)";
+        let (view, cx) = open(cx, "rise-dissolved", src);
+        let was = view.update(cx, |o, _| o.tracks.on(&o.tl.clips, 30.));
+        assert_eq!(was, [0, 1]);
+        for (z, secs, up) in [(1, 0., -1.), (0, 0., 1.), (1, 0.1, -1.)] {
+            drag(&view, cx, z, secs, up);
+            view.update(cx, |o, _| {
+                assert_eq!(o.tracks.on(&o.tl.clips, 30.), was);
+                assert_eq!(o.note, "a and a share a dissolve( ), which takes two tracks, so no track changed");
+                assert_eq!(o.lines.join("\n") == src, secs == 0.);
+                o.note.clear();
+            });
+        }
+    }
+
+    // a drag to another track and a dissolve leave a script that reads, with every clip in it, when its lines are indented,
+    // have comments behind them or hold several statements; one that cannot be done says why
+    #[gpui::test]
+    fn any_layout_reads_after_a_drag_or_dissolve(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, "rise-any", "stack()");
+        let path = view.update(cx, |o, _| o.script.clone());
+        for made in [
+            "const a = video('a.mp4')\n  const b = video('a.mp4').at(T)\n    ",
+            "const a = video('a.mp4'); const b = video('a.mp4').at(T); ",
+        ] {
+            for shown in [
+                "stack(a, b)",
+                "stack(a, b,); // end",
+                "stack(a, /* two */ b)",
+                "stack(\n  a, // one\n  b // two\n)",
+                "stack(\n  a // one\n  , b)",
+                "stack(\n      a,\n      b /* two */)",
+                "stack(\n  a,\n  // about b\n  b,\n)\nfunction late() {}",
+                "stack(a, // one\n  b // two\n)",
+                "stack(\n  /* one */ a,\n  b,\n  /* old\n  c */)",
+            ] {
+                for (mix, at) in [(false, "1"), (true, "2")] {
+                    let src = (made.to_string() + shown).replace('T', at);
+                    std::fs::write(&path, &src).unwrap();
+                    view.update(cx, |o, cx| o.open(path.clone(), cx));
+                    (0..3).for_each(|_| tests::settle(&view, cx));
+                    match mix {
+                        true => {
+                            view.update(cx, |o, cx| {
+                                o.sel = Some(0);
+                                o.mix(cx)
+                            });
+                            (0..3).for_each(|_| tests::settle(&view, cx));
+                        }
+                        false => drag(&view, cx, 0, 0., 1.),
+                    }
+                    view.update(cx, |o, _| {
+                        let now = o.lines.join("\n");
+                        assert_eq!((o.tl.clips.len(), o.err.as_str()), (2, ""), "{src}\n--\n{now}");
+                        assert!(now != src || !o.note.is_empty(), "{src}");
+                        let mixed = o.tl.clips.iter().any(|c| !c.dissolves.is_empty());
+                        assert_eq!(mixed, mix && now != src, "{}\n{now}", o.note);
+                    });
+                }
+            }
+        }
     }
 
     // a title has only the lowest free track, so dragging it up or dragging a video over it changes nothing
@@ -638,6 +715,90 @@ mod tests {
             view.update(cx, |o, _| (o.tracks.on(&o.tl.clips, 30.), o.sel)),
             (vec![0, 0, 0], Some(0))
         );
+    }
+
+    // an upright project that takes its size from its first video stays upright after a drag to another track, a delete, a
+    // cut and paste and a closed gap, and after undo and redo. The size goes into the script only when it would change
+    #[gpui::test]
+    fn edits_keep_the_size(cx: &mut TestAppContext) {
+        let src = "stack(\n  video('up.mp4'),\n  video('a.mp4').at(1),\n  video('a.mp4').at(2.5),\n  video('a.mp4').at(6),\n)";
+        let (view, cx) = open(cx, "rise-size", "stack(\n)");
+        let path = view.update(cx, |o, _| o.script.clone());
+        tests::film(&path.with_file_name("up.mp4"), "color=blue:s=36x64:r=30:d=2", &[]);
+        type Edit = fn(&Entity<Origami>, &mut VisualTestContext);
+        let edits: [(&str, bool, Edit); 9] = [
+            ("track", true, |view, cx| drag(view, cx, 0, 0., 1.)),
+            ("track and time", true, |view, cx| drag(view, cx, 0, 0.3, 1.)),
+            ("track above the first", false, |view, cx| drag(view, cx, 1, 0., 1.)),
+            ("time", false, |view, cx| drag(view, cx, 0, 0.3, 0.)),
+            ("delete", true, |view, cx| {
+                view.update(cx, |o, cx| {
+                    o.sel = Some(0);
+                    o.delete(cx)
+                })
+            }),
+            ("delete another", false, |view, cx| {
+                view.update(cx, |o, cx| {
+                    o.sel = Some(1);
+                    o.delete(cx)
+                })
+            }),
+            ("cut and paste", true, |view, cx| {
+                view.update(cx, |o, cx| {
+                    (o.sel, o.t) = (Some(0), 8.);
+                    o.copy(true, cx)
+                });
+                (0..4).for_each(|_| tests::settle(view, cx));
+                view.update(cx, |o, cx| o.lay(cx))
+            }),
+            ("delete and close", true, |view, cx| {
+                view.update(cx, |o, cx| {
+                    o.sel = Some(0);
+                    o.excise(cx)
+                })
+            }),
+            ("close a gap", false, |view, cx| {
+                view.update(cx, |o, cx| {
+                    (o.sel, o.unpicked) = (None, true);
+                    o.pick_gap(false, 0, 5.);
+                    let gap = o.gap().unwrap();
+                    o.close_gap(gap, cx)
+                })
+            }),
+        ];
+        let rest = |cx: &mut VisualTestContext| (0..4).for_each(|_| tests::settle(&view, cx));
+        for (name, pinned, edit) in edits {
+            view.update(cx, |o, cx| {
+                std::fs::write(&path, src).unwrap();
+                o.open(path.clone(), cx)
+            });
+            rest(cx);
+            edit(&view, cx);
+            rest(cx);
+            let seen = |cx: &mut VisualTestContext| view.update(cx, |o, _| (o.tl.size, o.lines.join("\n")));
+            let now = seen(cx);
+            assert_ne!(now.1, src, "{name}");
+            assert_eq!(
+                (now.0, now.1.starts_with("settings({ size: [36, 64] })\n")),
+                ((36, 64), pinned),
+                "{name} {}",
+                now.1
+            );
+            assert_eq!(now.1.contains("settings"), pinned, "{name}");
+            let steps = view.update(cx, |o, _| o.past.len());
+            for _ in 0..steps {
+                view.update(cx, |o, _| o.undo());
+                rest(cx);
+                assert_eq!(seen(cx).0, (36, 64), "{name}");
+            }
+            assert_eq!(seen(cx).1, src, "{name}");
+            for _ in 0..steps {
+                view.update(cx, |o, _| o.redo());
+                rest(cx);
+                assert_eq!(seen(cx).0, (36, 64), "{name}");
+            }
+            assert_eq!(seen(cx), now, "{name}");
+        }
     }
 
     // Escape before the read of a drop ends takes back the whole drag, the move in time as well as the track

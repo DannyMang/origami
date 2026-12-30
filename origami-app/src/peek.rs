@@ -212,6 +212,13 @@ impl Origami {
         self.room(cx);
     }
 
+    pub fn unpin(&mut self, cx: &mut Context<Self>) {
+        if self.peek.as_ref().is_some_and(|p| p.facts.is_none()) {
+            self.blink(cx);
+            cx.notify();
+        }
+    }
+
     pub fn gaze(&mut self, cx: &mut Context<Self>) {
         let Some(p) = self.peek.as_mut() else { return };
         if let Some((since, t0, player)) = &p.run {
@@ -437,6 +444,7 @@ impl Origami {
             .text_color(rgb(TEXT))
             .occlude()
             .capture_any_mouse_down(cx.listener(|this, _, _, _| this.menu = ""))
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.unpin(cx)))
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, window, cx| {
                 if this.eyeing {
                     this.scan(e.position.x, window);
@@ -613,5 +621,31 @@ mod tests {
         cx.simulate_mouse_up(point(px(left - 300.), px(top + 300.)), MouseButton::Left, Modifiers::default());
         cx.simulate_mouse_move(bar(0.9), None, Modifiers::default());
         assert!(!at(cx).1 && at(cx).0 < 0.05, "{:?}", at(cx));
+    }
+
+    // the player that a triple click opens over the code goes away when typing goes on or on a click anywhere else, and
+    // stays while its own buttons are used
+    #[gpui::test]
+    fn players_leave_the_code_free(cx: &mut gpui::TestAppContext) {
+        let src = "stack(color(\"#203040\").for(4))";
+        let (view, cx) = crate::tests::window(cx, "peek-leaves", src);
+        let open = |cx: &mut gpui::VisualTestContext| {
+            view.update_in(cx, |o, window, cx| {
+                window.focus(&o.focus);
+                (o.cursor, o.peek) = (Some((0, 0)), Some(Peek::new(0, (*o.tl).clone())));
+                cx.notify();
+            });
+            cx.run_until_parked();
+        };
+        let shown = |cx: &mut gpui::VisualTestContext| view.update(cx, |o, _| o.peek.is_some());
+        open(cx);
+        let play = cx.debug_bounds("peek-play").unwrap().center();
+        cx.simulate_click(play, Modifiers::default());
+        assert!(shown(cx));
+        cx.simulate_keystrokes("x");
+        assert_eq!((shown(cx), view.update(cx, |o, _| o.lines[0].starts_with("xstack"))), (false, true));
+        open(cx);
+        cx.simulate_click(point(px(200.), px(200.)), Modifiers::default());
+        assert!(!shown(cx));
     }
 }

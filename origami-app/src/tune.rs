@@ -53,6 +53,10 @@ fn pattern(s: &[u8], code: &[u8], open: usize) -> Option<usize> {
 pub fn blank(text: &str) -> String {
     let (s, mut out, mut i) = (text.as_bytes(), text.as_bytes().to_vec(), 0);
     while i < s.len() {
+        if !matches!(s[i], b'/' | b'"' | b'\'' | b'`') {
+            i += 1;
+            continue;
+        }
         let (a, b, next) = match (s[i], s.get(i + 1)) {
             (b'/', Some(b'/')) => (i, text[i..].find('\n').map_or(s.len(), |n| i + n), 0),
             (b'/', Some(b'*')) => (i, text[i + 2..].find("*/").map_or(s.len(), |n| i + n + 4), 0),

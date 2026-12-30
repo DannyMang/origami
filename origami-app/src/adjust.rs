@@ -9,7 +9,7 @@ use crate::{
     scene::typing,
     several::mark,
     ship::button,
-    site::{bred, every, outer, without},
+    site::{Page, Place, blank, bred, every, outer, without},
     tune::{told, tuned},
     view::{self, BAR, BG, BLUE, BORDER, DIM, MUTED, PANEL, TEXT},
     windows::label,
@@ -19,7 +19,13 @@ use gpui::{
     deferred, div, prelude::*, px, rgb, rgba,
 };
 use origami_lang::{Clip, Fx, Grade, Kind, Timeline, Val};
-use std::{collections::BTreeMap, ops::Range, rc::Rc, sync::Arc, time::Instant};
+use std::{
+    collections::{BTreeMap, HashSet},
+    ops::Range,
+    rc::Rc,
+    sync::Arc,
+    time::Instant,
+};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Look {
@@ -116,6 +122,7 @@ const ROWS: [Row; 17] = [
         dye(c, |g| g.faded_film, 0.)
     }),
 ];
+const VOLUME: usize = 1;
 const SHAPES: [(&str, u32, u32); 4] = [("16:9", 16, 9), ("9:16", 9, 16), ("1:1", 1, 1), ("4:5", 4, 5)];
 const SIZES: [(&str, u32); 3] = [("720p", 720), ("1080p", 1080), ("4K", 2160)];
 const RATES: [u32; 4] = [24, 25, 30, 60];
@@ -163,6 +170,21 @@ fn even(v: f64) -> u32 {
 
 fn has(text: &str, homes: &[Range<usize>], call: &str) -> bool {
     homes.iter().any(|r| outer(&text[r.clone()], call).is_some())
+}
+
+fn homes(place: &Place) -> Vec<Range<usize>> {
+    let homes = place.iter().flat_map(|(item, made)| [Some(item), made.as_ref()]);
+    homes.flatten().cloned().collect()
+}
+
+pub fn units(call: &str) -> &'static [&'static str] {
+    match call {
+        "rotate" | "rotateX" | "rotateY" => &["\u{b0}", "deg"],
+        "size" | "width" | "height" | "radius" | "blur" => &["px"],
+        "scale" | "speed" => &["x"],
+        "volume" => &["%"],
+        _ => &[],
+    }
 }
 
 impl Row {
@@ -326,8 +348,9 @@ impl Origami {
         }
     }
 
-    fn stance(&self, c: &Clip, text: &str, row: &Row) -> Result<Site, String> {
-        let (item, made) = self.seats(c, text)?;
+    fn stance(&self, c: &Clip, page: &Page, place: &Place, row: &Row) -> Result<Site, String> {
+        let text = page.text;
+        let (item, made) = place.clone()?;
         let hush = |r: &Range<usize>, op: &str| {
             every(&text[r.clone()], op)
                 .into_iter()
@@ -356,9 +379,9 @@ impl Origami {
             return Err(odd);
         }
         let last = |c: &u8| !c.is_ascii_whitespace() && *c != b',';
-        let code = crate::site::blank(&text[item.clone()]);
+        let chain = blank(&text[item.clone()]);
         let mut site = Site {
-            end: item.start + code.iter().rposition(last).map_or(0, |i| i + 1),
+            end: item.start + chain.iter().rposition(last).map_or(0, |i| i + 1),
             was,
             times: 1.,
             keep: false,
@@ -377,7 +400,7 @@ impl Origami {
             }
             Look::Switch => {}
             Look::Plain | Look::Adds => {
-                let bred = bred(text, &item, row.call);
+                let bred = bred(page, &item, row.call);
                 let twice = site.own.as_ref().is_some_and(|own| {
                     let head = item.start..own.start - row.call.len() - 2;
                     find(&head, row.call).is_some()
@@ -405,10 +428,12 @@ impl Origami {
 
     fn revise<'a>(&self, all: impl IntoIterator<Item = (&'a Clip, &'a Sets)>) -> Result<Vec<String>, String> {
         let (text, mut edits) = (self.lines.join("\n"), vec![]);
+        let page = Page::new(&text);
         for (c, sets) in all {
+            let place = self.seats(c, &page);
             for (row, want) in sets.iter().map(|(i, want)| (&ROWS[*i], want)) {
-                let site = match self.stance(c, &text, row) {
-                    Err(_) if want.is_none() && !has(&text, &self.homes(c, &text), row.call) => continue,
+                let site = match self.stance(c, &page, &place, row) {
+                    Err(_) if want.is_none() && !has(&text, &homes(&place), row.call) => continue,
                     site => site?,
                 };
                 let want = match (want, self.cover(c)) {
@@ -449,15 +474,16 @@ impl Origami {
         Ok(text.split('\n').map(String::from).collect())
     }
 
-    pub fn revolume(&self, all: &[(Clip, f64)]) -> Result<Vec<String>, String> {
-        let row = ROWS.iter().position(|r| r.look == Look::Percent).unwrap_or_default();
-        let all: Vec<(&Clip, Sets)> = all.iter().map(|(c, to)| (c, vec![(row, Some(*to))])).collect();
-        self.revise(all.iter().map(|(c, sets)| (*c, sets)))
+    pub fn unyielding<'a>(&self, all: impl Iterator<Item = &'a Clip>) -> HashSet<u32> {
+        let text = self.lines.join("\n");
+        let page = Page::new(&text);
+        let odd = |c: &&Clip| self.stance(c, &page, &self.seats(c, &page), &ROWS[VOLUME]).is_err();
+        all.filter(odd).map(|c| c.z).collect()
     }
 
-    fn homes(&self, c: &Clip, text: &str) -> Vec<Range<usize>> {
-        let seats = self.seats(c, text).ok();
-        seats.into_iter().flat_map(|(item, made)| [Some(item), made]).flatten().collect()
+    pub fn revolume(&self, all: &[(Clip, f64)]) -> Result<Vec<String>, String> {
+        let all: Vec<(&Clip, Sets)> = all.iter().map(|(c, to)| (c, vec![(VOLUME, Some(*to))])).collect();
+        self.revise(all.iter().map(|(c, sets)| (*c, sets)))
     }
 
     fn worn(&self, row: &Row) -> bool {
@@ -482,9 +508,8 @@ impl Origami {
         }
     }
 
-    fn addable(&self, want: &str) -> Vec<usize> {
-        let (all, want) = (self.subjects(), want.to_lowercase());
-        let shown = self.seen(&all);
+    fn addable(&self, all: &[Clip], want: &str) -> Vec<usize> {
+        let (shown, want) = (self.seen(all), want.to_lowercase());
         let free = |i: usize| all.iter().all(|c| self.fits(&ROWS[i], c)) && shown.iter().all(|r| r.0 != i);
         let added = |i: &usize| ROWS[*i].section != ADDED;
         let mut out: Vec<usize> = (0..ROWS.len())
@@ -498,7 +523,7 @@ impl Origami {
         if self.menu != "control" {
             return false;
         }
-        let found = self.addable(&self.sift.0);
+        let found = self.addable(&self.subjects(), &self.sift.0);
         let at = self.sift.1 as usize;
         match k {
             "up" | "down" => {
@@ -546,11 +571,12 @@ impl Origami {
             return self.note = self.unread("adjust");
         }
         let text = self.lines.join("\n");
-        let taken = |row: usize| all.iter().find_map(|c| self.stance(c, &text, &ROWS[row]).err());
-        let stuck = || sets.iter().filter(|s| s.1.is_none()).find_map(|s| taken(s.0));
+        let site = |c: &Clip, page: &Page, row: usize| self.stance(c, page, &self.seats(c, page), &ROWS[row]);
+        let taken = |page: &Page, row: usize| all.iter().find_map(|c| site(c, page, row).err());
+        let stuck = |page: &Page| sets.iter().filter(|s| s.1.is_none()).find_map(|s| taken(page, s.0));
         let made = self.revise(all.iter().map(|c| (c, &sets)));
         let made = made.and_then(|lines| match lines == self.lines {
-            true => stuck().map_or(Ok(lines), Err),
+            true => stuck(&Page::new(&text)).map_or(Ok(lines), Err),
             false => Ok(lines),
         });
         match made {
@@ -574,7 +600,9 @@ impl Origami {
         let i = ROWS
             .iter()
             .position(|r| r.call == e.name && !matches!(r.look, Look::Switch | Look::Fit));
-        if let Some(i) = i {
+        if let Some(i) = i.filter(|i| ROWS[*i].look == Look::Times && v <= 0.) {
+            self.note = format!("{} has to be above 0, so it stays {}", ROWS[i].call, e.was);
+        } else if let Some(i) = i {
             self.dictate(e.held.clone(), vec![(i, Some(ROWS[i].typed(v)))]);
         }
         i.is_some()
@@ -593,7 +621,9 @@ impl Origami {
             if self.behind() {
                 return self.note = self.unread("adjust");
             }
-            match self.stance(c, &self.lines.join("\n"), &ROWS[i]) {
+            let text = self.lines.join("\n");
+            let page = Page::new(&text);
+            match self.stance(c, &page, &self.seats(c, &page), &ROWS[i]) {
                 Err(why) => return self.note = why,
                 Ok(site) => {
                     let (from, tl) = (Some(ROWS[i].part(site.now)), self.tl.clone());
@@ -648,12 +678,14 @@ impl Origami {
         if kept.0 == key || late && kept.0.0 == key.0 {
             return kept.1.clone();
         }
-        let text = self.lines.join("\n");
-        let value = |c: &Clip, row: &Row| {
-            if self.behind() {
+        let (text, behind) = (self.lines.join("\n"), self.behind());
+        let page = Page::new(&text);
+        let places: Vec<Place> = all.iter().map(|c| self.seats(c, &page)).collect();
+        let value = |(c, place): (&Clip, &Place), row: &Row| {
+            if behind {
                 return Err(self.unread("adjust"));
             }
-            let now = self.stance(c, &text, row)?.now;
+            let now = self.stance(c, &page, place, row)?.now;
             Ok(match row.look {
                 Look::Fit if now == 1. => 0.,
                 Look::Fit if self.cover(c).is_some_and(|f| (f - now).abs() < 0.011) => 1.,
@@ -661,7 +693,7 @@ impl Origami {
                 _ => now,
             })
         };
-        let homes: Vec<_> = all.iter().map(|c| self.homes(c, &text)).collect();
+        let homes: Vec<_> = places.iter().map(homes).collect();
         let used = |row: &Row| {
             all.iter().zip(&homes).any(|(c, homes)| {
                 let live = (row.now)(c);
@@ -675,7 +707,7 @@ impl Origami {
         };
         let fit = |r: &Row| all.iter().all(|c| self.fits(r, c)) && (self.worn(r) || used(r));
         let rows = ROWS.iter().enumerate().filter(|(_, r)| fit(r));
-        let rows = rows.map(|(i, r)| (i, all.iter().map(|c| value(c, r)).collect()));
+        let rows = rows.map(|(i, r)| (i, all.iter().zip(&places).map(|c| value(c, r)).collect()));
         *kept = (key, Rc::new(rows.collect()));
         kept.1.clone()
     }
@@ -746,7 +778,7 @@ impl Origami {
         self.refresh(cx);
     }
 
-    fn slider(&self, i: usize, all: &[Result<f64, String>], room: f32, cx: &Context<Self>) -> Div {
+    fn slider(&self, i: usize, all: &[Result<f64, String>], held: Hold, room: f32, cx: &Context<Self>) -> Div {
         let row = &ROWS[i];
         let first = all.last().and_then(|v| v.as_ref().ok()).copied().unwrap_or(row.rest);
         let same = all.iter().all(|v| v.as_ref().is_ok_and(|v| near(*v, 4) == near(first, 4)));
@@ -761,7 +793,6 @@ impl Origami {
             bar.bg(rgb(ink))
         };
         let thumb = div().absolute().top(px(6.)).left(px(at * room - 6.)).size(px(12.)).rounded_full();
-        let held = self.holding();
         let grip = held.clone();
         let track = div()
             .debug_selector(|| format!("adjust-{}", row.call))
@@ -831,13 +862,12 @@ impl Origami {
         div().flex().items_center().justify_between().flex_1().child(track).child(field)
     }
 
-    fn choice(&self, i: usize, all: &[Result<f64, String>], cx: &Context<Self>) -> Div {
+    fn choice(&self, i: usize, all: &[Result<f64, String>], held: Hold, cx: &Context<Self>) -> Div {
         let row = &ROWS[i];
         let first = all.first().and_then(|v| v.as_ref().ok()).copied().unwrap_or(-1.);
         let same = all.iter().all(|v| v.as_ref().is_ok_and(|v| *v == first));
         let on = Some(first as usize).filter(|_| same && first >= 0.);
         let parts = if row.look == Look::Fit { ["Fit", "Fill"] } else { ["Off", "On"] };
-        let held = self.holding();
         let parts = parts.iter().enumerate().map(|(n, label)| {
             let held = held.clone();
             let pick = Self::touch(cx, move |this, _, _, _| {
@@ -856,13 +886,13 @@ impl Origami {
         line.when(!same && all.len() > 1, |d| d.child(dash))
     }
 
-    fn control(&self, i: usize, all: &[Result<f64, String>], cx: &Context<Self>) -> Div {
+    fn control(&self, i: usize, all: &[Result<f64, String>], held: Hold, cx: &Context<Self>) -> Div {
         let (row, tight) = (&ROWS[i], self.side < 420.);
         let label = if tight { 104. } else { 124. };
-        let held = all.iter().find_map(|v| v.as_ref().err().cloned());
+        let why = all.iter().find_map(|v| v.as_ref().err().cloned());
         let control = match row.look {
-            Look::Switch | Look::Fit => self.choice(i, all, cx),
-            _ => self.slider(i, all, (self.side - 41. - label - 80.).max(24.), cx),
+            Look::Switch | Look::Fit => self.choice(i, all, held, cx),
+            _ => self.slider(i, all, held, (self.side - 41. - label - 80.).max(24.), cx),
         };
         let ask = || {
             Self::touch(cx, move |this, e: &MouseDownEvent, _, _| {
@@ -875,7 +905,7 @@ impl Origami {
             .on_mouse_down(MouseButton::Right, ask())
             .child(div().w(px(label)).flex_none().text_color(rgb(MUTED)).child(row.name))
             .child(control);
-        line.when_some(held, |d, why| {
+        line.when_some(why, |d, why| {
             let tell = Self::touch(cx, move |this, _, _, _| {
                 this.lull();
                 this.note = why.clone();
@@ -901,21 +931,21 @@ impl Origami {
     }
 
     fn clipped(&self, all: &[Clip], cx: &Context<Self>) -> Vec<Div> {
-        let (rows, mut last, mut out) = (self.seen(all), "", vec![]);
+        let (rows, held, mut last, mut out) = (self.seen(all), self.holding(), "", vec![]);
         for (i, values) in rows.iter() {
             if last != ROWS[*i].section {
                 last = ROWS[*i].section;
                 out.push(Self::heading(last));
             }
             let pulled = self.pulled(*i, all);
-            out.push(self.control(*i, pulled.as_ref().unwrap_or(values), cx));
+            out.push(self.control(*i, pulled.as_ref().unwrap_or(values), held.clone(), cx));
         }
         let tinted = rows.iter().any(|(i, _)| ROWS[*i].kind() == "Colour");
-        let more = !self.addable("").is_empty();
+        let more = !self.addable(all, "").is_empty();
         let small = |label: &'static str| button(label, false).h(px(28.)).px(px(12.));
         let mut line = div().relative().mt(px(12.)).flex().flex_none().flex_wrap().gap(px(10.));
         if tinted {
-            let (held, seen) = (self.holding(), all.to_vec());
+            let seen = all.to_vec();
             let hold = small("Hold to see before")
                 .debug_selector(|| "adjust-before".into())
                 .when(self.before.is_some(), |d| d.bg(rgb(BAR)))
@@ -966,7 +996,7 @@ impl Origami {
                 true => div().text_color(rgb(DIM)).child("Search controls"),
                 false => self.wanted(),
             });
-        let items = self.addable(want).into_iter().enumerate().map(|(n, i)| {
+        let items = self.addable(&self.subjects(), want).into_iter().enumerate().map(|(n, i)| {
             let row = &ROWS[i];
             press(div(), SharedString::from(row.call))
                 .debug_selector(|| format!("add-{}", row.call))
@@ -1421,6 +1451,49 @@ mod tests {
         assert_eq!((text.matches(".volume(0.7)").count(), steps), (2, 1), "{text}");
     }
 
+    // a typed value is set only when all of it is a number, with or without the unit the field shows; words, other units
+    // and a speed of nothing leave the script as it was and the status line says so
+    #[gpui::test]
+    fn half_numbers_are_refused(cx: &mut TestAppContext) {
+        let src = format!("{HEAD}cat(\n  video(\"v.mp4\"),\n)");
+        let (view, cx) = open(cx, "half-numbers", &src);
+        let mut act = |field: &'static str, keys: &str| {
+            reset(&view, cx, &src, &[0]);
+            let value = at(cx, field).center();
+            click(cx, value, 1);
+            cx.simulate_keystrokes(keys);
+            rest(&view, cx);
+            said(&view, cx)
+        };
+        let (volume, speed, exposure) = ("adjust-volume-value", "adjust-speed-value", "adjust-exposure-value");
+        for (field, keys, note) in [
+            (volume, "- 1 2 space d B enter", "volume needs a number, so it stays 100"),
+            (volume, "5 0 % % enter", "volume needs a number, so it stays 100"),
+            (volume, "h a l f enter", "volume needs a number, so it stays 100"),
+            (volume, "5 0 x enter", "volume needs a number, so it stays 100"),
+            (speed, "1 / 2 enter", "speed needs a number, so it stays 1"),
+            (speed, "0 enter", "speed has to be above 0, so it stays 1"),
+            (speed, "- 2 x enter", "speed has to be above 0, so it stays 1"),
+            (exposure, "n a n enter", "exposure needs a number, so it stays 0"),
+        ] {
+            assert_eq!(act(field, keys), (src.clone(), 0, note.into()), "{keys}");
+        }
+        for (field, keys, call) in [
+            (volume, "5 0 % enter", "volume(0.5)"),
+            (volume, "5 0 space % enter", "volume(0.5)"),
+            (volume, "0 enter", "volume(0)"),
+            (speed, "0 , 5 x enter", "speed(0.5)"),
+            (speed, "2 space enter", "speed(2)"),
+        ] {
+            let (text, steps, _) = act(field, keys);
+            assert_eq!(
+                (text.contains(&format!("video(\"v.mp4\").{call},")), steps),
+                (true, 1),
+                "{keys}: {text}"
+            );
+        }
+    }
+
     // a press made before the script is read again waits and is not lost when another press follows it
     #[gpui::test]
     fn quick_presses_wait(cx: &mut TestAppContext) {
@@ -1615,6 +1688,61 @@ mod tests {
             cx.notify();
         });
         at(cx, "shape-9:16");
+    }
+
+    // after a click on an empty part of the timeline a click on a clip there, in the picture or in the Motion tab, a drag,
+    // a right-click and j or k in the keyboard mode all bring Adjust back to the clip, and a click on the ruler then keeps it
+    #[gpui::test]
+    fn picks_show_the_clip(cx: &mut TestAppContext) {
+        let src = "stack(\n  rect(400, 300).for(2),\n  text(\"b\").for(2).at(4),\n)";
+        let (view, cx) = open(cx, "picked", src);
+        for way in 0..6 {
+            reset(&view, cx, src, &[]);
+            view.update_in(cx, |o, window, cx| {
+                window.focus(&o.focus);
+                (o.mouse, o.motion, o.t, o.adjust) = (true, false, 1., true);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let clip = at(cx, "clip-0");
+            click(cx, point(clip.center().x, clip.top() - px(30.)), 1);
+            cx.run_until_parked();
+            view.update(cx, |o, _| (o.sel, o.unpicked, o.whole) = (None, true, true));
+            let on = clip.center();
+            match way {
+                0 => click(cx, on, 1),
+                1 => {
+                    cx.simulate_mouse_down(on, MouseButton::Left, Modifiers::default());
+                    cx.simulate_mouse_move(on + point(px(40.), px(0.)), MouseButton::Left, Modifiers::default());
+                    cx.simulate_mouse_up(on + point(px(40.), px(0.)), MouseButton::Left, Modifiers::default());
+                    settle(&view, cx);
+                }
+                2 => {
+                    cx.simulate_mouse_down(on, MouseButton::Right, Modifiers::default());
+                    cx.simulate_mouse_up(on, MouseButton::Right, Modifiers::default());
+                }
+                3 => {
+                    let mid = view.update(cx, |o, _| {
+                        let (sheet, (x, y)) = (o.sheet(), o.quad(&o.tl.clips[0]).0);
+                        let (w, h) = (o.tl.size.0 as f32, o.tl.size.1 as f32);
+                        sheet.origin + point(sheet.size.width * (x as f32 / w), sheet.size.height * (y as f32 / h))
+                    });
+                    click(cx, mid, 1);
+                }
+                4 => {
+                    view.update(cx, |o, _| o.mouse = false);
+                    cx.simulate_keystrokes("k");
+                }
+                _ => view.update(cx, |o, _| o.pick(0)),
+            }
+            cx.run_until_parked();
+            view.update(cx, |o, _| {
+                assert!(!o.whole && !o.unpicked, "{way}");
+                assert_eq!(o.focused().map(|c| c.z), Some(0), "{way}");
+                o.seek(o.tl.clips[0].start + 1.);
+                assert!(!o.whole && o.focused().is_some_and(|c| c.z == 0), "{way}");
+            });
+        }
     }
 
     // the volume slider and the line on the clip write the same value in the same place: either one shows what the other
@@ -1920,7 +2048,9 @@ mod tests {
         reset(&view, cx, src, &[0]);
         let offers = |cx: &mut VisualTestContext| {
             let named = |i: usize| (ROWS[i].name, ROWS[i].kind());
-            view.update(cx, |o, _| o.addable(&o.sift.0).into_iter().map(named).collect::<Vec<_>>())
+            view.update(cx, |o, _| {
+                o.addable(&o.subjects(), &o.sift.0).into_iter().map(named).collect::<Vec<_>>()
+            })
         };
         let press = |cx: &mut VisualTestContext, name: &'static str| {
             let spot = at(cx, name).center();
@@ -2031,7 +2161,7 @@ mod tests {
         }
         shows(cx, "text(\"a\").for(1)", &rest);
         view.update(cx, |o, _| {
-            let offers: Vec<_> = o.addable("").into_iter().map(|i| ROWS[i].call).collect();
+            let offers: Vec<_> = o.addable(&o.subjects(), "").into_iter().map(|i| ROWS[i].call).collect();
             assert!(offers.contains(&"tint") && !offers.contains(&"volume") && !offers.contains(&"speed"));
         });
     }
