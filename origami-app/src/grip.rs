@@ -192,7 +192,11 @@ impl Origami {
         let own = |op: &str| path[..=last].iter().rfind(|s| has(&text, s, op));
         let base = if shared { &path[last] } else { &path[0] };
         let i = self.frame(c) as usize;
-        let sized = if shared { base } else { own("scale").unwrap_or(base) };
+        let sized = match c.kind {
+            Kind::Text => &path[0],
+            _ if shared => base,
+            _ => own("scale").unwrap_or(base),
+        };
         let old = written(&text, &sized.calls, dial(c)).ok_or_else(odd)?;
         let from = match (old.parse(), parse(old)) {
             (Ok(v), _) => v,
@@ -496,6 +500,18 @@ mod tests {
             (format!("{rect}\nconst all = [s, s.at(3)]\nstack(...all)"), 0, 4, "[s.pos("),
             (format!("{rect}\nconst g = stack(s)\nstack(g, g.at(3))"), 0, 0, ""),
             ("const t = text(\"a b\", { size: 40 }).for(3)\nstack(t, t.at(3))".into(), 0, 0, ""),
+            (
+                "const t = text(\"a b\", { size: 40 }).for(3)\nstack(t.scale(2))".into(),
+                0,
+                4,
+                "size: 60",
+            ),
+            (
+                "const t = n => text(\"a b\", { size: 40 }).for(3).at(n)\nstack(t(0).scale(2).rotate(20))".into(),
+                0,
+                4,
+                "size: 60",
+            ),
             ("stack(...[0, 3].map(n => rect(300, 200).for(3).at(n)))".into(), 0, 0, ""),
             (
                 "const dot = n => rect(300, 200).for(3).at(n)\nstack(dot(0), dot(3))".into(),

@@ -428,6 +428,9 @@ fn slot(s: &str, calls: &[Call], name: &str) -> Option<Slot> {
         return new(a, b, String::new(), "");
     }
     if let "size" | "color" | "font" | "background" | "radius" | "width" = name {
+        if maker.2 < maker.1 {
+            return None;
+        }
         let at = match word(&maker) {
             "rect" => 2,
             "line" => 4,
@@ -1616,5 +1619,121 @@ stack(shot, title.at(1), tag, twin, text(\"inline\"))";
                 assert_eq!(o.t, f / 30., "to {to}");
             }
         });
+    }
+
+    // regexes, comments, templates and other alphabets around the clips, named clips changed where they are used, and code
+    // half typed never stop the app while it draws Motion and Adjust, or while a corner is dragged and undone
+    #[gpui::test]
+    fn odd_scripts_draw(cx: &mut gpui::TestAppContext) {
+        const LINES: [&str; 13] = [
+            "const s1 = /const sound = [\"/]/",
+            "const s2 = /['\"`(]/g",
+            "const s3 = /\\/\\(\\\"/",
+            "// it's text(\"",
+            "/* `text(' ) */",
+            "const s4 = `a ${[1, 2].map(n => `\"${n})`)} \"(`",
+            "const s5 = 'it\\'s (', s6 = \"\\\"\"",
+            "const caf\u{e9} = \"\u{65e5}\u{672c}(\u{1f600}\"",
+            "const s7 = 4 / 2 / 1 // \"",
+            "let s8 = \"\u{e9}\".replace(/\u{e9}\"/, '(')",
+            "",
+            "const big = 40, size = 30",
+            "const u = text(\"a\")",
+        ];
+        const MADE: [&str; 9] = [
+            "text(\"const a = 1\")",
+            "text('\u{65e5}\u{672c}\"', { size: 40 })",
+            "text(`it's ${1 + 1} (`, { color: \"#fff\" })",
+            "caption(\"a, (b\")",
+            "rect(30, 20)",
+            "line(0.1, 0.1, 0.5, 0.5, { width: 3 })",
+            "star(5, 20, 9)",
+            "color(\"#203040\")",
+            "text(/[\"/]/.source)",
+        ];
+        const CALLS: [&str; 12] = [
+            ".scale(1)",
+            ".mute()",
+            ".loop(2)",
+            ".pos(0.5, 0.4)",
+            ".rotate(20)",
+            ".scale(keys([0, 1], [1, 2, \"easeOut\"]))",
+            ".opacity(0.5)",
+            "\n  .fade(0.1)",
+            ".pos(null, 0.3)",
+            " /* ) */ .shift(0.1)",
+            ".exposure(0.2)",
+            ".volume(0.5)",
+        ];
+        let mut seed = 7u64;
+        let mut roll = |n: usize| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as usize % n
+        };
+        let path = crate::tests::scratch("motion-odd").join("edit.js");
+        let (view, cx) = crate::tests::shown(cx, true, |o, _| (o.script, o.mouse, o.prefs.panel) = (path.clone(), true, true));
+        let known = format!(
+            "{}\nvar v = text(\"const a = 1\").for(1).mute().loop(2).scale(1)\nstack(v.scale(1).mute().at(0))",
+            LINES[0]
+        );
+        let mut read = 0;
+        for n in 0..400 {
+            let mut some = |from: &[&'static str], n: usize| (0..n).map(|_| from[roll(from.len())]).collect::<Vec<_>>();
+            let (lines, made) = (some(&LINES, n % 4), some(&MADE, 1)[0]);
+            let (first, then) = (some(&CALLS, n % 3).concat(), some(&CALLS, n % 5).concat());
+            let clip = format!("{made}.for(1){first}");
+            let last = match roll(6) {
+                0 => format!("stack({clip}{then})"),
+                1 => format!("var v = {clip}\nstack(v{then}.at(0))"),
+                2 => format!("const v = {clip}\ncat(v{then}, v)"),
+                3 => format!("const v = n => {clip}.at(n)\nstack(v(0){then})"),
+                4 => format!("let g = stack({clip})\nstack(g{then})"),
+                _ => format!("const v = {clip}\nstack(...[v{then}, v.at(1)])"),
+            };
+            let src = if n == 0 {
+                known.clone()
+            } else {
+                format!("{}\n{last}", lines.join("\n"))
+            };
+            fs::write(&path, &src).unwrap();
+            let Ok(tl) = origami_lang::eval(&path, false, origami_engine::footprint) else {
+                continue;
+            };
+            read += 1;
+            let (half, junk) = (roll(src.chars().count()), ["\"", "/", "`", "(", ")", "\u{e9}", ""][roll(7)]);
+            let typed: String = src
+                .chars()
+                .enumerate()
+                .map(|(i, c)| if i == half { junk.into() } else { c.to_string() })
+                .collect();
+            let drawn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let tl = std::sync::Arc::new(tl);
+                for (text, dirty) in [(&src, false), (&typed, true)] {
+                    for motion in [false, true] {
+                        view.update(cx, |o, cx| {
+                            o.put(text);
+                            (o.tl, o.rev, o.dirty) = (tl.clone(), o.rev + 1, dirty);
+                            o.agreed = src.split('\n').map(String::from).collect();
+                            (o.t, o.sel, o.motion, o.adjust) = (0.5, tl.clips.last().map(|c| c.z), motion, !motion);
+                            o.open = tl.clips.iter().map(|c| c.z).collect();
+                            cx.notify();
+                        });
+                        cx.run_until_parked();
+                    }
+                    view.update(cx, |o, _| {
+                        let Some(m) = o.marks().filter(|m| m.grips.is_some()) else { return };
+                        let sheet = o.sheet();
+                        let at =
+                            sheet.origin + gpui::point(sheet.size.width * m.corners[2].0 as f32, sheet.size.height * m.corners[2].1 as f32);
+                        if o.clasp(at) {
+                            o.slide(at + gpui::point(gpui::px(30.), gpui::px(30.)));
+                            o.drop_drag();
+                        }
+                    });
+                }
+            }));
+            assert!(drawn.is_ok(), "{src}\nor\n{typed}");
+        }
+        assert!(read > 200, "{read}");
     }
 }
