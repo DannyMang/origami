@@ -497,6 +497,7 @@ impl Origami {
             Some(c) => drop(c.over.map(|from| self.bind(c.to, from))),
             None => {}
         }
+        self.lay_oblong();
         let rose = self.rise();
         (self.hop, self.down) = (None, false);
         let Some((grab, c, _, dt)) = self.drag.take() else {

@@ -204,7 +204,11 @@ impl Origami {
             return cx.notify();
         }
         if k == "escape"
-            && (mem::take(&mut self.pen) | mem::take(&mut self.commenting) | self.trace.take().is_some() | self.ghost.take().is_some())
+            && (mem::take(&mut self.pen)
+                | mem::take(&mut self.commenting)
+                | self.trace.take().is_some()
+                | self.oblong.take().is_some()
+                | self.ghost.take().is_some())
         {
             return cx.notify();
         }
@@ -364,6 +368,7 @@ impl Origami {
                     "f" => self.fullscreen(),
                     "space" => self.toggle(),
                     "t" => self.pen(),
+                    "r" => self.oblong(),
                     "c" => self.comment(),
                     "left" => self.seek(self.t - 1. / f),
                     "right" => self.seek(self.t + 1. / f),
@@ -415,6 +420,7 @@ impl Origami {
             "space" => self.toggle(),
             "x" => self.act(Act::Delete, cx),
             "t" => self.pen(),
+            "r" => self.oblong(),
             "c" => self.comment(),
             "i" => (self.mouse, self.mode) = (true, Mode::Normal),
             "v" => self.mode = if self.mode == Mode::Normal { Mode::Visual(t) } else { Mode::Normal },

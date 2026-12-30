@@ -32,6 +32,7 @@ mod merge;
 mod mix;
 mod motion;
 mod mouse;
+mod oblong;
 mod peek;
 mod pen;
 mod plug;
@@ -287,6 +288,7 @@ struct Origami {
     veiled: bool,
     outside: bool,
     trace: Option<Vec<(f64, f64)>>,
+    oblong: Option<Vec<(f64, f64)>>,
     look: Option<Look>,
     orbit: Option<(Point<Pixels>, f64, f64)>,
     glow: Option<(Instant, usize, usize)>,
@@ -1250,6 +1252,7 @@ fn fresh(focus: FocusHandle, recent: Vec<PathBuf>) -> Origami {
         veiled: false,
         outside: false,
         trace: None,
+        oblong: None,
         look: None,
         orbit: None,
         glow: None,

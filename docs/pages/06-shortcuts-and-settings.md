@@ -62,6 +62,7 @@ These are the keys Origami starts with. Keys without cmd work while you are not 
 | delete | delete the selected clips, or the selected key in the Motion tab. With a gap selected: close it | yes |
 | shift+delete | delete the selected clips and [close the gaps](editor.html#close-gaps) they leave | yes |
 | t | type tool | yes |
+| r | [rectangle tool](editor.html#rectangle-tool) | yes |
 | c | comment tool | yes |
 | cmd+d | duplicate the selected clips | yes |
 | cmd+t | dissolve the selected clip into the next one | yes |

@@ -57,6 +57,7 @@ The Timeline tab shows every clip as a bar: pictures in the lanes above, sound b
 | Change a fade | drag the dot where it ends, at the top of its curve, or where a fade out begins: sideways for the length, up or down to bend it | `.fade(...)` |
 | Change a sound's volume | drag the line across its bar up or down, from silent to twice as loud | `.volume(...)` |
 | Add text or a caption | + menu | `text("text")` or `caption("caption")` at the playhead, for 3 seconds |
+| Draw a rectangle | + menu, or press r, then drag in the picture | `rect(...)` at the playhead, for 3 seconds. See [Rectangle tool](#rectangle-tool) |
 | Add files | drag them from Finder | see [Add files](#add-files) |
 | Zoom | scroll, or cmd+scroll when there are more lanes than fit | |
 | Move along | scroll sideways, up to a fifth of the view past the end | |
@@ -70,7 +71,7 @@ The Timeline tab shows every clip as a bar: pictures in the lanes above, sound b
 - Every selected clip is outlined. Shift+click a selected clip to take it out, click one clip to select only it, and click an empty part to select none. The box selects each clip it touches. Dragging the ruler still moves the playhead.
 - Selecting a clip scrolls the code to it, sideways too when its line is long, and outlines the clip's own code, such as `song.at(3.6)` inside a longer `stack(...)` line. Clicking a line of code moves the playhead to the clip on that line.
 - A thin bar in the clip's colour marks the code of every clip under the playhead, where it is made and where it is used.
-- The + menu selects the new words in the code. Type yours over them and press cmd+s.
+- For text and captions, the + menu selects the new words in the code. Type yours over them and press cmd+s.
 
 The ↩, ↪ and ✕ buttons in the timeline bar undo, redo and delete.
 
@@ -366,6 +367,18 @@ This works when the words are a quoted string in the `text("...")` call. For wor
 Click a `text(` or `caption(` call in the code, or open the clip in the [Motion tab](motion.html#motion-tab), and click the font row. It lists the font files beside your script or in `fonts/`, and every font installed on this Mac.
 
 Type to narrow the list, click a font or press Enter for the first match, Esc to close. Picking writes `font: "Name"` into that call's options, adding the options if there are none and replacing a variable in that call only. "default" removes it.
+
+## Rectangle tool
+
+Press r, or pick rectangle in the + menu, then drag in the picture from one corner to the other. Esc, or r again, cancels.
+
+Origami adds a [rect](video.html#rect) at the playhead and selects it, as one undo step:
+
+```js
+rect(960, 270).at(1.5).for(3).pos(0.25, 0.5)
+```
+
+A drag past the edge of the picture stops at the edge. The rectangle is white, or black where the picture is nearly white.
 
 ## Pen tool
 

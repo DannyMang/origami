@@ -127,7 +127,7 @@ impl Origami {
     }
 
     pub fn cuffs(&self) -> Vec<Div> {
-        let armed = self.pen || self.commenting || self.trace.is_some() || self.look.is_some() || !self.mouse;
+        let armed = self.pen || self.commenting || self.trace.is_some() || self.oblong.is_some() || self.look.is_some() || !self.mouse;
         let Some(at) = self.spots().filter(|_| !armed) else {
             return vec![];
         };

@@ -82,7 +82,7 @@ pub fn trail(points: &[(f64, f64)], sheet: Bounds<Pixels>, window: &mut Window, 
 
 impl Origami {
     pub fn quill(&mut self) {
-        (self.pen, self.trace) = (false, self.trace.take().xor(Some(vec![])));
+        (self.pen, self.oblong, self.trace) = (false, None, self.trace.take().xor(Some(vec![])));
         if self.trace.is_some() {
             self.note = "click around the shape \u{b7} click the first point to close, or press enter for a line \u{b7} esc cancels".into();
         }

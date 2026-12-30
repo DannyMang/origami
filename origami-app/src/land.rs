@@ -414,7 +414,7 @@ mod tests {
         assert_eq!(((logo.end - logo.start) * 100.).round() / 100., 1.5);
     }
 
-    // a dropped file, a paste, a title from the toolbar or the type tool, a caption and a drawn shape are each added to a
+    // a dropped file, a paste, a title from the toolbar or the type tool, a caption, a drawn shape and a rectangle are each added to a
     // script whose later lines are indented, that ends in a function, that names clips over several lines, or that has
     // several statements on a line; a script with no safe place for them is left as it was, with a reason
     #[gpui::test]
@@ -434,7 +434,7 @@ mod tests {
             split,
         ];
         type Add = fn(&mut Origami, &Path, &mut Context<Origami>);
-        let adds: [Add; 6] = [
+        let adds: [Add; 7] = [
             |o, file, cx| {
                 o.landing = Some((0.5, true));
                 o.alight(&[file.to_path_buf()], cx);
@@ -449,6 +449,10 @@ mod tests {
             |o, _, _| {
                 o.trace = Some(vec![(0.2, 0.2), (0.8, 0.2), (0.5, 0.8)]);
                 o.ink(false);
+            },
+            |o, _, _| {
+                o.oblong = Some(vec![(0.2, 0.2), (0.8, 0.8)]);
+                o.lay_oblong();
             },
         ];
         fs::write(&script, "stack()").unwrap();
