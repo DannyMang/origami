@@ -14,7 +14,9 @@ stack(
 )
 ```
 
-To use footage, put the file in the project folder and write `video("holiday.mp4")`, or drag it from Finder onto the timeline. The examples in these pages use files such as `clips/surf.mp4`: put the path of a file you have in its place.
+To use footage, put the file in the project folder and write `video("holiday.mp4")`, or drag it from Finder onto the timeline. The examples in these pages use files such as `clips/surf.mp4`: put the path of a file you have in its place. The project folder is the one that holds the script. New projects are in `~/Movies/Origami` unless you picked another place.
+
+Press cmd+s to see a change you typed: the picture and the timeline follow the script when it is saved.
 
 A script is one file. There is no `import`, `require` or `console.log`. When a script fails, the status bar shows the error and its line.
 

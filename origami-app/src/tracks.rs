@@ -210,7 +210,7 @@ impl Tracks {
             Some(_) => 5,
             None if loose(*k) => 4,
             None if fixed(*i, *k) => 0,
-            None => rank(*i, *k),
+            None => [[0, 2, 3, 4], [1, 1, 1, 4]][*k][rank(*i, *k) as usize],
         });
         for (i, k) in order {
             let sound = k == 1 || !pictured(&clips[i]);
@@ -369,6 +369,26 @@ mod tests {
         let was = rows(&view, cx);
         let now = act(&view, cx, 1, 3., |o| o.split());
         assert_eq!(now, [&was[0], &was[1], &was[1]].map(Vec::clone));
+    }
+
+    // splitting or duplicating a video that another video overlaps later keeps every sound on its track
+    #[gpui::test]
+    fn split_videos_keep_their_sound_tracks(cx: &mut TestAppContext) {
+        let src = "stack(\n  video('a.mp4').speed(0.25),\n  video('a.mp4').at(5),\n)";
+        let (view, cx) = open(cx, "tracks-halves", src);
+        for halve in [Origami::split, Origami::twin] {
+            view.update(cx, |o, _| (o.sel, o.t) = (Some(0), 3.));
+            view.update(cx, |o, _| halve(o));
+            tests::settle(&view, cx);
+            view.update(cx, |o, _| {
+                let linked: Vec<_> = o.tl.clips.iter().filter(|c| super::heard(c)).cloned().collect();
+                let [_, audio] = o.tracks.lay(&o.tl.clips, &linked, [].iter(), 30.);
+                let on: Vec<Vec<u32>> = audio.iter().map(|l| l.iter().map(|c| c.0.z).collect()).collect();
+                assert_eq!(on, [vec![0, 1], vec![2]], "{}", o.lines.join("\n"));
+                o.undo()
+            });
+            tests::settle(&view, cx);
+        }
     }
 
     // adding a video with sound leaves a voice-over that was there on its track

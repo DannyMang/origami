@@ -85,7 +85,7 @@ impl Origami {
         let t = if empty { 0. } else { self.at(at.x, window).max(0.) };
         let reach = 8. * self.per_px(window);
         let near = self
-            .stops(None)
+            .stops(|_| false)
             .into_iter()
             .min_by(|a, b| (a - t).abs().total_cmp(&(b - t).abs()))
             .filter(|e| (e - t).abs() < reach && self.prefs.snap && !window.modifiers().platform);
@@ -240,13 +240,13 @@ impl Origami {
         let dir = self.script.parent().unwrap_or(Path::new("")).to_path_buf();
         let all: Vec<&Path> = paths.iter().map(AsRef::as_ref).collect();
         let fit: Vec<(PathBuf, &str)> = all.iter().filter_map(|p| Some((self.local(p, &dir), kind(p)?))).collect();
-        let (mut row, mut names, secs) = (0, vec![], self.prefs.text);
+        let (mut row, mut made, mut names, secs) = (0, vec![], vec![], self.prefs.text);
         let mut runs = [false, true].map(|heard| {
             let run = move |c: &&Clip| c.kind != Kind::Text && (c.kind == Kind::Sound) == heard;
             clips.iter().filter(run)
         });
         if !fit.is_empty() {
-            self.change(|this| {
+            let grown = self.graft(|this| {
                 for (p, kind) in &fit {
                     let next = match *kind {
                         "captions" => None,
@@ -255,12 +255,18 @@ impl Origami {
                     let t = down(t + next.map_or(0., |c| c.start), 1e3);
                     let (name, call) = (named(p, kind, &this.lines), call(p, kind, &dir, secs));
                     row = added(&mut this.lines, &name, &call, t);
-                    if let Some(w) = &mut this.words {
-                        w.grow(|base| _ = added(base, &name, &call, t));
-                    }
-                    names.push(name);
+                    made.push((name, call, t));
                 }
             });
+            if !grown {
+                return;
+            }
+            for (name, call, t) in made {
+                if let Some(w) = &mut self.words {
+                    w.grow(|base| _ = added(base, &name, &call, t));
+                }
+                names.push(name);
+            }
             self.reveal(row);
         }
         let odd = all.iter().filter(|p| kind(p).is_none()).filter_map(|p| p.file_name());
@@ -345,10 +351,10 @@ mod tests {
                 assert!((t - from - by * per).abs() < per / 10., "{from} {by}: {t}");
                 o.prefs.snap = true;
             }
-            assert_eq!(o.stops(None), [0., 60., 0., 20.]);
+            assert_eq!(o.stops(|_| false), [0., 60., 0., 20.]);
             o.t = 60. - 1. / 30.;
-            assert_eq!(o.stops(None), [0., 60., 0.]);
-            assert_eq!(o.stops(Some(0)), [0., o.t]);
+            assert_eq!(o.stops(|_| false), [0., 60., 0.]);
+            assert_eq!(o.stops(|c| c.z == 0), [0., o.t]);
         });
     }
 
@@ -406,6 +412,67 @@ mod tests {
         );
         let logo = tl.clips.iter().find(|c| c.kind == Kind::Image).unwrap();
         assert_eq!(((logo.end - logo.start) * 100.).round() / 100., 1.5);
+    }
+
+    // a dropped file, a paste, a title from the toolbar or the type tool, a caption and a drawn shape are each added to a
+    // script whose later lines are indented, that ends in a function, that names clips over several lines, or that has
+    // several statements on a line; a script with no safe place for them is left as it was, with a reason
+    #[gpui::test]
+    fn any_layout_takes_a_clip(cx: &mut gpui::TestAppContext) {
+        let dir = scratch("land-any");
+        film(&dir.join("shot.mp4"), "color=red:s=64x36:r=30:d=2", &[]);
+        let script = dir.join("edit.js");
+        let split = "if (true) {\n  stack(text(\"a\"), text(\"b\"))\n} else {\n  text(\"c\")\n}";
+        let layouts = [
+            "settings({ size: [640, 360] })\nconst title = text(\"yosemite\", { size: 72 }).for(4)\n  .pos(keys([0, 0.05], [4, 0.4, \"slowInSlowOut\"]), 0.2)\n  const tag = text(\"follows\", { size: 32 })\n    .pos(title.pos.x, add(title.pos.y, 0.3))\n    .opacity(title.opacity)\n    stack(title, tag)",
+            "const a = text(\"a\"); const b = text(\"b\"); stack(a, b)",
+            "const a = video(\"shot.mp4\"); stack(a, text(\"b\"))",
+            "const a = video(\"shot.mp4\") /* one\n two */\n  const b = text(\"b\")\n  stack(\n    a,\n    b // last\n  )",
+            "const a = text(\n  \"a\"\n)\ncat(a, text(\"b\"))",
+            "stack(made(1), made(2))\nfunction made(n) {\n  return text(\n    `${n}`,\n  )\n}",
+            "const list = [\n  text(\"a\"),\n]; stack(...list, text(\"b\"))",
+            split,
+        ];
+        type Add = fn(&mut Origami, &Path, &mut Context<Origami>);
+        let adds: [Add; 6] = [
+            |o, file, cx| {
+                o.landing = Some((0.5, true));
+                o.alight(&[file.to_path_buf()], cx);
+            },
+            |o, _, cx| {
+                o.copied = vec![(0., "text(\"new\").for(1)".into())];
+                o.lay(cx);
+            },
+            |o, _, _| o.write("text"),
+            |o, _, _| o.write("caption"),
+            |o, _, cx| o.print(o.sheet().center(), cx),
+            |o, _, _| {
+                o.trace = Some(vec![(0.2, 0.2), (0.8, 0.2), (0.5, 0.8)]);
+                o.ink(false);
+            },
+        ];
+        fs::write(&script, "stack()").unwrap();
+        let (view, cx) = crate::tests::shown(cx, true, |o, cx| o.open(script.clone(), cx));
+        for src in layouts {
+            for (n, add) in adds.iter().enumerate() {
+                fs::write(&script, src).unwrap();
+                view.update(cx, |o, cx| o.open(script.clone(), cx));
+                (0..2).for_each(|_| crate::tests::settle(&view, cx));
+                view.update(cx, |o, cx| {
+                    assert_eq!((o.tl.clips.len(), o.err.as_str()), (2, ""), "{src}");
+                    add(o, &dir.join("shot.mp4"), cx)
+                });
+                (0..2).for_each(|_| crate::tests::settle(&view, cx));
+                view.update(cx, |o, _| {
+                    let now = o.lines.join("\n");
+                    match src == split {
+                        true => assert!(now == src && o.note.contains("no safe place"), "{n} {}\n{now}", o.note),
+                        false => assert_eq!((o.tl.clips.len(), o.err.as_str()), (3, ""), "{n}\n{now}"),
+                    }
+                    o.seal(false);
+                });
+            }
+        }
     }
 
     // several files dropped together play one after another from where they were dropped, in the order given, with sounds in

@@ -223,6 +223,6 @@ mod tests {
         });
         assert!(start.elapsed() < Duration::from_millis(400) && shelf.list().is_empty());
         drop(held);
-        assert!(shelf.drain(true, Duration::from_secs(5)) && shelf.list().len() == 1);
+        assert!(shelf.drain(true, Duration::from_secs(5)) && shelf.list().len() == 2);
     }
 }

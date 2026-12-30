@@ -126,7 +126,7 @@ impl Origami {
         self.later.clear();
         self.falling.clear();
         self.loose.clear();
-        (self.unpicked, self.ours) = (false, None);
+        (self.unpicked, self.ours, self.strange, self.stale) = (false, None, false, None);
         (self.past, self.future, self.cursor, self.top, self.left) = (Default::default(), Default::default(), None, 0., 0.);
         (self.folded, self.fresh, self.saves, self.ship) = (vec![], true, None, None);
         (self.finding, self.seeker, self.away, self.hit) = (None, None, false, 0);
@@ -285,8 +285,9 @@ impl Origami {
             return;
         }
         let from = self.lines.clone();
+        let mut was = from.clone();
         for c in all {
-            let was = self.lines.clone();
+            was.clone_from(&self.lines);
             self.note.clear();
             self.reshape(grab, c, dt);
             if self.lines == was {
@@ -300,14 +301,30 @@ impl Origami {
         }
     }
 
-    pub fn stops(&self, held: Option<u32>) -> Vec<f64> {
-        let moved = |c: &&Clip| held.is_some_and(|z| c.z == z || self.mates.iter().any(|m| m.z == c.z));
-        let edges = self.tl.clips.iter().filter(|c| !moved(c)).flat_map(|c| [c.start, c.end]);
+    pub fn stops(&self, moves: impl Fn(&Clip) -> bool) -> Vec<f64> {
+        let edges = self.tl.clips.iter().filter(|c| !moves(c)).flat_map(|c| [c.start, c.end]);
         let mut all: Vec<f64> = edges.chain([0.]).collect();
         if all.iter().all(|e| (e - self.t).abs() * self.fps() > 1.01) {
             all.push(self.t);
         }
         all
+    }
+
+    fn catches(&self, grab: &Grab, c: &Clip) -> Vec<f64> {
+        if *grab == Grab::Move {
+            let moves = |o: &Clip| o.z == c.z || self.mates.iter().any(|m| m.z == o.z);
+            return self.stops(moves).into_iter().flat_map(|e| [e - c.start, e - c.end]).collect();
+        }
+        let (rides, media) = (self.rides(c), matches!(c.kind, Kind::Video | Kind::Sound));
+        if rides && media && *grab == Grab::Left {
+            return vec![];
+        }
+        let own: Vec<u32> = self.copies(c).iter().map(|o| o.z).collect();
+        let end = self.tl.clips.iter().find(|o| o.z == c.z).map_or(c.end, |o| between(o).end);
+        let moves = |o: &Clip| o.z == c.z || own.contains(&o.z) || rides && between(o).start > end - 1e-3;
+        let edge = if *grab == Grab::Left { c.start } else { c.end };
+        let by = self.stops(moves).into_iter().map(|e| e - edge);
+        by.filter(|by| by.abs() > 1e-6).collect()
     }
 
     pub fn drag_to(&mut self, x: Pixels, window: &Window) {
@@ -347,11 +364,10 @@ impl Origami {
         } else {
             ((t - t0) * f).round() / f
         };
-        if grab == Grab::Move && dt != 0. && self.prefs.snap && !window.modifiers().platform {
+        if dt != 0. && self.prefs.snap && !window.modifiers().platform {
             let near = self
-                .stops(Some(c.z))
+                .catches(&grab, &c)
                 .into_iter()
-                .flat_map(|e| [e - c.start, e - c.end])
                 .min_by(|a, b| (a - dt).abs().total_cmp(&(b - dt).abs()));
             dt = near.filter(|n| (n - dt).abs() < snap).unwrap_or(dt);
         }
@@ -492,12 +508,12 @@ impl Origami {
             return self.volume(&c, now);
         }
         if dt == 0. && rose.is_none() {
-            (self.sel, self.whole) = (Some(c.z), false);
+            self.single(c.z);
             self.many.clear();
             return self.show(&c);
         }
         if grab == Grab::Move && self.many.is_empty() {
-            (self.sel, self.whole) = (Some(rose.unwrap_or(c.z)), false);
+            self.single(rose.unwrap_or(c.z));
         }
         if self.lines != self.base {
             self.past.push(mem::take(&mut self.base));
@@ -1145,6 +1161,48 @@ mod tests {
         let (dt, line) = drag(cx, Modifiers::command());
         assert!((dt - travel).abs() <= 0.5 / fps && dt != -2., "{dt} {travel}");
         assert!(line.ends_with(&format!(".shift({dt:.4}),")), "{dt} {line}");
+    }
+
+    // the dragged edge of a clip catches on the edges of other clips, so music ends exactly with the video, and cmd or
+    // the setting lets it go. An edge in a cat( ) does not catch on the clips that move along with it
+    #[gpui::test]
+    fn dragged_edges_catch(cx: &mut gpui::TestAppContext) {
+        let dir = crate::tests::scratch("edge-snap");
+        film(&dir.join("v.mp4"), "color=red:s=64x36:r=30:d=6.1", &[]);
+        film(&dir.join("m.wav"), "sine=d=20", &[]);
+        let path = dir.join("edit.js");
+        let (view, cx) = crate::tests::shown(cx, false, |_, _| {});
+        let mut pull = |src: &str, z: usize, grab: Grab, to: f64, off: f64| {
+            fs::write(&path, src).unwrap();
+            view.update(cx, |o, cx| o.open(path.clone(), cx));
+            crate::tests::settle(&view, cx);
+            view.update_in(cx, |o, window, _| {
+                let (c, per) = (o.tl.clips[z].clone(), o.per_px(window));
+                let edge = if grab == Grab::Left { c.start } else { c.end };
+                let x = |t: f64| px(o.lead() + (t / per) as f32);
+                let (from, to) = (x(edge), x(to + off * per));
+                o.grab(&c, from, window);
+                assert!(o.drag.as_ref().unwrap().0 == grab);
+                o.drag_to(to, window);
+            });
+            crate::tests::settle(&view, cx);
+            view.update(cx, |o, _| {
+                o.release();
+                let c = &o.tl.clips[z];
+                (c.start, c.end, o.tl.duration)
+            })
+        };
+        let song = "stack(\n  video('v.mp4').trim(0, 5.01),\n  sound('m.wav'),\n)";
+        for off in [-6., 6.] {
+            let (_, end, all) = pull(song, 1, Grab::Right, 5.01, off);
+            assert!((end - 5.01).abs() < 1e-9 && all == end, "{off} {end} {all}");
+        }
+        assert!((pull(song, 1, Grab::Right, 5.01, 40.).1 - 5.01).abs() > 0.1);
+        let late = "stack(\n  video('v.mp4').trim(0, 5.01),\n  sound('m.wav').at(2),\n)";
+        assert!((pull(late, 1, Grab::Left, 5.01, 6.).0 - 5.01).abs() < 1e-3);
+        let row = "stack(\n  cat(video('v.mp4').trim(0, 3), text('t').for(2)),\n  text('u').for(1).at(9),\n)";
+        let (_, end, _) = pull(row, 0, Grab::Right, 5., 3.);
+        assert!((end - 5.).abs() > 1e-3, "{end}");
     }
 
     // letting go of the mouse outside the window ends a clip drag or a playhead scrub right there,

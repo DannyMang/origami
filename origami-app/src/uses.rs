@@ -2,12 +2,15 @@ use crate::{
     motion::{Call, trail},
     tune::shut,
 };
+use std::{collections::HashMap, rc::Rc};
 
 #[derive(Clone)]
 pub struct Step {
     pub calls: Vec<Call>,
     pub own: bool,
 }
+
+pub type Traced = (String, HashMap<usize, Rc<Vec<Vec<Step>>>>);
 
 fn tail(code: &str) -> &str {
     let word = |c: char| c.is_ascii_alphanumeric() || "_$".contains(c);

@@ -318,7 +318,7 @@ impl Origami {
             (s.mark, s.diff, s.pick) = (Some(format!("\u{21ba} restored {when}")), None, None);
         }
         self.change(|this| this.lines = lines);
-        self.ours = Some(false);
+        (self.ours, self.strange) = (Some(false), true);
         if !self.dirty {
             self.note = format!("restored {when} as a new save \u{b7} cmd+z undoes it");
         }
@@ -936,6 +936,89 @@ mod tests {
             kept.contains(&theirs) && kept.last().unwrap().1 == owned(&["a", "mine 2"]),
             "{kept:?}"
         );
+    }
+
+    fn wiped(view: &Entity<Origami>, cx: &mut VisualTestContext) -> Vec<String> {
+        view.update(cx, |o, _| o.cursor = Some((0, 0)));
+        cx.simulate_keystrokes("cmd-a backspace cmd-s");
+        cx.run_until_parked();
+        view.update(cx, |o, cx| {
+            assert_eq!((o.text().as_str(), o.dirty), ("\n", false));
+            o.stow(cx);
+        });
+        cx.run_until_parked();
+        let shelf = Shelf::new(&view.update(cx, |o, _| o.script.clone()));
+        let read = |e: &Entry| shelf.read(e).unwrap().join("\n");
+        shelf.list().iter().map(read).collect()
+    }
+
+    // a project made a moment ago keeps its versions from the first save on: a script emptied and saved seconds after it was
+    // written is still in the list, also after a restart, and cmd+z brings it back
+    #[gpui::test]
+    fn a_new_project_keeps_its_versions(cx: &mut TestAppContext) {
+        let dir = fs::canonicalize(crate::tests::scratch("saves-new")).unwrap();
+        cx.update(crate::menu::install);
+        let (view, cx) = crate::basics::launch(cx);
+        view.update(cx, |o, _| o.prefs.folder = dir.to_string_lossy().into());
+        cx.simulate_keystrokes("cmd-n");
+        cx.simulate_input("film");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let path = dir.join("film/edit.js");
+        assert_eq!(view.update(cx, |o, _| o.script.clone()), path);
+        let _ = fs::remove_dir_all(crate::crash::kept(&path, "history"));
+        view.update(cx, |o, cx| {
+            o.write("text");
+            o.stow(cx);
+        });
+        cx.run_until_parked();
+        let made = view.update(cx, |o, _| o.lines.join("\n"));
+        let kept = wiped(&view, cx);
+        assert_eq!(kept, [crate::menu::STARTER.trim_end(), &made, ""]);
+        view.update(cx, |o, _| o.history(Some(0)));
+        assert_eq!(view.update(cx, |o, _| o.saves.as_ref().unwrap().list.len()), 3);
+        cx.simulate_keystrokes("escape cmd-z");
+        assert_eq!(fs::read_to_string(&path).unwrap().trim_end(), made);
+    }
+
+    // a script Origami has no versions of, such as one opened from Open Recent after its folder was moved, is kept as it was
+    // found when it is first saved over; so is a change another program made since, and nothing is kept twice
+    #[gpui::test]
+    fn keeps_the_script_as_it_was_found(cx: &mut TestAppContext) {
+        let (view, cx, path) = open(cx, "found", &[&["old"]]);
+        let _ = fs::remove_dir_all(crate::crash::kept(&path, "history"));
+        assert_eq!(wiped(&view, cx), ["old", ""]);
+        let theirs = Shelf::new(&path);
+        save(&theirs, &["theirs"], now(), None);
+        for text in ["theirs\n", "agent"] {
+            fs::write(&path, text).unwrap();
+            view.update(cx, |o, cx| o.watch(cx));
+            cx.run_until_parked();
+        }
+        assert_eq!(wiped(&view, cx), ["old", "", "theirs", "agent", ""]);
+        assert_eq!(theirs.list()[3].what, "changed on disk");
+    }
+
+    // the script as Origami opened it is kept also when other programs rewrote it several times before the first save, and
+    // the last of their texts too; a window that opened it before another one saved adds nothing twice
+    #[gpui::test]
+    fn keeps_the_opened_script_past_a_rewrite(cx: &mut TestAppContext) {
+        let (view, cx, path) = open(cx, "opened", &[&["opened"]]);
+        let _ = fs::remove_dir_all(crate::crash::kept(&path, "history"));
+        let write = |cx: &mut VisualTestContext, text: &str| {
+            fs::write(&path, text).unwrap();
+            crate::tests::settle(&view, cx);
+        };
+        write(cx, "one");
+        write(cx, "two");
+        assert_eq!(wiped(&view, cx), ["opened", "two", ""]);
+        view.update(cx, |o, cx| o.open(path.with_file_name("other.js"), cx));
+        write(cx, "opened");
+        view.update(cx, |o, cx| o.open(path.clone(), cx));
+        cx.run_until_parked();
+        save(&Shelf::new(&path), &["window"], now() + 100, None);
+        write(cx, "window");
+        assert_eq!(wiped(&view, cx), ["opened", "two", "", "window", ""]);
     }
 
     // a version list still loading when another project opens never shows up under that project

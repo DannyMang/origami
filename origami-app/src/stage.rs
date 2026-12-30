@@ -177,19 +177,31 @@ impl Origami {
         if self.sel != Some(c.z) {
             self.pick(c.z);
         }
-        self.whole = false;
+        self.single(c.z);
         if c.depth.is_some() {
             return true;
         }
+        let berth = match self.berth(&c) {
+            Ok(berth) => berth,
+            Err(why) => {
+                self.note = why;
+                return true;
+            }
+        };
         let (rows, (mid, wide, _)) = (self.rows(&c), self.quad(&c));
         let gain = [sheet.size.width, sheet.size.height].map(|s| 1. / f32::from(s).max(1.) as f64);
         if self.offset(&c).is_some_and(|at| self.adrift(&c, &self.lines.join("\n"), at)) {
             let from = [mid.0 / w, mid.1 / h].map(Some);
-            self.seize(at, [gain[0], gain[1], 0.], Pull::Place(from, [0.; 2], true));
+            self.seize(at, [gain[0], gain[1], 0.], Pull::Place(from, [0.; 2], true, berth));
             return true;
         }
         let from = ["x", "y"].map(|n| rows.iter().find(|r| r.name == n && r.form.free()).map(|r| r.now));
-        self.seize(at, [gain[0], gain[1], 0.], Pull::Place(from, [wide.0 / w, wide.1 / h], false));
+        let from = berth.map_or(from, |p| p.from);
+        self.seize(
+            at,
+            [gain[0], gain[1], 0.],
+            Pull::Place(from, [wide.0 / w, wide.1 / h], false, berth),
+        );
         true
     }
 
@@ -311,7 +323,7 @@ mod tests {
     }
 
     // a split selects the second half on any frame, also one that falls between two decimals, and undoing it selects the
-    // clip that was split, not the one after it
+    // clip that was split, or keeps another clip picked since
     #[gpui::test]
     fn split_halves_stay_picked(cx: &mut gpui::TestAppContext) {
         let src = "stack(\n  color(\"#fff\").for(9),\n  text(\"a\").for(9),\n  text(\"b\").for(9),\n)";
@@ -334,11 +346,11 @@ mod tests {
             assert_eq!(picked(cx), (Some(2), Some(frame)));
             view.update(cx, |o, _| (o.sel, o.t) = (Some(3), 0.));
             view.update(cx, |o, _| o.undo());
-            assert_eq!(picked(cx), (Some(1), Some(0.)));
+            assert_eq!(picked(cx), (Some(2), Some(0.)));
             view.update(cx, |o, cx| o.delete(cx));
             assert_eq!(
                 view.update(cx, |o, _| o.lines.join("\n")),
-                src.replace("  text(\"a\").for(9),\n", "")
+                src.replace("  text(\"b\").for(9),\n", "")
             );
         }
     }
@@ -562,7 +574,7 @@ stack(shot, tag, keyed, both, note)";
                         let (was, c) = (x(o), o.tl.clips[0].clone());
                         let now = o.rows(&c).iter().find(|r| r.name == "x").unwrap().now;
                         assert!((now - was).abs() < 1e-3, "{src} at {f}: {now} {was}");
-                        for pull in [Pull::Place([Some(now), None], [0.1; 2], false), Pull::Field("x", now)] {
+                        for pull in [Pull::Place([Some(now), None], [0.1; 2], false, None), Pull::Field("x", now)] {
                             o.seize(point(px(0.), px(0.)), [0.01; 3], pull);
                             o.slide(point(px(10.), px(0.)));
                             read(o);

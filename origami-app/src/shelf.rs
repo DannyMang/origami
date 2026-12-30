@@ -21,6 +21,8 @@ use std::{
 const MERGE: u64 = 60;
 pub static CAP: AtomicU64 = AtomicU64::new(50 << 20);
 const SLACK: u64 = 1 << 16;
+const RECENT: usize = 20;
+pub const DISK: &str = "changed on disk";
 pub const DAY: i64 = 86400;
 
 static ZONE: Mutex<(u64, i64)> = Mutex::new((u64::MAX, 0));
@@ -58,6 +60,7 @@ pub struct Shelf {
     dir: PathBuf,
     script: PathBuf,
     pub queue: Mutex<Vec<(String, u64, Option<String>)>>,
+    found: Mutex<Vec<String>>,
     log: Mutex<Option<Log>>,
 }
 pub fn now() -> u64 {
@@ -165,6 +168,15 @@ fn word(s: &str) -> bool {
     !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || c == '_')
 }
 
+fn written(lines: &[&str]) -> usize {
+    let number = |c: char| c.is_ascii_digit() || ".-".contains(c);
+    let count = |l: &&str| {
+        let numbers = l.split(|c| !number(c)).filter(|n| !n.is_empty()).count();
+        numbers + l.chars().filter(|c| !c.is_whitespace() && !number(*c)).count()
+    };
+    lines.iter().map(count).sum()
+}
+
 fn label(line: &str) -> Option<&str> {
     let mut words = line.split('=').next()?.split_whitespace();
     match (words.next(), words.next()) {
@@ -200,6 +212,7 @@ impl Shelf {
             dir: crash::kept(script, "history"),
             script: script.into(),
             queue: Mutex::default(),
+            found: Mutex::default(),
             log: Mutex::default(),
         }
     }
@@ -209,7 +222,17 @@ impl Shelf {
     }
 
     pub fn put(&self, text: String, mark: Option<String>) {
-        self.queue.lock().unwrap().push((text, now(), mark));
+        let (t, found) = (now(), mem::take(&mut *self.found.lock().unwrap()));
+        let mut queue = self.queue.lock().unwrap();
+        let found = found.into_iter().filter(|f| !f.trim().is_empty());
+        queue.extend(found.map(|f| (f, t, Some(DISK.into()))));
+        queue.push((text, t, mark));
+    }
+
+    pub fn find(&self, text: String) {
+        let mut found = self.found.lock().unwrap();
+        found.truncate(1);
+        found.push(text);
     }
 
     fn hold(&self, wait: Duration) -> Option<(MutexGuard<'_, Option<Log>>, io::Result<File>)> {
@@ -272,6 +295,7 @@ impl Shelf {
             return false;
         }
         self.queue.lock().unwrap().clear();
+        self.found.lock().unwrap().clear();
         *log = None;
         ["log", "index"].iter().all(|name| swap(&self.dir.join(name), &[], true).is_ok())
     }
@@ -369,14 +393,27 @@ impl Shelf {
 
     fn add(&self, log: &mut Log, text: String, t: u64, mark: Option<String>) -> io::Result<u64> {
         let (path, index) = (self.dir.join("log"), self.dir.join("index"));
-        if mark.is_none() && log.newest.as_ref().is_some_and(|n| n.0 == text) {
+        if mark.as_ref().is_none_or(|m| m == DISK) && log.newest.as_ref().is_some_and(|n| n.0 == text) {
             return Ok(len(&path));
         }
         let new: Vec<&str> = text.lines().collect();
+        if mark.as_ref().is_some_and(|m| m == DISK) {
+            log.last = None;
+            if self
+                .list()
+                .iter()
+                .rev()
+                .take(RECENT)
+                .any(|e| self.read(e).is_some_and(|l| l == new))
+            {
+                return Ok(len(&path));
+            }
+        }
         if let Some(last) = log.last.take() {
             let old: Vec<&str> = log.newest.as_ref().map_or(vec![], |n| n.0.lines().collect());
             let (head, tail) = same(&old, &new);
-            if mark.is_none() && t < last.t + MERGE && head >= last.rows.0 && old.len() - tail <= last.rows.1 {
+            let inside = head >= last.rows.0 && old.len() - tail <= last.rows.1 && written(&new) >= written(&old);
+            if mark.is_none() && t < last.t + MERGE && last.before.is_some() && inside {
                 make(&index)?.set_len(last.cut.1)?;
                 make(&path)?.set_len(last.cut.0)?;
                 log.newest = last.before;
@@ -392,7 +429,7 @@ impl Shelf {
         let dels: Vec<&str> = ops.iter().filter_map(|op| Some(gone[op.0?]).filter(|_| op.1.is_none())).collect();
         let adds: Vec<&str> = ops.iter().filter_map(|op| Some(came[op.1?]).filter(|_| op.0.is_none())).collect();
         let (clip, what) = match (&mark, &log.newest) {
-            (Some(m), _) => (String::new(), m.clone()),
+            (Some(m), _) if m != DISK || len(&index) > 0 => (String::new(), m.clone()),
             (_, None) if len(&index) == 0 => (String::new(), format!("first save of {}", place(&self.script).0)),
             _ => sum(&dels, &adds),
         };
@@ -627,6 +664,58 @@ pub mod tests {
             owned(&["x", "b", "c", "d"]),
         ];
         assert_eq!(texts(&one), want);
+    }
+
+    // saves seconds apart that change the whole script keep the first version and every one that a shorter save replaces
+    #[test]
+    fn keeps_what_a_quick_save_removes() {
+        let (first, _) = shelf("quick");
+        for (n, lines) in [
+            &["a", "b"][..],
+            &["a", "B"],
+            &[""],
+            &["p", "q", "r"],
+            &["p", "Q", "r"],
+            &["Q"],
+            &[""],
+        ]
+        .iter()
+        .enumerate()
+        {
+            save(&first, lines, NOW + 5 * n as u64, None);
+        }
+        let want = [&["a", "b"][..], &["a", "B"], &["p", "Q", "r"], &["Q"], &[""]].map(owned);
+        assert_eq!(texts(&first), want);
+    }
+
+    // in a script on one line, what is typed and a number that is dragged merge, and a save with less written is a version of its own
+    #[test]
+    fn keeps_what_one_line_held() {
+        let (first, _) = shelf("one-line");
+        for (n, line) in [
+            "start()",
+            "stack(a, b, c)",
+            "stack(a, b, c.scale(10))",
+            "stack(a, b, c.scale(9.5))",
+            "stack(a, b, c.scale(-2))",
+            "stack(a, b)",
+            "stack(a, b, text(\"2026\"))",
+            "stack(a, b, text(\"\"))",
+            "stack()",
+        ]
+        .iter()
+        .enumerate()
+        {
+            save(&first, &[line], NOW + 5 * n as u64, None);
+        }
+        let want = [
+            "start()",
+            "stack(a, b, c.scale(-2))",
+            "stack(a, b, text(\"2026\"))",
+            "stack(a, b, text(\"\"))",
+            "stack()",
+        ];
+        assert_eq!(texts(&first), want.map(|l| owned(&[l])));
     }
 
     // when the version history cannot be rewritten, the save still goes through and no version is lost

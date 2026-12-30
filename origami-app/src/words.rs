@@ -111,10 +111,13 @@ impl Origami {
 
     pub fn spell(&mut self, z: u32, (row, from): (usize, usize), said: &str, new: bool) {
         let Some((span, quote)) = self.lines.get(row).and_then(|l| quoted(l, from, said)) else {
-            return self.note = format!(
-                "the words on line {} are not written out in quotes there, edit the script to change them",
-                row + 1
-            );
+            return self.note = match self.dirty {
+                true => "the code has unsaved changes: save them first, then change the words here".into(),
+                false => format!(
+                    "the words on line {} are not written out in quotes there, edit the script to change them",
+                    row + 1
+                ),
+            };
         };
         (self.player, self.sel) = (None, Some(z));
         self.words = Some(Words {
@@ -354,6 +357,7 @@ impl Origami {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::later::Act;
     use gpui::{ClipboardItem, Entity, Modifiers, MouseButton, MouseDownEvent, TestAppContext, VisualTestContext};
     use std::{env, fs};
 
@@ -432,6 +436,29 @@ mod tests {
             cx.simulate_mouse_up(position, MouseButton::Left, Modifiers::default());
         }
         cx.run_until_parked();
+    }
+
+    // one subtitle of a file cannot be deleted, cut or duplicated on its own, and the status line says where to change it; a
+    // text beside them on the same line is not taken for a subtitle
+    #[gpui::test]
+    fn subtitles_say_where_they_are(cx: &mut TestAppContext) {
+        let src = "const subs = captions(\"two.srt\")\nstack(\n  color(\"#203040\").for(4),\n  subs.at(0),\n)";
+        let (view, cx) = window(cx, "subtitles", src);
+        view.update(cx, |o, cx| {
+            for (verb, act) in [("remove", Act::Delete), ("cut", Act::Copy(true)), ("duplicate", Act::Twin)] {
+                o.sel = Some(1);
+                o.act(act, cx);
+                let want = format!("reads its subtitles from a file: edit that file to {verb} one, or the script to {verb} them all");
+                assert_eq!((o.lines.join("\n").as_str(), o.note.ends_with(&want)), (src, true), "{}", o.note);
+            }
+        });
+        let src = "stack(color(\"#203040\").for(4), captions(\"two.srt\"), text(\"a\").for(1), text(\"b\").for(1))";
+        let (view, cx) = window(cx, "subtitles-beside", src);
+        view.update(cx, |o, cx| {
+            o.sel = Some(3);
+            o.act(Act::Delete, cx);
+            assert!(!o.note.contains("subtitles"), "{}", o.note);
+        });
     }
 
     // while retyping a text that wraps onto several rows, the caret sits on the row its letter is on: each row
@@ -690,6 +717,31 @@ mod tests {
                 src.replace("\"text\"", &format!("\"{want}\""))
             );
         }
+    }
+
+    // + > text or caption selects its placeholder in the code, so typing replaces it; until that is saved, a double click on
+    // it in the picture says to save first, and once saved it opens the words
+    #[gpui::test]
+    fn an_added_caption_is_typed_over(cx: &mut TestAppContext) {
+        let (view, cx) = window(cx, "added", "stack(\n  color(\"#203040\").for(4),\n)");
+        for word in ["text", "caption"] {
+            view.update(cx, |o, _| o.write(word));
+            crate::tests::settle(&view, cx);
+            cx.simulate_keystrokes("H i");
+            let line = view.update(cx, |o, _| o.lines[o.cursor.unwrap().0].clone());
+            assert!(line.starts_with(&format!("  {word}(\"Hi\").at(")), "{line}");
+        }
+        let spot = |o: &mut Origami| {
+            let c = o.tl.clips.iter().rfind(|c| c.kind == Kind::Text).unwrap().clone();
+            let row = c.home as usize - 1;
+            o.spell(c.z, (row, 0), &c.src, false);
+            (o.words.is_some(), o.note.clone())
+        };
+        let (open, said) = view.update(cx, |o, _| spot(o));
+        assert!(!open && said.contains("save them first"), "{said}");
+        cx.simulate_keystrokes("cmd-s");
+        crate::tests::settle(&view, cx);
+        assert!(view.update(cx, |o, _| spot(o)).0);
     }
 
     // when another program adds a line above the text being typed, the words follow the text to its new line, on the picture

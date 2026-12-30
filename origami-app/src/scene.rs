@@ -3,7 +3,7 @@ use crate::{
     clip::cut,
     complete::{called, faces},
     feel::{ENTER, enter, lit, press},
-    motion::{ATTRS, Cord, Entry, FOLLOWS, Form, Link, Pull, Row, STILL, curve, name, secs},
+    motion::{ATTRS, Cord, Entry, FOLLOWS, Form, Link, Pull, Row, STILL, curve, name, named, secs},
     ship::hint,
     view::{BAR, BG, BLUE, BORDER, DIM, MUTED, ORANGE, RULER, TEXT, card, tint},
 };
@@ -187,8 +187,7 @@ impl Origami {
         for c in &self.tl.clips {
             out.push((c.z, "", LAYER));
             if self.open.contains(&c.z) {
-                let rows = self.rows(c);
-                out.extend(rows.iter().map(|r| (c.z, r.name, ATTR)));
+                out.extend(named(c).map(|name| (c.z, name, ATTR)));
                 out.extend((0..looks(c.kind)).map(|_| (c.z, "-", ATTR)));
             }
         }
@@ -311,7 +310,8 @@ impl Origami {
             })
             .capture_any_mouse_down(cx.listener(move |this, _, _, _| {
                 if this.mouse && this.sel != Some(at.0) {
-                    (this.sel, this.key) = (Some(at.0), None);
+                    this.single(at.0);
+                    this.key = None;
                 }
             }))
             .child(
@@ -378,7 +378,9 @@ impl Origami {
             let (name, a) = (row.name, ATTRS.iter().find(|a| a.0 == row.name).unwrap_or(&ATTRS[0]));
             let (text, keyed) = (format!("{:.*}", a.5, row.now), matches!(row.form, Form::Keyed(_)));
             let control = match &row.form {
-                Form::Code => code(text),
+                Form::Code => code(text)
+                    .debug_selector(move || format!("value-{name}"))
+                    .on_mouse_down(MouseButton::Left, Self::tap(cx, move |this, _, _| this.refuse(name))),
                 Form::Linked(l) => chip(name, l, a.2, cx),
                 _ => div()
                     .debug_selector(move || format!("value-{name}"))
@@ -391,8 +393,9 @@ impl Origami {
                     }),
             };
             let key = match row.form.free() && !STILL.contains(&name) {
-                false => gem(false, BORDER),
+                false => gem(false, BORDER).on_mouse_down(MouseButton::Left, Self::tap(cx, move |this, _, _| this.refuse(name))),
                 true => gem(keyed, if keyed { BLUE } else { DIM })
+                    .debug_selector(move || format!("gem-{name}"))
                     .cursor_pointer()
                     .on_mouse_down(MouseButton::Left, Self::tap(cx, move |this, _, _| this.pin(name))),
             };
@@ -579,8 +582,12 @@ impl Origami {
         let (mut cells, mut lanes, mut y, mut skip) = (vec![], vec![], 0., 0.);
         for c in &tl.clips {
             let (z, on, open) = (c.z, self.sel == Some(c.z), self.open.contains(&c.z));
-            let rows = if open { self.rows(c) } else { vec![] };
-            let tall = LAYER + if open { (rows.len() + looks(c.kind)) as f32 * ATTR } else { 0. };
+            let tall = LAYER
+                + if open {
+                    (named(c).count() + looks(c.kind)) as f32 * ATTR
+                } else {
+                    0.
+                };
             y += tall;
             if y <= self.lift {
                 skip = y;
@@ -619,6 +626,7 @@ impl Origami {
                     .child(track().child(bar)),
             );
             if open {
+                let rows = self.rows(c);
                 cells.extend(self.cells(c, &rows, cx));
                 lanes.extend(self.lanes(c, &rows, per, cx));
             }
@@ -898,7 +906,10 @@ impl Origami {
         });
         let lines: Vec<_> = lines.collect();
         let head = match lines.is_empty() {
-            true => "no named clip is defined above this one in the script".to_string(),
+            true => format!(
+                "{} can follow a clip that has a name and is made above this one: none is",
+                title(at.1)
+            ),
             false => format!("{} follows", title(at.1)),
         };
         let room = f32::from(window.viewport_size().height) - up - 8.;
@@ -909,7 +920,10 @@ impl Origami {
             .max_h(px((room - 28.).max(44.)))
             .overflow_y_scroll()
             .children(lines);
-        let list = sheet(48., up).child(hint(&head).h(px(18.)).px_2()).child(lines);
+        let keys = named
+            .is_empty()
+            .then(|| hint("for a key, click the diamond at the end of the row").h(px(18.)).px_2());
+        let list = sheet(48., up).child(hint(&head).h(px(18.)).px_2()).children(keys).child(lines);
         Some(enter(list, "follow", ENTER, true))
     }
 

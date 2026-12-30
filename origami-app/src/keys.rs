@@ -153,6 +153,19 @@ impl Origami {
             self.punch(key, cx);
             return cx.notify();
         }
+        if self.spent {
+            let typed = |k: &str| matches!(k, "backspace" | "delete" | "tab" | "-" | "." | ",") || k.chars().all(|c| c.is_ascii_digit());
+            let more = !key.modifiers.platform && typed(&key.key);
+            self.spent = more;
+            if more || matches!(key.key.as_str(), "enter" | "escape") {
+                self.note = if more {
+                    "click a value to type a number in it".into()
+                } else {
+                    String::new()
+                };
+                return cx.notify();
+            }
+        }
         if self.writing.is_some() {
             self.jot(key, cx);
             return cx.notify();
@@ -182,6 +195,9 @@ impl Origami {
         if k == "escape" && self.peek.is_some() {
             self.blink(cx);
             return cx.notify();
+        }
+        if self.cursor.is_some() {
+            self.unpin(cx);
         }
         let typing = self.sifting() || matches!(self.mode, Mode::Command(_) | Mode::Search(_));
         if self.sifted(key, cx) || self.narrow(&k, window) || self.sought(&k) {
@@ -275,12 +291,12 @@ impl Origami {
                 if free && self.mouse && !(key.modifiers.shift || key.modifiers.alt || self.field() || self.tl.clips.is_empty()) =>
             {
                 self.note = match self.prefs.said("split") {
-                    key if key.is_empty() => "split has no key: set one in Settings, Keyboard".into(),
-                    key => format!("split is {key}: change it in Settings, Keyboard"),
+                    key if key.is_empty() => "split has no key: pick a single key in Settings, Keyboard".into(),
+                    key => format!("split is {key}: Settings, Keyboard can make it another single key, without \u{2318}"),
                 };
             }
             (true, _) => return cx.propagate(),
-            (_, "escape") if self.cursor.is_some() && !self.rifts.is_empty() => (self.cursor, self.anchor) = (None, None),
+            (_, "escape") if self.cursor.is_some() && !self.rifts.is_empty() => self.edit("escape", false),
             (_, "up" | "down") if self.cursor.is_none() && key.modifiers.alt => {}
             _ if self.cursor.is_some() => {
                 let (at, steps, gap) = (self.cursor, self.past.len(), k == "space" || k == " ");
@@ -426,8 +442,7 @@ impl Origami {
     fn leap(&mut self, forward: bool, n: usize) {
         let (t, f) = (self.t, self.fps());
         let half = 0.5 / f;
-        let first = |x: f64| self.snapped((x * f - 1e-6).ceil() / f);
-        let mut edges: Vec<f64> = self.tl.clips.iter().flat_map(|c| [c.start, c.end].map(first)).collect();
+        let mut edges: Vec<f64> = self.tl.clips.iter().flat_map(|c| [c.start, c.end].map(|x| self.first(x))).collect();
         edges.sort_by(f64::total_cmp);
         let hit = match forward {
             true => edges.iter().filter(|&&x| x > t + half).nth(n - 1),
@@ -441,14 +456,14 @@ impl Origami {
         self.seek(t);
     }
 
-    fn find(&mut self, forward: bool) {
+    pub fn find(&mut self, forward: bool) {
         let q = &self.query;
         let mut hits: Vec<f64> = self
             .tl
             .clips
             .iter()
             .filter(|c| !q.is_empty() && c.label.contains(q))
-            .map(|c| c.start)
+            .map(|c| self.first(c.start))
             .collect();
         hits.sort_by(f64::total_cmp);
         let hit = match forward {
@@ -564,7 +579,10 @@ mod tests {
                 })
             })
         };
-        assert_eq!(said(&|_| ()), ["split is S: change it in Settings, Keyboard"; 2]);
+        assert_eq!(
+            said(&|_| ()),
+            ["split is S: Settings, Keyboard can make it another single key, without \u{2318}"; 2]
+        );
         assert_eq!(said(&|o| o.cursor = Some((0, 3))), [""; 2]);
         assert_eq!(said(&|o| o.finding = Some(String::new())), [""; 2]);
         assert_eq!(
@@ -572,10 +590,10 @@ mod tests {
                 o.finding = None;
                 o.prefs.assign("split", "x");
             }),
-            ["split is X: change it in Settings, Keyboard"; 2]
+            ["split is X: Settings, Keyboard can make it another single key, without \u{2318}"; 2]
         );
         let unset = said(&|o| drop(o.prefs.keys.insert("split".into(), String::new())));
-        assert_eq!(unset, ["split has no key: set one in Settings, Keyboard"; 2]);
+        assert_eq!(unset, ["split has no key: pick a single key in Settings, Keyboard"; 2]);
         assert_eq!(said(&|o| o.tl = Default::default()), [""; 2]);
     }
 
@@ -991,6 +1009,19 @@ mod tests {
         view.update(cx, |o, cx| o.tuning(cx));
         cx.simulate_keystrokes("t a b space w x backspace cmd-j");
         assert_eq!(view.update(cx, |o, _| o.desk.as_ref().unwrap().query.clone()), "tab w");
+    }
+
+    // the clock at the end of a video that is not a whole number of frames long shows the last frame, one after the frame before
+    #[gpui::test]
+    fn the_clock_reaches_the_end(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = crate::tests::window(cx, "clock-end", "stack(color(\"#203040\").for(9.025))");
+        cx.run_until_parked();
+        view.update(cx, |o, _| {
+            o.t = o.end();
+            let end = o.timecode();
+            o.step(-1.);
+            assert_eq!([end, o.timecode()], ["00:00:09:00", "00:00:08:29"]);
+        });
     }
 
     // clicking the timecode copies a time that lands on the frame shown, even at high frame rates

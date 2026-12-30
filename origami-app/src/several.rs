@@ -1,6 +1,6 @@
 use crate::{
     Origami,
-    clip::{Spot, between},
+    clip::{Spot, between, clean},
     view::{BLUE, RULER},
 };
 use gpui::{Div, Pixels, Point, Window, div, point, prelude::*, px, rgb, rgba};
@@ -64,13 +64,23 @@ impl Origami {
             true => self.many.sort_by_key(|m| *m == z),
             false => self.many.clear(),
         }
-        (self.sel, self.whole) = (Some(z), false);
+        self.single(z);
+    }
+
+    pub fn repick(&mut self) {
+        self.strange |= self.stale.take().is_some() && self.behind();
+    }
+
+    pub fn single(&mut self, z: u32) {
+        self.repick();
+        (self.sel, self.unpicked, self.whole) = (Some(z), false, false);
     }
 
     pub fn also(&mut self, c: &Clip) {
         if !self.mouse {
             return;
         }
+        self.repick();
         if !self.banded() {
             self.many = self.sel.into_iter().collect();
         }
@@ -110,7 +120,8 @@ impl Origami {
             self.note = self.unread(verb);
             return None;
         }
-        all.iter().map(|c| self.used(between(c), verb)).collect()
+        let code = clean(&self.lines);
+        all.iter().map(|c| self.using(between(c), verb, &code)).collect()
     }
 
     pub fn sweep(&mut self, to: Point<Pixels>, window: &Window) {
@@ -137,6 +148,7 @@ impl Origami {
         let mut many: Vec<u32> = self.rungs.iter().filter_map(hit).collect();
         many.sort();
         many.dedup();
+        self.repick();
         (self.sel, self.unpicked) = (many.last().copied(), many.is_empty());
         self.whole = many.is_empty();
         self.many = many;
@@ -172,6 +184,66 @@ stack(
             o.many = starts.iter().map(z).collect();
             (o.sel, o.note) = (o.many.last().copied(), String::new());
         });
+    }
+
+    // when the script is reordered outside the app, or typed over and saved, the picked clip stays picked wherever it went,
+    // also one of several pieces of a video, one of two copies and a selection of several, and delete takes that one; when
+    // it is gone, or both moved and changed, nothing is picked and delete removes nothing
+    #[gpui::test]
+    fn picks_survive_a_reorder(cx: &mut TestAppContext) {
+        let a = "  text(\"a\").for(2),";
+        let (b, c, far) = (
+            "  text(\"b\").for(2).at(3),",
+            "  text(\"c\").for(1).at(6),",
+            "  text(\"a\").for(2).at(9),",
+        );
+        let low = "  text(\"a\").for(2).pos(0.1, 0.9),";
+        let src = |rows: &[&str]| format!("stack(\n{}\n)", rows.join("\n"));
+        let (view, cx) = window(cx, "several-reorder", &src(&[a]));
+        for typed in [false, true] {
+            for (old, picked, new, left) in [
+                (vec![a, b, c], vec![0], vec![b, c, a], vec![b, c]),
+                (vec![a, b, c], vec![1], vec![c, a, b], vec![c, a]),
+                (vec![a, b, c], vec![0], vec![c, b], vec![c, b]),
+                (vec![a, far], vec![1], vec![far, a], vec![a]),
+                (vec![a, low], vec![0], vec![low, a], vec![low]),
+                (vec![a, far], vec![0], vec![far], vec![far]),
+                (vec![a, b], vec![1], vec![c, a, b], vec![c, a]),
+                (vec![a, b, c], vec![0, 1], vec![c, b, a], vec![c]),
+                (vec![a, b, c], vec![0, 1], vec![c, a], vec![c]),
+                (
+                    vec![a, "  text(\"b\").for(2),"],
+                    vec![0],
+                    vec!["  text(\"b\").for(2),", "  text(\"a\").for(4),"],
+                    vec!["  text(\"b\").for(2),", "  text(\"a\").for(4),"],
+                ),
+            ] {
+                settle(&view, cx);
+                view.update(cx, |o, _| {
+                    o.lines = src(&old).lines().map(String::from).collect();
+                    (o.many, o.sel, o.t) = (vec![], None, 0.5);
+                    o.store();
+                });
+                settle(&view, cx);
+                view.update(cx, |o, _| {
+                    (o.sel, o.unpicked) = (picked.last().copied(), false);
+                    o.many = if picked.len() > 1 { picked.clone() } else { vec![] };
+                    match typed {
+                        true => {
+                            o.draft(|o| o.lines = src(&new).lines().map(String::from).collect());
+                            o.store();
+                        }
+                        false => std::fs::write(&o.script, src(&new)).unwrap(),
+                    }
+                });
+                settle(&view, cx);
+                view.update(cx, |o, cx| o.delete(cx));
+                settle(&view, cx);
+                view.update(cx, |o, _| {
+                    assert_eq!(o.lines.join("\n"), src(&left), "{typed} {old:?} {picked:?} {new:?} {}", o.note)
+                });
+            }
+        }
     }
 
     // shift+click adds a clip to the selection or takes it out, a drag from an empty part of the timeline selects the
@@ -240,7 +312,7 @@ stack(
 
     // with pieces of one film, which all share a name, a group action only changes the outlined clips: no group is
     // left after a delete, an undo or a cut, pasted clips are the group only when they are certain, a moved group
-    // stays, and a piece added by another program lets the group go
+    // stays, and a piece added by another program leaves the group on the same pieces
     #[gpui::test]
     fn follows_pieces(cx: &mut TestAppContext) {
         let dir = crate::tests::scratch("several-pieces");
@@ -312,7 +384,7 @@ stack(
         assert_eq!(left(cx), [0., 3., 4., 5.]);
         fresh(cx);
         std::fs::write(&script, src(&[6, 0, 1, 2, 3, 4, 5])).unwrap();
-        assert_eq!((left(cx), group(cx)), (vec![6., 0., 1., 2., 3., 4., 5.], vec![]));
+        assert_eq!((left(cx), group(cx)), (vec![6., 0., 1., 2., 3., 4., 5.], vec![1., 2.]));
     }
 
     // duplicating one clip selects the copy, so each further press adds a copy after the last one, in a stack, in a

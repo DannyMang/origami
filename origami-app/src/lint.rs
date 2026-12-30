@@ -1,7 +1,8 @@
 use crate::{
     Origami,
     complete::{DEFS, kind},
-    knob::calls,
+    knob::{Knob, calls},
+    tune::blank,
     view::{BORDER, DIM, ORANGE, PANEL, RED},
     warn::loops,
 };
@@ -10,6 +11,9 @@ use origami_lang::Kind;
 use std::{collections::HashMap, time::Duration};
 
 const MOST: usize = 500;
+const UNCLOSED: &str = "is never closed";
+
+type Bracket = (usize, (usize, usize), char);
 
 #[derive(Clone)]
 pub struct Issue {
@@ -17,6 +21,75 @@ pub struct Issue {
     pub span: (usize, usize),
     pub text: String,
     pub warn: bool,
+}
+
+fn limits(call: &str, k: &Knob) -> Option<(f64, f64)> {
+    match (call, k.label.as_str()) {
+        ("speed", _) => Some((0.001, 1000.)),
+        ("volume", _) => Some((0., 1000.)),
+        ("scale" | "rotate" | "rotateX" | "rotateY" | "depth" | "pos" | "displace", _) | (_, "size" | "blur") => None,
+        _ => Some((k.lo, k.hi)),
+    }
+}
+
+fn pair(lines: &[String], code: &str, indents: bool) -> (Vec<Bracket>, Vec<Bracket>) {
+    let (mut open, mut lost, mut extra): (Vec<(Bracket, usize)>, _, _) = (vec![], vec![], vec![]);
+    let mut from = 0;
+    for (row, line) in lines.iter().enumerate() {
+        let (mut col, mut last, code) = (0, 0, &code[from..from + line.len()]);
+        from += line.len() + 1;
+        let deep = line.chars().take_while(|c| c.is_whitespace()).count();
+        for (at, c) in code.bytes().enumerate() {
+            if !matches!(c, b'(' | b')' | b'[' | b']' | b'{' | b'}') {
+                continue;
+            }
+            let c = c as char;
+            col += line[last..at].chars().count();
+            last = at;
+            match c {
+                '(' | '[' | '{' => {
+                    let name = line[..at].chars().rev().take_while(|c| c.is_alphanumeric() || *c == '_').count();
+                    open.push(((row, (col - name, col + 1), c), deep))
+                }
+                _ => {
+                    while indents && col == deep && open.len() > 1 && open.last().is_some_and(|o| o.1 > deep) {
+                        lost.extend(open.pop().map(|o| o.0));
+                    }
+                    match open.last() {
+                        Some(o) if "([{".find(o.0.2) == ")]}".find(c) => {
+                            open.pop();
+                        }
+                        _ => extra.push((row, (col, col + 1), c)),
+                    }
+                }
+            }
+        }
+    }
+    lost.extend(open.into_iter().map(|o| o.0));
+    lost.sort_unstable();
+    (lost, extra)
+}
+
+fn unpaired(lines: &[String]) -> (Vec<Bracket>, Vec<Bracket>) {
+    let whole = blank(&lines.join("\n"));
+    let code = match whole.matches('`').count() % 2 {
+        0 => whole,
+        _ => lines.iter().map(|l| blank(l)).collect::<Vec<_>>().join("\n"),
+    };
+    let plain = pair(lines, &code, false);
+    if plain.0.is_empty() {
+        return plain;
+    }
+    let laid = pair(lines, &code, true);
+    match laid.0.len() + laid.1.len() <= plain.0.len() + plain.1.len() {
+        true => laid,
+        false => plain,
+    }
+}
+
+pub fn unclosed(lines: &[String]) -> Option<(usize, String)> {
+    let (row, _, c) = *unpaired(lines).0.first()?;
+    Some((row + 1, format!("line {}: this {c} {UNCLOSED}", row + 1)))
 }
 
 impl Origami {
@@ -43,10 +116,12 @@ impl Origami {
         for (call, name, end, found) in calls(line) {
             for k in found.iter().filter(|k| k.label != "#") {
                 let what = if k.label.parse::<usize>().is_ok() { &call } else { &k.label };
-                match k.hi <= k.lo {
-                    true if k.value < 0. && call != "shift" => flag(k.span.0, k.span.1, format!("{call} cannot be negative")),
-                    false if k.value < k.lo - 1e-9 || k.value > k.hi + 1e-9 => {
-                        flag(k.span.0, k.span.1, format!("{what} takes {} to {}", k.lo, k.hi))
+                match limits(&call, k) {
+                    Some((lo, hi)) if hi <= lo && k.value < 0. && call != "shift" => {
+                        flag(k.span.0, k.span.1, format!("{call} cannot be negative"))
+                    }
+                    Some((lo, hi)) if hi > lo && (k.value < lo - 1e-9 || k.value > hi + 1e-9) => {
+                        flag(k.span.0, k.span.1, format!("{what} takes {lo} to {hi}"))
                     }
                     _ => {}
                 }
@@ -79,49 +154,24 @@ impl Origami {
             }
             out.extend(found.iter().take(MOST - out.len()).cloned());
         }
-        let (mut open, mut seat): (Vec<char>, Vec<(usize, usize, usize)>) = (vec![], vec![]);
-        let loose = if self.bad == 0 || self.dirty { &self.lines[..] } else { &[] };
-        for (row, line) in loose.iter().enumerate() {
-            let (mut quote, mut last, mut name) = (None, ' ', 0);
-            for (col, c) in line.chars().enumerate() {
-                match (quote, c) {
-                    (Some(q), _) if c == q && last != '\\' => quote = None,
-                    (Some(_), _) => {}
-                    (_, '"' | '\'' | '`') => quote = Some(c),
-                    (_, '/') if last == '/' => break,
-                    (_, '(' | '[' | '{') => {
-                        if open.len() < MOST {
-                            seat.push((row, col - name, col));
-                        }
-                        open.push(c);
-                    }
-                    (_, ')' | ']' | '}') => match open.last() {
-                        Some(o) if "([{".find(*o) == ")]}".find(c) => {
-                            open.pop();
-                            seat.truncate(open.len());
-                        }
-                        _ if out.len() < MOST => out.push(Issue {
-                            row,
-                            span: (col, col + 1),
-                            text: format!("nothing opens this {c}"),
-                            warn: false,
-                        }),
-                        _ => {}
-                    },
-                    _ => {}
-                }
-                (last, name) = (c, if c.is_alphanumeric() || c == '_' { name + 1 } else { 0 });
-            }
-        }
-        for (&(row, from, col), c) in seat.iter().zip(&open).take(MOST - out.len()) {
-            out.push(Issue {
-                row,
-                span: (from, col + 1),
-                text: format!("this {c} is never closed"),
-                warn: false,
-            });
-        }
-        if let Some(line) = (self.bad as usize).checked_sub(1).and_then(|r| self.lines.get(r)) {
+        let named = self.err.ends_with(UNCLOSED);
+        let loose = if self.bad == 0 || self.dirty || named {
+            &self.lines[..]
+        } else {
+            &[]
+        };
+        let (open, extra) = unpaired(loose);
+        let stray = extra.iter().map(|s| (s, format!("nothing opens this {}", s.2)));
+        let left = open.iter().map(|s| (s, format!("this {} {UNCLOSED}", s.2)));
+        let room = MOST - out.len();
+        out.extend(stray.chain(left).take(room).map(|(s, text)| Issue {
+            row: s.0,
+            span: s.1,
+            text,
+            warn: false,
+        }));
+        let bad = (self.bad as usize).checked_sub(1).filter(|_| !named);
+        if let Some(line) = bad.and_then(|r| self.lines.get(r)) {
             let from = line.chars().take_while(|c| c.is_whitespace()).count();
             out.push(Issue {
                 row: self.bad as usize - 1,
@@ -252,7 +302,7 @@ impl Origami {
 
 #[cfg(test)]
 mod tests {
-    use super::MOST;
+    use super::{MOST, unclosed, unpaired};
     use gpui::px;
 
     // a trim written with sums and divisions that stays inside the file gets no warning that the file is too short
@@ -263,6 +313,33 @@ mod tests {
         let src = format!("video(\"{}\").trim(2/10, 2/10 + 0.1)", clip.display());
         let (view, cx) = crate::tests::window(cx, "lint-sums", &src);
         assert_eq!(view.update(cx, |o, _| o.issues().len()), 0);
+    }
+
+    // a number is only marked when the script does not take it: past the end of a slider is fine, as with the scale
+    // that fills a tall frame
+    #[test]
+    fn only_real_limits_are_flagged() {
+        let said = |line: &str| {
+            let found = crate::Origami::flags(0, line, 0.);
+            found.into_iter().map(|i| i.text).collect::<Vec<_>>()
+        };
+        for fine in [
+            "a.scale(3.17)",
+            "a.rotate(720)",
+            "a.rotateX(-540)",
+            "a.depth(4)",
+            "a.pos(-0.2, 1.1)",
+            "a.speed(8)",
+            "a.volume(3)",
+            "text(\"a\", { size: 400 })",
+            "a.displace({ amount: 150, size: 4 })",
+        ] {
+            assert_eq!(said(fine), [] as [&str; 0], "{fine}");
+        }
+        assert_eq!(said("a.speed(0)"), ["speed takes 0.001 to 1000"]);
+        assert_eq!(said("a.volume(-1)"), ["volume takes 0 to 1000"]);
+        assert_eq!(said("a.temperature(250)"), ["temperature takes -100 to 100"]);
+        assert_eq!(said("a.for(-1)"), ["for cannot be negative"]);
     }
 
     // the tip of a line at the bottom of the window opens above the line, and no tip crosses an edge of the window
@@ -290,7 +367,10 @@ mod tests {
             assert!(tip.bottom() <= far.height - px(8.) && tip.right() <= far.width - px(8.), "{tip:?}");
             assert!(tip.bottom() <= px(y + 1.) || tip.top() >= px(y + 10.), "{tip:?} covers {y}");
         }
-        assert!(cx.debug_bounds("tip").unwrap().bottom() <= px(last.1 + 1.));
+        let tip = cx.debug_bounds("tip").unwrap();
+        assert!(tip.bottom() <= px(last.1 + 1.));
+        cx.simulate_click(tip.center(), Default::default());
+        assert!(view.update(cx, |o, _| o.note.starts_with("copied the note: this loop never ends")));
     }
 
     // a loop that cannot end and a line the script had to adjust are underlined as warnings with their reason; an
@@ -318,8 +398,8 @@ mod tests {
         });
     }
 
-    // when a saved script has a mistake, the line the message names is the only one underlined, whether
-    // a bracket was left open or there is one too many
+    // when a saved script has a mistake, the line the message names is the only one underlined; for a bracket left
+    // open that is the bracket itself, before and after the save, and the indents tell which one it is
     #[gpui::test]
     fn the_named_line_is_the_one_underlined(cx: &mut gpui::TestAppContext) {
         let dir = crate::tests::scratch("lint-named");
@@ -337,13 +417,69 @@ mod tests {
                 (app.script, app.lines) = (path.clone(), src.lines().map(String::from).collect());
                 app.took(origami_lang::eval(&path, false, origami_engine::footprint), cx);
             });
-            view.update(cx, |o, _| (o.err.clone(), o.issues().iter().map(|i| i.row + 1).collect::<Vec<_>>()))
+            view.update(cx, |o, _| {
+                let seen = (o.err.clone(), o.issues().iter().map(|i| i.row + 1).collect::<Vec<_>>());
+                if seen.0.ends_with(super::UNCLOSED) {
+                    let saved: Vec<_> = o.issues().into_iter().map(|i| (i.row, i.span, i.text)).collect();
+                    (o.bad, o.err, o.dirty) = (0, String::new(), true);
+                    let typed: Vec<_> = o.issues().into_iter().map(|i| (i.row, i.span, i.text)).collect();
+                    assert_eq!(saved, typed);
+                }
+                seen
+            })
         };
         let open = marked(cx, "open.js", rows[..4].join("\n"));
-        assert_eq!(open, ("line 4: SyntaxError: abrupt end".into(), vec![4]));
+        assert_eq!(open, ("line 1: this ( is never closed".into(), vec![1]));
+        let inner = marked(cx, "inner.js", rows.join("\n").replace("\"a\").for(1)", "\"a\").for(1"));
+        assert_eq!(inner, ("line 3: this ( is never closed".into(), vec![3]));
+        let cut = marked(cx, "cut.js", "const a = text(\"a\")\nconst b =".into());
+        assert_eq!(cut, ("line 2: SyntaxError: abrupt end".into(), vec![2]));
         let shut = marked(cx, "shut.js", rows.join("\n").replace("for(1),", "for(1)),"));
         assert_eq!(shut.0, "line 4: SyntaxError: expected token ';', got ')' in expression statement");
         assert_eq!(shut.1, [4]);
+    }
+
+    // brackets in regexes, comments, strings and templates, also ones over several lines, never count: a script that is right
+    // has no mark, one with a bracket taken out is marked where that bracket opens, and a template not closed yet marks its line
+    #[test]
+    fn only_brackets_of_the_code_count() {
+        let rows = [
+            "stack(",
+            "  text(`a ${n(1)} (`),",
+            "  text(\"a\".replace(/[(]/g, \"\")),",
+            "  text(\"\u{e9}\".replace(/\"/, \"(\")),",
+            "  text(`it's (",
+            "    two rows`).for(2),",
+            "  /* one (",
+            "     two { */ text('b)'),",
+            "  cat(",
+            "    text(\"\u{65e5}(\").for(4 / 2 / 1), // (",
+            "  ).at(2),",
+            ")",
+        ]
+        .map(String::from);
+        assert_eq!(unclosed(&rows), None);
+        for (row, close, open) in [
+            (1, "),", 2),
+            (2, "),", 3),
+            (3, "),", 4),
+            (5, ").for", 5),
+            (7, "),", 8),
+            (9, ").for", 10),
+            (10, ").at", 9),
+        ] {
+            let mut cut = rows.clone();
+            let at = cut[row].rfind(close).unwrap();
+            cut[row].remove(at);
+            assert_eq!(unclosed(&cut).map(|f| f.0), Some(open), "{}", cut[row]);
+        }
+        let mut half = rows.clone();
+        half[1] = "  text(`a),".into();
+        half[4..6].fill(String::new());
+        assert_eq!(unclosed(&half).map(|f| f.0), Some(2));
+        let accents = ["\u{e9}t\u{e9}(\"\u{e9}\u{e9}\", b(".to_string()];
+        let spans: Vec<_> = unpaired(&accents).0.iter().map(|o| o.1).collect();
+        assert_eq!(spans, [(0, 4), (10, 12)]);
     }
 
     // warnings on enormous lines of brackets stay fast and stop after the first few hundred

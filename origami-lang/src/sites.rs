@@ -14,7 +14,7 @@ use boa_engine::{
     interner::{Interner, Sym},
     parser::{Parser, Source},
 };
-use std::ops::ControlFlow;
+use std::{ops::ControlFlow, thread};
 
 #[derive(Default)]
 struct Sites {
@@ -110,6 +110,14 @@ fn walk(src: &str, name: Option<&str>) -> Option<Sites> {
     };
     let _ = script.visit_with(&mut sites);
     Some(sites)
+}
+
+pub fn reads(src: &str) -> bool {
+    thread::scope(|s| {
+        let read = || walk(src, None).is_some();
+        let work = thread::Builder::new().stack_size(256 << 20).spawn_scoped(s, read);
+        work.is_ok_and(|w| w.join().unwrap_or(false))
+    })
 }
 
 pub fn used(src: &str, name: &str, at: Option<Position>) -> u32 {

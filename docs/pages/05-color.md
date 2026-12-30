@@ -2,7 +2,7 @@
 
 These methods grade a clip's colours: `clip.exposure(-1).saturation(80)`. A value holds for the whole clip: none of them take keys.
 
-Names, ranges and defaults follow Lumetri Color. The maths is Origami's own, so a value will not look exactly as it does in Premiere. Preview and export use the same numbers.
+Names, ranges and defaults follow Lumetri Color. The maths is Origami's own, so a value will not look exactly as it does in Premiere. Preview and export use the same numbers. The [Adjust tab](editor.html#adjust) has sliders for the most used ones, and Hold to see before shows the clip without them.
 
 - The steps always run in this order, whatever the order in the script: `inputLut`, basic sliders (`temperature` to `blacks`), `look`, creative sliders (`fadedFilm` to `tintBalance`), curves, wheels, `hslSecondary`, `duotone`, `vignette`.
 - Calling a method again replaces its earlier value.

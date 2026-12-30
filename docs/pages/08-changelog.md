@@ -4,6 +4,43 @@ What changed in each version of Origami. The launch screen shows the version you
 
 ## Next (not yet released)
 
+### Dec 30
+
+- Stepping through a video with the arrow keys no longer fills the memory. Before, every new frame shown that way stayed in graphics memory until Origami quit.
+- A saved script with a bracket left open is marked at that bracket, and the message names its line: `line 3: this ( is never closed`. Before, the mark jumped to the last line on save and the message said `abrupt end`. The indents of the lines tell which bracket it is, so a `)` missing inside a `stack(` is no longer blamed on the `stack(`.
+- Shift+click in the code selects from the caret to the click. Before, it only moved the caret, and Backspace then removed a letter there.
+- The code scrolls back to the start of its lines when a long line is replaced, deleted or undone, and when Esc leaves the code. Before, it stayed scrolled sideways and hid the first letters.
+- The small player that a triple click in the code opens closes when you type or click elsewhere. Before, only Esc and a click in the code closed it.
+- Brackets inside a regex, a comment or a backtick string no longer mark a script that is right, or the wrong line of one that is not.
+- A value typed in Motion may end in the unit that fits it: `45°` or `45deg` for the rotations, `40px` for sizes, `2x` for scale. Other units are refused, and the status bar says so.
+- Numbers a script takes are no longer marked as mistakes for being past the end of a slider, such as the `scale(3.17)` that Fill writes, `speed(8)`, `volume(3)` or `rotate(720)`.
+- "Selected clip" in the Export dialog can be picked for the clip outlined under the playhead, without clicking it first.
+- A click on a note in the code says that the note was copied, and which. Before, the status bar only said "copied".
+- Dragging one of several copies of a clip in the picture moves that copy, also one just pasted or duplicated. Before, all copies moved, or another one did.
+- The selected clip stays selected when the script is reordered in another program or in the code. Before, the selection stayed at the same place in the list, and Delete could remove a different clip. When it is not clear which of two clips that look alike it was, nothing stays selected.
+- In the Motion tab a clip the script uses several times shows and changes the copy you opened, its keys and eases too. Before, every copy changed. What the script holds once for all copies, such as the size of a text, scale keys where the clip is made or the clips of a loop, still changes for all. See [Motion tab](motion.html#motion-tab).
+- A camera or light without a position shows 0.5 in the Motion tab, where it is, and a click on its key diamond leaves it there. Before, it showed 0, and the click moved the camera.
+- After Tab in a number field the next digits are no longer shortcuts. Before, a second Tab went to Assets and Enter added a file.
+- A click on the selected clip in the Motion tab keeps it selected. Before, it let the clip go.
+- The selected clip stays selected when undo or redo brings back, removes or moves another clip, or nothing stays selected when it is not clear which clip it was. Before, the selection stayed at the same place in the list, and Delete could then remove a different clip.
+- The list that opens from a row's connection dot says what the dot is for when no clip can be followed, and where to add a key.
+- Adjust shows a clip as soon as you click it, also after a click on an empty part of the timeline. Before, it stayed on Project.
+- History keeps the versions of a project made a moment ago. Before, all saves less than a minute apart in a new project became one version, so a script emptied by mistake and saved was gone from the list. A save that makes the script shorter now never replaces the version before it.
+- The first save of a script also keeps the text as Origami opened it, and text another program wrote is kept before your save replaces it. Before, emptying and saving a script that had no versions yet left nothing to go back to.
+- Selecting a named text that is scaled where it is used, such as `stack(title.scale(1.5))`, no longer crashes Origami. Dragging its corner changes the `size` where the text is made.
+- After + › text or + › caption the placeholder word is selected in the code, so typing replaces it. Before, the caret stood in front of it.
+- Double-clicking a text in the picture whose words were changed in the code but not saved says to save first. Before, it said the words were not in quotes.
+- The clock at the end of a video no longer jumps back by a second when the length is not a whole number of frames.
+- `video("` and the other file names no longer suggest `.js` scripts.
+- A dragged edge of a clip snaps to the edges of other clips, the start and the playhead, so music can end exactly with the video. Before, only a whole clip did. Hold cmd to place the edge freely.
+- Splitting or duplicating a video no longer adds empty sound tracks when another video overlaps it later.
+- Dragging a clip to another track keeps the project's size, by writing `settings({ size })` in the script when the size would change, as deleting a clip already does. Before, an upright project could turn landscape.
+- A value typed in Adjust or Motion is set only when all of it is a number, with or without the unit the field shows. Anything else, such as `-12 dB`, `1/2` or a speed of 0, leaves the script as it was, and the status bar says so. Before, only the digits were read: `-12 dB` made a clip silent, and a speed of 0 made it a thousand times longer.
+- Deleting, cutting or duplicating one subtitle of an `.srt` file says that the file is the place to change it. Before, the status bar said that the line holds more than subtitles.
+- A dropped file, a paste, a new title, caption or drawn shape and a voiceover no longer break a script whose lines are indented, that has several statements on one line, or that ends in a function. Before, `stack(` could be written in front of a `const`, and the script stopped with a `SyntaxError`. When a script has no safe place for the new clip, it stays as it was and the status bar says so.
+- A clip that shares a dissolve and is dragged to another track keeps its track, because a dissolve takes two, and the status bar now says so. Before, nothing was said.
+- The bar with keep mine and use disk says that your code differs from the file on disk. Before, it said that the file had changed while you were editing, also after a crash or force quit when nothing had touched it.
+
 ### Dec 29
 
 - A clip dragged to another time or track is the selected clip afterwards, as in other editors, also after undo and redo. With several clips selected, dragging one of them still moves them all and keeps the selection. Escape during a drag leaves the selection as it was, and trimming an edge or dragging a fade dot or the volume line does not change it. Before, the clip selected earlier stayed selected, and after a drag to another track the outline could jump to a different clip.
@@ -14,7 +51,7 @@ What changed in each version of Origami. The launch screen shows the version you
 - A selected text, caption, image, video or shape can be resized by its corners in the picture. The opposite corner stays in place. Text changes its `size` and stays sharp, everything else changes its `scale`. See [Resize by a corner](motion.html#resize-by-a-corner).
 - A shape that grows from its middle still does after it is dragged in the picture. Before, the first drag made it grow from its top left corner.
 - Files can be added without a mouse: Tab goes to Assets, the arrows pick a file and Enter puts it at the playhead. Pressing Enter for several files lines them up. See [Assets](editor.html#assets).
-- Cmd+K and cmd+B, which split a clip in other editors, now say in the status bar which key splits here and where to change it. Before, nothing happened.
+- Cmd+K and cmd+B, which split a clip in other editors, now say in the status bar which key splits here, and that Settings can make it another single key without cmd. Before, nothing happened.
 - A click in the empty space below the code puts the caret at the end of the code. Before, it did nothing, and the letters typed next ran shortcuts such as full screen and split.
 - A video or picture dragged up or down changes track. Dropped over a clip it overlaps it lands on the track above it, dropped under one it lands below, and the script moves its item in the `stack` to match, so the higher track is on top in the picture too and the tracks are the same after the project is opened again. A clip left on an upper track comes down when dropped on a free stretch below. A taken place is not overwritten: the clip lands on the nearest track where it can rest. The sounds of the videos follow them, music and voice-overs stay on their tracks, and empty tracks close up. A click or drag on another clip straight after the drop does not lose it. Before, a drag up or down only changed the time. See [Tracks](editor.html#tracks).
 - Each sound in the timeline has a line at its volume. Drag it up or down, from silent to twice as loud; the waveform follows, also for a volume written in the script. With several clips selected, all change by the same ratio. See [Timeline](editor.html#timeline).

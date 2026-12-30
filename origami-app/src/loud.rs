@@ -107,15 +107,7 @@ impl Origami {
             let rows = (c.home as usize).saturating_sub(1)..(c.line as usize).min(odd.len());
             (c.audio || c.kind == Kind::Sound) && odd.get(rows).is_some_and(|rows| rows.contains(&true))
         };
-        let all: Vec<Clip> = self.tl.clips.iter().filter(named).cloned().collect();
-        let (lines, note) = (self.lines.clone(), self.note.clone());
-        let mut stuck = |c: &Clip| {
-            let free = self.voiced(&[(c.clone(), if c.gain > 0. { c.gain / 2. } else { 1. })]);
-            self.lines.clone_from(&lines);
-            !free
-        };
-        let stiff = all.iter().filter(|c| stuck(c)).map(|c| c.z).collect();
-        (self.stiff, self.note) = ((self.rev, stiff), note);
+        self.stiff = (self.rev, self.unyielding(self.tl.clips.iter().filter(named)));
     }
 
     pub fn rope(&self, c: &Clip, wide: f64, focused: bool, cx: &Context<Self>) -> Vec<Div> {
