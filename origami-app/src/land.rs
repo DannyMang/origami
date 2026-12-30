@@ -105,8 +105,22 @@ impl Origami {
         self.alight(paths, cx);
     }
 
+    pub fn adding(&self) -> bool {
+        self.media.adding && !self.falling.is_empty()
+    }
+
+    pub fn put_down(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let t = self.tail();
+        let ends = self.tl.clips.iter().map(|c| c.end);
+        let near = ends.filter(|e| (0. ..1. / self.fps()).contains(&(t - e))).reduce(f64::max);
+        (self.landing, self.arrivals, self.player) = (Some((near.unwrap_or(t), true)), Default::default(), None);
+        self.alight(&[path], cx);
+        self.media.adding = true;
+    }
+
     pub fn alight(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
         let Some((t, ..)) = self.landing.take() else { return };
+        self.media.adding = false;
         cx.notify();
         let (known, clips) = mem::take(&mut self.arrivals);
         if known == paths && !clips.is_empty() {
@@ -132,6 +146,9 @@ impl Origami {
                 if !good.is_empty() {
                     this.land(&good, t, &clips);
                     this.follow(&old);
+                    let long = clips.iter().map(|c| c.end).fold(0., f64::max);
+                    let next = down(t, 1e3) + long;
+                    this.media.next = Some(next).filter(|_| mem::take(&mut this.media.adding) && this.lines != old);
                 }
                 let said = mem::take(&mut this.note);
                 this.note = bad

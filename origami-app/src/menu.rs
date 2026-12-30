@@ -62,7 +62,7 @@ pub struct Chord(pub &'static str);
 #[action(namespace = origami, no_json)]
 pub struct Reopen(pub PathBuf);
 
-const CHORDS: [&str; 14] = [
+const CHORDS: [&str; 15] = [
     "cmd-s",
     "cmd-z",
     "shift-cmd-z",
@@ -70,6 +70,7 @@ const CHORDS: [&str; 14] = [
     "cmd-c",
     "cmd-v",
     "cmd-d",
+    "cmd-t",
     "cmd-a",
     "cmd-f",
     "cmd-=",
@@ -179,6 +180,7 @@ pub fn menus(recent: &[PathBuf]) -> Vec<Menu> {
                 os("Copy", "cmd-c", OsAction::Copy),
                 os("Paste", "cmd-v", OsAction::Paste),
                 key("Duplicate", "cmd-d"),
+                key("Dissolve into Next", "cmd-t"),
                 MenuItem::action("Split at Playhead", Split),
                 MenuItem::action("Delete and Close Gap", Ripple),
                 os("Select All", "cmd-a", OsAction::SelectAll),

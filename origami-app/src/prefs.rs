@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, from_value, to_value};
 use std::{collections::BTreeMap, fs, path::PathBuf, sync::atomic::Ordering::Relaxed};
 
-pub const COMMANDS: [(&str, &str, &str, &str); 30] = [
+pub const COMMANDS: [(&str, &str, &str, &str); 31] = [
     ("play", "Playback", "Play or pause", "space"),
     ("rewind", "Playback", "Jump back one second", "j"),
     ("stop", "Playback", "Stop", "k"),
@@ -22,6 +22,7 @@ pub const COMMANDS: [(&str, &str, &str, &str); 30] = [
     ("type", "Timeline", "Type tool", "t"),
     ("comment", "Timeline", "Comment tool", "c"),
     ("duplicate", "Timeline", "Duplicate clip", "cmd-d"),
+    ("dissolve", "Timeline", "Dissolve into next clip", "cmd-t"),
     ("save", "Editor", "Save", "cmd-s"),
     ("find", "Editor", "Find in script", "cmd-f"),
     ("fold", "Editor", "Fold at caret", "alt-cmd-["),
@@ -240,6 +241,13 @@ impl Prefs {
             Some(key) => key,
             None if claimed() => "",
             None => default,
+        }
+    }
+
+    pub fn said(&self, id: &str) -> String {
+        match self.key(id) {
+            key if key.chars().count() == 1 => key.to_uppercase(),
+            key => caps(key).concat(),
         }
     }
 

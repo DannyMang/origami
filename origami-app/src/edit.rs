@@ -152,6 +152,9 @@ impl Origami {
         if self.locked() {
             return false;
         }
+        if self.slip.is_some() {
+            self.drop_drag();
+        }
         let old = self.lines.clone();
         f(self);
         let changed = self.lines != old;
@@ -304,12 +307,19 @@ impl Origami {
         shown.then(|| self.head() + (top..row).filter(|i| !scans.1[*i]).count() as f32 * self.row())
     }
 
+    pub fn line_at(&self, at: Point<Pixels>) -> Option<usize> {
+        let (hidden, n) = (self.hidden(), ((f32::from(at.y) - self.head()) / self.row()).max(0.) as usize);
+        (self.top as usize..self.lines.len()).filter(|r| !hidden[*r]).nth(n)
+    }
+
     pub fn spot(&self, at: Point<Pixels>, window: &Window) -> (usize, usize) {
         let x = f32::from(at.x) - f32::from(window.viewport_size().width) + self.side - self.inset();
-        let (hidden, n) = (self.hidden(), ((f32::from(at.y) - self.head()) / self.row()).max(0.) as usize);
-        let mut seen = (self.top as usize..self.lines.len()).filter(|r| !hidden[*r]);
-        let row = seen.nth(n).unwrap_or(self.lines.len().saturating_sub(1));
-        let len = self.lines.get(row).map_or(0, |l| l.chars().count());
+        let long = |row: usize| self.lines.get(row).map_or(0, |l| l.chars().count());
+        let Some(row) = self.line_at(at) else {
+            let last = self.lines.len().saturating_sub(1);
+            return (last, long(last));
+        };
+        let len = long(row);
         (row, ((x / self.glyph()).round().max(0.) as usize).min(len))
     }
 
@@ -768,5 +778,34 @@ mod tests {
             (view.update(cx, |o, _| o.dirty), fs::read_to_string(&path).unwrap()),
             (false, "t\n".into())
         );
+    }
+
+    // a click in the empty space below the code puts the caret at its end, unfolding it if needed, so the keys typed there go
+    // into the code and do not run shortcuts
+    #[gpui::test]
+    fn clicks_below_the_code_reach_its_end(cx: &mut TestAppContext) {
+        let src = "const t = 4\nstack(\n  color('#203040').for(t),\n)";
+        let (view, cx) = crate::tests::window(cx, "below-code", src);
+        for fold in [false, true] {
+            let at = view.update_in(cx, |o, window, cx| {
+                window.focus(&o.focus);
+                (o.mouse, o.cursor, o.lines) = (true, None, src.lines().map(String::from).collect());
+                if fold {
+                    o.fold(1, Some(true));
+                    assert!(o.hidden()[2]);
+                }
+                cx.notify();
+                let size = window.viewport_size();
+                gpui::point(size.width - gpui::px(o.side - 90.), size.height - gpui::px(120.))
+            });
+            cx.run_until_parked();
+            cx.simulate_click(at, gpui::Modifiers::default());
+            assert_eq!(view.update(cx, |o, _| (o.cursor, o.chosen())), (Some((3, 1)), None));
+            cx.simulate_keystrokes("s f");
+            view.update(cx, |o, _| {
+                assert_eq!(o.lines[3], ")sf");
+                assert!(!o.full && o.lines.len() == 4);
+            });
+        }
     }
 }

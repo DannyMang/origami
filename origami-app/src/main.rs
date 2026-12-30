@@ -1,3 +1,4 @@
+mod adjust;
 mod agent;
 #[cfg(test)]
 mod basics;
@@ -15,6 +16,7 @@ mod fold;
 mod frame;
 mod full;
 mod graph;
+mod grip;
 mod input;
 mod journal;
 mod keys;
@@ -22,9 +24,11 @@ mod knob;
 mod land;
 mod later;
 mod lint;
+mod loud;
 mod media;
 mod menu;
 mod merge;
+mod mix;
 mod motion;
 mod mouse;
 mod peek;
@@ -35,6 +39,7 @@ mod pulse;
 mod quill;
 mod release;
 mod ripple;
+mod rise;
 mod saves;
 mod scene;
 mod search;
@@ -46,6 +51,7 @@ mod site;
 mod stage;
 mod tracks;
 mod tune;
+mod uses;
 mod view;
 mod voice;
 mod warn;
@@ -117,9 +123,13 @@ struct Origami {
     mates: Vec<Clip>,
     lasso: Option<(Point<Pixels>, Point<Pixels>)>,
     rungs: Vec<(u32, f32, f32)>,
+    hop: Option<(f32, f32, usize)>,
+    risen: Option<rise::Lift>,
+    down: bool,
     unpicked: bool,
     gap: Option<ripple::Gap>,
     follow: Option<(Option<u32>, Clip)>,
+    stiff: (usize, HashSet<u32>),
     cuts: Vec<[(Vec<String>, Clip); 2]>,
     held: Option<f64>,
     push: Option<Pixels>,
@@ -145,6 +155,12 @@ struct Origami {
     motion: bool,
     graph: bool,
     web: bool,
+    adjust: bool,
+    whole: bool,
+    dials: RefCell<((Vec<u32>, u64, usize, bool), Rc<adjust::Seen>)>,
+    hand: Option<adjust::Hand>,
+    hush: adjust::Hold,
+    before: Option<Arc<Timeline>>,
     roam: (f32, f32),
     open: Vec<u32>,
     tie: Option<(u32, &'static str)>,
@@ -155,6 +171,7 @@ struct Origami {
     squash: f32,
     key: Option<(u32, &'static str, usize)>,
     slip: Option<motion::Slip>,
+    grip: Option<grip::Grip>,
     entry: Option<motion::Entry>,
     stage: Bounds<Pixels>,
     dense: f32,
@@ -351,6 +368,7 @@ impl Origami {
         self.t = self.snapped(t);
         self.back = self.t < was;
         let held = self.motion || self.web || self.banded() || self.opened().is_some_and(|c| self.within(c));
+        self.whole |= self.unpicked;
         (self.sel, self.unpicked) = (self.sel.filter(|_| held), false);
         self.sought = (!self.scrubbing).then(|| (Instant::now(), self.t != was));
         match self.scrubbing {
@@ -522,7 +540,7 @@ impl Origami {
                     false if now.len() == was.len() && self.many.iter().all(same) => {}
                     false => self.many.clear(),
                 }
-                (self.tl, self.rev) = (Arc::new(tl), self.rev + 1);
+                (self.tl, self.rev, self.before) = (Arc::new(tl), self.rev + 1, None);
                 self.read = Some((Arc::as_ptr(&self.tl) as usize, self.asked));
                 if added {
                     self.sel = self.many.last().copied();
@@ -540,15 +558,25 @@ impl Origami {
                     self.note = gone;
                 }
                 let kept = (self.sel, self.unpicked);
-                self.seek(self.t);
-                (self.sel, self.unpicked) = kept;
+                match self.media.next.filter(|_| !self.behind()) {
+                    Some(t) => {
+                        self.media.next = None;
+                        self.seek((t * self.fps() - 1e-6).ceil() / self.fps());
+                    }
+                    None => {
+                        self.seek(self.t);
+                        (self.sel, self.unpicked) = kept;
+                    }
+                }
                 self.sel = follow.filter(|f| f.0 == self.sel).map(|f| self.like(&f.1)).or(self.sel);
+                self.regrasp();
                 self.trail();
                 self.redraft(cx);
                 self.refresh(cx);
             }
             Err(e) => {
                 self.later.clear();
+                self.media.next = None;
                 self.boot = None;
                 let text = e.to_string();
                 let text = text.lines().next().unwrap_or_default();
@@ -583,6 +611,10 @@ impl Origami {
 
     fn sharp(&self) -> bool {
         self.idle() && !self.rough && self.shown == Some(self.here())
+    }
+
+    fn drawn(&self) -> Arc<Timeline> {
+        self.before.as_ref().unwrap_or(&self.tl).clone()
     }
 
     fn nearby(&self) -> Vec<i64> {
@@ -627,7 +659,7 @@ impl Origami {
         };
         let want = (f, here.1, here.2);
         (self.busy, self.fine) = (true, Some((want, Instant::now() - SLOW)));
-        let (preview, tl, look, halt) = (self.preview.clone(), self.tl.clone(), self.look, self.halt.clone());
+        let (preview, tl, look, halt) = (self.preview.clone(), self.drawn(), self.look, self.halt.clone());
         let began = Instant::now();
         let draw = async move {
             let mut preview = preview.lock().unwrap();
@@ -722,7 +754,7 @@ impl Origami {
         }
         (self.busy, self.fine) = (true, still.then(|| (want, Instant::now())));
         let (scrub, hop) = (self.tl.proxy && self.scrubbing, self.tl.proxy && idle && self.shown != Some(want));
-        let (preview, tl, t, look) = (self.preview.clone(), self.tl.clone(), want.0 as f64 / self.fps(), self.look);
+        let (preview, tl, t, look) = (self.preview.clone(), self.drawn(), want.0 as f64 / self.fps(), self.look);
         let halt = self.halt.clone();
         let began = Instant::now();
         let draw = async move {
@@ -789,6 +821,8 @@ impl Origami {
     }
 
     fn watch(&mut self, cx: &mut Context<Self>) {
+        self.reseat(cx);
+        self.retrack(cx);
         let (tl, mut seen) = (self.tl.clone(), HashSet::new());
         let media = tl
             .clips
@@ -815,7 +849,7 @@ impl Origami {
         if (mtime != self.mtime || again) && !self.reading {
             (self.mtime, self.retry) = (mtime, None);
             self.load(cx);
-        } else if !self.reading && self.drag.is_none() {
+        } else if !self.reading && self.drag.is_none() && self.checks == 0 {
             self.tracks.keep(&self.tl.clips, self.tl.fps.max(1) as f64, self.rev);
         }
     }
@@ -997,9 +1031,13 @@ fn fresh(focus: FocusHandle, recent: Vec<PathBuf>) -> Origami {
         mates: vec![],
         lasso: None,
         rungs: vec![],
+        hop: None,
+        risen: None,
+        down: false,
         unpicked: false,
         gap: None,
         follow: None,
+        stiff: (usize::MAX, HashSet::new()),
         cuts: vec![],
         held: None,
         push: None,
@@ -1025,6 +1063,12 @@ fn fresh(focus: FocusHandle, recent: Vec<PathBuf>) -> Origami {
         motion: false,
         graph: false,
         web: false,
+        adjust: false,
+        whole: false,
+        dials: RefCell::default(),
+        hand: None,
+        hush: None,
+        before: None,
         roam: (0., 0.),
         open: vec![],
         tie: None,
@@ -1035,6 +1079,7 @@ fn fresh(focus: FocusHandle, recent: Vec<PathBuf>) -> Origami {
         squash: 1.,
         key: None,
         slip: None,
+        grip: None,
         entry: None,
         stage: Bounds::default(),
         dense: 1.,

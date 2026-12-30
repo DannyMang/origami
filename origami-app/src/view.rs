@@ -9,7 +9,6 @@ use crate::{
     land::Carry,
     later::Act,
     lint::Issue,
-    prefs::caps,
     quill::trail,
     release::{VERSION, back},
     settings::gear,
@@ -68,8 +67,8 @@ pub const RULER: f32 = 22.;
 const HELP: &str =
     "mouse: drag the ruler to move the playhead, click a clip to select, drag to move, drag edges to trim, delete removes it, shift+delete also closes the gap, cmd+z undo, cmd+shift+z redo, f full screen
 l  play, then double speed     k  stop     j  back one second     home end  start, end of the video     up down  previous, next cut
-right-click (two-finger click) a clip for a menu: s splits it at the playhead, cmd+x cut, cmd+c copy, cmd+v paste at the playhead, cmd+d duplicate
-click the script to type in it, cmd+s saves and applies, esc leaves     scroll zooms the timeline, or with cmd when its lanes scroll     drag pane edges to resize     cmd+ cmd-  code size     cmd+0  reset layout     cmd+f  search     cmd+i  import files
+right-click (two-finger click) a clip for a menu: s splits it at the playhead, cmd+x cut, cmd+c copy, cmd+v paste at the playhead, cmd+d duplicate, cmd+t dissolve into the next clip
+click the script to type in it, cmd+s saves and applies, esc leaves     tab  the Assets list: arrows pick a file, enter adds it at the playhead, tab or esc goes back     scroll zooms the timeline, or with cmd when its lanes scroll     drag pane edges to resize     cmd+ cmd-  code size     cmd+0  reset layout     cmd+f  search     cmd+i  import files
 the red dot records a voiceover from the playhead while it plays: space or the stop square keeps it, esc discards it; the microphone picks the input
 Motion tab: click a clip to open its properties, drag a number sideways to change it, click a diamond to add or remove a key at the playhead
 click a key for its time, value and ease, drag it to move it, delete removes it     Graph Editor: drag keys and curve handles
@@ -177,7 +176,7 @@ thread_local! {
     static WAVES: RefCell<(usize, Vec<(Bounds<Pixels>, Vec<f32>, Path<Pixels>, usize)>)> = RefCell::default();
 }
 
-pub fn wave(bars: Vec<f32>, ink: u32) -> Div {
+pub fn wave(bars: Vec<f32>, ink: u32) -> impl IntoElement {
     let draw = move |b: Bounds<Pixels>, _, window: &mut Window, _: &mut App| {
         let kept = WAVES.with_borrow_mut(|(now, k)| {
             let k = k.iter_mut().find(|k| k.0 == b && k.1 == bars)?;
@@ -210,7 +209,7 @@ pub fn wave(bars: Vec<f32>, ink: u32) -> Div {
             window.paint_path(shape, rgba(ink << 8 | 0xb0));
         }
     };
-    div().flex().size_full().child(canvas(|_, _, _| (), draw).size_full())
+    canvas(|_, _, _| (), draw).size_full()
 }
 
 pub fn tint(kind: Kind) -> u32 {
@@ -329,7 +328,8 @@ impl Origami {
                     div()
                         .flex()
                         .size_full()
-                        .children((0..n).map(|i| thumb(self, at(i))).collect::<Vec<_>>()),
+                        .children((0..n).map(|i| thumb(self, at(i))).collect::<Vec<_>>())
+                        .into_any_element(),
                 )
             }
             Kind::Sound if self.prefs.waves => {
@@ -346,8 +346,8 @@ impl Origami {
                     bars.reverse();
                 }
                 let k = len / bars.len().max(1) as f64;
-                let loud = |(i, v)| v * level(c, c.start + (i as f64 + 0.5) * k, true) as f32;
-                Some(wave(bars.into_iter().enumerate().map(loud).collect(), GREEN))
+                let loud = |(i, v): (usize, f32)| (v * (c.gain * level(c, c.start + (i as f64 + 0.5) * k, true)) as f32).min(1.);
+                Some(wave(bars.into_iter().enumerate().map(loud).collect(), GREEN).into_any_element())
             }
             _ => None,
         };
@@ -391,7 +391,8 @@ impl Origami {
             )
             .group(ring.clone())
             .children(body)
-            .child(curve(c, thumbs))
+            .children(curve(c, thumbs))
+            .children(self.rope(c, wide, focused, cx))
             .map(|d| match wide < 16. {
                 true => d.cursor_col_resize(),
                 false => d.child(edge().left_0()).child(edge().right_0()),
@@ -597,6 +598,7 @@ impl Origami {
     }
 
     fn strips(&mut self, tl: &Timeline, focus: Option<&Clip>, per: f64, cx: &mut Context<Self>) -> Vec<Div> {
+        self.stiffen();
         let (d, pan) = (self.span(), self.pan);
         let x = |t: f64| relative(((t - pan) / d) as f32);
         let ghosts = match self.landing.filter(|_| cx.has_active_drag()) {
@@ -869,7 +871,7 @@ impl Origami {
     }
 
     fn script(&self, focus: Option<&Clip>, rows: usize, cx: &mut Context<Self>) -> Div {
-        let (dial, ledger, assets) = (self.dial(cx), self.ledger(rows, cx), self.piler(cx));
+        let (dial, ledger, assets, adjust) = (self.dial(cx), self.ledger(rows, cx), self.piler(cx), self.adjuster(cx));
         let active = focus.map_or(0, |c| c.line as usize);
         let outline = focus.filter(|c| self.sel == Some(c.z)).map_or(vec![], |c| self.outline(c));
         let caret = self.cursor;
@@ -1071,7 +1073,7 @@ impl Origami {
                         .child(arrow),
                 )
         };
-        let on = assets.is_some();
+        let on = assets.is_some() || adjust.is_some();
         let pick = |label: String, lit: bool, id: &'static str| {
             press(div(), id)
                 .h_full()
@@ -1087,9 +1089,12 @@ impl Origami {
         };
         let code = pick(name, !on, "tab-script")
             .children(self.dirty.then(|| div().size(px(7.)).rounded_full().bg(rgb(TEXT))))
-            .on_mouse_down(MouseButton::Left, Self::touch(cx, |this, _, _, _| this.media.open = false));
-        let media =
-            pick("Assets".into(), on, "tab-assets").on_mouse_down(MouseButton::Left, Self::touch(cx, |this, _, _, cx| this.pile(cx)));
+            .on_mouse_down(
+                MouseButton::Left,
+                Self::touch(cx, |this, _, _, _| (this.media.open, this.adjust) = (false, false)),
+            );
+        let media = pick("Assets".into(), assets.is_some(), "tab-assets")
+            .on_mouse_down(MouseButton::Left, Self::touch(cx, |this, _, _, cx| this.pile(cx)));
         let media = media
             .drag_over::<ExternalPaths>(|s, _, _, _| s.text_color(rgb(TEXT)).bg(rgba(BLUE << 8 | 0x33)))
             .on_drag_move(cx.listener(|this, e: &DragMoveEvent<ExternalPaths>, _, cx| this.beckon(e, cx)))
@@ -1097,6 +1102,8 @@ impl Origami {
                 this.pile(cx);
                 this.ingest(paths.paths().to_vec(), None, cx);
             }));
+        let tuned = pick("Adjust".into(), self.adjust, "tab-adjust")
+            .on_mouse_down(MouseButton::Left, Self::touch(cx, |this, _, _, cx| this.adjusting(cx)));
         let state = div()
             .text_size(px(11.))
             .text_color(rgb(if self.dirty { ORANGE } else { DIM }))
@@ -1113,6 +1120,7 @@ impl Origami {
                     .gap_3()
                     .pr(px(6.))
                     .child(media)
+                    .child(tuned)
                     .child(div().flex_1())
                     .child(state)
                     .children((!on).then_some(dial)),
@@ -1213,6 +1221,7 @@ impl Origami {
             }))
             .children(ledger)
             .children(assets)
+            .children(adjust)
             .child(
                 div()
                     .flex_1()
@@ -1222,6 +1231,18 @@ impl Origami {
                     .pt_2()
                     .text_size(px(self.prefs.font))
                     .when(self.mouse, |d| d.cursor_text())
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                            if this.mouse && this.line_at(e.position).is_none() {
+                                this.blink(cx);
+                                this.reveal(usize::MAX);
+                                this.all();
+                                (this.anchor, this.picking, this.away) = (this.cursor, Some(e.position), true);
+                                cx.notify();
+                            }
+                        }),
+                    )
                     .on_scroll_wheel(cx.listener(|this, e: &ScrollWheelEvent, _, cx| {
                         let by = e.delta.pixel_delta(px(22.));
                         match by.x.abs() > by.y.abs() {
@@ -1316,7 +1337,7 @@ impl Origami {
                         link.on_mouse_down(
                             MouseButton::Left,
                             Self::touch(cx, |this, _, _, _| {
-                                this.media.open = false;
+                                (this.media.open, this.adjust) = (false, false);
                                 this.untuck();
                                 this.reveal((this.bad as usize).saturating_sub(1));
                             }),
@@ -1346,11 +1367,7 @@ impl Origami {
         if busy || !self.hollow() || !self.tl.clips.is_empty() || !self.err.is_empty() {
             return None;
         }
-        let key = match self.prefs.key("type") {
-            _ if !self.mouse => "T".into(),
-            key if key.chars().count() == 1 => key.to_uppercase(),
-            key => caps(key).concat(),
-        };
+        let key = if self.mouse { self.prefs.said("type") } else { "T".into() };
         Some(match key.is_empty() {
             true => "Drop a video here".into(),
             false => format!("Drop a video here, or press {key} to add a title"),
@@ -1527,6 +1544,7 @@ impl Render for Origami {
         if let Some(x) = self.push.filter(|_| mem::take(&mut self.again)) {
             self.drag_to(x, window);
         }
+        self.reseat(cx);
         self.resume(window, cx);
         self.settle(window);
         let tl = self.ahead();
@@ -1617,6 +1635,7 @@ impl Render for Origami {
             .when((self.pen || self.trace.is_some()) && !self.full, |d| d.cursor_crosshair())
             .overflow_hidden()
             .child(canvas(seen, show).size_full())
+            .children(self.cuffs())
             .children(self.pins())
             .children(self.marker(window, cx))
             .children(self.invite().map(|said| {
@@ -1637,22 +1656,27 @@ impl Render for Origami {
             }));
         let up = |this: &mut Self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>| {
             this.release();
+            this.reseat(cx);
+            this.retrack(cx);
             this.stir = Instant::now();
             cx.notify();
         };
         let root = self
             .listen(cx)
             .bg(rgb(if self.full { 0 } else { BG }))
-            .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
+            .capture_any_mouse_down(cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                this.down = e.button == MouseButton::Left;
+                this.pinned();
                 this.lull();
-                this.later.clear();
-                this.press = None;
+                this.later.retain(|act| matches!(act, Act::Adjust(..) | Act::Frame(..)));
+                (this.press, this.media.held) = (None, false);
                 this.stir = Instant::now();
                 cx.notify();
             }))
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, window, cx| {
                 if e.pressed_button != Some(MouseButton::Left) {
                     this.release();
+                    this.retrack(cx);
                 }
                 if this.full {
                     this.stir = Instant::now();
@@ -1817,7 +1841,8 @@ mod tests {
         assert_eq!((word(table(b"hmtx")), word(table(b"head") + 18)), (606, 1000));
     }
 
-    // a waveform that has not moved is not rebuilt on every redraw, and only a limited number are kept
+    // a waveform that has not moved is not rebuilt on every redraw, only a limited number are kept, and each is as tall
+    // as its clip is loud
     #[gpui::test]
     fn waves_keep_their_shape(cx: &mut gpui::TestAppContext) {
         let dir = std::env::temp_dir().join("origami-waves-test");
@@ -1842,6 +1867,11 @@ mod tests {
         let first = draw(&|_| {});
         assert!(first > 0);
         assert!((1..6).all(|i| draw(&|o| o.t = i as f64 / 30.) == first));
+        for (gain, tall) in [(0.5, 0.25), (0., 0.), (4., 1.)] {
+            draw(&|o| std::sync::Arc::make_mut(&mut o.tl).clips[0].gain = gain);
+            assert!(super::WAVES.with_borrow(|k| k.1.last().unwrap().1.iter().all(|v| *v == tall)));
+        }
+        let first = draw(&|o| std::sync::Arc::make_mut(&mut o.tl).clips[0].gain = 1.);
         let zoomed: Vec<usize> = (1..100).map(|i| draw(&|o| o.zoom = 1. + i as f64 / 20.)).collect();
         assert_eq!((zoomed[0], zoomed[98]), (first + 1, 64));
     }

@@ -4,6 +4,7 @@ use crate::{
     keys::secs,
     knob::close,
     tune,
+    voice::defined,
 };
 use origami_lang::{Clip, Kind};
 use std::ops::Range;
@@ -86,20 +87,24 @@ fn links(code: &[u8], mut end: usize) -> (Vec<(usize, usize)>, usize) {
     }
 }
 
-pub fn outer(item: &str, op: &str) -> Option<Range<usize>> {
-    let (code, key, mut depth, mut from) = (blank(item), format!(".{op}("), 0, None);
+pub fn every(item: &str, op: &str) -> Vec<Range<usize>> {
+    let (code, key, mut depth, mut from) = (blank(item), format!(".{op}("), 0, vec![]);
     for (i, c) in code.iter().enumerate() {
         match c {
             b'(' | b'[' | b'{' => depth += 1,
             b')' | b']' | b'}' => depth -= 1,
-            b'.' if depth == 0 && code[i..].starts_with(key.as_bytes()) => from = Some(i + key.len()),
+            b'.' if depth == 0 && code[i..].starts_with(key.as_bytes()) => from.push(i + key.len()),
             _ => {}
         }
     }
-    from.and_then(|a| Some(a..close(&code, a - 1)?))
+    from.into_iter().filter_map(|a| Some(a..close(&code, a - 1)?)).collect()
 }
 
-fn without(text: &str, a: usize, b: usize) -> String {
+pub fn outer(item: &str, op: &str) -> Option<Range<usize>> {
+    every(item, op).pop()
+}
+
+pub fn without(text: &str, a: usize, b: usize) -> String {
     let code = blank(text);
     let end = text[b..].find('\n').map_or(text.len(), |i| b + i);
     let row = text[..a].rfind('\n').filter(|i| text[*i..a].trim().is_empty());
@@ -157,6 +162,36 @@ pub fn args(code: &[u8], (open, shut): (usize, usize)) -> Vec<(usize, usize)> {
         }
     }
     out
+}
+
+pub fn bred(text: &str, item: &Range<usize>, op: &str) -> bool {
+    let (code, held) = (blank(text), |s: &str| s.len() - s.trim_start().len());
+    let named = |at: usize| {
+        code[at..]
+            .iter()
+            .take_while(|c| c.is_ascii_alphanumeric() || b"_$".contains(c))
+            .count()
+    };
+    let mut at = item.start + held(&text[item.clone()]);
+    if let Some((head, _)) = text[at..item.end].split_once('=').filter(|_| defined(&text[at..]).is_some()) {
+        at += head.len() + 1;
+        at += held(&text[at..]);
+    }
+    for _ in 0..16 {
+        let name = &text[at..at + named(at)];
+        let made = ["const", "let", "var"].iter().find_map(|k| {
+            let head = format!("{k} {name} =");
+            Some(text.find(&head)? + head.len())
+        });
+        let Some(from) = made.filter(|_| !name.is_empty()) else {
+            return false;
+        };
+        at = from + held(&text[from..]);
+        if outer(&text[at..chain(&code, at)], op).is_some() {
+            return true;
+        }
+    }
+    false
 }
 
 pub fn chain(code: &[u8], start: usize) -> usize {
@@ -220,24 +255,28 @@ impl Origami {
 
     fn own(&self, c: &Clip, text: &str, verb: &str) -> Result<usize, String> {
         let code = blank(text);
-        if let Some((_, root)) = self.item(c, text, &code) {
-            return Ok(root);
+        match self.item(c, text, &code) {
+            Some((_, root)) => Ok(root),
+            None => self.maker(c, text, &code, verb),
         }
-        let (here, home) = (span(&code, c.line), span(&code, c.home));
+    }
+
+    fn maker(&self, c: &Clip, text: &str, code: &[u8], verb: &str) -> Result<usize, String> {
+        let (here, home) = (span(code, c.line), span(code, c.home));
         let name = kind(c);
         let kin: Vec<&Clip> = self.tl.clips.iter().filter(|o| o.home == c.home && o.kind == c.kind).collect();
         let mut ids: Vec<u32> = kin.iter().map(|o| o.id).collect();
         ids.sort();
         ids.dedup();
-        let made = |i: &usize| code[*i] == b'(' && word(&code, *i) == name.as_bytes();
-        let mut made: Vec<usize> = home.clone().filter(made).filter_map(|i| close(&code, i)).collect();
+        let made = |i: &usize| code[*i] == b'(' && word(code, *i) == name.as_bytes();
+        let mut made: Vec<usize> = home.clone().filter(made).filter_map(|i| close(code, i)).collect();
         made.sort();
         let uses = self.tl.clips.iter().filter(|o| o.id == c.id).count();
         let sure = made.len() == ids.len() && (made.len() == 1 || made.last().is_some_and(|m| once(&code[home.start..*m])));
         let spot = ids.iter().position(|i| *i == c.id).filter(|_| sure);
-        let spot = spot.map(|n| (made[n] + 1, links(&code, made[n] + 1).0));
+        let spot = spot.map(|n| (made[n] + 1, links(code, made[n] + 1).0));
         let looped = |l: &(usize, usize)| {
-            &code[l.0 + 1..l.1] == b"loop" && close(&code, l.1).is_some_and(|shut| text[l.1 + 1..shut].trim().parse() == Ok(uses))
+            &code[l.0 + 1..l.1] == b"loop" && close(code, l.1).is_some_and(|shut| text[l.1 + 1..shut].trim().parse() == Ok(uses))
         };
         let many = format!(
             "{name} is one of {} clips that line {} makes, and a change there would {verb} them all: write it out on its own to {verb} it",
@@ -257,6 +296,28 @@ impl Origami {
                 c.line,
                 c.name()
             )),
+        }
+    }
+
+    pub fn seats(&self, c: &Clip, text: &str) -> Result<(Range<usize>, Option<Range<usize>>), String> {
+        if c.line.max(c.home) as usize > self.sure() {
+            return Err(format!(
+                "the code has unsaved lines added or removed, cmd+s saves it so you can change {}",
+                c.name()
+            ));
+        }
+        let code = blank(text);
+        let chain = |root: usize| root..links(&code, root).1;
+        let start = |row: usize| self.lines[..row].iter().map(|l| l.len() + 1).sum::<usize>();
+        let seat = self.seat(c.clone(), "change").map(|(_, (rows, span), _)| match span {
+            Some(s) => start(rows.start) + s.start..start(rows.start) + s.end,
+            None => start(rows.start)..start(rows.end) - 1,
+        });
+        let item = seat.or_else(|| self.item(c, text, &code).map(|(_, root)| chain(root)));
+        let made = self.maker(c, text, &code, "change").map(chain);
+        match item {
+            Some(item) => Ok((item, made.ok())),
+            None => made.map(|made| (made, None)),
         }
     }
 
@@ -297,13 +358,22 @@ impl Origami {
             return;
         }
         let cut = format!("{} is looped and then cut short with .for( ), edit the script to trim it", c.name());
-        if let Some((_, spot @ (_, None), item)) = self.used(c.clone(), verb) {
-            if verb == "trim" && capped(&item) {
-                return self.note = cut;
+        self.rewrite(c, verb, |item| {
+            if verb == "trim" && capped(item) {
+                return Err(cut.clone());
             }
+            edits.iter().for_each(|(op, new)| amend(item, op, |old| turn(op, old, new)));
+            Ok(())
+        });
+    }
+
+    pub fn rewrite(&mut self, c: &Clip, verb: &str, shape: impl Fn(&mut String) -> Result<(), String>) {
+        if let Some((_, spot @ (_, None), _)) = self.used(c.clone(), verb) {
             let mut item = self.lift(&spot).join("\n");
-            edits.iter().for_each(|(op, new)| amend(&mut item, op, |old| turn(op, old, new)));
-            return put(&mut self.lines, &spot, vec![item.split('\n').map(String::from).collect()]);
+            return match shape(&mut item) {
+                Ok(()) => put(&mut self.lines, &spot, vec![item.split('\n').map(String::from).collect()]),
+                Err(why) => self.note = why,
+            };
         }
         if c.line.max(c.home) as usize > self.sure() {
             return;
@@ -315,10 +385,9 @@ impl Origami {
         };
         let end = links(&blank(&text), root).1;
         let mut chain = text[root..end].to_string();
-        if verb == "trim" && capped(&chain) {
-            return self.note = cut;
+        if let Err(why) = shape(&mut chain) {
+            return self.note = why;
         }
-        edits.iter().for_each(|(op, new)| amend(&mut chain, op, |old| turn(op, old, new)));
         text.replace_range(root..end, &chain);
         self.lines = text.split('\n').map(String::from).collect();
         self.note.clear();

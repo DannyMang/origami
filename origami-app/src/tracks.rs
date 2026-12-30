@@ -15,17 +15,19 @@ pub struct Tracks {
     last: Vec<(Mark, Seat)>,
     seen: HashMap<u64, Vec<Seat>>,
     rev: Option<usize>,
+    aims: Vec<(Mark, usize)>,
+    held: Vec<(Mark, usize)>,
 }
 
 pub fn heard(c: &Clip) -> bool {
-    c.kind == Kind::Video && c.audio && c.gain > 0.
+    c.kind == Kind::Video && c.audio
 }
 
 pub fn pictured(c: &Clip) -> bool {
     c.video || matches!(c.kind, Kind::Camera | Kind::Light)
 }
 
-fn footage(c: &Clip) -> bool {
+pub fn footage(c: &Clip) -> bool {
     c.video && matches!(c.kind, Kind::Video | Kind::Image)
 }
 
@@ -75,12 +77,19 @@ fn part((pictured, name, look, [start, len, from]): Mark, level: usize) -> Mark 
     }
 }
 
-fn clash(a: [f64; 2], b: [f64; 2], frame: f64) -> bool {
+pub fn clash(a: [f64; 2], b: [f64; 2], frame: f64) -> bool {
     let over = a[1].min(b[1]) - a[0].max(b[0]);
     over > 1e-9 && over >= frame.min((a[1] - a[0]) / 2.).min((b[1] - b[0]) / 2.)
 }
 
-fn seat(rows: &mut Rows, c: &Clip, want: usize, frame: f64) -> usize {
+#[derive(PartialEq)]
+enum How {
+    Wish,
+    Aim,
+    Sink,
+}
+
+fn seat(rows: &mut Rows, c: &Clip, want: usize, frame: f64, how: How) -> usize {
     let cuts = if footage(c) {
         [c.start + c.handles.0, c.end - c.handles.1]
     } else {
@@ -92,7 +101,20 @@ fn seat(rows: &mut Rows, c: &Clip, want: usize, frame: f64) -> usize {
     };
     let under = rows.iter().rposition(|r| hits(r, 2, cuts)).map_or(0, |i| i + 1);
     let free = |i: &usize| *i >= under && rows.get(*i).is_none_or(|r| !hits(r, 0, [c.start, c.end]));
-    let lane = [want].into_iter().chain(under..).find(free).unwrap();
+    let lane = match how {
+        How::Sink => {
+            let floor = (0..want.min(rows.len())).rev().find(|i| hits(&rows[*i], 2, cuts));
+            let open = |i: &usize| rows.get(*i).is_none_or(|r| !hits(r, 0, [c.start, c.end]));
+            (floor.map_or(0, |i| i + 1)..want).find(open).unwrap_or(want)
+        }
+        How::Aim => {
+            let tops = (0..rows.len()).filter(|i| hits(&rows[*i], 2, cuts)).map(|i| i + 1);
+            let open = |from: usize| (from..).find(|i| rows.get(*i).is_none_or(|r| !hits(r, 0, [c.start, c.end])));
+            let lands = [0].into_iter().chain(tops).filter_map(open);
+            lands.min_by_key(|i| (i.abs_diff(want), *i < want)).unwrap()
+        }
+        How::Wish => [want].into_iter().chain(under..).find(free).unwrap(),
+    };
     rows.resize(rows.len().max(lane + 1), vec![]);
     let at = rows[lane].partition_point(|o| o[0] <= c.start);
     rows[lane].insert(at, [c.start, c.end, cuts[0], cuts[1]]);
@@ -142,20 +164,85 @@ impl Tracks {
         got.into_iter().map(|g| g.unwrap_or((3, Seat::default()))).collect()
     }
 
+    fn aimed(&self, m: &Mark) -> Option<usize> {
+        let same = |a: &Mark| (a.0, a.1, a.2) == (m.0, m.1, m.2) && (a.3[0] - m.3[0]).abs() < 3;
+        self.aims.iter().chain(&self.held).find(|a| same(&a.0)).map(|a| a.1)
+    }
+
+    pub fn aim(&mut self, to: Option<(&Clip, usize)>) {
+        if to.is_some() || !self.aims.is_empty() {
+            (self.aims, self.rev) = (to.map(|(c, lane)| (mark(c), lane)).into_iter().collect(), None);
+        }
+    }
+
+    pub fn aiming(&self) -> bool {
+        !self.aims.is_empty()
+    }
+
+    pub fn hold(&mut self) {
+        self.held.splice(0..0, self.aims.drain(..));
+    }
+
+    pub fn free(&mut self) {
+        if !self.held.is_empty() {
+            self.held.clear();
+            self.rev = None;
+        }
+    }
+
+    pub fn on(&self, clips: &[Clip], fps: f64) -> Vec<usize> {
+        let seats = self.seats(clips, 1. / fps - 1e-6).0;
+        seats.iter().map(|s| s.1.0[0].unwrap()).collect()
+    }
+
     fn seats(&self, clips: &[Clip], frame: f64) -> (Vec<(Mark, Seat)>, [Rows; 2]) {
         let marks: Vec<Mark> = clips.iter().map(mark).collect();
+        let aims: Vec<Option<usize>> = marks.iter().map(|m| self.aimed(m)).collect();
         let (mut wants, mut rows) = (self.wants(&marks), [vec![], vec![]]);
         let linked = (0..clips.len()).filter(|i| heard(&clips[*i])).map(|i| (i, 1));
         let mut order: Vec<(usize, usize)> = linked.chain((0..clips.len()).map(|i| (i, 0))).collect();
         let fixed = |i: usize, k: usize| self.last.is_empty() || k == 0 && footage(&clips[i]);
         let rank = |i: usize, k: usize| wants[i].1.0[k].map_or(3, |_| wants[i].0);
-        order.sort_by_key(|(i, k)| if fixed(*i, *k) { 0 } else { rank(*i, *k) });
+        let aimed = |i: usize, k: usize| aims[i].filter(|_| k == 0);
+        let any = aims.iter().any(Option::is_some);
+        let loose = |k: usize| k == 1 && any;
+        order.sort_by_key(|(i, k)| match aimed(*i, *k) {
+            Some(_) => 5,
+            None if loose(*k) => 4,
+            None if fixed(*i, *k) => 0,
+            None => rank(*i, *k),
+        });
         for (i, k) in order {
             let sound = k == 1 || !pictured(&clips[i]);
             let (rank, (lane, home)) = &mut wants[i];
             let want = if *rank == 1 { home[k] } else { lane[k] };
-            lane[k] = Some(seat(&mut rows[sound as usize], &clips[i], want.unwrap_or(0), frame));
-            home[k] = home[k].or(lane[k]);
+            let want = aimed(i, k).or(want.filter(|_| !loose(k))).unwrap_or(0);
+            let how = if aimed(i, k).is_some() { How::Aim } else { How::Wish };
+            lane[k] = Some(seat(&mut rows[sound as usize], &clips[i], want, frame, how));
+            home[k] = home[k].filter(|_| aimed(i, k).is_none() && !loose(k)).or(lane[k]);
+        }
+        for x in (0..clips.len()).filter(|i| aims[*i].is_some() && pictured(&clips[*i])) {
+            let near = |c: &Clip| pictured(c) && clash([c.start, c.end], [clips[x].start, clips[x].end], frame);
+            let mut all: Vec<usize> = (0..clips.len()).filter(|j| *j == x || near(&clips[*j])).collect();
+            all.sort_by_key(|j| wants[*j].1.0[0]);
+            for j in all {
+                let (c, (lane, home)) = (&clips[j], &mut wants[j].1);
+                let from = lane[0].unwrap();
+                rows[0][from].retain(|o| o[0] != c.start || o[1] != c.end);
+                lane[0] = Some(seat(&mut rows[0], c, from, frame, How::Sink));
+                home[0] = lane[0];
+            }
+        }
+        for (s, rows) in rows.iter_mut().enumerate().filter(|_| any) {
+            let empty: Vec<usize> = (0..rows.len()).filter(|i| rows[*i].is_empty()).collect();
+            rows.retain(|r| !r.is_empty());
+            for (i, (_, (lane, home))) in wants.iter_mut().enumerate() {
+                for k in (0..2).filter(|k| (*k == 1 || !pictured(&clips[i])) as usize == s) {
+                    for l in [&mut lane[k], &mut home[k]] {
+                        *l = l.map(|l| l - empty.iter().filter(|e| **e < l).count());
+                    }
+                }
+            }
         }
         (marks.into_iter().zip(wants.into_iter().map(|w| w.1)).collect(), rows)
     }
@@ -169,6 +256,10 @@ impl Tracks {
             self.seen.clear();
         }
         let (marks, seats): (Vec<Mark>, _) = self.last.iter().copied().unzip();
+        if marks.iter().any(|m| self.aimed(m).is_some()) {
+            self.aims.clear();
+            self.held.clear();
+        }
         self.seen.insert(hash(marks), seats);
     }
 
@@ -185,7 +276,7 @@ impl Tracks {
         }
         for c in ghosts {
             let k = !pictured(c) as usize;
-            let lane = seat(&mut rows[k], c, 0, frame);
+            let lane = seat(&mut rows[k], c, 0, frame, How::Wish);
             lanes[k].resize(rows[k].len(), vec![]);
             lanes[k][lane].push((c, true));
         }
@@ -333,15 +424,15 @@ mod tests {
         assert_eq!(write(cx, &format!("// one\n{}", looped.replace("0, 0, 0", "3, 0, 5"))), [0, 1, 2]);
     }
 
-    // unmuting a video finds its sound a free track and leaves the voice-over where it was
+    // a muted video keeps its sound on its track, with the voice-over below it, before and after it is unmuted
     #[gpui::test]
-    fn unmuting_moves_no_other_sound(cx: &mut TestAppContext) {
+    fn muted_videos_keep_their_sound_bar(cx: &mut TestAppContext) {
         let quiet = "stack(\n  video('a.mp4').volume(0),\n  sound('voice.wav'),\n)";
         let (view, cx) = open(cx, "tracks-unmute", quiet);
         for (src, want) in [
-            (quiet.replace("volume(0)", "volume(1)"), vec!["voice", "a"]),
-            (quiet.into(), vec!["voice"]),
-            (quiet.replace("volume(0)", "volume(0.5)"), vec!["voice", "a"]),
+            (quiet.replace("volume(0)", "volume(1)"), vec!["a", "voice"]),
+            (quiet.into(), vec!["a", "voice"]),
+            (quiet.replace("volume(0)", "mute()"), vec!["a", "voice"]),
         ] {
             view.update(cx, |o, _| o.change(|o| o.lines = src.lines().map(String::from).collect()));
             tests::settle(&view, cx);

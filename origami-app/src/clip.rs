@@ -197,12 +197,12 @@ fn plain(line: &str) -> &str {
     line.strip_suffix(',').unwrap_or(line)
 }
 
-fn named(line: &str) -> Option<&str> {
+pub fn named(line: &str) -> Option<&str> {
     let rest = defined(line.trim_start())?;
     Some(rest.split_once('=')?.0.trim())
 }
 
-fn split(text: &str) -> Vec<String> {
+pub fn split(text: &str) -> Vec<String> {
     text.split('\n').map(String::from).collect()
 }
 
@@ -210,7 +210,7 @@ pub fn clean(lines: &[String]) -> Vec<String> {
     split(&String::from_utf8_lossy(&blank(&lines.join("\n"))))
 }
 
-fn block(code: &[String], row: usize) -> Range<usize> {
+pub fn block(code: &[String], row: usize) -> Range<usize> {
     let tally = |l: &String| {
         l.bytes().fold((0, 0), |(low, net): (i32, i32), c| match c {
             b'(' | b'[' | b'{' => (low, net + 1),
@@ -631,12 +631,18 @@ impl Origami {
             };
         let within = c.start < self.t && self.t < c.end && matches!(c.kind, Kind::Video | Kind::Sound);
         let whole = !within && self.part(c).is_none();
+        let alone = self.pair(c).is_err();
         let items = vec![
             row("Split at playhead", "S", whole.then_some(DIM), cx, |t, cx| t.act(Act::Split, cx)),
             row("Cut", "\u{2318}X", None, cx, |t, cx| t.act(Act::Copy(true), cx)),
             row("Copy", "\u{2318}C", None, cx, |t, cx| t.act(Act::Copy(false), cx)),
             row("Paste at playhead", "\u{2318}V", None, cx, |t, cx| t.act(Act::Lay, cx)),
             row("Duplicate", "\u{2318}D", None, cx, |t, cx| t.act(Act::Twin, cx)),
+            div().id("rule").h(px(1.)).my_1().bg(rgb(BORDER)),
+            row("Dissolve into next", "\u{2318}T", alone.then_some(DIM), cx, |t, cx| {
+                t.act(Act::Mix, cx)
+            }),
+            row("Adjust", "", None, cx, |t, cx| t.adjusting(cx)).debug_selector(|| "menu-adjust".into()),
             div().id("rule").h(px(1.)).my_1().bg(rgb(BORDER)),
             row("Delete", "\u{232b}", Some(RED), cx, |t, cx| t.act(Act::Delete, cx)),
             row("Delete and close gap", "\u{21e7}\u{232b}", Some(RED), cx, |t, cx| {
@@ -1490,7 +1496,7 @@ mod tests {
 
         for (i, want) in wants.iter().enumerate() {
             twice(cx);
-            let y = if i < 5 { 26. * i as f32 - 183. } else { 26. * i as f32 - 174. };
+            let y = if i < 5 { 26. * i as f32 - 244. } else { 26. * i as f32 - 174. };
             click(cx, point(first.x + px(30.), first.y + px(y)), 1);
             assert_eq!(state(cx), (want.0.clone(), want.1, ""), "item {i}");
             if i == 1 || i == 2 {

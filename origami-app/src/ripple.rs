@@ -170,7 +170,7 @@ impl Origami {
         lanes[sound as usize].iter().map(row).collect()
     }
 
-    fn joined_up(&self, sound: bool) -> Vec<Vec<(u32, f64, f64)>> {
+    pub fn joined_up(&self, sound: bool) -> Vec<Vec<(u32, f64, f64)>> {
         let rows = self.laid(sound);
         let mut on: HashMap<u32, usize> = HashMap::new();
         on.extend(rows.iter().enumerate().flat_map(|(i, row)| row.iter().map(move |c| (c.0, i))));

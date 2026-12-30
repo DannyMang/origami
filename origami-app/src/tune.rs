@@ -66,7 +66,7 @@ pub fn blank(text: &str) -> String {
     String::from_utf8(out).unwrap_or_default()
 }
 
-fn shut(code: &str, open: usize) -> Option<usize> {
+pub fn shut(code: &str, open: usize) -> Option<usize> {
     let mut depth = 0;
     code[open..].char_indices().find_map(|(i, c)| {
         depth += "([{".contains(c) as i32 - ")]}".contains(c) as i32;
@@ -164,6 +164,12 @@ pub fn tuned(text: &str, name: &str, to: Option<&str>) -> Option<String> {
         (None, None) => {}
     }
     Some(out)
+}
+
+pub fn told<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+    let new = tuned(text, name, Some("\0"))?;
+    let at = new.find('\0')?;
+    Some(text.get(at..text.len() - (new.len() - at - 1)).unwrap_or_default())
 }
 
 impl Origami {

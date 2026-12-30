@@ -68,6 +68,12 @@ impl Origami {
         if key.key == "escape" || self.cursor.is_some() {
             self.later.clear();
         }
+        if key.key == "escape" {
+            self.tracks.aim(None);
+            if self.drag.is_none() && self.slip.is_none() {
+                self.unrise();
+            }
+        }
         if self.doubt.is_some() {
             return self.waver(key, cx);
         }
@@ -78,8 +84,18 @@ impl Origami {
             return self.name(key, window, cx);
         }
         let steps = self.past.len();
-        if self.drag.is_some() {
+        if key.key == "escape" && self.drag.take_if(|d| matches!(d.0, Grab::Volume(..))).is_some() {
+            return cx.notify();
+        }
+        if self.slip.is_some_and(|s| s.still) {
+            (self.slip, self.hand) = (None, None);
+        }
+        if self.drag.is_some() || self.slip.is_some() {
+            let held = (self.sel, self.many.clone());
             self.release();
+            if key.key == "escape" {
+                (self.sel, self.many) = held;
+            }
             if key.key == "escape" && self.past.len() > steps {
                 self.unwind();
                 return cx.notify();
@@ -152,8 +168,12 @@ impl Origami {
             self.finish(k == "space", false);
             return cx.notify();
         }
-        if k == "escape" && self.media.open && self.prefs.panel {
-            self.media.open = false;
+        let bare = !(key.modifiers.platform || key.modifiers.alt || save);
+        if bare && !self.full && !self.field() && self.riffle(&k, e.is_held, cx) {
+            return cx.notify();
+        }
+        if k == "escape" && (self.media.open || self.adjust) && self.prefs.panel {
+            (self.media.open, self.adjust) = (false, false);
             return cx.notify();
         }
         let again = key.modifiers.platform && key.key == "g";
@@ -214,9 +234,18 @@ impl Origami {
             (true, "c" | "x") if free => self.act(Act::Copy(key.key == "x"), cx),
             (true, "v") if free => self.act(Act::Lay, cx),
             (true, "d") if free && self.mouse => self.act(Act::Twin, cx),
+            (true, "t") if free && self.mouse && !self.pen => self.act(Act::Mix, cx),
             (true, arrow @ ("left" | "right" | "up" | "down")) if self.cursor.is_some() => {
                 let to = ["home", "end", "top", "bottom"][["left", "right", "up", "down"].iter().position(|a| *a == arrow).unwrap_or(0)];
                 self.edit(to, key.modifiers.shift);
+            }
+            (true, "k" | "b")
+                if free && self.mouse && !(key.modifiers.shift || key.modifiers.alt || self.field() || self.tl.clips.is_empty()) =>
+            {
+                self.note = match self.prefs.said("split") {
+                    key if key.is_empty() => "split has no key: set one in Settings, Keyboard".into(),
+                    key => format!("split is {key}: change it in Settings, Keyboard"),
+                };
             }
             (true, _) => return cx.propagate(),
             (_, "escape") if self.cursor.is_some() && !self.rifts.is_empty() => (self.cursor, self.anchor) = (None, None),
@@ -332,6 +361,7 @@ impl Origami {
                 let top = self.under().len().saturating_sub(1);
                 self.layer = if k == "k" { self.layer + 1 } else { self.layer.saturating_sub(1) }.min(top);
                 (self.sel, self.unpicked) = (self.sel.filter(|_| self.motion || self.web), false);
+                self.whole = false;
             }
             "<" | ">" => self.act(Act::Shift(if k == "<" { -n / f } else { n / f }), cx),
             "space" => self.toggle(),
@@ -479,6 +509,42 @@ mod tests {
             [stamp(59.996), stamp(0.), stamp(61.5), stamp(3599.999)],
             ["1:00.00", "0:00.00", "1:01.50", "60:00.00"]
         );
+    }
+
+    // cmd+k and cmd+b, which split a clip in other editors, say which key does it here and change nothing; the note follows the
+    // key set in Settings, and there is none while typing or with an empty timeline
+    #[gpui::test]
+    fn old_split_keys_name_the_new_one(cx: &mut gpui::TestAppContext) {
+        let src = "stack(color('#203040').for(4))";
+        let (view, cx) = crate::tests::window(cx, "split-hint", src);
+        view.update_in(cx, |o, window, _| window.focus(&o.focus));
+        let mut said = |set: &dyn Fn(&mut Origami)| {
+            view.update(cx, |o, _| {
+                (o.t, o.mouse, o.cursor) = (2., true, None);
+                o.note.clear();
+                set(o);
+            });
+            ["cmd-k", "cmd-b"].map(|k| {
+                cx.simulate_keystrokes(k);
+                view.update(cx, |o, _| {
+                    assert!(o.lines == [src] && o.past.len() == 0);
+                    mem::take(&mut o.note)
+                })
+            })
+        };
+        assert_eq!(said(&|_| ()), ["split is S: change it in Settings, Keyboard"; 2]);
+        assert_eq!(said(&|o| o.cursor = Some((0, 3))), [""; 2]);
+        assert_eq!(said(&|o| o.finding = Some(String::new())), [""; 2]);
+        assert_eq!(
+            said(&|o| {
+                o.finding = None;
+                o.prefs.assign("split", "x");
+            }),
+            ["split is X: change it in Settings, Keyboard"; 2]
+        );
+        let unset = said(&|o| drop(o.prefs.keys.insert("split".into(), String::new())));
+        assert_eq!(unset, ["split has no key: set one in Settings, Keyboard"; 2]);
+        assert_eq!(said(&|o| o.tl = Default::default()), [""; 2]);
     }
 
     // escape closes whichever popup menu is open

@@ -4,6 +4,7 @@ use crate::{
     comment, crash,
     scene::{FOOT, LEAD, sink},
     shelf::Shelf,
+    tracks::pictured,
     view::{HEAD, RULER},
 };
 use gpui::{Context, Pixels, ScrollWheelEvent, Window, px};
@@ -70,6 +71,7 @@ pub enum Grab {
     Left,
     Right,
     Fade(bool, Pixels, (f64, f64)),
+    Volume(Pixels, f64),
 }
 
 impl Origami {
@@ -117,6 +119,7 @@ impl Origami {
         let _ = origami_lang::save(&list, listed(&self.recent));
         self.hoist(cx);
         self.unpile();
+        self.adjust = false;
         (self.script, self.mtime, self.t, self.dirty, self.clash) = (path, None, 0., false, false);
         self.rifts.clear();
         self.copied.clear();
@@ -204,6 +207,14 @@ impl Origami {
             self.many.clear();
         }
         self.mates = if grab == Grab::Move { self.party(c) } else { vec![c.clone()] };
+        let (y, tall) = (f32::from(window.mouse_position().y), f32::from(window.viewport_size().height));
+        let top = tall - 28. - self.dock + RULER - self.climb.0;
+        let band = self.rungs.iter().find(|r| r.0 == c.z && (r.1..r.2).contains(&(y - top)));
+        let (floor, high) = band.map_or((y + 28. * self.squash, 56. * self.squash), |r| (top + r.2, r.2 - r.1));
+        self.tracks.aim(None);
+        let on = self.tracks.on(&self.tl.clips, self.fps());
+        let lane = self.tl.clips.iter().position(|o| o.z == c.z).map(|i| on[i]);
+        self.hop = lane.map(|lane| (floor, high, lane));
         (self.drag, self.base, self.held) = (Some((grab, c.clone(), t, 0.)), self.lines.clone(), Some(self.tl.duration));
     }
 
@@ -250,7 +261,7 @@ impl Origami {
             Grab::Right if media => vec![("trim", trim(a, b + d))],
             Grab::Right => vec![("for", last(len + dt))],
             Grab::Left => vec![("for", last(len - dt)), ("shift", by)],
-            Grab::Fade(..) => vec![],
+            Grab::Fade(..) | Grab::Volume(..) => vec![],
         };
         if media && *grab == Grab::Left && !self.rides(c) {
             edits.push(match c.reverse {
@@ -302,7 +313,8 @@ impl Origami {
     pub fn drag_to(&mut self, x: Pixels, window: &Window) {
         let edge = f32::from(window.viewport_size().width) - self.side - 12.;
         let (past, x) = (f32::from(x) > edge, px(f32::from(x).min(edge + 12.)));
-        self.push = Some(x).filter(|_| past && self.drag.is_some());
+        let still = matches!(self.drag, None | Some((Grab::Volume(..), ..)));
+        self.push = Some(x).filter(|_| past && !still);
         if self.push.is_some() {
             self.held = Some(self.tl.duration);
         }
@@ -324,6 +336,12 @@ impl Origami {
             self.drag = Some((Grab::Fade(out, y, now), c, t0, moved));
             return;
         }
+        if let Grab::Volume(y, _) = grab {
+            let now = self.louder(&c, y, window);
+            let moved = (now != c.gain) as u8 as f64;
+            self.drag = Some((Grab::Volume(y, now), c, t0, moved));
+            return;
+        }
         let mut dt = if (t - t0).abs() < snap / 2. {
             0.
         } else {
@@ -339,6 +357,18 @@ impl Origami {
         }
         let all = if grab == Grab::Move { self.mates.clone() } else { vec![c.clone()] };
         let dt = all.iter().fold(dt, |dt, c| self.halt(&grab, c, dt));
+        let own = self.tl.clips.iter().find(|o| o.z == c.z && grab == Grab::Move && all.len() == 1);
+        let aim = own.zip(self.hop).and_then(|(own, (floor, high, lane))| {
+            let rows = ((floor - f32::from(window.mouse_position().y)) / high).floor() as isize;
+            let to = if pictured(own) { lane as isize + rows } else { 0 };
+            let held = Clip {
+                start: c.start + dt,
+                end: c.end + dt,
+                ..own.clone()
+            };
+            (rows != 0).then_some((held, to.max(0) as usize))
+        });
+        self.tracks.aim(aim.as_ref().map(|(c, to)| (c, *to)));
         if dt != was && !self.locked() {
             self.lines = self.base.clone();
             self.tow(&grab, &all, dt);
@@ -353,6 +383,9 @@ impl Origami {
             && self.lines != self.base
         {
             self.swell(Arc::make_mut(&mut tl), c, *out, *now);
+        }
+        if let Some((Grab::Volume(_, now), c, ..)) = &self.drag {
+            self.gains(Arc::make_mut(&mut tl), c, *now);
         }
         if let Some((Grab::Move, c, _, dt)) = &self.drag
             && self.lines != self.base
@@ -428,7 +461,10 @@ impl Origami {
             self.stash();
         }
         (self.scrubbing, self.pull, self.picking, self.turning, self.held, self.push) = (false, None, None, None, None, None);
-        (self.orbit, self.lasso) = (None, None);
+        (self.orbit, self.lasso, self.hand) = (None, None, None);
+        if self.before.take().is_some() {
+            self.rev += 1;
+        }
         let slip = self.slip.take();
         if let Some(entry) = slip.and_then(|s| s.tapped()) {
             self.entry = Some(entry);
@@ -445,20 +481,27 @@ impl Origami {
             Some(c) => drop(c.over.map(|from| self.bind(c.to, from))),
             None => {}
         }
-        let Some((_, c, _, dt)) = self.drag.take() else {
+        let rose = self.rise();
+        (self.hop, self.down) = (None, false);
+        let Some((grab, c, _, dt)) = self.drag.take() else {
             return;
         };
-        match dt == 0. {
-            true => {
-                self.sel = Some(c.z);
-                self.many.clear();
-                self.show(&c);
-            }
-            false if self.lines != self.base => {
-                self.past.push(mem::take(&mut self.base));
-                self.future.clear();
-            }
-            false => {}
+        if let Grab::Volume(_, now) = grab
+            && dt != 0.
+        {
+            return self.volume(&c, now);
+        }
+        if dt == 0. && rose.is_none() {
+            (self.sel, self.whole) = (Some(c.z), false);
+            self.many.clear();
+            return self.show(&c);
+        }
+        if grab == Grab::Move && self.many.is_empty() {
+            (self.sel, self.whole) = (Some(rose.unwrap_or(c.z)), false);
+        }
+        if self.lines != self.base {
+            self.past.push(mem::take(&mut self.base));
+            self.future.clear();
         }
     }
 
