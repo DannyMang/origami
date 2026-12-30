@@ -3,15 +3,15 @@ use crate::{
     feel::press,
     scene::stem,
     ship::hint,
-    view::{BLUE, DIM, LIFT, card},
+    view::{BLUE, DIM, FONT, LIFT, card},
 };
-use gpui::{Context, Div, MouseButton, Styled, Window, div, prelude::*, px, rgb, rgba};
+use gpui::{App, Context, Div, Font, FontStyle, FontWeight, MouseButton, Styled, Window, div, font, prelude::*, px, rgb, rgba};
 pub use origami_engine::DEFS;
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     fs, mem,
     path::{Path, PathBuf},
-    sync::LazyLock,
+    sync::{LazyLock, Mutex, PoisonError},
 };
 
 const SHOWN: usize = 8;
@@ -70,6 +70,24 @@ pub fn warm() {
 pub fn called(path: &str, face: u32) -> String {
     let named = INSTALLED.iter().filter(|f| f.1 == Path::new(path) && f.2 == face);
     named.map(|f| &f.0).min_by_key(|n| n.len()).cloned().unwrap_or(stem(path))
+}
+
+pub fn family(dir: &Path, name: &str, cx: &App) -> Font {
+    static SEEN: Mutex<BTreeMap<PathBuf, Font>> = Mutex::new(BTreeMap::new());
+    let mut seen = SEEN.lock().unwrap_or_else(PoisonError::into_inner);
+    let load = || {
+        let (path, family, weight, slant) = origami_lang::lineage(dir, name)?;
+        if path.starts_with(dir) {
+            let _ = cx.text_system().add_fonts(vec![fs::read(path).ok()?.into()]);
+        }
+        let style = if slant { FontStyle::Italic } else { FontStyle::Normal };
+        Some(Font {
+            weight: FontWeight(weight as f32),
+            style,
+            ..font(family)
+        })
+    };
+    seen.entry(dir.join(name)).or_insert_with(|| load().unwrap_or(font(FONT))).clone()
 }
 
 fn premiere() -> Vec<String> {

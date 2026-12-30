@@ -415,6 +415,7 @@ impl Origami {
         self.caret = self.anchor.or(self.cursor);
         (self.cursor, self.anchor) = (None, None);
         self.kept = self.knobbed.take();
+        self.wiped = self.paint.take();
         self.offers.1.clear();
         self.shut = mem::take(&mut self.menu);
         self.note.clear();
@@ -1696,7 +1697,8 @@ impl Render for Origami {
                 this.down = e.button == MouseButton::Left;
                 this.pinned();
                 this.lull();
-                this.later.retain(|act| matches!(act, Act::Adjust(..) | Act::Frame(..)));
+                this.later
+                    .retain(|act| matches!(act, Act::Adjust(..) | Act::Face(..) | Act::Frame(..)));
                 (this.press, this.media.held, this.spent) = (None, false, false);
                 this.stir = Instant::now();
                 cx.notify();

@@ -13,7 +13,7 @@ fn units(s: &str) -> usize {
 
 impl Origami {
     pub fn sifting(&self) -> bool {
-        ["font", "control"].contains(&self.menu)
+        ["font", "control", "face"].contains(&self.menu)
     }
 
     pub fn field(&self) -> bool {
