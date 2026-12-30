@@ -206,7 +206,7 @@ impl Origami {
         let Some(p) = self.peek.take() else { return };
         self.brood.card = false;
         if let Some(image) = p.image {
-            cx.drop_image(image, None);
+            crate::shed(image, cx);
         }
         self.scout = Arc::default();
         self.room(cx);

@@ -136,7 +136,7 @@ impl Origami {
         (self.tl, self.rev, self.shown, self.boot) = (Arc::default(), self.rev + 1, None, Some((Instant::now(), false)));
         self.walls.clear();
         if let Some(old) = self.image.take() {
-            cx.drop_image(old, None);
+            crate::shed(old, cx);
         }
         if self.shelf.as_ref().is_none_or(|s| !s.holds(&self.script)) {
             let old = self.shelf.replace(Arc::new(Shelf::new(&self.script)));
