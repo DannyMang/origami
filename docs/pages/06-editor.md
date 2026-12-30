@@ -196,7 +196,7 @@ The Adjust tab beside Assets changes the outlined clip: the one you clicked, or 
 | Backwards | `reverse` |
 | Exposure, Contrast, Saturation, Temperature, Tint | the [colour](color.html) method of that name |
 
-- Click a number to type one, then press Enter. A typed volume, speed, position, scale, rotation, width, height or corner may go past the ends of the slider, but a speed has to be above 0. What is not a plain number, such as `-12 dB`, is not taken. Double-click a slider to put it back to its default, which takes the method out of the script.
+- Click a number to type one, then press Enter. A typed volume, speed, position, scale, rotation, width, height or corner may go past the ends of the slider, but a speed has to be above 0. What is not a plain number, such as `-12 dB`, is not taken. Double-click a slider to put it back to its default, which takes the method out of the script. Width and height have no default, so a double-click leaves them as they are.
 - One drag is one undo step.
 - The length at the top is the clip's own, from cut to cut. Beside a [dissolve](#dissolve-two-clips) the timeline draws the clip longer, as it plays on for half the dissolve.
 - Making a clip faster or slower moves no other clip in a `stack`, so a faster clip leaves a hole after it. See [Close gaps](#close-gaps).

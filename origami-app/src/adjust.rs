@@ -2003,6 +2003,12 @@ mod tests {
                 "plain number",
             ),
             (
+                "cat(\n  video(\"v.mp4\").rotate(10),\n).rotate(20)",
+                "rotate",
+                "adjust-rotate-held",
+                "somewhere else",
+            ),
+            (
                 "cat(\n  video(\"v.mp4\").scale(2),\n).scale(0)",
                 "grow",
                 "adjust-grow-held",
@@ -2284,6 +2290,7 @@ mod tests {
                 cx.simulate_mouse_move(from + to, MouseButton::Left, Modifiers::default());
                 settle(&view, cx);
             }
+            assert_eq!(said(&view, cx).0.matches("#00ff00").count(), 2);
             cx.simulate_mouse_up(from + point(px(234.), px(0.)), MouseButton::Left, Modifiers::default());
             rest(&view, cx);
         };
@@ -2364,7 +2371,7 @@ mod tests {
     #[gpui::test]
     fn rectangles_change_shape(cx: &mut TestAppContext) {
         let (view, cx) = open(cx, "shape", "color(\"#000\").for(1)");
-        let head = "settings({ size: [1920, 1080] })\nconst w = 50\n";
+        let head = "settings({ size: [1920, 1080] })\nconst w = 50, width = 50, height = 50\n";
         for (code, z, key, want, new) in [
             (
                 "stack(rect(9, 8).for(1), rect(40, 30).for(1))",
@@ -2411,14 +2418,17 @@ mod tests {
                 "" => assert!(text == src && steps == 0 && note.contains("plain number"), "{note}"),
                 new => assert_eq!((text, steps, note), (format!("{head}{new}"), 1, String::new())),
             }
-            view.update(cx, |o, _| o.dictate(o.holding(), vec![(n("width"), None), (n("height"), None)]));
-            assert!(said(&view, cx).0 == if new.is_empty() { src } else { format!("{head}{new}") });
+            let text = said(&view, cx).0;
+            for key in ["width", "height"] {
+                view.update(cx, |o, _| o.dictate(o.holding(), vec![(n(key), None)]));
+                assert_eq!(said(&view, cx).0, text);
+            }
         }
-        let src = format!("{head}stack(\n  rect(400, 200).for(1),\n)");
+        let src = format!("{head}stack(\n  rect(400, 120).for(1),\n)");
         for (track, part, new) in [
-            ("adjust-width", 0.25, "rect(880, 200)"),
-            ("adjust-height", 0.25, "rect(400, 470)"),
-            ("adjust-radius", 0.25, "rect(400, 200, { radius: 25 })"),
+            ("adjust-width", 0.25, "rect(880, 120)"),
+            ("adjust-height", 0.25, "rect(400, 390)"),
+            ("adjust-radius", 0.25, "rect(400, 120, { radius: 15 })"),
         ] {
             reset(&view, cx, &src, &[0]);
             drag(&view, cx, track, &[0.1, part]);
