@@ -1,7 +1,7 @@
 use crate::{
     Origami, agent, crash,
     feel::{ENTER, Hit, Moved, SLIDE, calm, chip, dull, enter, group, knob, mix, press},
-    keys::{named, type_into},
+    keys::{named, pressed, type_into},
     menu, plug,
     prefs::{COMMANDS, Prefs, TAKEN, caps, chord, chorded, file},
     pulse,
@@ -290,7 +290,7 @@ impl Origami {
         page.said = "";
         if let Some(id) = page.hearing {
             let wants = COMMANDS.iter().any(|c| c.0 == id && chorded(c.3));
-            let new = if wants { chord(key) } else { k.clone() };
+            let new = if wants { chord(key) } else { pressed(key) };
             match k.as_str() {
                 "escape" => page.hearing = None,
                 _ if wants && !key.modifiers.platform => page.said = "hold \u{2318} with it",
@@ -366,6 +366,7 @@ impl Origami {
             window: self.prefs.window,
             spot: self.prefs.spot,
             side: self.prefs.side,
+            panel: self.prefs.panel,
             dock: self.prefs.dock,
             ..Default::default()
         };

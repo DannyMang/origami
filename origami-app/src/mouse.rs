@@ -120,6 +120,7 @@ impl Origami {
         (self.script, self.mtime, self.t, self.dirty, self.clash) = (path, None, 0., false, false);
         self.rifts.clear();
         self.copied.clear();
+        self.later.clear();
         self.falling.clear();
         self.loose.clear();
         (self.unpicked, self.ours) = (false, None);
@@ -160,6 +161,7 @@ impl Origami {
     }
 
     pub fn reset(&mut self) {
+        self.untuck();
         (self.side, self.dock, self.prefs.font) = (520., 214., 13.);
         self.prefs.save();
         (self.zoom, self.pan) = (1., 0.);
@@ -198,10 +200,14 @@ impl Origami {
             _ if c.end - t < edge => Grab::Right,
             _ => Grab::Move,
         };
+        if !self.many.contains(&c.z) {
+            self.many.clear();
+        }
+        self.mates = if grab == Grab::Move { self.party(c) } else { vec![c.clone()] };
         (self.drag, self.base, self.held) = (Some((grab, c.clone(), t, 0.)), self.lines.clone(), Some(self.tl.duration));
     }
 
-    fn halt(&self, grab: &Grab, c: &Clip, dt: f64) -> f64 {
+    pub fn halt(&self, grab: &Grab, c: &Clip, dt: f64) -> f64 {
         let first = self.copies(c).iter().map(|o| o.start).fold(c.start, f64::min);
         match grab {
             Grab::Right => dt,
@@ -260,8 +266,32 @@ impl Origami {
         self.retime(c, if *grab == Grab::Move { "move" } else { "trim" }, &edits);
     }
 
+    pub fn tow(&mut self, grab: &Grab, all: &[Clip], dt: f64) {
+        if let [c] = all {
+            return self.reshape(grab, c, dt);
+        }
+        if dt == 0. {
+            return;
+        }
+        let from = self.lines.clone();
+        for c in all {
+            let was = self.lines.clone();
+            self.note.clear();
+            self.reshape(grab, c, dt);
+            if self.lines == was {
+                let why = match self.note.is_empty() {
+                    true => format!("{} cannot be moved, edit the script to move it", c.name()),
+                    false => mem::take(&mut self.note),
+                };
+                self.note = format!("{why} \u{b7} nothing moved");
+                return self.lines = from;
+            }
+        }
+    }
+
     pub fn stops(&self, held: Option<u32>) -> Vec<f64> {
-        let edges = self.tl.clips.iter().filter(|c| Some(c.z) != held).flat_map(|c| [c.start, c.end]);
+        let moved = |c: &&Clip| held.is_some_and(|z| c.z == z || self.mates.iter().any(|m| m.z == c.z));
+        let edges = self.tl.clips.iter().filter(|c| !moved(c)).flat_map(|c| [c.start, c.end]);
         let mut all: Vec<f64> = edges.chain([0.]).collect();
         if all.iter().all(|e| (e - self.t).abs() * self.fps() > 1.01) {
             all.push(self.t);
@@ -307,10 +337,11 @@ impl Origami {
                 .min_by(|a, b| (a - dt).abs().total_cmp(&(b - dt).abs()));
             dt = near.filter(|n| (n - dt).abs() < snap).unwrap_or(dt);
         }
-        let dt = self.halt(&grab, &c, dt);
+        let all = if grab == Grab::Move { self.mates.clone() } else { vec![c.clone()] };
+        let dt = all.iter().fold(dt, |dt, c| self.halt(&grab, c, dt));
         if dt != was && !self.locked() {
             self.lines = self.base.clone();
-            self.reshape(&grab, &c, dt);
+            self.tow(&grab, &all, dt);
             self.store();
         }
         self.drag = Some((grab, c, t0, dt));
@@ -332,7 +363,11 @@ impl Origami {
                 .map(|o| c.start + dt - o.start)
             && by != 0.
         {
-            for o in Arc::make_mut(&mut tl).clips.iter_mut().filter(|o| o.z == c.z) {
+            for o in Arc::make_mut(&mut tl)
+                .clips
+                .iter_mut()
+                .filter(|o| o.z == c.z || self.mates.iter().any(|m| m.z == o.z))
+            {
                 (o.start, o.end) = (o.start + by, o.end + by);
             }
         }
@@ -347,9 +382,32 @@ impl Origami {
         }
     }
 
+    pub fn untuck(&mut self) {
+        if !mem::replace(&mut self.prefs.panel, true) {
+            (self.side, self.left) = (self.prefs.side, 0.);
+        }
+    }
+
+    pub fn tuck(&mut self, cx: &mut Context<Self>) {
+        if !self.prefs.panel {
+            return self.untuck();
+        }
+        self.lull();
+        if self.clash {
+            return self.note = "the file changed on disk: choose what to keep, above the code".into();
+        }
+        self.blink(cx);
+        (self.finding, self.seeker, self.away, self.saves, self.hover) = (None, None, false, None, None);
+        (self.prefs.panel, self.prefs.side, self.side) = (false, self.side, 0.);
+    }
+
     pub fn settle(&mut self, window: &Window) {
+        if self.clash || self.cursor.is_some() || self.finding.is_some() || self.saves.is_some() {
+            self.untuck();
+        }
         let (w, h) = (f32::from(window.viewport_size().width), f32::from(window.viewport_size().height));
-        (self.side, self.dock) = (pane(self.side, w - 420., 260.), pane(self.dock, h - 260., 70.));
+        self.dock = pane(self.dock, h - 260., 70.);
+        self.side = if self.prefs.panel { pane(self.side, w - 420., 260.) } else { 0. };
         self.fit = ((h - self.head() - 28.) / self.row()).max(1.) as usize;
         self.lift = sink(self.lift, self.tall(), self.dock - RULER - FOOT);
         self.roll(0.);
@@ -370,7 +428,7 @@ impl Origami {
             self.stash();
         }
         (self.scrubbing, self.pull, self.picking, self.turning, self.held, self.push) = (false, None, None, None, None, None);
-        self.orbit = None;
+        (self.orbit, self.lasso) = (None, None);
         let slip = self.slip.take();
         if let Some(entry) = slip.and_then(|s| s.tapped()) {
             self.entry = Some(entry);
@@ -393,6 +451,7 @@ impl Origami {
         match dt == 0. {
             true => {
                 self.sel = Some(c.z);
+                self.many.clear();
                 self.show(&c);
             }
             false if self.lines != self.base => {
@@ -927,7 +986,7 @@ mod tests {
         });
     }
 
-    // a click on empty timeline space drops the selection, so delete removes nothing until a clip is clicked or the playhead
+    // a click on empty timeline space drops the selection, so delete removes no clip until one is clicked or the playhead
     // moves; splitting still cuts at the playhead, and a double click there still moves the playhead
     #[gpui::test]
     fn empty_space_drops_the_selection(cx: &mut gpui::TestAppContext) {
@@ -952,8 +1011,9 @@ mod tests {
             cx.simulate_mouse_up(position, button, Default::default());
             view.update(cx, |o, _| (o.sel, o.focused().map(|c| c.label.clone()), o.t))
         };
-        let (b, gap, below) = (spot(5., 28.), spot(3., 28.), spot(3., 100.));
-        for empty in [gap, below] {
+        let (b, gap) = (spot(5., 28.), spot(3., 28.));
+        for t in [3., 1.] {
+            let empty = spot(t, 100.);
             assert_eq!(press(cx, b, 1), (Some(1), Some("b".into()), 1.));
             assert_eq!(press(cx, empty, 1), (None, None, 1.));
             cx.simulate_keystrokes("delete");

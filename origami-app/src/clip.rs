@@ -4,6 +4,7 @@ use crate::{
     feel::{ENTER, enter},
     fold::depth,
     keys::{secs, stamp},
+    later::Act,
     mouse::down,
     pen::onset,
     site::{amend, blank, kind, outer, word},
@@ -15,6 +16,7 @@ use origami_engine::{Preview, footprint, opens};
 pub use origami_engine::{between, cut};
 use origami_lang::{Clip, Kind};
 use std::{
+    cmp::Reverse,
     ops::Range,
     path::{Path, PathBuf},
 };
@@ -155,6 +157,31 @@ pub fn put(lines: &mut Vec<String>, (rows, span): &Spot, items: Vec<Vec<String>>
     }
 }
 
+fn merged(mut spots: Vec<Spot>) -> Vec<Spot> {
+    spots.sort_by_key(|(rows, span)| Reverse((rows.start, span.as_ref().map_or(0, |s| s.start))));
+    let mut out: Vec<Spot> = vec![];
+    for (rows, span) in spots {
+        let apart = |(r, s): &Spot| match (s, &span) {
+            (Some(s), Some(span)) if *r == rows => span.end <= s.start,
+            _ => rows.end <= r.start,
+        };
+        match out.last_mut().filter(|last| !apart(last)) {
+            Some((r, s)) => {
+                *s = s.take().zip(span).map(|(s, span)| span.start..s.end.max(span.end));
+                *r = rows.start..r.end.max(rows.end);
+            }
+            None => out.push((rows, span)),
+        }
+    }
+    out
+}
+
+fn apart(all: &[(Clip, Spot, String)]) -> Vec<(f64, String)> {
+    let first = all.iter().map(|a| a.0.start).fold(f64::MAX, f64::min);
+    let by = |c: &Clip| ((c.start - first) * 1e3).round() / 1e3;
+    all.iter().map(|(c, _, item)| (by(c), item.clone())).collect()
+}
+
 fn places(v: f64) -> usize {
     (3..9)
         .find(|d| ((v * 10f64.powi(*d)).round() / 10f64.powi(*d) - v).abs() < 1e-9)
@@ -224,6 +251,10 @@ impl Origami {
             self.note = format!("click a clip to {verb} it");
             return None;
         };
+        if self.behind() {
+            self.note = self.unread(verb);
+            return None;
+        }
         self.used(c, verb)
     }
 
@@ -396,9 +427,10 @@ impl Origami {
             }
             put(&mut this.lines, &spot, vec![split(&first), split(&next)]);
         });
-        if verb == "split" && self.lines != was {
+        if self.lines != was {
             let half = Clip {
                 start: c.start + by,
+                end: c.end + if verb == "split" { 0. } else { by },
                 ..c.clone()
             };
             self.follow = Some((self.sel, half.clone()));
@@ -453,28 +485,58 @@ impl Origami {
     }
 
     pub fn twin(&mut self) {
+        if self.several().len() > 1 {
+            let Some(all) = self.usages("duplicate").filter(|_| !self.locked()) else {
+                return;
+            };
+            let end = all.iter().map(|a| a.0.end).fold(0., f64::max);
+            return self.strew(apart(&all), end, "duplicated");
+        }
+        let unread = self.follow.as_ref().is_some_and(|f| self.like(&f.1) == f.1.z);
+        if unread && self.cuts.last().is_some_and(|cut| cut[1].0 == self.lines) {
+            return self.note = "the script is still being read, duplicate again in a moment".into();
+        }
         if let Some((c, spot, _)) = self.usage("duplicate") {
             self.echo(&c, spot, c.end - c.start, "duplicate", |_, _| {});
         }
     }
 
-    pub fn remove(&mut self, c: &Clip, spot: Spot, cx: &mut Context<Self>) {
-        let (was, mut lines, name) = (self.lines.clone(), self.lines.clone(), c.name());
-        for spot in if c.video { joined(&lines, spot) } else { vec![spot] } {
+    pub fn pared(&self, all: &[(Clip, Spot)]) -> Vec<String> {
+        let mut lines = self.lines.clone();
+        let spots = all.iter().flat_map(|(c, spot)| match c.video {
+            true => joined(&self.lines, spot.clone()),
+            false => vec![spot.clone()],
+        });
+        for spot in merged(spots.collect()) {
             let bare = last(&lines, 0) == Some(spot.0.start) && depth(&String::from_utf8_lossy(&blank(&self.before(&spot)))) == 0;
             let left = if bare { vec![vec!["stack()".into()]] } else { vec![] };
             put(&mut lines, &spot, left);
         }
+        lines
+    }
+
+    pub fn remove(&mut self, all: Vec<(Clip, Spot)>, cx: &mut Context<Self>) {
+        if all.len() > 1 || self.banded() {
+            (self.sel, self.unpicked) = (None, true);
+        }
+        self.many.clear();
+        let (was, lines) = (self.lines.clone(), self.pared(&all));
+        let (stays, it) = match &all[..] {
+            [one] => (format!("{} stays", one.0.name()), "it"),
+            all => (format!("{} clips stay", all.len()), "them"),
+        };
         if self.tl.clips.iter().all(|c| c.dissolves.is_empty()) {
             return self.change(|this| this.lines = lines);
         }
         let (script, src) = (self.script.clone(), lines.join("\n"));
         let stops = async move { origami_lang::peek(&script, &src, footprint).err() };
+        self.checks += 1;
         Self::job(cx, stops, move |this, stops, cx| {
+            this.checks -= 1;
             match stops.map(|e| e.to_string()).filter(|e| e.contains("dissolve")) {
                 _ if this.lines == lines => {}
-                _ if this.lines != was => this.note = format!("{name} stays, the script changed meanwhile"),
-                Some(why) => this.note = format!("{name} stays, the script would stop without it: {why}"),
+                _ if this.lines != was => this.note = format!("{stays}, the script changed meanwhile"),
+                Some(why) => this.note = format!("{stays}, the script would stop without {it}: {why}"),
                 None => this.change(|this| this.lines = lines),
             }
             cx.notify();
@@ -483,14 +545,20 @@ impl Origami {
 
     pub fn copy(&mut self, cut: bool, cx: &mut Context<Self>) {
         let verb = if cut { "cut" } else { "copy" };
-        let Some((c, spot, item)) = self.usage(verb) else {
+        let Some(all) = self.usages(verb) else {
             return self.copied.clear();
         };
-        let packed = packed(&self.lines, &item, self.script.parent().unwrap_or(Path::new("")));
-        cx.write_to_clipboard(ClipboardItem::new_string_with_json_metadata(item.clone(), (&self.script, packed)));
-        (self.note, self.copied) = (format!("copied {}", brief(&item)), item);
+        let (items, dir) = (apart(&all), self.script.parent().unwrap_or(Path::new("")));
+        let packed: Result<Vec<_>, String> = items.iter().map(|(by, item)| Ok((*by, packed(&self.lines, item, dir)?))).collect();
+        let text = items.iter().map(|i| i.1.as_str()).collect::<Vec<_>>().join("\n");
+        cx.write_to_clipboard(ClipboardItem::new_string_with_json_metadata(text, (&self.script, packed)));
+        self.note = match &items[..] {
+            [one] => format!("copied {}", brief(&one.1)),
+            all => format!("copied {} clips", all.len()),
+        };
+        self.copied = items;
         if cut {
-            self.remove(&c, spot, cx);
+            self.remove(all.into_iter().map(|(c, spot, _)| (c, spot)).collect(), cx);
         }
     }
 
@@ -499,35 +567,56 @@ impl Origami {
             return;
         }
         let held = cx.read_from_clipboard().and_then(|i| serde_json::from_str(i.metadata()?).ok());
-        let copied = match held.filter(|(from, _): &(PathBuf, Result<String, String>)| *from != self.script) {
+        type Held = (PathBuf, Result<Vec<(f64, String)>, String>);
+        let copied = match held.filter(|(from, _): &Held| *from != self.script) {
             Some((_, Err(why))) => return self.note = why,
-            Some((_, Ok(item))) => {
+            Some((_, Ok(items))) => {
                 let dir = self.script.parent().unwrap_or(Path::new("")).to_string_lossy();
-                item.replace(&format!("\"{dir}/"), "\"")
+                let local = |(by, item): (f64, String)| (by, item.replace(&format!("\"{dir}/"), "\""));
+                items.into_iter().map(local).collect()
             }
             None if self.copied.is_empty() => return self.note = "nothing copied yet: select a clip and press cmd+c".into(),
             None => {
-                let name: String = self.copied.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
-                if !self.copied[name.len()..].starts_with('(') && !self.lines.iter().any(|l| named(l) == Some(&name)) {
+                let lost = self.copied.iter().find_map(|(_, item)| {
+                    let name: String = item.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+                    let gone = !item[name.len()..].starts_with('(') && !self.lines.iter().any(|l| named(l) == Some(&name));
+                    gone.then_some(name)
+                });
+                if let Some(name) = lost {
                     return self.note = format!("{name} is no longer defined in the script, nothing pasted");
                 }
                 self.copied.clone()
             }
         };
-        let (mut item, mut row) = (copied, 0);
-        for op in ["at", "shift"] {
-            while outer(&item, op).is_some() {
-                amend(&mut item, op, |_| String::new());
+        let at = Some(self.tail()).filter(|t| *t > self.t).unwrap_or(onset(self.t));
+        self.strew(copied, at, "pasted");
+    }
+
+    fn strew(&mut self, items: Vec<(f64, String)>, at: f64, verb: &str) {
+        let timed = |(by, mut item): (f64, String)| {
+            for op in ["at", "shift"] {
+                while outer(&item, op).is_some() {
+                    amend(&mut item, op, |_| String::new());
+                }
             }
-        }
-        amend(&mut item, "at", |_| onset(self.t).to_string());
+            amend(&mut item, "at", |_| short(at + by));
+            item
+        };
+        let (items, mut row): (Vec<String>, _) = (items.into_iter().map(timed).collect(), 0);
         self.change(|this| {
-            row = placed(&mut this.lines, 0, &item, &["stack("]);
+            for item in &items {
+                row = placed(&mut this.lines, 0, item, &["stack("]);
+            }
             this.lines = split(&this.lines.join("\n"));
         });
-        self.sel = Some(self.tl.clips.len() as u32);
+        let first = self.tl.clips.len() as u32;
+        self.many = (first..first + items.len() as u32).collect();
+        self.sel = self.many.last().copied();
         self.reveal(row);
-        self.note = format!("pasted {}", brief(&item));
+        self.note = match &items[..] {
+            [one] => format!("{verb} {}", brief(one)),
+            all => format!("{verb} {} clips", all.len()),
+        };
     }
 
     pub fn actions(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -543,13 +632,16 @@ impl Origami {
         let within = c.start < self.t && self.t < c.end && matches!(c.kind, Kind::Video | Kind::Sound);
         let whole = !within && self.part(c).is_none();
         let items = vec![
-            row("Split at playhead", "S", whole.then_some(DIM), cx, |t, _| t.split()),
-            row("Cut", "\u{2318}X", None, cx, |t, cx| t.copy(true, cx)),
-            row("Copy", "\u{2318}C", None, cx, |t, cx| t.copy(false, cx)),
-            row("Paste at playhead", "\u{2318}V", None, cx, |t, cx| t.lay(cx)),
-            row("Duplicate", "\u{2318}D", None, cx, |t, _| t.twin()),
+            row("Split at playhead", "S", whole.then_some(DIM), cx, |t, cx| t.act(Act::Split, cx)),
+            row("Cut", "\u{2318}X", None, cx, |t, cx| t.act(Act::Copy(true), cx)),
+            row("Copy", "\u{2318}C", None, cx, |t, cx| t.act(Act::Copy(false), cx)),
+            row("Paste at playhead", "\u{2318}V", None, cx, |t, cx| t.act(Act::Lay, cx)),
+            row("Duplicate", "\u{2318}D", None, cx, |t, cx| t.act(Act::Twin, cx)),
             div().id("rule").h(px(1.)).my_1().bg(rgb(BORDER)),
-            row("Delete", "\u{232b}", Some(RED), cx, |t, cx| t.delete(cx)),
+            row("Delete", "\u{232b}", Some(RED), cx, |t, cx| t.act(Act::Delete, cx)),
+            row("Delete and close gap", "\u{21e7}\u{232b}", Some(RED), cx, |t, cx| {
+                t.act(Act::Excise, cx)
+            }),
         ];
         let (w, h) = (f32::from(window.viewport_size().width), f32::from(window.viewport_size().height));
         let (x, y) = (f32::from(self.pin.x).min(w - 228.), f32::from(self.pin.y));
@@ -610,6 +702,15 @@ mod tests {
             "lay" => o.lay(cx),
             _ => o.delete(cx),
         }
+    }
+
+    // clips removed together take each shared line or stretch of a line out once, last one first
+    #[test]
+    fn removals_join() {
+        let rows = vec![(2..3, None), (3..4, None), (4..5, None), (3..4, None), (7..8, Some(4..9))];
+        assert_eq!(merged(rows), [(7..8, Some(4..9)), (4..5, None), (3..4, None), (2..3, None)]);
+        let spans = vec![(1..2, Some(4..20)), (1..2, Some(30..40)), (1..2, Some(10..28))];
+        assert_eq!(merged(spans), [(1..2, Some(30..40)), (1..2, Some(4..28))]);
     }
 
     // a clip copied in one window pastes in another with the values and files it names, and one that needs more of its
@@ -728,7 +829,7 @@ mod tests {
     fn conflicts_refuse_new_clips(cx: &mut TestAppContext) {
         let (view, cx) = crate::tests::window(cx, "clip-rift", "color(\"#000\").for(1)");
         view.update(cx, |o, cx| {
-            (o.rifts, o.clash, o.copied) = (vec![(0, 1, 0)], true, "text(\"a\")".into());
+            (o.rifts, o.clash, o.copied) = (vec![(0, 1, 0)], true, vec![(0., "text(\"a\")".into())]);
             let adds: [fn(&mut Origami, &mut Context<Origami>); 2] = [Origami::lay, |o, _| o.land(&["a.srt"], 0., &[])];
             for add in adds {
                 o.note.clear();
@@ -808,7 +909,7 @@ mod tests {
         assert_eq!(got.1, [(0., 4.), (1., 7.), (2., 5.), (2.5, 6.5)]);
         assert_eq!(
             view.update(cx, |o, _| (o.copied.clone(), o.sel)),
-            ("v.trim(4, 8).exposure(0.3)".into(), Some(3))
+            (vec![(0., "v.trim(4, 8).exposure(0.3)".into())], Some(3))
         );
         assert_eq!(
             cx.read_from_clipboard().and_then(|i| i.text()).unwrap(),
@@ -1065,7 +1166,7 @@ mod tests {
             assert_eq!((got.0.as_str(), got.2), (want, 1), "{verb} {z}");
             assert!(!got.3.contains(more), "{}", got.3);
         }
-        assert_eq!(view.update(cx, |o, _| o.copied.clone()), "a.trim(0, 2).at(1)");
+        assert_eq!(view.update(cx, |o, _| o.copied.clone()), [(0., "a.trim(0, 2).at(1)".into())]);
         let song = "stack(stack(v).for(8), a.at(1))";
         let got = run(cx, song, &[("split", 1, 3.)]);
         let halves = "stack(stack(v).for(8), a.at(1).trim(0.000, 2.000), a.at(3).trim(2.000, 10.000))";
@@ -1136,7 +1237,7 @@ mod tests {
         );
         view.update(cx, |o, _| o.copied.clear());
         same(run(cx, SRC, &[("lay", 0, 1.)]), SRC, "nothing copied yet");
-        view.update(cx, |o, _| o.copied = "voice_9.at(1)".into());
+        view.update(cx, |o, _| o.copied = vec![(0., "voice_9.at(1)".into())]);
         same(
             run(cx, SRC, &[("lay", 0, 1.)]),
             SRC,
@@ -1160,7 +1261,7 @@ mod tests {
         let run = |cx: &mut VisualTestContext, src: &str, steps: &[(&str, u32, f64)]| {
             view.update(cx, |o, _| {
                 (o.lines, o.past) = (src.lines().map(String::from).collect(), Default::default());
-                o.copied = "color(\"#000\")".into();
+                o.copied = vec![(0., "color(\"#000\")".into())];
             });
             for (verb, z, t) in steps {
                 sync(&view, cx);
@@ -1354,6 +1455,7 @@ mod tests {
             (all.clone(), 0),
             (all.replace(".for(3),\n", ".for(3),\n  v.trim(0, 4).at(2),\n"), 1),
             (all.replace("v.trim(0, 4),", "v.trim(0, 4),\n    v.trim(0, 4),"), 1),
+            (cut.clone(), 1),
             (cut, 1),
         ];
 
@@ -1388,11 +1490,11 @@ mod tests {
 
         for (i, want) in wants.iter().enumerate() {
             twice(cx);
-            let y = if i < 5 { 26. * i as f32 - 157. } else { -18. };
+            let y = if i < 5 { 26. * i as f32 - 183. } else { 26. * i as f32 - 174. };
             click(cx, point(first.x + px(30.), first.y + px(y)), 1);
             assert_eq!(state(cx), (want.0.clone(), want.1, ""), "item {i}");
             if i == 1 || i == 2 {
-                assert_eq!(view.update(cx, |o, _| o.copied.clone()), "v.trim(0, 4)");
+                assert_eq!(view.update(cx, |o, _| o.copied.clone()), [(0., "v.trim(0, 4)".into())]);
                 assert_eq!(cx.read_from_clipboard().and_then(|i| i.text()).unwrap(), "v.trim(0, 4)");
             }
             if i == 1 {
@@ -1435,7 +1537,7 @@ mod tests {
         assert_eq!(cx.read_from_clipboard().and_then(|i| i.text()).unwrap(), "trim");
         assert_eq!(
             view.update(cx, |o, _| (o.lines.clone(), o.copied.clone())),
-            (lines.clone(), "v.trim(0, 4)".into())
+            (lines.clone(), vec![(0., "v.trim(0, 4)".into())])
         );
         cx.simulate_keystrokes("cmd-x");
         assert_eq!(view.update(cx, |o, _| o.lines[4].clone()), "    v.(0, 4),");

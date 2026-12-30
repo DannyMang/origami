@@ -1,6 +1,7 @@
 use crate::{
     Origami,
     feel::{calm, out},
+    later::Act,
     menu::place,
     pen::onset,
 };
@@ -192,6 +193,9 @@ impl Origami {
     }
 
     pub fn undo(&mut self) {
+        if self.queued() {
+            return self.park(Act::Undo);
+        }
         match self.falling.pop() {
             Some(_) => self.note = "the dropped files were not added".into(),
             None => self.unwind(),
@@ -220,6 +224,7 @@ impl Origami {
     }
 
     pub fn redo(&mut self) {
+        self.later.clear();
         if self.rifts.is_empty()
             && let Some(lines) = self.future.pop()
         {
@@ -488,8 +493,11 @@ impl Origami {
         if self.cull() {
             return;
         }
-        if let Some((c, spot, _)) = self.usage("remove") {
-            self.remove(&c, spot, cx);
+        if let Some(gap) = self.gap() {
+            return self.close_gap(gap, cx);
+        }
+        if let Some(all) = self.usages("remove") {
+            self.remove(all.into_iter().map(|(c, spot, _)| (c, spot)).collect(), cx);
         }
     }
 }

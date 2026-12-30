@@ -1,8 +1,8 @@
 # Editor
 
-The Origami window shows the picture at the top left, the timeline under it and your script on the right. A change on the picture or the timeline rewrites the script, and a saved change to the script redraws the picture.
+The Origami window shows the picture at the top left, the timeline under it and your script on the right. A change on the picture or the timeline rewrites the script, and a saved change to the script redraws the picture. To put the script away, click the button left of the gear at the top right: see [Layout](shortcuts-and-settings.html#layout).
 
-1. Press cmd+n, type a name and press Enter. A new project opens with a white picture 5 seconds long.
+1. Press cmd+n, type a name and press Enter. A new project opens with an empty timeline and a black frame where the picture will be. The line in the frame, which says how to begin, is never part of the video.
 2. Drag a video from Finder onto the timeline.
 3. Press Space to play.
 4. Press cmd+shift+e, then Enter, to export.
@@ -44,13 +44,14 @@ Press `f`, click the corner icon above the preview, or pick View › Full-screen
 
 ## Timeline
 
-The Timeline tab shows every clip as a bar: pictures in the lanes above, sound below. A video with sound has a bar in both. Clips that follow each other share a lane, and a clip stays in its lane while you edit others. The [Motion](motion.html#motion-tab) and [Graph](motion.html#graph-tab) tabs beside it show how clips are animated.
+The Timeline tab shows every clip as a bar: pictures in the lanes above, sound below. A video with sound has a bar in both. Clips that follow each other share a lane, and a clip stays in its lane while you edit others. Of two videos or images shown at once, the one on top is in the higher lane. The [Motion](motion.html#motion-tab) and [Graph](motion.html#graph-tab) tabs beside it show how clips are animated.
 
 | To | Do this | Written in the script |
 |---|---|---|
 | Move the playhead | drag the ruler, or double-click empty space | |
 | Select a clip | click it | |
-| Move a clip | drag it | `.shift(...)` |
+| Select several clips | shift+click each one, or drag a box from an empty part of the timeline | |
+| Move a clip | drag it. With several selected, drag any one of them | `.shift(...)` |
 | Trim a clip | drag an edge | `.trim(...)` on a video or sound, `.for(...)` on anything else, and `.shift(...)` when the left edge moves a clip in a `stack` |
 | Fade a clip in or out | point at it and drag the dot in its bottom corner inwards | `.fade(...)` |
 | Change a fade | drag the dot on its curve: sideways for the length, up or down to bend it | `.fade(...)` |
@@ -64,6 +65,7 @@ The Timeline tab shows every clip as a bar: pictures in the lanes above, sound b
 - Esc while you drag puts the clip back. Any other key ends the drag where it is, as one undo step, and then does its work.
 - Dragging a fade's dot back to the end of its clip takes the fade away. A looped clip fades once over all its repeats, so its corner dots are on the first and the last one. Clips too narrow on screen show no dots: zoom in.
 - A clip is never shorter than 0.04 seconds. Trimming a video or sound removes its `.for(...)`, so the clip is exactly as long as you dragged it.
+- Every selected clip is outlined. Shift+click a selected clip to take it out, click one clip to select only it, and click an empty part to select none. The box selects each clip it touches. Dragging the ruler still moves the playhead.
 - Selecting a clip scrolls the code to it, sideways too when its line is long, and outlines the clip's own code, such as `song.at(3.6)` inside a longer `stack(...)` line. Clicking a line of code moves the playhead to the clip on that line.
 - A thin bar in the clip's colour marks the code of every clip under the playhead, where it is made and where it is used.
 - The + menu puts the caret at the start of the new words. Type yours, delete the old ones and press cmd+s.
@@ -79,11 +81,14 @@ Right-click a clip (a two-finger click) for this menu, or use the [keys](shortcu
 | Split at playhead | cuts a clip in two at the playhead: a video or sound by trimming each part, text, a picture, a colour or a shape by giving each part its own `.for`. Each part must be at least 0.04 seconds |
 | Cut | copies the clip's code and removes it |
 | Copy | copies the clip's code |
-| Paste at playhead | adds the clip last copied to the script's `stack`, starting at the playhead |
-| Duplicate | adds a copy right after the clip |
-| Delete | removes the clip from the script |
+| Paste at playhead | adds the clip last copied to the script's `stack`, starting at the playhead. With the playhead on the last frame, where End puts it, the clip starts exactly at the end, so End then cmd+v appends |
+| Duplicate | adds a copy right after the clip and selects the copy, so pressing it again adds another after that |
+| Delete | removes the clip from the script. In a `stack` this leaves a hole |
+| Delete and close gap | removes the clip and moves the later clips on its track earlier. See [Close gaps](#close-gaps) |
 
-The keys act on the clip you clicked. A click on an empty part of the timeline clears the selection, and Delete then removes nothing. Removing the last clip leaves an empty timeline, and the next video you add sets the project's size unless the script has `settings({ size })`. Moving the playhead drops that selection, and the keys then act on the lowest clip under the playhead. To split a clip that lies over others, move the playhead first, click the clip, then press `s`, cmd+k or cmd+b.
+With several clips selected, Cut, Copy, Duplicate, Delete, Delete and close gap and a drag change all of them in one step, so one cmd+z takes it back. Paste puts the copied clips at the playhead with the same time between them, and Duplicate puts the copies right after the last selected clip, both in the script's `stack`. The pasted or duplicated clips are then the selection. When one of the clips cannot be changed, none is, and the status bar names it. Each piece of code changes once: the repeats of a looped clip move together even when only some are selected, and a matte or the clips inside a merged group go with the clip that holds them. The selection ends when you open the Motion or Graph tab. A `dissolve()` between two clips is not copied with them: pasted and duplicated clips come without it. Right after an edit the timeline takes a moment to read the script again. An edit key pressed in that moment is kept and done as soon as the script has been read, in the order you pressed, so cmd+d three times makes three copies and a held nudge key skips nothing. Up to 16 presses are kept; a click or Escape drops them. Any key pressed while some wait, cmd+z included, takes its turn after them, so quick keys end where slow ones would. When the script has an error nothing is kept and the status bar shows the error. Trimming, Split, the Motion tab and the outline in the code use one clip, the last one you clicked.
+
+The keys act on the clip you clicked. A click on an empty part of the timeline clears the selection, and Delete then removes no clip. Removing the last clip leaves an empty timeline, and the next video you add sets the project's size unless the script has `settings({ size })`. Moving the playhead drops that selection, unless several clips are selected, and the keys then act on the lowest clip under the playhead. To split a clip that lies over others, move the playhead first, click the clip, then press `s`.
 
 A clip copied in one window can be pasted in another. The paste holds the clip's files and values written out, such as `video("/Users/me/trip/surf.mp4").trim(0, 4)`, because names defined in one script are not known in the other. When a value cannot be written out that way, nothing is pasted and the status bar names it.
 
@@ -97,13 +102,25 @@ When a change cannot be written safely, the script is left alone and the status 
 - A clip that is looped and then cut short, as in `.loop(3).for(2.5)`, cannot be trimmed by dragging.
 - A video or sound held with `.for` cannot be split.
 
+## Close gaps
+
+Shift+Delete, Edit › Delete and Close Gap, or the same item in the clip's right-click menu removes a clip and moves the later clips on the same track earlier by its length. Plain Delete leaves the hole. With several clips selected, each hole closes on its own track.
+
+To close a hole that is already there, click the empty stretch between two clips on a track. It gets a thin outline, and Delete closes it. Escape or a click elsewhere lets it go. The space after the last clip is not a gap, and neither is the space before the first one.
+
+- Only that track moves. Music, titles and clips on other tracks stay where they are. A video's own sound moves with it.
+- In the script, a plain `.at(8)` becomes `.at(6)`. A start written another way, such as `.at(intro + 1)`, keeps its text and gets a `.shift(-2)`. Clips in a `cat` need no change, because a `cat` leaves no hole.
+- Two clips with a `dissolve` between them count as one track, though the timeline draws them on two. The dissolves beside a removed clip go with it.
+- A `cat` or `stack` whose clips all come later moves once, as a whole, with everything in it.
+- It is one undo step. If one clip cannot be moved, such as one made in a loop, or the sound of a video when you close a gap between sounds, nothing changes and the status bar names it.
+
 ## Add files
 
 Drag video, sound, picture or `.srt` files from Finder onto the timeline and let go where they should start.
 
 - A blue line shows the time. A dashed outline of each file, as long as the file, sits in the lane it will land in: the first lane of its kind with room for it, or a new lane lit blue. The line turns red when none of the files can go on the timeline.
 - Each file becomes a line such as `const drums = sound("drums.mp3")` below the script's other files and `drums.at(4.2)` in its `stack`. It is named after the file, without clashing with a name the script already uses.
-- Files dropped on the picture start at the playhead, or after everything when the playhead rests at the end.
+- Files dropped on the picture start at the playhead, or after everything when the playhead rests at the end. On an empty timeline a file starts at 0, wherever you let go.
 - Several files dropped together line up one after another from where you let go, in the order Finder gives them. Sounds line up in a run of their own, so a song starts with the first video. Every `.srt` starts where you let go.
 - Dropped files are read before they are added, which can take a moment. The status bar says so, you can go on working, and cmd+z before they appear calls the drop off.
 - A file that cannot be read, such as an empty or half-copied one, is not added, and the status bar names it with the reason. The others are added.
@@ -398,10 +415,12 @@ Press cmd+shift+e, or pick File › Export… or ⋯ › export. Enter exports, 
 
 The dialog shows the most space the file is likely to take. Quality is what stays the same, so footage with little movement or detail makes a much smaller file. In a short window the choices scroll and the buttons stay in view. Your choices are remembered for the script, except the range, which always opens on the whole timeline. They are kept in `~/Library/Application Support/Origami/export`, not in the project. [Settings](shortcuts-and-settings.html#settings) changes what a new project starts with.
 
+- An empty timeline has nothing to export, and the status bar says so.
 - If the file already exists, Origami asks first. Replace writes over it, Keep Both saves the new export next to it as `name 2.mp4`, and Cancel goes back to the dialog.
 - While the script has an error, Origami shows the error and asks whether to export the last version that worked.
 - One export runs at a time. Its progress shows in the status bar. To stop it, close the window or quit, and answer Quit. A file the export was going to replace is left as it was.
 - A failed or stopped export leaves any file that was already there untouched. The export is written to a hidden file beside the destination and moved into place when it finishes. The hidden file is removed even if Origami is force-quit or crashes.
+- When an export is done, a box at the bottom right says "Export finished" with the name of the file. Show in Finder shows where it is, Open plays it in your video player, and ✕ closes the box. You can go on editing while it is there, and the next export closes it too.
 - A failed export stays in the status bar until Esc: see [Troubleshooting](troubleshooting.html#an-export-fails-or-stops).
 
 4K draws text and shapes at full size, so they stay sharp. Video is scaled up from the clips.

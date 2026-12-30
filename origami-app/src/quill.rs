@@ -363,7 +363,7 @@ mod tests {
             ("203040", false, "], { curve: true })"),
         ] {
             let path = crate::tests::scratch("quill-shows").join("edit.js");
-            std::fs::write(&path, crate::menu::STARTER.replace("ffffff", fill)).unwrap();
+            std::fs::write(&path, crate::tests::WHITE.replace("ffffff", fill)).unwrap();
             let (view, cx) = crate::tests::shown(cx, true, |app, cx| app.open(path, cx));
             cx.run_until_parked();
             view.update(cx, |o, _| {

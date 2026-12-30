@@ -26,6 +26,19 @@ pub fn corners(out: bool) -> Div {
         .child(piece(false, false))
 }
 
+pub fn sides(on: bool) -> Div {
+    let part = div().w(px(5.)).h_full().border_l_1().border_color(rgb(MUTED));
+    div()
+        .w(px(15.))
+        .h(px(12.))
+        .flex()
+        .justify_end()
+        .border_1()
+        .border_color(rgb(MUTED))
+        .rounded(px(2.))
+        .child(part.when(on, |d| d.bg(rgb(MUTED))))
+}
+
 impl Origami {
     pub fn fullscreen(&mut self) {
         self.enact();

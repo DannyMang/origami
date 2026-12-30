@@ -1,6 +1,6 @@
 use crate::{Origami, tune::tuned};
 use gpui::Context;
-use origami_lang::{Kind, Timeline};
+use origami_lang::Timeline;
 use std::mem;
 
 impl Origami {
@@ -28,8 +28,7 @@ impl Origami {
     }
 
     pub fn owe(&mut self, lines: Vec<String>) {
-        let filmed = self.tl.clips.iter().any(|c| c.kind == Kind::Video);
-        if filmed && !self.loose.iter().any(|l| l.1 == lines) {
+        if self.tl.clips.iter().any(|c| c.video) && !self.loose.iter().any(|l| l.1 == lines) {
             self.loose.push((self.tl.size, lines));
         }
     }
@@ -43,7 +42,7 @@ impl Origami {
         if (w, h) == now || w == 0 || new.clips.is_empty() || !self.rifts.is_empty() {
             return false;
         }
-        let filmed = owed.is_some() || self.tl.clips.iter().any(|c| c.kind == Kind::Video);
+        let first = owed.is_none() && !self.tl.clips.iter().any(|c| c.video);
         if !self.dirty && self.lines != read {
             self.ours = Some(self.ours != Some(false));
             return true;
@@ -51,10 +50,10 @@ impl Origami {
         let gap = if self.note.is_empty() { "" } else { " \u{b7} " };
         let text = self.lines.join("\n");
         let Some(kept) = Some(format!("[{w}, {h}]"))
-            .filter(|_| filmed && !self.dirty)
+            .filter(|_| !first && !self.dirty)
             .and_then(|size| tuned(&text, "size", Some(&size)))
         else {
-            let why = if filmed { "" } else { ", the size of its first video" };
+            let why = if first { ", the size of its first video" } else { "" };
             self.note += &format!("{gap}the project is now {} \u{d7} {}{why}", now.0, now.1);
             return false;
         };
@@ -93,6 +92,7 @@ mod tests {
         let dir = scratch(&format!("frame-{name}"));
         film(&dir.join("big.mp4"), "color=red:s=128x72:r=30:d=1", &[]);
         film(&dir.join("small.mp4"), "color=blue:s=36x64:r=30:d=1", &[]);
+        film(&dir.join("tone.wav"), "sine=d=1", &[]);
         fs::write(dir.join("edit.js"), src).unwrap();
         let (view, cx) = shown(cx, true, |o, cx| o.open(dir.join("edit.js"), cx));
         rest(&view, cx);
@@ -283,22 +283,64 @@ mod tests {
         assert_eq!(seen(&view, cx), ((36, 64), typed, 1));
     }
 
-    // the first video put into a project without one sets its size, and the status bar says so
-    #[gpui::test]
-    fn the_first_video_sets_the_frame(cx: &mut TestAppContext) {
-        let (view, cx) = open(cx, "first", "stack(\n  text(\"hi\").for(1),\n)");
+    fn drop_small(view: &Entity<Origami>, cx: &mut VisualTestContext) {
         view.update(cx, |o, cx| {
             let film = o.script.with_file_name("small.mp4");
             o.landing = Some((0., true));
             o.alight(&[film], cx);
         });
         cx.run_until_parked();
+    }
+
+    // a video added after a title or another clip keeps the project's size by writing it into the script, in the same undo
+    // step, also when the script is changed again before the read is back
+    #[gpui::test]
+    fn a_later_video_keeps_the_frame(cx: &mut TestAppContext) {
+        for src in [
+            "stack(\n  text(\"hi\").for(1),\n)",
+            "cat(text(\"hi\").for(1), color(\"#fff\").for(1))",
+            "const hi = text(\"hi\")\n  .for(1)\nstack(stack(\n  hi.at(1),\n))",
+        ] {
+            let (view, cx) = open(cx, "later", src);
+            drop_small(&view, cx);
+            let (size, lines, past) = seen(&view, cx);
+            assert_eq!((size, past), ((1920, 1080), 1));
+            assert!(
+                lines.starts_with("settings({ size: [1920, 1080] })\n") && lines.contains("video(\"small.mp4\")"),
+                "{lines}"
+            );
+            view.update(cx, |o, _| o.undo());
+            assert_eq!(seen(&view, cx), ((1920, 1080), src.into(), 0));
+            view.update(cx, |o, _| o.redo());
+            assert_eq!(seen(&view, cx), ((1920, 1080), lines, 1));
+        }
+        let (view, cx) = open(cx, "later", "settings({ fps: 24 })\nstack(\n  text(\"hi\").for(1),\n)");
+        drop_small(&view, cx);
+        view.update(cx, |o, cx| {
+            o.watch(cx);
+            o.change(|o| o.lines.push("// more".into()));
+        });
         let (size, lines, past) = seen(&view, cx);
-        assert_eq!((size, lines.contains("settings"), past), ((36, 64), false, 1));
-        let note = view.update(cx, |o, _| o.note.clone());
-        assert!(
-            note.ends_with("the project is now 36 \u{d7} 64, the size of its first video"),
-            "{note}"
-        );
+        assert_eq!((size, past), ((1920, 1080), 2));
+        assert!(lines.contains("settings({ fps: 24, size: [1920, 1080] })\n"), "{lines}");
+        view.update(cx, |o, _| o.undo());
+        let (size, before, past) = seen(&view, cx);
+        assert_eq!((size, before, past), ((1920, 1080), lines.replace("\n// more", ""), 1));
+    }
+
+    // the first video put into a project with nothing to see sets its size, also beside a sound, and the status bar says so
+    #[gpui::test]
+    fn the_first_video_sets_the_frame(cx: &mut TestAppContext) {
+        for src in ["stack(\n)", "stack(\n  sound(\"tone.wav\"),\n)"] {
+            let (view, cx) = open(cx, "first", src);
+            drop_small(&view, cx);
+            let (size, lines, past) = seen(&view, cx);
+            assert_eq!((size, lines.contains("settings"), past), ((36, 64), false, 1));
+            let note = view.update(cx, |o, _| o.note.clone());
+            assert!(
+                note.ends_with("the project is now 36 \u{d7} 64, the size of its first video"),
+                "{note}"
+            );
+        }
     }
 }

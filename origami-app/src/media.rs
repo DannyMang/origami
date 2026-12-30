@@ -280,6 +280,7 @@ impl Origami {
         self.blink(cx);
         (self.finding, self.seeker, self.away, self.saves, self.hover) = (None, None, false, None, None);
         (self.media.open, self.media.seen) = (true, None);
+        self.untuck();
         self.repile(cx);
     }
 
@@ -313,7 +314,7 @@ impl Origami {
             cx.notify();
         }
         let fresh = self.media.seen.is_some_and(|s| s.elapsed() < Duration::from_secs(2));
-        if !self.media.open || self.media.busy || fresh {
+        if !(self.media.open && self.prefs.panel) || self.media.busy || fresh {
             return;
         }
         (self.media.busy, self.media.seen) = (true, Some(Instant::now()));
@@ -387,7 +388,7 @@ impl Origami {
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = picked.await {
                 let _ = this.update(cx, |this, cx| {
-                    if !this.media.open {
+                    if !(this.media.open && this.prefs.panel) {
                         this.pile(cx);
                     }
                     this.ingest(paths, None, cx)

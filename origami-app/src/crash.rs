@@ -69,7 +69,9 @@ impl Origami {
         self.seal(false);
         if self.prefs.layout {
             let mut disk = Prefs::load();
-            (disk.window, disk.spot, disk.side, disk.dock) = (self.prefs.window, self.prefs.spot, self.side, self.dock);
+            let side = if self.prefs.panel { self.side } else { self.prefs.side };
+            (disk.window, disk.spot) = (self.prefs.window, self.prefs.spot);
+            (disk.side, disk.dock, disk.panel) = (side, self.dock, self.prefs.panel);
             disk.save();
         }
         UNSAVED.lock().unwrap().remove(&cx.entity_id());

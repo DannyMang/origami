@@ -760,6 +760,7 @@ impl Origami {
 
     pub fn pick(&mut self, z: u32) {
         self.ghost = None;
+        self.many.clear();
         (self.sel, self.key) = (Some(z).filter(|z| self.sel != Some(*z)), None);
         if self.sel.is_some() && !self.open.contains(&z) {
             self.open.push(z);

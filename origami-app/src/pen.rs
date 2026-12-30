@@ -223,7 +223,7 @@ mod tests {
         let adds: [fn(&mut Origami, &mut Context<Origami>); 2] = [
             |o, _| o.write("text"),
             |o, cx| {
-                o.copied = "text(\"text\").for(1)".into();
+                o.copied = vec![(0., "text(\"text\").for(1)".into())];
                 o.lay(cx);
             },
         ];
@@ -263,14 +263,13 @@ mod tests {
         }
     }
 
-    // a title on a white or nearly white part of the picture is black, so the first title in a new project can be read, and
-    // white everywhere else
+    // a title on a white or nearly white part of the picture is black, so it can be read, and white everywhere else
     #[gpui::test]
     fn titles_stand_out(cx: &mut TestAppContext) {
         let half = "stack(\n  color(\"#000000\").for(4),\n  rect(960, 1080, { color: \"#ffffff\" }).pos(0, 0).for(4),\n)\n";
-        let shade = |c: &str| crate::menu::STARTER.replace("ffffff", c);
+        let shade = |c: &str| crate::tests::WHITE.replace("ffffff", c);
         for (src, x, black) in [
-            (crate::menu::STARTER.into(), 0.5, true),
+            (crate::tests::WHITE.into(), 0.5, true),
             (shade("dddddd"), 0.5, true),
             (shade("bbbbbb"), 0.5, false),
             (shade("ffff00"), 0.99, true),

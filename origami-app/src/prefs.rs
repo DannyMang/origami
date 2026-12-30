@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, from_value, to_value};
 use std::{collections::BTreeMap, fs, path::PathBuf, sync::atomic::Ordering::Relaxed};
 
-pub const COMMANDS: [(&str, &str, &str, &str); 31] = [
+pub const COMMANDS: [(&str, &str, &str, &str); 30] = [
     ("play", "Playback", "Play or pause", "space"),
     ("rewind", "Playback", "Jump back one second", "j"),
     ("stop", "Playback", "Stop", "k"),
@@ -17,9 +17,8 @@ pub const COMMANDS: [(&str, &str, &str, &str); 31] = [
     ("next", "Playback", "Go to the next cut", "down"),
     ("full", "Playback", "Full-screen preview", "f"),
     ("split", "Timeline", "Split at playhead", "s"),
-    ("cut", "Timeline", "Split at playhead, as in Premiere", "cmd-k"),
-    ("blade", "Timeline", "Split at playhead, as in Final Cut", "cmd-b"),
     ("delete", "Timeline", "Delete clip", "backspace"),
+    ("ripple", "Timeline", "Delete clip and close the gap", "shift-backspace"),
     ("type", "Timeline", "Type tool", "t"),
     ("comment", "Timeline", "Comment tool", "c"),
     ("duplicate", "Timeline", "Duplicate clip", "cmd-d"),
@@ -63,6 +62,7 @@ pub struct Prefs {
     pub window: (f32, f32),
     pub spot: Option<(f32, f32)>,
     pub side: f32,
+    pub panel: bool,
     pub dock: f32,
     pub vim: bool,
     pub font: f32,
@@ -105,6 +105,7 @@ impl Default for Prefs {
             window: (1512., 900.),
             spot: None,
             side: 520.,
+            panel: true,
             dock: 214.,
             vim: false,
             font: 13.,
@@ -175,7 +176,7 @@ pub fn caps(key: &str) -> Vec<String> {
     };
     match key.strip_suffix("--") {
         Some(held) => held.split('-').map(cap).chain(["-".to_string()]).collect(),
-        None if chorded(key) => key.split('-').map(cap).collect(),
+        None if chorded(key) || key.starts_with("shift-") => key.split('-').map(cap).collect(),
         None => vec![cap(key)],
     }
 }
@@ -199,6 +200,7 @@ impl Prefs {
         p.port = p.port.max(1024);
         (p.side, p.dock) = (p.side.max(260.), p.dock.max(70.));
         p.history = p.history.clamp(1, 4096);
+        p.keys.retain(|id, _| COMMANDS.iter().any(|c| c.0 == id));
         Some(p)
     }
 
@@ -309,6 +311,14 @@ mod tests {
         assert_eq!((p.key("split"), p.key("start"), p.key("finish")), ("home", "", "end"));
         assert_eq!((p.plain("home"), p.plain("end")), ("s", "end"));
         assert_eq!(p.holder("finish", "home"), Some("Split at playhead"));
+    }
+
+    // a settings file that still names a command Origami no longer has opens as before, and the key it held is free
+    #[test]
+    fn removed_commands_are_dropped() {
+        let p = Prefs::read(r#"{ "tab": 4, "keys": { "cut": "cmd-i", "blade": "", "save": "cmd-e" } }"#).unwrap();
+        assert_eq!((p.tab, p.key("import"), p.key("save")), (4, "cmd-i", "cmd-e"));
+        assert_eq!(p.keys.len(), 1);
     }
 
     // giving a command a key that another command has takes it from that command,

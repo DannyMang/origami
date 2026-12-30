@@ -3,11 +3,13 @@ use crate::{
     fade::curve,
     feel::{ENTER, enter, press, sheen},
     fold::Region,
-    full::corners,
+    full::{corners, sides},
     journal,
     keys::stamp,
     land::Carry,
+    later::Act,
     lint::Issue,
+    prefs::caps,
     quill::trail,
     release::{VERSION, back},
     settings::gear,
@@ -21,7 +23,7 @@ use gpui::{
     AnyElement, App, Bounds, ClipboardItem, Context, Div, DragMoveEvent, ElementId, ElementInputHandler, ExternalPaths, FontWeight,
     GlobalElementId, HighlightStyle, InspectorElementId, IntoElement, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     ObjectFit, ParentElement, Path, PathBuilder, Pixels, Render, ScrollWheelEvent, SharedString, Stateful, Styled, StyledImage, StyledText,
-    Window, canvas, deferred, div, img, point, prelude::*, px, relative, rgb, rgba,
+    Window, canvas, deferred, div, fill, img, point, prelude::*, px, relative, rgb, rgba,
 };
 use origami_engine::{Look, level};
 use origami_lang::{Clip, Kind, Timeline};
@@ -64,9 +66,9 @@ pub const DOCS: &str = "https://origami.video/docs";
 pub const HEAD: f32 = 48.;
 pub const RULER: f32 = 22.;
 const HELP: &str =
-    "mouse: drag the ruler to move the playhead, click a clip to select, drag to move, drag edges to trim, delete removes it, cmd+z undo, cmd+shift+z redo, f full screen
+    "mouse: drag the ruler to move the playhead, click a clip to select, drag to move, drag edges to trim, delete removes it, shift+delete also closes the gap, cmd+z undo, cmd+shift+z redo, f full screen
 l  play, then double speed     k  stop     j  back one second     home end  start, end of the video     up down  previous, next cut
-right-click (two-finger click) a clip for a menu: s, cmd+k or cmd+b splits it at the playhead, cmd+x cut, cmd+c copy, cmd+v paste at the playhead, cmd+d duplicate
+right-click (two-finger click) a clip for a menu: s splits it at the playhead, cmd+x cut, cmd+c copy, cmd+v paste at the playhead, cmd+d duplicate
 click the script to type in it, cmd+s saves and applies, esc leaves     scroll zooms the timeline, or with cmd when its lanes scroll     drag pane edges to resize     cmd+ cmd-  code size     cmd+0  reset layout     cmd+f  search     cmd+i  import files
 the red dot records a voiceover from the playhead while it plays: space or the stop square keeps it, esc discards it; the microphone picks the input
 Motion tab: click a clip to open its properties, drag a number sideways to change it, click a diamond to add or remove a key at the playhead
@@ -368,7 +370,10 @@ impl Origami {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, e: &MouseDownEvent, window, cx| {
-                    this.grab(&held, e.position.x, window);
+                    match e.modifiers.shift {
+                        true => this.also(&held),
+                        false => this.grab(&held, e.position.x, window),
+                    }
                     cx.stop_propagation();
                 }),
             )
@@ -377,7 +382,8 @@ impl Origami {
                 cx.listener(move |this, e: &MouseDownEvent, _, cx| {
                     if this.mouse {
                         this.release();
-                        (this.sel, this.menu, this.pin) = (Some(z), "clip", e.position);
+                        this.prime(z);
+                        (this.menu, this.pin) = ("clip", e.position);
                     }
                     cx.stop_propagation();
                     cx.notify();
@@ -510,12 +516,21 @@ impl Origami {
         let side = || div().flex_1().flex().items_center();
         let page = |label: &'static str, motion: bool, web: bool| {
             press(div(), label)
+                .debug_selector(move || format!("page-{label}"))
                 .cursor_pointer()
                 .hover(|s| s.text_color(rgb(TEXT)))
                 .text_color(rgb(if (self.motion, self.web) == (motion, web) { TEXT } else { DIM }))
                 .on_mouse_down(
                     MouseButton::Left,
-                    Self::touch(cx, move |this, _, _, _| (this.motion, this.web) = (motion, web)),
+                    Self::touch(cx, move |this, _, _, _| {
+                        if motion && !this.motion {
+                            this.unveil();
+                        }
+                        (this.motion, this.web) = (motion, web);
+                        if motion || web {
+                            this.many.clear();
+                        }
+                    }),
                 )
                 .child(label)
         };
@@ -533,7 +548,7 @@ impl Origami {
                 .text_size(px(20.))
                 .child(self.tool("\u{21a9}", cx, |t, _, _| t.undo()))
                 .child(self.tool("\u{21aa}", cx, |t, _, _| t.redo()))
-                .child(self.tool("\u{2715}", cx, |t, _, cx| t.delete(cx)))
+                .child(self.tool("\u{2715}", cx, |t, _, cx| t.act(Act::Delete, cx)))
                 .child(self.mic(cx))
         });
         let makers = (wide >= 540.).then(|| {
@@ -653,6 +668,12 @@ impl Origami {
         };
         let voice = live.map(|clip| lane(format!("A{}", rows.len() - videos + 1), false, vec![clip], false, false));
         let tops: Vec<f32> = rows.iter().scan(0., |y, r| Some(mem::replace(y, *y + tall(r.0) * fit))).collect();
+        let rungs = rows.iter().zip(&tops).flat_map(|((video, clips), top)| {
+            let (top, bottom) = (*top, top + tall(*video) * fit);
+            clips.iter().filter(|c| !c.1).map(move |c| (c.0.z, top, bottom))
+        });
+        self.rungs = rungs.collect();
+        let many: Vec<u32> = self.several().iter().map(|c| c.z).collect();
         let rows = rows.into_iter().enumerate().map(|(i, (video, clips))| {
             let name = if video {
                 format!("V{}", videos - i)
@@ -660,6 +681,7 @@ impl Origami {
                 format!("A{}", i - videos + 1)
             };
             let new = !clips.is_empty() && clips.iter().all(|(_, g)| *g);
+            let gap = self.gap().filter(|g| g.sound != video && clips.iter().any(|(c, _)| c.z == g.next));
             let mut clips: Vec<(u32, (&Clip, bool))> = clips
                 .into_iter()
                 .filter(|(c, _)| c.end > pan && c.start < pan + d)
@@ -668,16 +690,35 @@ impl Origami {
                 .collect();
             clips.sort_by_key(|c| c.0);
             let flat = video && clips.iter().all(|(_, (c, g))| *g || !matches!(c.kind, Kind::Video | Kind::Image));
-            let clips = clips
+            let mut clips: Vec<Div> = clips
                 .into_iter()
                 .map(|(_, (c, g))| match g {
                     true => self.phantom(c),
-                    false => self.clip(c, focus.is_some_and(|f| f.z == c.z), per, cx),
+                    false => self.clip(c, focus.is_some_and(|f| f.z == c.z) || many.contains(&c.z), per, cx),
                 })
                 .collect();
+            clips.extend(gap.map(|g| {
+                div()
+                    .debug_selector(|| "gap".into())
+                    .absolute()
+                    .top(px(3.))
+                    .bottom(px(3.))
+                    .left(x(g.from))
+                    .w(relative(((g.to - g.from) / d) as f32))
+                    .rounded(px(3.))
+                    .border_1()
+                    .border_color(rgba(TEXT << 8 | 0x60))
+                    .bg(rgba(TEXT << 8 | 0x0c))
+            }));
+            let nth = if video { videos - 1 - i } else { i - videos };
+            let pick = cx.listener(move |this, e: &MouseDownEvent, window, _| {
+                if e.click_count == 1 && this.mouse && f32::from(e.position.x) >= this.lead() {
+                    this.pick_gap(!video, nth, this.at(e.position.x, window));
+                }
+            });
             match tops[i] > self.climb.0 + self.dock || tops[i] + tall(video) * fit < self.climb.0 {
                 true => div().h(px(tall(video) * fit)).flex_none(),
-                false => lane(name, video, clips, new, flat),
+                false => lane(name, video, clips, new, flat).on_mouse_down(MouseButton::Left, pick),
             }
         });
         let rows: Vec<Div> = rows.chain(voice).collect();
@@ -791,7 +832,10 @@ impl Origami {
                                 return;
                             }
                             match e.click_count {
-                                1 => (this.sel, this.unpicked) = (None, true),
+                                1 => {
+                                    (this.sel, this.unpicked, this.lasso) = (None, true, Some((e.position, e.position)));
+                                    this.many.clear();
+                                }
                                 2 => this.seek(this.at(e.position.x, window)),
                                 _ => {}
                             }
@@ -1229,6 +1273,7 @@ impl Origami {
             (_, Some(c), _) => (MUTED, format!("{}  line {}", self.code(c, c.start, c.end), c.line)),
             _ => (MUTED, String::new()),
         };
+        let broken = !self.prefs.panel && self.failed.is_empty() && !self.err.is_empty();
         let keys = format!("{}{}", self.count, self.pending.map(String::from).unwrap_or_default());
         footer()
             .child(
@@ -1260,6 +1305,22 @@ impl Origami {
                     .children((!self.failed.is_empty()).then(|| {
                         let help = div().flex_none().text_color(rgb(DIM)).child("esc dismisses");
                         help.debug_selector(|| "dismiss".into())
+                    }))
+                    .children(broken.then(|| {
+                        let label = if self.bad > 0 {
+                            format!("show line {}", self.bad)
+                        } else {
+                            "show the code".into()
+                        };
+                        let link = quiet(&label).flex_none().debug_selector(|| "show-error".into());
+                        link.on_mouse_down(
+                            MouseButton::Left,
+                            Self::touch(cx, |this, _, _, _| {
+                                this.media.open = false;
+                                this.untuck();
+                                this.reveal((this.bad as usize).saturating_sub(1));
+                            }),
+                        )
                     })),
             )
             .child(
@@ -1274,6 +1335,26 @@ impl Origami {
                     .child(if self.prefs.looping { "loop" } else { "" })
                     .child(div().text_color(rgb(TEXT)).child(self.timecode())),
             )
+    }
+
+    pub fn hollow(&self) -> bool {
+        self.image.is_none() && self.boot.is_none() && self.tl.size.0 > 0
+    }
+
+    pub fn invite(&self) -> Option<String> {
+        let busy = self.full || self.laden || self.words.is_some() || self.trace.is_some();
+        if busy || !self.hollow() || !self.tl.clips.is_empty() || !self.err.is_empty() {
+            return None;
+        }
+        let key = match self.prefs.key("type") {
+            _ if !self.mouse => "T".into(),
+            key if key.chars().count() == 1 => key.to_uppercase(),
+            key => caps(key).concat(),
+        };
+        Some(match key.is_empty() {
+            true => "Drop a video here".into(),
+            false => format!("Drop a video here, or press {key} to add a title"),
+        })
     }
 
     pub fn wait(&self) -> Option<String> {
@@ -1446,6 +1527,7 @@ impl Render for Origami {
         if let Some(x) = self.push.filter(|_| mem::take(&mut self.again)) {
             self.drag_to(x, window);
         }
+        self.resume(window, cx);
         self.settle(window);
         let tl = self.ahead();
         let focus = self.focused().cloned();
@@ -1476,8 +1558,12 @@ impl Render for Origami {
                 }
             });
         };
+        let hollow = self.hollow();
         let show = move |b: Bounds<Pixels>, _, window: &mut Window, _: &mut App| {
             let sheet = letterbox(b, pad, size);
+            if hollow {
+                window.paint_quad(fill(sheet, rgb(0)));
+            }
             if let Some(image) = image {
                 let _ = window.paint_image(sheet, Default::default(), image, 0, false);
             }
@@ -1533,6 +1619,18 @@ impl Render for Origami {
             .child(canvas(seen, show).size_full())
             .children(self.pins())
             .children(self.marker(window, cx))
+            .children(self.invite().map(|said| {
+                let (wide, note) = (
+                    self.sheet().size.width,
+                    div().absolute().inset_0().flex().items_center().justify_center(),
+                );
+                let line = div()
+                    .px_3()
+                    .text_center()
+                    .text_color(rgb(MUTED))
+                    .when(wide > px(0.), |d| d.max_w(wide));
+                note.child(line.debug_selector(|| "invite".into()).child(said))
+            }))
             .children(self.wait().map(|said| {
                 let note = div().absolute().inset_0().flex().items_center().justify_center();
                 note.text_color(rgb(DIM)).child(said)
@@ -1547,6 +1645,7 @@ impl Render for Origami {
             .bg(rgb(if self.full { 0 } else { BG }))
             .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
                 this.lull();
+                this.later.clear();
                 this.press = None;
                 this.stir = Instant::now();
                 cx.notify();
@@ -1597,6 +1696,9 @@ impl Render for Origami {
                 } else if this.full && this.scrubbing {
                     this.glide(e.position.x, window);
                     cx.notify();
+                } else if this.lasso.is_some() {
+                    this.sweep(e.position, window);
+                    cx.notify();
                 } else if this.scrubbing || this.drag.is_some() {
                     this.drag_to(e.position.x, window);
                     this.watch(cx);
@@ -1620,6 +1722,10 @@ impl Render for Origami {
                 )
                 .child(div().flex_1())
                 .child(self.inbox(cx))
+                .child(
+                    self.tool(sides(self.prefs.panel), cx, |t, _, cx| t.tuck(cx))
+                        .debug_selector(|| "panel".into()),
+                )
                 .child(self.tool(gear(), cx, |t, _, cx| t.tuning(cx)).mr(px(6.))),
         )
         .child(
@@ -1658,7 +1764,7 @@ impl Render for Origami {
                             cx,
                         )),
                 )
-                .child(self.script(focus.as_ref(), rows, cx)),
+                .children(self.prefs.panel.then(|| self.script(focus.as_ref(), rows, cx))),
         )
         .child(self.status(focus.as_ref(), cx))
         .children(self.popup(window, cx).map(|list| {
@@ -1671,6 +1777,7 @@ impl Render for Origami {
         .children(self.keyed(window, cx))
         .children(self.fonts(window, cx))
         .children(self.actions(window, cx))
+        .children(self.band())
         .children(self.vista(window, cx))
         .children(self.wires(window, cx))
         .children(self.cable())
@@ -1686,6 +1793,7 @@ impl Render for Origami {
         }))
         .children(self.peep(window, cx))
         .children(self.help.then_some(help))
+        .children(self.finished(cx))
         .children(self.dialog(cx))
         .children(self.starter(cx))
         .children(self.doubter(cx))

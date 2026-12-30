@@ -141,13 +141,11 @@ pub fn option(label: String) -> Stateful<Div> {
         .child(label)
 }
 
-fn count(kind: Kind) -> usize {
+fn looks(kind: Kind) -> usize {
     match kind {
-        Kind::Sound => 0,
-        Kind::Text => 10,
-        Kind::Rect => 9,
-        Kind::Line => 7,
-        _ => 5,
+        Kind::Text => 3,
+        Kind::Rect | Kind::Line => 1,
+        _ => 0,
     }
 }
 
@@ -183,10 +181,19 @@ impl Origami {
             if self.open.contains(&c.z) {
                 let rows = self.rows(c);
                 out.extend(rows.iter().map(|r| (c.z, r.name, ATTR)));
-                out.extend((rows.len()..count(c.kind)).map(|_| (c.z, "-", ATTR)));
+                out.extend((0..looks(c.kind)).map(|_| (c.z, "-", ATTR)));
             }
         }
         out
+    }
+
+    pub fn unveil(&mut self) {
+        let slots = self.slots();
+        let Some(c) = self.opened() else { return };
+        let (y, room) = (top(&slots, (c.z, "")), self.dock - RULER - FOOT);
+        if !(self.lift..=self.lift + room - LAYER).contains(&y) {
+            self.lift = y;
+        }
     }
 
     pub fn tall(&self) -> f32 {
@@ -232,6 +239,7 @@ impl Origami {
             .border_b_1()
             .border_color(rgb(LINE))
             .when(on, |d| d.bg(rgb(BAR)))
+            .debug_selector(|| format!("name-{z}"))
             .whitespace_nowrap()
             .overflow_hidden()
             .cursor_pointer()
@@ -502,8 +510,7 @@ impl Origami {
             };
             out.child(track().child(canvas(|_, _, _| (), draw).absolute().size_full()).children(hits))
         };
-        let extra = count(c.kind).saturating_sub(rows.len());
-        rows.iter().map(Some).chain((0..extra).map(|_| None)).map(lane).collect()
+        rows.iter().map(Some).chain((0..looks(c.kind)).map(|_| None)).map(lane).collect()
     }
 
     pub fn scene(&self, per: f64, cx: &mut Context<Self>) -> Vec<Div> {
@@ -573,7 +580,7 @@ impl Origami {
         for c in &tl.clips {
             let (z, on, open) = (c.z, self.sel == Some(c.z), self.open.contains(&c.z));
             let rows = if open { self.rows(c) } else { vec![] };
-            let tall = LAYER + if open { rows.len().max(count(c.kind)) as f32 * ATTR } else { 0. };
+            let tall = LAYER + if open { (rows.len() + looks(c.kind)) as f32 * ATTR } else { 0. };
             y += tall;
             if y <= self.lift {
                 skip = y;
@@ -607,6 +614,7 @@ impl Origami {
                     .border_color(rgb(LINE))
                     .when(on, |d| d.bg(rgb(BAR)))
                     .cursor_pointer()
+                    .debug_selector(|| format!("bar-{z}"))
                     .on_mouse_down(MouseButton::Left, Self::tap(cx, move |this, _, _| this.pick(z)))
                     .child(track().child(bar)),
             );
@@ -670,6 +678,7 @@ impl Origami {
                 }),
             );
         let foot = div()
+            .debug_selector(|| "motion-foot".into())
             .h(px(FOOT))
             .flex_none()
             .flex()
@@ -1086,6 +1095,80 @@ stack(a, b, c)";
             assert_eq!((o.lines.clone(), o.menu), (typed, ""));
             assert!(o.note.starts_with("the code has unsaved lines"), "{}", o.note);
         });
+    }
+
+    // with the properties of every kind of clip open, each name in the motion tab sits beside its own bar all the way down, and
+    // the list scrolls until the last clip is in full view
+    #[gpui::test]
+    fn names_line_up_with_bars(cx: &mut gpui::TestAppContext) {
+        const NAMED: [(&str, &str); 9] = [
+            ("name-0", "bar-0"),
+            ("name-1", "bar-1"),
+            ("name-2", "bar-2"),
+            ("name-3", "bar-3"),
+            ("name-4", "bar-4"),
+            ("name-5", "bar-5"),
+            ("name-6", "bar-6"),
+            ("name-7", "bar-7"),
+            ("name-8", "bar-8"),
+        ];
+        let dir = crate::tests::scratch("motion-rows");
+        crate::tests::film(&dir.join("s.wav"), "sine=d=1", &[]);
+        let src = "stack(\n  color(\"#203040\").for(4),\n  text(\"a\").for(4),\n  rect(9, 9).for(4),\n  line(0, 0, 1, 1).for(4),\n  \
+                   text(\"b\").depth(0.1).for(4),\n  sound(\"s.wav\"),\n  star(5, 9, 4).depth(0.1).for(4),\n  camera().for(4),\n  \
+                   text(\"z\").for(4),\n)";
+        std::fs::write(dir.join("edit.js"), src).unwrap();
+        let (view, cx) = crate::tests::shown(cx, true, |o, cx| o.open(dir.join("edit.js"), cx));
+        crate::tests::settle(&view, cx);
+        let clips = view.update(cx, |o, _| {
+            (o.motion, o.open) = (true, o.tl.clips.iter().map(|c| c.z).collect());
+            (o.err.clone(), o.tl.clips.iter().map(|c| c.z).collect::<Vec<_>>())
+        });
+        assert_eq!(clips, (String::new(), (0..9).collect()));
+        let mut seen = 0;
+        for lift in (0..2000).step_by(40) {
+            view.update(cx, |o, cx| {
+                o.lift = lift as f32;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            for (name, bar) in NAMED {
+                let (name, bar) = (cx.debug_bounds(name), cx.debug_bounds(bar));
+                assert_eq!(name.map(|b| (b.top(), b.bottom())), bar.map(|b| (b.top(), b.bottom())), "{lift}");
+                seen += name.is_some() as usize;
+            }
+        }
+        assert!(seen > 9);
+        view.update(cx, |o, cx| {
+            (o.open, o.lift) = (vec![1, 2, 3, 4], 2000.);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let foot = cx.debug_bounds("motion-foot").unwrap().top();
+        assert_eq!(cx.debug_bounds("name-8").unwrap().bottom(), foot);
+    }
+
+    // opening the motion tab scrolls to the selected clip when it is out of view and stays where it is when it can be seen
+    #[gpui::test]
+    fn opens_at_the_selected_clip(cx: &mut gpui::TestAppContext) {
+        let clips: String = (0..40).map(|i| format!("  text(\"{i}\").for(4),\n")).collect();
+        let (view, cx) = crate::tests::window(cx, "motion-opens", &format!("stack(\n{clips})"));
+        cx.run_until_parked();
+        let mut lifted = |sel: Option<u32>, lift: f32| {
+            view.update(cx, |o, cx| {
+                (o.motion, o.sel, o.lift) = (false, sel, lift);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let at = cx.debug_bounds("page-Motion").unwrap().center();
+            cx.simulate_click(at, Default::default());
+            cx.run_until_parked();
+            view.update(cx, |o, _| (o.motion, o.lift))
+        };
+        assert_eq!(lifted(Some(20), 0.), (true, 20. * LAYER));
+        assert_eq!(lifted(Some(20), 19. * LAYER), (true, 19. * LAYER));
+        assert_eq!(lifted(Some(3), 20. * LAYER), (true, 3. * LAYER));
+        assert_eq!(lifted(None, 5. * LAYER), (true, 5. * LAYER));
     }
 
     // a clip whose code was just linked to another clip opens in the motion tab without crashing

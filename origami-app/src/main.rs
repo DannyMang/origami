@@ -20,6 +20,7 @@ mod journal;
 mod keys;
 mod knob;
 mod land;
+mod later;
 mod lint;
 mod media;
 mod menu;
@@ -33,10 +34,12 @@ mod prefs;
 mod pulse;
 mod quill;
 mod release;
+mod ripple;
 mod saves;
 mod scene;
 mod search;
 mod settings;
+mod several;
 mod shelf;
 mod ship;
 mod site;
@@ -110,7 +113,12 @@ struct Origami {
     drag: Option<(Grab, Clip, f64, f64)>,
     base: Vec<String>,
     sel: Option<u32>,
+    many: Vec<u32>,
+    mates: Vec<Clip>,
+    lasso: Option<(Point<Pixels>, Point<Pixels>)>,
+    rungs: Vec<(u32, f32, f32)>,
     unpicked: bool,
+    gap: Option<ripple::Gap>,
     follow: Option<(Option<u32>, Clip)>,
     cuts: Vec<[(Vec<String>, Clip); 2]>,
     held: Option<f64>,
@@ -177,7 +185,7 @@ struct Origami {
     menu: &'static str,
     sift: (String, f32),
     pin: Point<Pixels>,
-    copied: String,
+    copied: Vec<(f64, String)>,
     shut: &'static str,
     count: String,
     pending: Option<char>,
@@ -208,6 +216,10 @@ struct Origami {
     agreed: Vec<String>,
     ours: Option<bool>,
     known: usize,
+    asked: u64,
+    later: Vec<later::Act>,
+    checks: usize,
+    read: Option<(usize, u64)>,
     loose: Vec<((u32, u32), Vec<String>)>,
     origin: Vec<String>,
     rifts: Vec<merge::Rift>,
@@ -223,6 +235,7 @@ struct Origami {
     loading: usize,
     export: Option<Arc<Mutex<(String, bool)>>>,
     failed: String,
+    made: Option<PathBuf>,
     crashed: bool,
     parting: bool,
     ship: Option<ship::Ship>,
@@ -239,6 +252,7 @@ struct Origami {
     recalled: Option<u32>,
     lost: Vec<u32>,
     landing: Option<(f64, bool)>,
+    laden: bool,
     arrivals: (Vec<PathBuf>, Vec<Clip>),
     falling: Vec<Vec<PathBuf>>,
     veiled: bool,
@@ -336,7 +350,7 @@ impl Origami {
         let was = self.t;
         self.t = self.snapped(t);
         self.back = self.t < was;
-        let held = self.motion || self.web || self.opened().is_some_and(|c| self.within(c));
+        let held = self.motion || self.web || self.banded() || self.opened().is_some_and(|c| self.within(c));
         (self.sel, self.unpicked) = (self.sel.filter(|_| held), false);
         self.sought = (!self.scrubbing).then(|| (Instant::now(), self.t != was));
         match self.scrubbing {
@@ -346,7 +360,17 @@ impl Origami {
         }
     }
 
+    fn bare(&self) -> bool {
+        self.tl.clips.is_empty() && self.err.is_empty() && !self.reading
+    }
+
     fn play(&mut self) {
+        if self.bare() {
+            if self.player.take().is_none() {
+                self.note = "nothing to play yet: add a clip first".into();
+            }
+            return;
+        }
         if self.t >= self.end() {
             self.t = 0.;
         }
@@ -396,6 +420,7 @@ impl Origami {
         let gone = read.is_err() && !self.fresh;
         let disk: Vec<String> = read.as_deref().unwrap_or_default().lines().map(String::from).collect();
         let mine: Vec<String> = self.mine().cloned().collect();
+        self.asked = several::mark(&disk);
         let (differs, read) = (disk != mine, read.ok());
         self.dirty &= !(self.fresh && mine.is_empty());
         if differs || self.fresh {
@@ -482,8 +507,31 @@ impl Origami {
                     tl.preview.clone_from(&self.prefs.quality);
                 }
                 tl.proxy &= self.prefs.proxy;
+                let (was, now) = (&self.tl.clips, &tl.clips);
+                let same = |z: &u32| {
+                    let pair = was.get(*z as usize).zip(now.get(*z as usize));
+                    pair.is_some_and(|(o, n)| {
+                        let len = (o.end - o.start - n.end + n.start).abs() < 1e-6;
+                        len && (o.kind, &o.label, o.src_in) == (n.kind, &n.label, n.src_in)
+                    })
+                };
+                let new = !self.many.is_empty() && self.many.iter().all(|z| *z as usize >= was.len());
+                let added = new && now.len() >= was.len() + self.many.len();
+                match added {
+                    true => self.many = (was.len() as u32..now.len() as u32).collect(),
+                    false if now.len() == was.len() && self.many.iter().all(same) => {}
+                    false => self.many.clear(),
+                }
                 (self.tl, self.rev) = (Arc::new(tl), self.rev + 1);
+                self.read = Some((Arc::as_ptr(&self.tl) as usize, self.asked));
+                if added {
+                    self.sel = self.many.last().copied();
+                    if let Some(main) = self.team().last() {
+                        self.prime(main.z);
+                    }
+                }
                 self.boot = self.boot.filter(|_| self.tl.duration > 0.);
+                self.gap = None;
                 self.menu = if self.menu == "clip" { "" } else { self.menu };
                 self.err.clear();
                 self.bad = 0;
@@ -500,6 +548,7 @@ impl Origami {
                 self.refresh(cx);
             }
             Err(e) => {
+                self.later.clear();
                 self.boot = None;
                 let text = e.to_string();
                 let text = text.lines().next().unwrap_or_default();
@@ -653,7 +702,7 @@ impl Origami {
                 .spawn(async move { preview.lock().unwrap().prime(&tl, t, size) })
                 .detach();
         }
-        if self.tl.clips.is_empty() && self.err.is_empty() && !self.reading {
+        if self.bare() {
             self.shown = None;
             return self.image.take().map(|old| cx.drop_image(old, None)).is_some();
         }
@@ -793,6 +842,9 @@ impl Origami {
         if let Some(path) = arrived.then(|| menu::ARRIVED.lock().unwrap().take()).flatten() {
             self.switch(path, window, cx);
         }
+        if mem::replace(&mut self.laden, cx.has_active_drag()) != self.laden {
+            cx.notify();
+        }
         self.watch(cx);
         #[cfg(not(test))]
         if agent::asked() && windows::ahead(window, cx) {
@@ -878,7 +930,7 @@ impl Origami {
         if let Some(job) = self.export.clone() {
             let (note, done) = mem::take(&mut *job.lock().unwrap());
             if done && !note.starts_with("exported ") {
-                (self.failed, self.note) = (note, String::new());
+                (self.failed, self.note, self.made) = (note, String::new(), None);
                 cx.notify();
             } else if !note.is_empty() {
                 self.note = note;
@@ -941,7 +993,12 @@ fn fresh(focus: FocusHandle, recent: Vec<PathBuf>) -> Origami {
         drag: None,
         base: vec![],
         sel: None,
+        many: vec![],
+        mates: vec![],
+        lasso: None,
+        rungs: vec![],
         unpicked: false,
+        gap: None,
         follow: None,
         cuts: vec![],
         held: None,
@@ -1008,7 +1065,7 @@ fn fresh(focus: FocusHandle, recent: Vec<PathBuf>) -> Origami {
         menu: "",
         sift: (String::new(), 0.),
         pin: Point::default(),
-        copied: String::new(),
+        copied: vec![],
         shut: "",
         count: String::new(),
         pending: None,
@@ -1039,6 +1096,10 @@ fn fresh(focus: FocusHandle, recent: Vec<PathBuf>) -> Origami {
         agreed: vec![],
         ours: None,
         known: 0,
+        asked: 0,
+        later: vec![],
+        checks: 0,
+        read: None,
         loose: vec![],
         origin: vec![],
         rifts: vec![],
@@ -1054,6 +1115,7 @@ fn fresh(focus: FocusHandle, recent: Vec<PathBuf>) -> Origami {
         loading: 0,
         export: None,
         failed: String::new(),
+        made: None,
         crashed: false,
         parting: false,
         ship: None,
@@ -1070,6 +1132,7 @@ fn fresh(focus: FocusHandle, recent: Vec<PathBuf>) -> Origami {
         recalled: None,
         lost: vec![],
         landing: None,
+        laden: false,
         arrivals: (vec![], vec![]),
         falling: vec![],
         veiled: false,
@@ -1204,6 +1267,8 @@ pub mod tests {
 
     thread_local!(pub static MUTE: Cell<bool> = const { Cell::new(false) });
     thread_local!(pub static LEVEL: Cell<u32> = const { Cell::new(1) });
+
+    pub const WHITE: &str = "stack(\n  cat(\n    color(\"ffffff\").for(5),\n  ),\n)\n";
 
     pub static ALONE: RwLock<()> = RwLock::new(());
 

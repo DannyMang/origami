@@ -52,7 +52,7 @@ video("clips/surf.mp4").trim(0, 2)
 | Key | Values | Default |
 |---|---|---|
 | `fps` | a whole number from 1 to 240 | 30 |
-| `size` | `[width, height]` in pixels, each from 1 to 16384. Video files need even sizes, so an odd number is rounded up and the status bar says so | the size of the first video in the script, or 1920 by 1080 when there is none. When a change made in the app, such as deleting the first video, would give the project another size, Origami writes the size it had into `settings` |
+| `size` | `[width, height]` in pixels, each from 1 to 16384. Video files need even sizes, so an odd number is rounded up and the status bar says so | the size of the first video in the script, or 1920 by 1080 when there is none. When a change made in the app, such as adding a video beside a title or deleting the first video, would give a project with clips in it another size, Origami writes the size it had into `settings` |
 | `shutter` | the shutter angle of [motion blur](space.html#motion-blur) for clips in 3D, from 0 to 720 degrees | `0`, which is off |
 | `preview` | `"auto"`, `"full"`, `"half"`, `"quarter"` | `"auto"`: as sharp as the screen shows it, at most 1920 wide while playing |
 | `proxy` | `true`, `false` | `true`: while scrubbing, DJI clips show their low-resolution `.LRF` file, then the full frame when you let go |

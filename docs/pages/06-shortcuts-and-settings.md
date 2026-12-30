@@ -59,12 +59,12 @@ These are the keys Origami starts with. Keys without cmd work while you are not 
 | ↑ ↓ | previous, next cut: the nearest place where a clip starts or ends. While you type in the code: one line up, down | yes |
 | f | full-screen preview | yes |
 | s | split the clip at the playhead | yes |
-| cmd+k, cmd+b | the same, with the key from Premiere Pro, and from Final Cut Pro, DaVinci Resolve and CapCut | yes, each on its own |
-| delete | delete the clip, or the selected key in the Motion tab | yes |
+| delete | delete the selected clips, or the selected key in the Motion tab. With a gap selected: close it | yes |
+| shift+delete | delete the selected clips and [close the gaps](editor.html#close-gaps) they leave | yes |
 | t | type tool | yes |
 | c | comment tool | yes |
-| cmd+d | duplicate the clip | yes |
-| cmd+x, cmd+c, cmd+v | cut, copy, paste: text while the caret is in the code, the clip otherwise | |
+| cmd+d | duplicate the selected clips | yes |
+| cmd+x, cmd+c, cmd+v | cut, copy, paste: text while the caret is in the code, the selected clips otherwise | |
 | cmd+z, cmd+shift+z | undo, redo | |
 | cmd+s | save | yes |
 | cmd+f | search the code | yes |
@@ -107,7 +107,7 @@ The left end of the status bar shows the mode. Origami starts in `-- MOUSE --`, 
 | `w` `b` | next, previous clip edge |
 | `0` or `gg`, `$` or `G` | start, end |
 | `j` `k` | pick which of the clips under the playhead is selected |
-| `<` `>` | move the selected clip one frame earlier, later |
+| `<` `>` | move the selected clips one frame earlier, later |
 | `x` | delete the selected clip |
 | space | play, pause |
 | `m` + letter, `'` + letter | set a mark at the playhead, jump to it |
@@ -143,20 +143,22 @@ Press `:` in either mode while you are not typing in the code, type a command an
 
 Drag the edge between panes to resize. cmd+0 resets the panes, the code size and the timeline's zoom.
 
+The button left of the gear, at the top right, and View › Show or Hide Code Panel put the right pane, with the code and Assets, away and bring it back. The picture and the timeline take its space. A window opens the way the last one was closed. The pane comes back by itself when something needs it: cmd+f, History, Import…, a click on a box in the Graph tab, adding a text or caption from the + menu, cmd+0, or a script that changed on disk while you were editing it. While it is hidden, an error in the script shows in the status bar with a link to its line.
+
 The ⋯ menu in the timeline bar has zoom in, zoom out, full screen, bigger code, smaller code, reset layout, export and the preview quality.
 
 When the left pane is too narrow for the whole timeline bar, the bar leaves out what does not fit, in this order: the timecode (the status bar still shows it), then undo, redo, delete and the microphone, then the speed, T, ✎, comment and + buttons. The tabs, the transport buttons, the record button and ⋯ always stay, and everything comes back when the pane is wide enough.
 
 ## Menus
 
-The menu bar shows each item's shortcut beside it.
+The menu bar shows each item's shortcut beside it, except for Split at Playhead, whose key is `s`.
 
 | Menu | Items |
 |---|---|
 | Origami | About Origami, Check for Updates…, Settings…, Share Usage and Crash Reports, Hide Origami, Hide Others, Quit Origami |
 | File | New, Open…, Open Recent, Save, History…, Import…, Export…, Import Notes…, Close Window |
-| Edit | Undo, Redo, Cut, Copy, Paste, Duplicate, Split at Playhead, Select All, Find |
-| View | Full-screen Preview, Bigger Text, Smaller Text, Actual Size, Fold, Unfold |
+| Edit | Undo, Redo, Cut, Copy, Paste, Duplicate, Split at Playhead, Delete and Close Gap, Select All, Find |
+| View | Full-screen Preview, Show or Hide Code Panel, Bigger Text, Smaller Text, Actual Size, Fold, Unfold |
 | Window | Minimize, Zoom |
 | Help | Origami Docs, What's New, Copy Agent Setup Command, Report a Bug…, Show Crash Log |
 
