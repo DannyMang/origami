@@ -119,7 +119,10 @@ impl Origami {
                 ),
             };
         };
-        (self.player, self.sel) = (None, Some(z));
+        self.player = None;
+        if !new {
+            self.single(z);
+        }
         self.words = Some(Words {
             z,
             row,
@@ -161,13 +164,19 @@ impl Origami {
             w.busy = true;
             w.now.clone()
         });
-        let draft = async move { origami_lang::peek(&script, &lines.join("\n"), footprint) };
+        let text = lines.join("\n");
+        let draft = async move { origami_lang::peek(&script, &text, footprint) };
         Self::job(cx, draft, move |this, tl, cx| {
             let Some(w) = this.words.as_mut() else { return };
             let late = Some(&w.now) != now.as_ref();
             w.busy = false;
             if let Ok(tl) = tl {
+                let landed = this.landed(&lines, &tl);
                 (this.tl, this.rev) = (Arc::new(tl), this.rev + 1);
+                if let (Some(z), Some(w)) = (landed, &mut this.words) {
+                    w.z = z;
+                    (this.sel, this.unpicked, this.whole) = (landed, false, false);
+                }
                 this.refresh(cx);
             }
             if late {
@@ -177,7 +186,7 @@ impl Origami {
         });
     }
 
-    pub fn redraft(&mut self, cx: &mut Context<Self>) {
+    pub fn redraft(&mut self, landed: Option<u32>, cx: &mut Context<Self>) {
         if let Some(w) = self.words.as_mut() {
             if let Some(row) = w.row(&self.lines) {
                 let on = |tl: &Timeline, row: usize| -> Vec<u32> {
@@ -186,7 +195,8 @@ impl Origami {
                 };
                 let (then, now) = (on(&w.was, w.row), on(&self.tl, row));
                 let nth = then.iter().position(|z| *z == w.z);
-                if let Some(z) = nth.and_then(|i| now.get(i)).or(now.last()).copied() {
+                let guess = nth.and_then(|i| now.get(i)).or(now.last()).filter(|_| self.laid.is_none());
+                if let Some(z) = landed.or(guess.copied()) {
                     self.sel = self.sel.map(|s| if s == w.z { z } else { s });
                     w.z = z;
                 }

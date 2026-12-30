@@ -399,7 +399,7 @@ stack(
 )
 ```
 
-The points of a shape are straight corners. To round the shape through them, write `], { curve: true })` at its end. A line always curves through its points.
+The points of a shape are straight corners. To round the shape through them, add `curve: true` to its options at the end: `], { curve: true })`, or `], { color: "#000000", curve: true })` for one with a colour. A line always curves through its points.
 
 To use the shape as a [matte](arranging.html#matte), delete it from the timeline, which keeps `const shape`, and write `clip.matte(shape)`.
 

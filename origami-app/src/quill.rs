@@ -103,7 +103,7 @@ impl Origami {
             return;
         }
         let (row, name) = made;
-        self.sel = Some(self.tl.clips.len() as u32);
+        self.await_clip(row, self.lines[row].find("path(").unwrap_or(0));
         self.reveal(row);
         self.flash(row, points.len().div_ceil(3) + 2);
         self.note = match open {
@@ -231,15 +231,10 @@ mod tests {
         assert_eq!(spot(cx, 0.25, 0.25), None);
         let want = "const shape = path([\n  [0.25, 0.25], [0.75, 0.25], [0.5, 0.75],\n])\n\nstack(\n  color(\"#203040\").for(4),\n  shape.at(1.23).for(3),\n)";
         assert_eq!(view.update(cx, |o, _| (o.lines.join("\n"), o.past.len())), (want.to_string(), 1));
+        crate::tests::settle(&view, cx);
         let clip = view.update(cx, |o, cx| {
-            let tl = origami_lang::eval(&path, false, origami_engine::footprint).unwrap();
-            assert_eq!(tl.clips.len(), 2);
-            let clip = tl
-                .clips
-                .iter()
-                .find(|c| Some(c.z) == o.sel)
-                .map(|c| (c.label.clone(), c.start, c.end));
-            o.tl = Arc::new(tl);
+            assert_eq!(o.tl.clips.len(), 2);
+            let clip = o.opened().map(|c| (c.label.clone(), c.start, c.end));
             o.delete(cx);
             clip
         });

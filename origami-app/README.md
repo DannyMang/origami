@@ -12,7 +12,7 @@ Starts in Mouse mode: drag the ruler to move the playhead, click a clip to selec
 Click a clip to select it and press delete to remove it. Click the script to type in it; cmd+s saves and applies, and closing with unsaved changes asks first. cmd+z undoes.
 `Esc` switches to vim keys, `i` switches back. Type `:help` for keys.
 
-Timeline toolbar: undo, redo, delete on the left; step and play centred under the video; playback rate (1x, 2x, 0.5x, preview only), a + menu (text, caption) and a ... menu (zoom, full screen, export) on the right.
+Timeline toolbar: undo, redo, delete on the left; step and play centred under the video; playback rate (1x, 2x, 0.5x, preview only), a + menu (text, rectangle, caption) and a ... menu (zoom, full screen, export) on the right.
 cmd+shift+z redoes. f toggles full screen.
 The launch screen lists recent projects from `~/Library/Application Support/Origami/recent`.
 Drag the pane edges to resize the code pane and the timeline. cmd+= and cmd+- change the code font size.

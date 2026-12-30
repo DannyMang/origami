@@ -51,6 +51,9 @@ impl Origami {
             return;
         };
         let (size, seen) = (self.tl.size, self.sheet().size);
+        if size.0 == 0 {
+            return self.note = self.unread("draw");
+        }
         let (Some((x, wide)), Some((y, high))) = (side(a.0, b.0, size.0, seen.width), side(a.1, b.1, size.1, seen.height)) else {
             return self.note = HOW.into();
         };
@@ -64,7 +67,7 @@ impl Origami {
             return;
         }
         self.oblong = None;
-        self.single(self.tl.clips.len() as u32);
+        self.await_clip(row, self.lines[row].rfind(&item).unwrap_or(0));
         self.reveal(row);
         self.flash(row, 1);
     }
@@ -256,5 +259,164 @@ mod tests {
             o.mouse = false;
             assert_eq!(o.opener("rectangle", "R"), "R");
         });
+    }
+
+    fn draw(view: &Entity<Origami>, cx: &mut VisualTestContext, tool: &str) {
+        view.update(cx, |o, cx| match tool {
+            "rect" => {
+                o.oblong = Some(vec![(0.25, 0.25), (0.75, 0.75)]);
+                o.lay_oblong();
+            }
+            "path" => {
+                o.trace = Some(vec![(0.2, 0.2), (0.8, 0.2), (0.5, 0.8)]);
+                o.ink(false);
+            }
+            _ => o.print(o.sheet().center(), cx),
+        });
+    }
+
+    fn picked(o: &Origami) -> Option<String> {
+        let line = o.lines[o.opened()?.home as usize - 1].trim();
+        Some(line.into())
+    }
+
+    // what the rectangle tool, the pencil and the type tool add is selected once the script is read, also with unsaved
+    // typing, after a change from outside and in any layout; until then nothing is, and delete leaves the other clips
+    #[gpui::test]
+    fn drawings_select_what_they_wrote(cx: &mut TestAppContext) {
+        let typed = SRC.replace(",\n)", ",\n  text(\"typed\").for(4),\n)");
+        let row = "stack(color(\"#203040\").for(4), text(\"\u{e9}t\u{e9}\").for(4))";
+        for (n, (way, src)) in [
+            ("typed", SRC),
+            ("outside", SRC),
+            ("", row),
+            ("", "cat(\n  color(\"#203040\").for(4),\n  text(\"b\").for(4),\n)"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for tool in ["rect", "path", "text"] {
+                let (view, cx) = open(cx, &format!("oblong-picks-{n}-{tool}"), src);
+                settle(&view, cx);
+                view.update(cx, |o, cx| match way {
+                    "typed" => (o.lines, o.dirty) = (typed.lines().map(String::from).collect(), true),
+                    "outside" => {
+                        fs::write(&o.script, &typed).unwrap();
+                        o.load(cx);
+                    }
+                    _ => {}
+                });
+                draw(&view, cx, tool);
+                view.update(cx, |o, cx| {
+                    let lines = o.lines.clone();
+                    o.seek(1.);
+                    assert!(o.sel.is_none() && o.focused().is_none(), "{way} {tool} {src}");
+                    o.delete(cx);
+                    assert_eq!(o.lines, lines, "{way} {tool} {src}");
+                });
+                settle(&view, cx);
+                view.update(cx, |o, _| {
+                    let c = o.opened().unwrap_or_else(|| panic!("nothing selected: {way} {tool} {src}"));
+                    let made = match tool {
+                        "rect" => c.label == "rect",
+                        "path" => c.label == "shape",
+                        _ => c.src == "text",
+                    };
+                    assert!(made, "{way} {tool} {src}: {} {}", c.label, c.src);
+                });
+            }
+        }
+    }
+
+    // of two rectangles drawn before the script is read the last one is selected, not the first when only that one is read
+    #[gpui::test]
+    fn the_last_rectangle_is_selected(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, "oblong-two", SRC);
+        settle(&view, cx);
+        draw(&view, cx, "rect");
+        view.update(cx, |o, cx| {
+            o.load(cx);
+            o.oblong = Some(vec![(0., 0.), (0.5, 0.5)]);
+            o.lay_oblong();
+        });
+        cx.run_until_parked();
+        view.update(cx, |o, _| assert!(o.tl.clips.len() == 3 || o.focused().is_none()));
+        settle(&view, cx);
+        view.update(cx, |o, _| {
+            assert_eq!(o.tl.clips.len(), 3);
+            assert_eq!(picked(o).unwrap(), "rect(960, 540).at(0).for(3).pos(0, 0),");
+        });
+    }
+
+    // a drawing tool that is on, also in the middle of a drag, goes off when another project opens, which stays as it was
+    #[gpui::test]
+    fn opening_a_project_puts_the_tool_down(cx: &mut TestAppContext) {
+        let path = crate::tests::scratch("oblong-second").join("edit.js");
+        fs::write(&path, SRC).unwrap();
+        for tool in [Origami::oblong, Origami::pen, Origami::quill] {
+            let (view, cx) = open(cx, "oblong-first", SRC);
+            view.update(cx, |o, _| tool(o));
+            if view.update(cx, |o, _| o.oblong.is_some()) {
+                hold(&view, cx, &[(0.2, 0.2), (0.8, 0.8)]);
+            }
+            view.update(cx, |o, cx| o.open(path.clone(), cx));
+            view.update(cx, |o, _| assert!(o.oblong.is_none() && !o.pen && o.trace.is_none()));
+            drop(&view, cx, (0.8, 0.8));
+            settle(&view, cx);
+            assert_eq!(fs::read_to_string(&path).unwrap(), SRC);
+        }
+    }
+
+    // a rectangle can be drawn in a script without clips, at the size the project gets; in a broken script nothing is
+    // written and the status bar shows its error
+    #[gpui::test]
+    fn draws_in_an_empty_script(cx: &mut TestAppContext) {
+        for (n, (src, want)) in [
+            ("", Some("rect(960, 540)")),
+            ("// notes", Some("rect(960, 540)")),
+            ("settings({ size: [1080, 1920] })", Some("rect(540, 960)")),
+            ("stack(", None),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let path = crate::tests::scratch(&format!("oblong-empty-{n}")).join("edit.js");
+            fs::write(&path, src).unwrap();
+            let (view, cx) = crate::tests::shown(cx, true, |o, cx| o.open(path, cx));
+            settle(&view, cx);
+            cx.simulate_keystrokes("r");
+            drag(&view, cx, &[(0.25, 0.25), (0.75, 0.75)]);
+            view.update(cx, |o, _| match want {
+                Some(want) => assert!(o.lines.join("\n").contains(want), "{src}: {:?} {}", o.lines, o.note),
+                None => assert_eq!((o.lines.join("\n").as_str(), &o.note), (src, &o.err)),
+            });
+            settle(&view, cx);
+            view.update(cx, |o, _| match want {
+                Some(_) => assert!(o.err.is_empty() && o.opened().is_some_and(|c| c.label == "rect"), "{src} {}", o.err),
+                None => assert!(!o.err.is_empty()),
+            });
+        }
+    }
+
+    // a key pressed in the middle of a drag finishes the rectangle first and then does what it does
+    #[gpui::test]
+    fn keys_finish_the_drag(cx: &mut TestAppContext) {
+        let want = SRC.replace(",\n)", ",\n  rect(960, 540).at(0).for(3).pos(0.25, 0.25),\n)");
+        for (key, want) in [("f", want.as_str()), ("left", &want), ("cmd-z", SRC), ("backspace", SRC)] {
+            let (view, cx) = open(cx, &format!("oblong-keys-{key}"), SRC);
+            settle(&view, cx);
+            cx.simulate_keystrokes("r");
+            hold(&view, cx, &[(0.25, 0.25), (0.75, 0.75)]);
+            cx.simulate_keystrokes(key);
+            for _ in 0..3 {
+                view.update_in(cx, |o, window, cx| o.resume(window, cx));
+                settle(&view, cx);
+            }
+            view.update(cx, |o, _| {
+                assert_eq!((o.lines.join("\n").as_str(), o.oblong.is_none()), (want, true), "{key}")
+            });
+            drop(&view, cx, (0.75, 0.75));
+            view.update(cx, |o, _| assert_eq!(o.lines.join("\n"), want, "{key}"));
+        }
     }
 }

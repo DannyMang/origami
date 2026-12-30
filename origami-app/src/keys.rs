@@ -122,6 +122,13 @@ impl Origami {
         if self.slip.is_some_and(|s| s.still) {
             (self.slip, self.hand) = (None, None);
         }
+        if self.spanning() {
+            if key.key == "escape" {
+                self.oblong = None;
+                return cx.notify();
+            }
+            self.release();
+        }
         if self.drag.is_some() || self.slip.is_some() {
             let held = (self.sel, self.many.clone());
             self.release();

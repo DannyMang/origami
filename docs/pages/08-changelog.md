@@ -8,6 +8,8 @@ What changed in each version of Origami. The launch screen shows the version you
 
 - Rectangles can be drawn in the picture: press r, or pick rectangle in the + menu, and drag from one corner to the other. See [Rectangle tool](editor.html#rectangle-tool). The + menu also shows the keys for text and rectangle.
 - A shape drawn with the ✎ keeps the points you click as straight corners. Before, it was rounded through them. Shapes already in a project look as they did, and `curve: true` still rounds one. See [Pen tool](editor.html#pen-tool).
+- What the type tool and the ✎ add is the clip that ends up selected, also when the code has unsaved typing or was changed in another editor at that moment. Before, another clip could be selected, and Delete then removed that one.
+- Text, shapes and other clips can be added to a script that only holds `settings(...)`. Before, they were written around the settings, and the script no longer ran.
 - Stepping through a video with the arrow keys no longer fills the memory. Before, every new frame shown that way stayed in graphics memory until Origami quit.
 - A saved script with a bracket left open is marked at that bracket, and the message names its line: `line 3: this ( is never closed`. Before, the mark jumped to the last line on save and the message said `abrupt end`. The indents of the lines tell which bracket it is, so a `)` missing inside a `stack(` is no longer blamed on the `stack(`.
 - Shift+click in the code selects from the caret to the click. Before, it only moved the caret, and Backspace then removed a letter there.

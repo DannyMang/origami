@@ -92,7 +92,7 @@ fn statements(code: &str) -> Vec<Range<usize>> {
 fn tail(code: &str) -> Option<Range<usize>> {
     let made = |s: &str| {
         defined(s).is_some()
-            || ["function ", "function*", "async function", "class "]
+            || ["function ", "function*", "async function", "class ", "settings("]
                 .iter()
                 .any(|k| s.starts_with(k))
     };

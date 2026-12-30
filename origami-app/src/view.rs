@@ -840,7 +840,8 @@ impl Origami {
                             }
                             match e.click_count {
                                 1 => {
-                                    (this.sel, this.unpicked, this.lasso) = (None, true, Some((e.position, e.position)));
+                                    (this.sel, this.unpicked, this.laid) = (None, true, None);
+                                    this.lasso = Some((e.position, e.position));
                                     this.many.clear();
                                 }
                                 2 => this.seek(this.at(e.position.x, window)),

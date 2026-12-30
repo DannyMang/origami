@@ -75,7 +75,8 @@ impl Origami {
         pulse::beat("type tool used");
         self.reveal(row);
         self.flash(row, 1);
-        self.spell(self.tl.clips.len() as u32, (row, from), WORD, true);
+        self.await_clip(row, from);
+        self.spell(u32::MAX, (row, from), WORD, true);
         self.sketch(cx);
     }
 
