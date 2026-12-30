@@ -117,20 +117,20 @@ Select a clip and press cmd+t, or pick Dissolve into next in its right-click men
 
 ## Tracks
 
-The script has no track numbers. Origami lays the clips out from the script: going through the `stack` in order, each clip takes the lowest track that is free at its time, and a video or picture always sits above the videos and pictures it covers. So what the script says about tracks is the order in its `stack`: later is on top, in the picture and in the timeline.
+The script has no track numbers. Origami lays the clips out from the script: going through the `stack` in order, each clip takes the lowest track that is free at its time, a video or picture always sits above everything it covers, and a title or shape above the videos and pictures it covers. So what the script says about tracks is the order in its `stack`: later is on top, in the picture and in the timeline.
 
-Drag a video or picture up or down to change its track. While you drag, it shows on the track it will land on, and it still snaps in time.
+Drag a video, picture, title or shape up or down to change its track. While you drag, it shows on the track it will land on, and it still snaps in time.
 
 - Dropped above a clip it overlaps, it lands on the track above that clip, and the script moves its item after that clip's in the `stack`. Dropped under one, the item moves before it. Nothing else in the script changes, and one cmd+z takes it back.
 - Dropped on a free stretch of a lower track, it lands there. A clip that stayed on an upper track after the clips under it went away comes down this way.
 - A place that is taken is never overwritten. The clip lands on the nearest track where it can rest: on top of a clip there, or on the lowest free track.
-- A track with nothing under it at that time cannot be written as an order, so a clip dropped there comes down to the lowest free track. Titles, shapes and sounds always take the lowest free track, so for them a drag up or down only brings a clip left on an upper track back down.
+- A track with nothing under it at that time cannot be written as an order, so a clip dropped there comes down to the lowest free track. Among themselves, titles and shapes take the lowest free track, and so do sounds: for them such a drag only brings a clip left on an upper track back down.
 - The sounds of the videos follow their videos: the sound of the upper video is on the lower sound track. Music and voice-overs stay on their tracks, and a track left empty closes up.
 - The clips it overlaps settle with it: each comes down as far as it can, which is where it would be when the project is opened again. Clips elsewhere keep their tracks.
 - With several clips selected, a drag moves them in time and each stays on its track.
 - The new order is written a moment after the drop. Whatever you click or drag in that moment is kept, and the drop is its own undo step before it. A second drag to another track in that moment keeps its track, and so does the clip when the `stack` is changed from outside Origami in that moment; the status bar says so. Escape in that moment takes back the whole drag, the move in time too.
 
-When the order cannot be written safely, the clip keeps its track and the status bar says why: the clip is inside a `cat`, shares a `dissolve` with the clip beside it, comes from a loop or a list together with other clips, would cross a `dissolve`, or is not in a `stack` at all.
+When a clip cannot go to the track you drag it to, it keeps its own and the status bar says why. The same happens when the order cannot be written safely: the clip is inside a `cat`, shares a `dissolve` with the clip beside it, comes from a loop or a list together with other clips, would cross a `dissolve`, or is not in a `stack` at all.
 
 ## Close gaps
 

@@ -37,8 +37,9 @@ What changed in each version of Origami. The launch screen shows the version you
 - Dragging a clip to another track keeps the project's size, by writing `settings({ size })` in the script when the size would change, as deleting a clip already does. Before, an upright project could turn landscape.
 - A value typed in Adjust or Motion is set only when all of it is a number, with or without the unit the field shows. Anything else, such as `-12 dB`, `1/2` or a speed of 0, leaves the script as it was, and the status bar says so. Before, only the digits were read: `-12 dB` made a clip silent, and a speed of 0 made it a thousand times longer.
 - Deleting, cutting or duplicating one subtitle of an `.srt` file says that the file is the place to change it. Before, the status bar said that the line holds more than subtitles.
+- A title, shape, video or picture shown at the same time as a video or picture lies on the track that matches the picture: what is drawn on top is higher in the timeline. Before, a title could lie above a video that covered it. A title or shape can now be dragged over or under a video, as videos already could.
+- A clip that cannot go to the track it is dragged to says why in the status bar.
 - A dropped file, a paste, a new title, caption or drawn shape and a voiceover no longer break a script whose lines are indented, that has several statements on one line, or that ends in a function. Before, `stack(` could be written in front of a `const`, and the script stopped with a `SyntaxError`. When a script has no safe place for the new clip, it stays as it was and the status bar says so.
-- A clip that shares a dissolve and is dragged to another track keeps its track, because a dissolve takes two, and the status bar now says so. Before, nothing was said.
 - The bar with keep mine and use disk says that your code differs from the file on disk. Before, it said that the file had changed while you were editing, also after a crash or force quit when nothing had touched it.
 
 ### Dec 29
