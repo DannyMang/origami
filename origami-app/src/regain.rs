@@ -65,14 +65,23 @@ pub fn rows(old: &[String], new: &[String]) -> Vec<Option<usize>> {
     }
     let lone = gaps.values().map(|g| g[0].len().max(g[1].len())).sum::<usize>() == 1;
     let mut said: HashMap<Vec<u8>, [Vec<(usize, usize)>; 2]> = HashMap::new();
+    let mut told: HashMap<usize, Vec<Vec<u8>>> = HashMap::new();
     for (gap, sides) in &gaps {
         for (side, lines) in [&a, &b].into_iter().enumerate() {
             for i in &sides[side] {
                 let [_, words] = parts(lines[*i]);
                 if words.iter().any(|c| *c != 0) {
+                    told.entry(*gap).or_default().push(words.clone());
                     said.entry(words).or_default()[side].push((*gap, *i));
                 }
             }
+        }
+    }
+    let uneven = said.iter().filter(|(_, [from, on])| from.len() != on.len());
+    let mut odd: Vec<Vec<u8>> = uneven.map(|(words, _)| words.clone()).collect();
+    while let Some(words) = odd.pop() {
+        for (gap, _) in said.remove(&words).into_iter().flatten().flatten() {
+            odd.extend(told.remove(&gap).unwrap_or_default());
         }
     }
     let mut done = HashSet::new();
@@ -273,6 +282,33 @@ mod tests {
         }
         let got = found(&read("it (is) a", "", "b, or"), &read("b, or (so)", "", "it [is] a, b"));
         assert_eq!((got[0], got[1]), (None, None));
+    }
+
+    // two shapes or captions that are all given new colours or words in one read keep their places, also when one now has what
+    // the other had, and also when other lines swap theirs in the same read
+    #[test]
+    fn handed_on_words_keep_their_places() {
+        let script = scratch("regain-shift").join("edit.js");
+        std::fs::write(&script, "").unwrap();
+        let rect = |c: &str| format!("rect(9, 9, {{ color: \"{c}\" }}).for(2)");
+        let caption = |c: &str| format!("caption(\"{c}\").for(1)");
+        let read = |rows: &[String]| {
+            let rows: Vec<String> = rows.iter().enumerate().map(|(i, r)| format!("  {r}.at({i}),")).collect();
+            let src = format!("stack(\n{}\n)", rows.join("\n"));
+            let tl = origami_lang::peek(&script, &src, origami_engine::footprint).unwrap();
+            (src.lines().map(String::from).collect::<Vec<_>>(), tl)
+        };
+        let still = "color(\"#111\").for(3)".to_string();
+        for [a, b, c] in [["#f00", "#00f", "#0f0"].map(rect), ["a", "b", "c"].map(caption)] {
+            let got = found(&read(&[a.clone(), b.clone()]), &read(&[b.clone(), c.clone()]));
+            assert_eq!(got, [Some(0), Some(1)], "{a}");
+            let got = found(&read(&[a.clone(), still.clone(), b.clone()]), &read(&[b.clone(), still.clone(), c]));
+            assert_eq!(got, [Some(0), Some(1), Some(2)], "{a}");
+            let (x, y) = (caption("x"), caption("y"));
+            let old = read(&[a.clone(), b.clone(), still.clone(), x]);
+            let got = found(&old, &read(&[b, a.clone(), still.clone(), y]));
+            assert_eq!(got, [Some(1), Some(0), Some(2), Some(3)], "{a}");
+        }
     }
 
     // a clip picked beside its look-alike is the one delete takes after its move is undone, after its own code is typed over,
