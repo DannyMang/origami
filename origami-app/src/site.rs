@@ -56,6 +56,7 @@ pub struct Page<'a> {
     pub text: &'a str,
     pub code: String,
     rows: Vec<String>,
+    starts: Vec<usize>,
     made: HashMap<&'a str, usize>,
 }
 
@@ -72,7 +73,22 @@ impl<'a> Page<'a> {
             }
         }
         let rows = split(&code);
-        Page { text, code, rows, made }
+        let ends = code.match_indices('\n').map(|(at, _)| at + 1);
+        let starts = [0].into_iter().chain(ends).chain([code.len() + 1]).collect();
+        Page {
+            text,
+            code,
+            rows,
+            starts,
+            made,
+        }
+    }
+
+    fn row(&self, line: u32) -> Range<usize> {
+        let row = (line as usize).wrapping_sub(1);
+        self.rows
+            .get(row)
+            .map_or(0..0, |code| self.starts[row]..self.starts[row] + code.len())
     }
 }
 
@@ -278,15 +294,16 @@ impl Origami {
     }
 
     fn own(&self, c: &Clip, text: &str, verb: &str) -> Result<usize, String> {
-        let code = blank(text);
-        match self.item(c, text, &code) {
+        let page = Page::new(text);
+        match self.item(c, text, page.code.as_bytes()) {
             Some((_, root)) => Ok(root),
-            None => self.maker(c, text, &code, verb),
+            None => self.maker(c, &page, verb),
         }
     }
 
-    fn maker(&self, c: &Clip, text: &str, code: &[u8], verb: &str) -> Result<usize, String> {
-        let (here, home) = (span(code, c.line), span(code, c.home));
+    fn maker(&self, c: &Clip, page: &Page, verb: &str) -> Result<usize, String> {
+        let (text, code) = (page.text, page.code.as_bytes());
+        let (here, home) = (page.row(c.line), page.row(c.home));
         let name = kind(c);
         let kin: Vec<&Clip> = self.tl.clips.iter().filter(|o| o.home == c.home && o.kind == c.kind).collect();
         let mut ids: Vec<u32> = kin.iter().map(|o| o.id).collect();
@@ -334,13 +351,12 @@ impl Origami {
             ));
         }
         let chain = |root: usize| root..links(code, root).1;
-        let start = |row: usize| self.lines[..row].iter().map(|l| l.len() + 1).sum::<usize>();
         let seat = self.seated(c.clone(), "change", &page.rows).map(|(_, (rows, span), _)| match span {
-            Some(s) => start(rows.start) + s.start..start(rows.start) + s.end,
-            None => start(rows.start)..start(rows.end) - 1,
+            Some(s) => page.starts[rows.start] + s.start..page.starts[rows.start] + s.end,
+            None => page.starts[rows.start]..page.starts[rows.end] - 1,
         });
         let item = seat.or_else(|| self.item(c, text, code).map(|(_, root)| chain(root)));
-        let made = self.maker(c, text, code, "change").map(chain);
+        let made = self.maker(c, page, "change").map(chain);
         match item {
             Some(item) => Ok((item, made.ok())),
             None => made.map(|made| (made, None)),

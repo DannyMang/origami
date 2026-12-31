@@ -238,7 +238,7 @@ fn seen(c: &Clip) -> bool {
 impl Origami {
     pub fn homes(&self, c: &Clip, page: &Page) -> Result<Homes, String> {
         let seats = self.seats(c, page);
-        if let Some((maker, calls)) = self.made(c, page.text, &page.code).filter(|_| self.sure() == usize::MAX) {
+        if let Some((maker, calls)) = self.made_in(c, page).filter(|_| self.sure() == usize::MAX) {
             let ways = self.ways(&page.code, maker);
             let path = self.route(c, page.text, calls, &ways, "change");
             if let Ok(path) = path

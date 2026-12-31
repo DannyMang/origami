@@ -2,6 +2,7 @@ use crate::{
     Origami,
     clip::cut,
     motion::{Call, Pull, assign, link, makes, name, parse, set, spanned, trail, written},
+    site::Page,
     stage::Quad,
     tune::blank,
     uses::{Step, end, paths},
@@ -75,7 +76,15 @@ pub fn has(text: &str, step: &Step, op: &str) -> bool {
 
 fn start(text: &str, c: &Clip) -> Option<usize> {
     let row = (c.home as usize).checked_sub(1)?;
-    let home: usize = text.split('\n').take(row).map(|l| l.len() + 1).sum();
+    column(text, text.split('\n').take(row).map(|l| l.len() + 1).sum(), c)
+}
+
+fn called(c: &Clip, maker: usize, text: &str, code: &str) -> Option<(usize, Vec<Call>)> {
+    let calls = trail(code, maker).filter(|m| makes(&text[m[0].0..m[0].1], c.kind))?;
+    Some((maker, calls))
+}
+
+fn column(text: &str, home: usize, c: &Clip) -> Option<usize> {
     let col = text.get(home..)?.char_indices().nth((c.col as usize).saturating_sub(1));
     Some(home + col.map_or(0, |i| i.0))
 }
@@ -179,10 +188,16 @@ impl Origami {
         self.offset(c).and_then(|_| start(text, c))
     }
 
+    pub fn root_in(&self, c: &Clip, page: &Page) -> Option<usize> {
+        self.offset(c).and_then(|home| column(page.text, home, c))
+    }
+
     pub fn made(&self, c: &Clip, text: &str, code: &str) -> Option<(usize, Vec<Call>)> {
-        let maker = self.root(c, text)?;
-        let calls = trail(code, maker).filter(|m| makes(&text[m[0].0..m[0].1], c.kind))?;
-        Some((maker, calls))
+        called(c, self.root(c, text)?, text, code)
+    }
+
+    pub fn made_in(&self, c: &Clip, page: &Page) -> Option<(usize, Vec<Call>)> {
+        called(c, self.root_in(c, page)?, page.text, &page.code)
     }
 
     pub fn ways(&self, code: &str, maker: usize) -> Rc<Vec<Vec<Step>>> {

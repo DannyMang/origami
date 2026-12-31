@@ -611,7 +611,7 @@ impl Origami {
             makes(word, c.kind) || word == "captions" && c.kind == Kind::Text
         };
         let optional = matches!(c.kind, Kind::Text | Kind::Rect | Kind::Path);
-        let made = || trail(&page.code, self.root(c, page.text)?).filter(fits);
+        let made = || trail(&page.code, self.root_in(c, page)?).filter(fits);
         Code {
             place: self.seats(c, page),
             made: optional.then(made).flatten(),
