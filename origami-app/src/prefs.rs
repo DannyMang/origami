@@ -39,7 +39,7 @@ pub const COMMANDS: [(&str, &str, &str, &str); 32] = [
     ("settings", "App", "Settings\u{2026}", "cmd-,"),
 ];
 
-pub const TAKEN: [(&str, &str); 12] = [
+pub const TAKEN: [(&str, &str); 13] = [
     ("cmd-q", "Quit"),
     ("cmd-h", "Hide"),
     ("alt-cmd-h", "Hide Others"),
@@ -50,6 +50,7 @@ pub const TAKEN: [(&str, &str); 12] = [
     ("cmd-x", "Cut"),
     ("cmd-c", "Copy"),
     ("cmd-v", "Paste"),
+    ("alt-cmd-v", "Paste look"),
     ("cmd-a", "Select All"),
     ("cmd-g", "Find Next"),
 ];

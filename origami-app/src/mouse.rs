@@ -123,6 +123,7 @@ impl Origami {
         (self.script, self.mtime, self.t, self.dirty, self.clash) = (path, None, 0., false, false);
         self.rifts.clear();
         self.copied.clear();
+        self.style = None;
         self.later.clear();
         self.falling.clear();
         self.loose.clear();

@@ -3,7 +3,7 @@ use crate::{
     clip::{Spot, between, short},
     keys::secs,
     site::{amend, args, blank, chain, lists, outer},
-    tracks::{heard, pictured},
+    tracks::{bars, pictured},
 };
 use gpui::Context;
 use origami_engine::footprint;
@@ -160,7 +160,7 @@ fn shut(script: &Path, was: &str, mut text: String, clips: &[Clip], gone: &HashS
 
 impl Origami {
     fn laid(&self, sound: bool) -> Vec<Vec<(u32, f64, f64)>> {
-        let linked: Vec<Clip> = self.tl.clips.iter().filter(|c| heard(c)).cloned().collect();
+        let linked: Vec<Clip> = bars(&self.tl.clips).into_iter().map(|i| self.tl.clips[i].clone()).collect();
         let lanes = self.tracks.lay(&self.tl.clips, &linked, [].iter(), self.tl.fps.max(1) as f64);
         let row = |lane: &Vec<(&Clip, bool)>| {
             let mut row: Vec<_> = lane.iter().map(|(c, _)| (c.z, c.start, c.end)).collect();

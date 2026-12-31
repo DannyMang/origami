@@ -15,7 +15,7 @@ use crate::{
     settings::gear,
     ship::{hint, quiet},
     stage::{draw, letterbox},
-    tracks::heard,
+    tracks::{bars, heard},
     windows::label,
     words::mark,
 };
@@ -626,7 +626,7 @@ impl Origami {
             ..c.clone()
         };
         let (linked, echoes): (Vec<Clip>, Vec<Clip>) = (
-            tl.clips.iter().filter(|c| heard(c)).map(sound).collect(),
+            bars(&tl.clips).into_iter().map(|i| sound(&tl.clips[i])).collect(),
             ghosts.iter().filter(|c| heard(c)).map(sound).collect(),
         );
         let [video, audio] = self

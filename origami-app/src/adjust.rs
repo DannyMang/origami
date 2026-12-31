@@ -172,7 +172,7 @@ const RATES: [u32; 4] = [24, 25, 30, 60];
 pub type Sets = Vec<(usize, Option<f64>)>;
 pub type Seen = Vec<(usize, Vec<Result<f64, String>>, usize)>;
 pub type Dials = (((Vec<u32>, BTreeMap<String, bool>), u64, usize, bool), Rc<Seen>, Rc<Seen>);
-type Edit = (usize, usize, Option<String>);
+pub type Edit = (usize, usize, Option<String>);
 
 struct Code {
     place: Place,
@@ -273,7 +273,7 @@ fn grown(c: &Clip) -> f64 {
     still(&c.scale)
 }
 
-fn last(text: &str, item: &Range<usize>) -> usize {
+pub fn last(text: &str, item: &Range<usize>) -> usize {
     let solid = |c: &u8| !c.is_ascii_whitespace() && *c != b',';
     item.start + blank(&text[item.clone()]).iter().rposition(solid).map_or(0, |i| i + 1)
 }
@@ -316,7 +316,7 @@ pub fn marks(i: usize) -> &'static [&'static str] {
     }
 }
 
-fn fold(text: String, mut edits: Vec<Edit>) -> Result<Vec<String>, String> {
+pub fn fold(text: String, mut edits: Vec<Edit>) -> Result<Vec<String>, String> {
     edits.sort_by(|a, b| b.cmp(a));
     edits.dedup();
     if edits.windows(2).any(|w| w[1].1 > w[0].0) {
@@ -587,7 +587,7 @@ impl Origami {
         (!all.is_empty()).then(|| Rc::new(Held { tl, all }))
     }
 
-    fn outlined(&self) -> Vec<Clip> {
+    pub fn outlined(&self) -> Vec<Clip> {
         match self.banded() {
             true => self.team(),
             false => self.focused().cloned().into_iter().collect(),

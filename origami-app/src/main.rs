@@ -9,6 +9,7 @@ mod comment;
 mod complete;
 mod copies;
 mod crash;
+mod detach;
 mod doubt;
 mod edit;
 mod fade;
@@ -25,6 +26,7 @@ mod knob;
 mod land;
 mod later;
 mod lint;
+mod look;
 mod loud;
 mod media;
 mod menu;
@@ -219,6 +221,7 @@ struct Origami {
     pin: Point<Pixels>,
     about: usize,
     copied: Vec<(f64, String)>,
+    style: Option<Result<look::Style, String>>,
     shut: &'static str,
     count: String,
     pending: Option<char>,
@@ -1205,6 +1208,7 @@ fn fresh(focus: FocusHandle, recent: Vec<PathBuf>) -> Origami {
         pin: Point::default(),
         about: 0,
         copied: vec![],
+        style: None,
         shut: "",
         count: String::new(),
         pending: None,
