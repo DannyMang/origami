@@ -982,7 +982,8 @@ impl Origami {
             (self.mtime, self.retry) = (mtime, None);
             self.load(cx);
         } else if !self.reading && self.drag.is_none() && self.checks == 0 {
-            self.tracks.keep(&self.tl.clips, self.tl.fps.max(1) as f64, self.rev);
+            let step = (self.lines == self.pages[0]).then(|| self.past.len());
+            self.tracks.keep(&self.tl.clips, self.tl.fps.max(1) as f64, self.rev, step);
         }
     }
 

@@ -453,7 +453,7 @@ mod tests {
     }
 
     // a video brought down to the lower track stays there when the space before it is closed, also when it once lay at that very
-    // time on the upper one; undo and redo of the drag before that change its track with it
+    // time on the upper one; undo and redo give each step the track it had
     #[gpui::test]
     fn closing_a_gap_keeps_the_track(cx: &mut TestAppContext) {
         let src = "stack(\n  video('a.mp4'),\n  video('a.mp4').at(1),\n  sound('voice.wav').at(5),\n)";
@@ -479,8 +479,16 @@ mod tests {
             o.delete(cx);
         });
         assert_eq!(now(cx), on(2., 0));
-        view.update(cx, |o, _| o.undo());
-        assert_eq!(now(cx), on(4., 0));
+        for _ in 0..2 {
+            for want in [on(4., 0), on(2., 1), on(1., 1)] {
+                view.update(cx, |o, _| o.undo());
+                assert_eq!(now(cx), want);
+            }
+            for want in [on(2., 1), on(4., 0), on(2., 0)] {
+                view.update(cx, |o, _| o.redo());
+                assert_eq!(now(cx), want);
+            }
+        }
     }
 
     // dragged by hand along the lower track to where it once lay on the upper one, a video stays on the lower track, while it is
