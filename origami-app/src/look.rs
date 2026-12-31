@@ -340,7 +340,9 @@ impl Origami {
         let text = self.lines.join("\n");
         let page = Page::new(&text);
         let (mut gone, mut on, mut why) = (vec![], vec![], None);
-        let names: Vec<String> = tones(&Grade::default()).keys().cloned().chain(EFFECTS.map(String::from)).collect();
+        let known = tones(&Grade::default());
+        let names = known.keys().map(String::as_str).chain(EFFECTS);
+        let names: Vec<&str> = names.filter(|name| text.contains(&format!(".{name}("))).collect();
         for c in &all {
             let (homes, shared) = match self.homes(c, &page) {
                 Ok(homes) => homes,

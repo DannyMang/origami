@@ -118,7 +118,11 @@ fn links(code: &[u8], mut end: usize) -> (Vec<(usize, usize)>, usize) {
 }
 
 pub fn every(item: &str, op: &str) -> Vec<Range<usize>> {
-    let (code, key, mut depth, mut from) = (blank(item), format!(".{op}("), 0, vec![]);
+    let key = format!(".{op}(");
+    if !item.contains(&key) {
+        return vec![];
+    }
+    let (code, mut depth, mut from) = (blank(item), 0, vec![]);
     for (i, c) in code.iter().enumerate() {
         match c {
             b'(' | b'[' | b'{' => depth += 1,
