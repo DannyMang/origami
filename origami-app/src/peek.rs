@@ -793,11 +793,7 @@ mod tests {
         assert!(!shown(cx));
     }
 
-    fn player<'a>(
-        cx: &'a mut gpui::TestAppContext,
-        name: &str,
-        file: &str,
-    ) -> (gpui::Entity<Origami>, &'a mut gpui::VisualTestContext, PathBuf) {
+    fn player<'a>(cx: &'a mut gpui::TestAppContext, name: &str, file: &str) -> (gpui::Entity<Origami>, &'a mut gpui::VisualTestContext) {
         crate::tests::MUTE.set(true);
         let dir = crate::tests::scratch(name);
         crate::tests::film(&dir.join("shot.mp4"), "testsrc2=s=64x36:r=30:d=4", &["-an"]);
@@ -819,7 +815,7 @@ mod tests {
         });
         cx.run_until_parked();
         assert!(view.update(cx, |o, _| o.regards(&file)));
-        (view, cx, dir)
+        (view, cx)
     }
 
     fn at(view: &gpui::Entity<Origami>, cx: &mut gpui::VisualTestContext) -> [f64; 4] {
@@ -848,7 +844,7 @@ mod tests {
     // part at the playhead as one undo step, and once it is closed the keys are the timeline's again
     #[gpui::test]
     fn marks_add_a_part(cx: &mut gpui::TestAppContext) {
-        let (view, cx, _) = player(cx, "peek-marks", "shot.mp4");
+        let (view, cx) = player(cx, "peek-marks", "shot.mp4");
         assert_eq!(at(&view, cx), [0., 0., 120., 30.]);
         for (keys, want) in [
             ("right right right left", [2., 0., 120., 30.]),
@@ -891,7 +887,7 @@ mod tests {
     // a file added from its player without marks goes in whole, and only a start leaves the end of the file open
     #[gpui::test]
     fn no_marks_add_it_all(cx: &mut gpui::TestAppContext) {
-        let (view, cx, _) = player(cx, "peek-whole", "beat.wav");
+        let (view, cx) = player(cx, "peek-whole", "beat.wav");
         cx.simulate_keystrokes("enter");
         let (lines, _) = lands(&view, cx, "beat.wav");
         assert!(lines.contains(&"const beat = sound(\"beat.wav\")".into()), "{lines:?}");
@@ -911,7 +907,7 @@ mod tests {
     #[gpui::test]
     fn ends_and_pictures_drag(cx: &mut gpui::TestAppContext) {
         for (name, file) in [("peek-drag-film", "shot.mp4"), ("peek-drag-sound", "beat.wav")] {
-            let (view, cx, _) = player(cx, name, file);
+            let (view, cx) = player(cx, name, file);
             let left = Some(MouseButton::Left);
             let drag = |cx: &mut gpui::VisualTestContext, end: &'static str, by: f32| {
                 let grip = cx.debug_bounds(end).unwrap();
