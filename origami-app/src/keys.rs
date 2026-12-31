@@ -84,8 +84,14 @@ impl Origami {
         self.rack.scroll_to_item(0, ScrollStrategy::Top);
     }
 
+    fn modal(&self) -> bool {
+        !["", "comments"].contains(&self.menu) && !self.sifting() && self.take.is_none()
+    }
+
     pub fn typed(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.desk.is_none() && self.prefs.orphan(&e.keystroke) {
+        let held = e.keystroke.modifiers;
+        let chord = held.platform || held.control || e.keystroke.key == "escape";
+        if self.desk.is_none() && self.prefs.orphan(&e.keystroke) || self.modal() && !chord {
             cx.stop_propagation();
         } else if self.heard && self.field() && text(&e.keystroke) {
             self.struck = Some(e.keystroke.clone());
@@ -646,6 +652,53 @@ mod tests {
                 assert_eq!(o.menu, "", "{menu}");
             });
         }
+    }
+
+    // while a menu is open the letters and other plain keys do nothing, wherever the caret is, and act again once it is closed;
+    // a menu with a search field takes them itself, and the list of comments leaves them to the timeline
+    #[gpui::test]
+    fn open_menus_hold_the_keys(cx: &mut gpui::TestAppContext) {
+        let src = "stack(\n  text('a').for(2),\n  text('b').for(2).at(3),\n)";
+        let path = crate::tests::scratch("menu-keys").join("edit.js");
+        std::fs::write(&path, src).unwrap();
+        let (view, cx) = crate::tests::shown(cx, true, |o, cx| o.open(path, cx));
+        crate::tests::settle(&view, cx);
+        let state = |cx: &mut gpui::VisualTestContext| {
+            crate::tests::settle(&view, cx);
+            view.update(cx, |o, _| (o.lines.join("\n"), o.t, o.pen, o.menu, o.player.is_some()))
+        };
+        for menu in [
+            "clip",
+            "+",
+            "\u{22ef}",
+            "mic",
+            "projects",
+            "views",
+            "follow",
+            "chip",
+            "control-menu",
+        ] {
+            for caret in [None, Some((1, 2))] {
+                view.update(cx, |o, _| {
+                    (o.sel, o.unpicked, o.t, o.menu, o.cursor) = (Some(0), false, 1.5, menu, caret)
+                });
+                cx.simulate_keystrokes("a d j u s t r c space delete shift-backspace left enter");
+                assert_eq!(state(cx), (src.into(), 1.5, false, menu, false), "{menu}");
+                cx.simulate_keystrokes("escape");
+                assert_eq!(state(cx), (src.into(), 1.5, false, "", false), "{menu}");
+            }
+        }
+        view.update(cx, |o, _| (o.cursor, o.menu) = (None, "control"));
+        cx.simulate_keystrokes("b l");
+        assert!(view.update(cx, |o, _| o.menu == "control" && o.sift.0 == "bl"));
+        for (menu, t) in [("comments", 0.5), ("", 0.)] {
+            view.update(cx, |o, _| (o.menu, o.sel) = (menu, Some(0)));
+            cx.simulate_keystrokes("j");
+            assert_eq!(state(cx).1, t);
+        }
+        view.update(cx, |o, _| (o.sel, o.t) = (Some(0), 1.));
+        cx.simulate_keystrokes("s");
+        assert_eq!(state(cx).0.matches("text(").count(), 3);
     }
 
     // one dialog opens at a time, over closed menus, and never out of sight behind full screen

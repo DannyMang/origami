@@ -59,6 +59,7 @@ What changed in each version of Origami. The launch screen shows the version you
 - A caption or text stays selected when its words are changed in the code, whatever they are, also when a control in Adjust is dragged before the script is saved. Before, Adjust could jump to Project.
 - A clip keeps its track when the gap before it is closed or when it is dragged along that track. Before, it could jump back to a track it had been on earlier.
 - Muting music that goes on after the picture no longer makes the timeline shorter. The exported video still ends with the last clip that is seen or heard.
+- While a menu is open, letters and other plain keys do nothing in the project. Before, they moved the playhead or cut a clip behind the menu. Esc closes the menu.
 
 ### Dec 29
 

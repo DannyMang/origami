@@ -158,7 +158,7 @@ When the left pane is too narrow for the whole timeline bar, the bar leaves out 
 
 ## Menus
 
-The menu bar shows each item's shortcut beside it, except for Split at Playhead, whose key is `s`.
+The menu bar shows each item's shortcut beside it, except for Split at Playhead, whose key is `s`. While a menu in the window is open, keys without cmd or ctrl do nothing, except Esc, which closes it. The list of comments leaves the keys to the timeline.
 
 | Menu | Items |
 |---|---|
