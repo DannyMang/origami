@@ -3565,6 +3565,41 @@ mod tests {
         assert_eq!(said(&view, cx).0, src);
     }
 
+    // words typed into a caption in the code and not saved yet leave it selected when a control changes it in the same read,
+    // whatever the words hold and however the script is laid out
+    #[gpui::test]
+    fn typed_words_keep_the_selection(cx: &mut TestAppContext) {
+        let one = "caption(\"caption\").for(3)";
+        let src = format!("stack(\n  color(\"#111\").for(4),\n  {one},\n)");
+        let (view, cx) = open(cx, "typed-words", &src);
+        for src in [
+            src.clone(),
+            format!("stack(color(\"#111\").for(4), {one})"),
+            format!("stack(\n  color(\"#111\").for(4),\n  stack(\n    {one},\n  ),\n)"),
+            format!("cat(\n  color(\"#111\").for(4),\n  {one},\n)"),
+        ] {
+            for words in ["wait for it", "wait (for) it, and/or [not]", "it's"] {
+                for slid in [false, true] {
+                    reset(&view, cx, &src, &[1]);
+                    view.update(cx, |o, _| {
+                        o.draft(|o| {
+                            let row = o.lines.iter().position(|l| l.contains("caption(")).unwrap();
+                            o.lines[row] = o.lines[row].replace("(\"caption\")", &format!("(\"{words}\")"));
+                        });
+                        (!slid).then(|| o.store());
+                    });
+                    if slid {
+                        drag(&view, cx, "adjust-size", &[0.1, 0.2]);
+                    }
+                    rest(&view, cx);
+                    let now = view.update(cx, |o, _| (o.opened().map(|c| c.src.clone()), o.unpicked));
+                    assert_eq!(now, (Some(words.into()), false), "{src} {slid} {}", said(&view, cx).0);
+                    assert_eq!(said(&view, cx).0.contains("size: "), slid);
+                }
+            }
+        }
+    }
+
     // while the button is held the picture has no colour changes and the script, undo and the file stay as they are;
     // reset takes away the colour calls that have a control and nothing else, in one step
     #[gpui::test]

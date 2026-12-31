@@ -1,4 +1,4 @@
-use crate::{clip::plain, shelf::diff};
+use crate::{clip::plain, shelf::diff, tune::blank};
 use origami_lang::Clip;
 use std::collections::HashMap;
 
@@ -7,9 +7,19 @@ pub struct Page<'a> {
     pub clips: &'a [Clip],
 }
 
-fn tweaked(a: &str, b: &str) -> bool {
-    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
-    let head = a.iter().zip(&b).take_while(|(a, b)| a == b).count();
+fn bare(line: &str) -> Vec<u8> {
+    let (line, mut said) = (plain(line), false);
+    let code = blank(line);
+    let seen = line.bytes().zip(code.bytes()).filter(|(_, c)| {
+        let quote = b"\"'`".contains(c);
+        said ^= quote;
+        quote || !said
+    });
+    seen.map(|(l, _)| l).collect()
+}
+
+fn tweaked(a: &[u8], b: &[u8]) -> bool {
+    let head = a.iter().zip(b).take_while(|(a, b)| a == b).count();
     let tail = a[head..]
         .iter()
         .rev()
@@ -17,8 +27,8 @@ fn tweaked(a: &str, b: &str) -> bool {
         .take_while(|(a, b)| a == b)
         .count();
     let (a, b) = (&a[head..a.len() - tail], &b[head..b.len() - tail]);
-    let any = |set: &str| a.iter().chain(b).any(|c| set.contains(*c));
-    !any("/") && (a.is_empty() || b.is_empty() || !any("()[]{},"))
+    let any = |set: &[u8]| a.iter().chain(b).any(|c| set.contains(c));
+    !any(b"/") && (a.is_empty() || b.is_empty() || !any(b"()[]{},"))
 }
 
 pub fn rows(old: &[String], new: &[String]) -> Vec<Option<usize>> {
@@ -47,14 +57,15 @@ pub fn rows(old: &[String], new: &[String]) -> Vec<Option<usize>> {
     }
     let lone = gaps.values().map(|g| g[0].len().max(g[1].len())).sum::<usize>() == 1;
     for [from, on] in gaps.values().filter(|g| g[0].len() * g[1].len() < 1 << 16) {
-        if from.len() == on.len() && from.iter().zip(on).all(|(i, j)| tweaked(a[*i], b[*j])) {
+        let [was, now] = [(from, &a), (on, &b)].map(|(all, l)| all.iter().map(|i| bare(l[*i])).collect::<Vec<_>>());
+        if from.len() == on.len() && was.iter().zip(&now).all(|(a, b)| tweaked(a, b)) {
             from.iter().zip(on).for_each(|(i, j)| to[*i] = Some(*j));
             continue;
         }
-        for i in from {
-            let mut fits = on.iter().filter(|j| lone || tweaked(a[*i], b[**j]));
-            if let (Some(j), None) = (fits.next(), fits.next())
-                && from.iter().filter(|i| lone || tweaked(a[**i], b[*j])).count() == 1
+        for (i, a) in from.iter().zip(&was) {
+            let mut fits = on.iter().zip(&now).filter(|(_, b)| lone || tweaked(a, b));
+            if let (Some((j, b)), None) = (fits.next(), fits.next())
+                && was.iter().filter(|a| lone || tweaked(a, b)).count() == 1
             {
                 to[*i] = Some(*j);
             }
@@ -70,7 +81,7 @@ pub fn steady(old: &Page, new: &Page, rows: &[Option<usize>]) -> bool {
     let whole = (0..a.len()).all(|i| rows[i].is_some() || more(&a[i]))
         && (0..b.len()).all(|j| more(&b[j]) || kept.iter().any(|k| k.1 == j))
         && kept.windows(2).all(|k| k[0].1 < k[1].1)
-        && kept.iter().all(|(i, j)| tweaked(plain(&a[*i]), plain(&b[*j])));
+        && kept.iter().all(|(i, j)| tweaked(&bare(&a[*i]), &bare(&b[*j])));
     let home = |(o, n): (&Clip, &Clip)| {
         let to = (o.home as usize).checked_sub(1).and_then(|i| rows.get(i).copied().flatten());
         o.kind == n.kind && to.is_some_and(|j| j + 1 == n.home as usize)
@@ -124,7 +135,7 @@ pub fn regain(old: &Page, new: &Page, rows: &[Option<usize>], z: u32) -> Option<
     let on = |c: &&Clip| c.kind == was.kind && row(c.home) == Some(home);
     let news: Vec<&Clip> = new.clips.iter().filter(on).collect();
     if let ([_], [one]) = (&olds[..], &news[..]) {
-        let edited = own || one.name() == was.name() || tweaked(plain(&old.lines[row(was.home)?]), plain(&new.lines[home]));
+        let edited = own || one.name() == was.name() || tweaked(&bare(&old.lines[row(was.home)?]), &bare(&new.lines[home]));
         return edited.then_some(one.z);
     }
     let line = to(was.line)?;
