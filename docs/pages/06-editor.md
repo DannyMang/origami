@@ -203,6 +203,7 @@ The Adjust tab beside Assets changes the outlined clip: the one you clicked, or 
 | Font | `font` of a text or caption. The list shows each name in its own font and has a search field: type a part of the name, then press Enter or click one. "default" takes the font out of the script |
 | Size | `size` of a text or caption. A typed size may go up to 1000 |
 | Text colour, Background | `color` and `background` of a text or caption. Click the square to pick a colour. A background says "none" until one is picked, and the crossed-out square in the picker takes it out again |
+| Outline, Outline width | `outline` and `outlineWidth` of a text or caption. An outline says "none" until a colour is picked, and the crossed-out square in the picker takes it out again. The width shows once there is an outline |
 | Fill | `color` of a rectangle or a drawn shape. For an open line it is the colour of the line |
 | Width, Height | the first two numbers of `rect`, up to the size of the project |
 | Corners | `radius` of a rectangle, up to half its shorter side |

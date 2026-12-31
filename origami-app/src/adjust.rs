@@ -102,12 +102,16 @@ fn dyed(v: f64) -> String {
 }
 
 const ADDED: &str = "Added by you";
-const ROWS: [Row; 30] = [
+const ROWS: [Row; 32] = [
     row("Text", "Font", "font", (0., 0.), 0., Look::Face, |_| 0.),
     row("Text", "Size", "size", (8., 432.), 72., Look::Still, |c| c.size),
     row("Text", "Text colour", "color", (0., 0.), -1., Look::Ink, |c| inked(&c.color)),
     row("Text", "Background", "background", (0., 0.), -1., Look::Ink, |c| {
         inked(&c.background)
+    }),
+    row("Text", "Outline", "outline", (0., 0.), -1., Look::Ink, |c| inked(&c.outline)),
+    row("Text", "Outline width", "outlineWidth", (0., 50.), 0., Look::Still, |c| {
+        c.outline_width
     }),
     row("Shape", "Fill", "color", (0., 0.), -1., Look::Ink, |c| inked(&c.color)),
     row("Shape", "Width", "width", (1., 1920.), 1., Look::Still, |c| c.w as f64),
@@ -163,7 +167,7 @@ const ROWS: [Row; 30] = [
 const UNSAVED: &str = "the code has unsaved changes, cmd+s saves them so you can use Adjust";
 pub const CODE: &str = "code";
 const FONT: usize = 0;
-const VOLUME: usize = 14;
+const VOLUME: usize = 16;
 const FACES: usize = 8;
 const SHAPES: [(&str, u32, u32); 4] = [("16:9", 16, 9), ("9:16", 9, 16), ("1:1", 1, 1), ("4:5", 4, 5)];
 const SIZES: [(&str, u32); 3] = [("720p", 720), ("1080p", 1080), ("4K", 2160)];
@@ -302,7 +306,7 @@ fn homes(place: &Place) -> Vec<Range<usize>> {
 pub fn units(call: &str) -> &'static [&'static str] {
     match call {
         "rotate" | "rotateX" | "rotateY" => &["\u{b0}", "deg"],
-        "size" | "width" | "height" | "radius" | "blur" => &["px"],
+        "size" | "width" | "height" | "radius" | "outlineWidth" | "blur" => &["px"],
         "scale" | "speed" => &["x"],
         "volume" => &["%"],
         _ => &[],
@@ -376,11 +380,15 @@ impl Row {
     }
 
     fn fresh(&self) -> f64 {
-        if self.call == "background" {
-            0x88 as f64
-        } else {
-            0xffffffff_u32 as f64
+        match self.call {
+            "background" => 0x88 as f64,
+            "outline" => 0xff as f64,
+            _ => 0xffffffff_u32 as f64,
         }
+    }
+
+    fn clearable(&self) -> bool {
+        matches!(self.call, "background" | "outline")
     }
 
     fn option(&self) -> bool {
@@ -408,7 +416,7 @@ impl Row {
             Look::Face => ("font".into(), "name"),
             _ => (title(self.call).into(), "number"),
         };
-        let name = if self.call == "background" { "background colour" } else { &name };
+        let name = if self.clearable() { &format!("{name} colour") } else { &name };
         format!(
             "the {name} of {} is not written as a plain {what}, edit the script to change it",
             c.name()
@@ -431,6 +439,7 @@ impl Row {
             Look::Still => match self.call {
                 "size" => (1., 1000.),
                 "radius" => (0., 16384.),
+                "outlineWidth" => (0., 1000.),
                 _ => (1., 16384.),
             },
             Look::Grow => (0.01, 16384.),
@@ -508,7 +517,7 @@ impl Origami {
             "Size" => self.cover(c).is_some(),
             "Sound" => c.audio,
             "Speed" => matches!(c.kind, Kind::Video | Kind::Sound),
-            "Text" => c.kind == Kind::Text,
+            "Text" => c.kind == Kind::Text && (row.call != "outlineWidth" || !c.outline.is_empty()),
             "Shape" => c.kind == Kind::Rect || c.kind == Kind::Path && row.call == "color",
             _ => c.video && !matches!(c.kind, Kind::Camera | Kind::Light),
         }
@@ -662,7 +671,7 @@ impl Origami {
                 .made
                 .filter(|_| !matches!(row.call, "width" | "height"))
                 .and_then(|m| surplus(page.text, &m, row.call));
-            if gone.is_none() && row.call == "background" && (row.now)(c) >= 0. {
+            if gone.is_none() && row.clearable() && (row.now)(c) >= 0. {
                 return Err(self.astray(c, row));
             }
             return Ok(gone.map(|(a, b)| (a, b, Some(String::new()))));
@@ -1462,7 +1471,7 @@ impl Origami {
         };
         let mark = canvas(move |b, _, _| area.set(b), |_, _, _, _| ()).absolute().size_full();
         let (held, last) = (p.held.clone(), inks.last().filter(|v| **v >= 0.).map(|v| (*v as u32 >> 8) as f64));
-        let lead = (ROWS[i].call == "background").then(|| {
+        let lead = ROWS[i].clearable().then(|| {
             let slash = |b: Bounds<Pixels>, _, window: &mut Window, _: &mut App| {
                 stroke(window, 1.5, rgb(RED), |line| {
                     line.move_to(point(b.left() + px(3.), b.bottom() - px(3.)));
@@ -2676,6 +2685,66 @@ mod tests {
         assert!(said(&view, cx).2.contains("not written as a plain colour"));
     }
 
+    // an outline picked in Adjust starts as solid black, its width shows with it and can be dragged and typed, none takes
+    // the colour out and leaves the width, and the double-click puts the width back, in each way of laying a script out
+    #[gpui::test]
+    fn an_outline_is_picked_and_sized(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, "outline", "color(\"#000\").for(1)");
+        let wide = |cx: &mut VisualTestContext| view.update(cx, |o, _| o.seen(&o.subjects()).iter().any(|r| r.0 == n("outlineWidth")));
+        for (src, made) in [
+            (
+                "stack(\n  text(\"a\", { size: 80 }).for(1),\n  text(\"b\").for(1),\n)",
+                "{ size: 80 }",
+            ),
+            (
+                "const t = text(\"a\", { size: 80 }).for(1)\nstack(cat(t), text(\"b\").for(1))",
+                "{ size: 80 }",
+            ),
+            (
+                "stack(\n  ...[0, 1].map(i => text(\"n\" + i, { size: 80 }).for(1)),\n)",
+                "{ size: 80 }",
+            ),
+            ("stack(caption(\"a\", { size: 80 }).for(1))", "{ size: 80 }"),
+        ] {
+            let with = |more: &str| src.replace(made, &format!("{{ size: 80{more} }}"));
+            picker(&view, cx, src, &[0], "adjust-outline");
+            assert!(!wide(cx), "{src}");
+            let black = with(", outline: \"#000000\"");
+            assert_eq!(
+                typed(&view, cx, "palette-opacity", "1 0 0 enter"),
+                (black.clone(), 1, String::new())
+            );
+            view.update(cx, |o, cx| {
+                o.paint = None;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            assert_eq!(view.update(cx, |o, _| o.tl.clips[0].outline_width), 5.);
+            drag(&view, cx, "adjust-outlineWidth", &[0.3, 0.1]);
+            assert_eq!(
+                (said(&view, cx).0, said(&view, cx).1),
+                (with(", outline: \"#000000\", outlineWidth: 10"), 2)
+            );
+            let last = typed(&view, cx, "adjust-outlineWidth-value", "1 2 p x enter").0;
+            assert_eq!(last, with(", outline: \"#000000\", outlineWidth: 12"));
+            let note = typed(&view, cx, "adjust-outlineWidth-value", "x enter").2;
+            assert_eq!(note, "outline width needs a number, so it stays 12");
+            let spot = at(cx, "adjust-outline").origin + point(px(10.), px(12.));
+            click(cx, spot, 1);
+            let spot = at(cx, "palette-none").center();
+            click(cx, spot, 1);
+            rest(&view, cx);
+            assert_eq!(said(&view, cx).0, with(", outlineWidth: 12"));
+            assert!(!wide(cx) && view.update(cx, |o, _| o.tl.clips[0].outline.is_empty()));
+            view.update(cx, |o, _| (o.paint = None, o.undo()));
+            rest(&view, cx);
+            let track = at(cx, "adjust-outlineWidth").center();
+            click(cx, track, 2);
+            rest(&view, cx);
+            assert_eq!(said(&view, cx).0, black);
+        }
+    }
+
     // opening another project while a colour is typed drops what was typed
     #[gpui::test]
     fn another_project_drops_a_typed_colour(cx: &mut TestAppContext) {
@@ -3479,7 +3548,10 @@ mod tests {
             "temperature",
             "tint",
         ];
-        assert_eq!(rows(cx), [&["font", "size", "color", "background"][..], &picture].concat());
+        assert_eq!(
+            rows(cx),
+            [&["font", "size", "color", "background", "outline"][..], &picture].concat()
+        );
         reset(&view, cx, src, &[1]);
         assert_eq!(rows(cx), ["volume", "mute", "speed", "reverse"]);
         view.update(cx, |o, _| o.dictate(o.holding(), vec![(n("mute"), Some(1.))]));

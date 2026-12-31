@@ -67,7 +67,7 @@ fn range(call: &str, label: &str) -> Option<(f64, f64)> {
         ("depth", "0") => (-2., 2.),
         ("pos", _) => (0., 1.),
         ("fade", "2" | "3") => (0.05, 0.95),
-        ("trim" | "fade" | "for" | "at" | "shift", _) | ("rect", "0" | "1") | (_, "radius" | "width") => (0., 0.),
+        ("trim" | "fade" | "for" | "at" | "shift", _) | ("rect", "0" | "1") | (_, "radius" | "width" | "outlineWidth") => (0., 0.),
         ("curve", "x" | "y") | (_, "x") if CURVES.contains(&call) => (0., 1.),
         (_, "y") if CURVES.contains(&call) => (-1., 1.),
         _ => return None,

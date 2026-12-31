@@ -16,7 +16,7 @@ use crate::{
     rewind::{Via, copy},
     shade::{Lamp, Lens, Map, Sheds, Up, inked, up},
     shape,
-    space::{Eye, Flat, Look, ahead, eye, flip, framed, frustum, inverse, mul, plane, pose, sharp, travel, window},
+    space::{Eye, Flat, Look, ahead, eye, flip, framed, frustum, inverse, mul, pasted, plane, pose, sharp, travel, window},
     text::{self, Glyph, rgba},
     timing::{index, lattice, seam, stamp, turned, us},
 };
@@ -64,7 +64,7 @@ type Pose = (Vec<u64>, Vec<Fx>);
 type Rest<'a> = (Vec<&'a Clip>, Vec<Pose>, bool);
 type Spot = (u32, (usize, usize), u64, Option<(u64, bool, bool, u32)>);
 type Trail = (Vec<[Option<Stamp>; 4]>, bool, HashSet<String>, HashSet<Spot>);
-type Flat3<'a> = (&'a Clip, f64, f64, bool, Arc<Mips>, (f64, f64), (f64, f64), Option<Arc<Depth>>);
+type Flat3<'a> = (&'a Clip, f64, f64, bool, Arc<Mips>, (f64, f64, f64), (f64, f64), Option<Arc<Depth>>);
 type Mask<'a> = (Vec<&'a Clip>, Vec<u8>, [usize; 4]);
 type Set<'a> = (u32, &'a [(u32, bool)], &'a [&'a Clip]);
 type Side = (Vec<u8>, [usize; 4], f64, bool);
@@ -1597,11 +1597,13 @@ impl Preview {
         some: Option<([usize; 4], [usize; 4])>,
     ) -> Option<Layer> {
         let ((tw, th, x, y), size) = (place(c, frame, k), (frame.0 as usize, frame.1 as usize));
+        let over = text::spill(c, k) as f64;
+        let (tw, th, x, y) = (tw + 2. * over, th + 2. * over, x - over, y - over);
         let (cut, hole) = some.unwrap_or_else(|| (part(c, (tw, th, x, y), size), [0; 4]));
         let (tw, th, fps) = (tw as usize, th as usize, tl.fps);
         let len = cut[2] * cut[3] * 4;
         let i = nth(c, t, fps as f64) as usize;
-        if c.depth.is_none() && inky(c) && unseen(c, frame, (tw as f64, th as f64), i as f64) {
+        if c.depth.is_none() && inky(c) && unseen(c, frame, (tw as f64, th as f64), over, i as f64) {
             return None;
         }
         if c.kind == Kind::Group {
@@ -1791,7 +1793,14 @@ impl Preview {
                                 h
                             })
                             .finish(),
-                        (c.size, c.closed, c.shown.at(i), c.dash.iter().map(|v| v.at(i)).collect::<Vec<_>>()),
+                        (
+                            c.size,
+                            &c.outline,
+                            c.outline_width,
+                            c.closed,
+                            c.shown.at(i),
+                            c.dash.iter().map(|v| v.at(i)).collect::<Vec<_>>()
+                        ),
                         (&c.kind, c.w, c.scale.max() * k, (c.kind == Kind::Path).then(|| shape::bounds(c)))
                     ),
                 };
@@ -2001,18 +2010,24 @@ impl Preview {
         let ((w, h), q, turn) = ((pw as f64, ph as f64), grown(c, i as f64), c.rotate.at(i));
         let (mul, sized) = (c.blend == "multiply", !matches!(c.scale, Val::Fixed(_)));
         let (skip, own) = (std::mem::take(&mut self.skip), std::mem::take(&mut self.own));
-        let mid = |tw, th| match snap {
-            true => {
-                let (.., x, y) = place(c, (w, h), k);
-                (x + tw as f64 / 2., y + th as f64 / 2.)
+        let over = text::spill(c, k);
+        let mid = |tw: usize, th: usize| {
+            let (tw, th) = ((tw - 2 * over) as f64, (th - 2 * over) as f64);
+            match snap {
+                true => {
+                    let (.., x, y) = place(c, (w, h), k);
+                    (x + tw / 2., y + th / 2.)
+                }
+                false => seat(c, (w, h), (tw, th), i as f64),
             }
-            false => seat(c, (w, h), (tw as f64, th as f64), i as f64),
         };
         let key = || {
             format!(
-                "{}|{}|{}|{}|{}|{}|{}|{}|{:?}{:?}",
+                "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{:?}{:?}",
                 c.src,
                 c.color,
+                c.outline,
+                text::half(c, k),
                 c.font,
                 c.face,
                 c.background,
@@ -2031,7 +2046,7 @@ impl Preview {
             let (tw, th) = match small {
                 true => {
                     let (tw, th, ..) = place(c, (w, h), k);
-                    (tw as usize, th as usize)
+                    (tw as usize + 2 * over, th as usize + 2 * over)
                 }
                 false => (sw, sh),
             };
@@ -2093,7 +2108,7 @@ impl Preview {
             g
         };
         let laid = || {
-            let (glyphs, tw, th) = text::glyphs(c, k, true);
+            let (glyphs, tw, th) = text::letters(c, k);
             Arc::new((glyphs.into_iter().map(tint).collect(), tw, th))
         };
         let text = kept(&mut self.texts, &mut self.was.1, key(), laid);
@@ -2121,52 +2136,79 @@ impl Preview {
         }
         let mut used = [0; 4];
         if !c.background.is_empty() {
+            let (tw, th) = (tw - 2 * over, th - 2 * over);
             let flat = || {
                 let plate = Arc::new(text::flat(&c.background, tw * th));
                 Some(match &c.grade {
-                    Some(g) => grade::paint(g, plate, (*tw, *th), [0, 0, *tw, *th], vec![]),
+                    Some(g) => grade::paint(g, plate, (tw, th), [0, 0, tw, th], vec![]),
                     None => plate,
                 })
             };
             let plate = kept(&mut self.stills, &mut self.was.0, format!("{}|plate", key()), flat).unwrap_or_default();
             let (cut, small) = (
-                [0, 0, *tw, *th],
-                shrunk(&mut self.small, &plate, (*tw, *th), if sized { q } else { 1. }),
+                [0, 0, tw, th],
+                shrunk(&mut self.small, &plate, (tw, th), if sized { q } else { 1. }),
             );
-            used = under(out, (pw, ph), &plate, (*tw, *th), q, turn, mid, a, mul, cut, &[], &[], small);
+            used = under(out, (pw, ph), &plate, (tw, th), q, turn, mid, a, mul, cut, &[], &[], small);
         }
-        for g in glyphs.iter().filter(|g| g.i < n && g.w > 0) {
-            let mut at = (g.x as f64 + g.w as f64 / 2., g.y as f64 + g.h as f64 / 2.);
-            let (mut ps, mut pr, mut pa, mut dx, mut dy, mut grows) = (1., 0., 1., 0., 0., sized);
-            for j in of(g.i) {
-                let (p, b) = (&c.parts[j], boxes[j]);
-                let pc = ((b.0 + b.2) as f64 / 2., (b.1 + b.3) as f64 / 2.);
-                let v = spin((at.0 - pc.0, at.1 - pc.1), p.scale.at(i), p.rotate.at(i));
-                at = (pc.0 + v.0, pc.1 + v.1);
-                (ps, pr, pa) = (ps * p.scale.at(i), pr + p.rotate.at(i), pa * p.opacity.at(i));
-                (dx, dy) = (dx + p.x.at(i) * w, dy + p.y.at(i) * h);
-                grows |= !matches!(p.scale, Val::Fixed(_));
+        let (rims, fills) = glyphs.split_at(if over > 0 { glyphs.len() / 2 } else { 0 });
+        let (ink, seen) = (rgba(&c.outline)[3] as f64 / 255., |g: &&Glyph| g.i < n && g.w > 0);
+        let fade = |g: &Glyph| (a * of(g.i).map(|j| c.parts[j].opacity.at(i)).product::<f64>()).min(1.);
+        let same = rims.iter().find(seen).map(fade).filter(|v| v * ink < 1.);
+        let same = same.filter(|v| rims.iter().filter(seen).all(|g| fade(g) == *v));
+        let (mut sheet, mut drawn) = (vec![0; if same.is_some() { out.len() } else { 0 }], [0; 4]);
+        for (low, half) in [(true, rims), (false, fills)] {
+            for (nth, g) in half.iter().enumerate().filter(|(_, g)| seen(g)) {
+                let mut at = (g.x as f64 + g.w as f64 / 2., g.y as f64 + g.h as f64 / 2.);
+                let (mut ps, mut pr, mut dx, mut dy, mut grows) = (1., 0., 0., 0., sized);
+                for j in of(g.i) {
+                    let (p, b) = (&c.parts[j], boxes[j]);
+                    let pc = ((b.0 + b.2) as f64 / 2., (b.1 + b.3) as f64 / 2.);
+                    let v = spin((at.0 - pc.0, at.1 - pc.1), p.scale.at(i), p.rotate.at(i));
+                    at = (pc.0 + v.0, pc.1 + v.1);
+                    (ps, pr) = (ps * p.scale.at(i), pr + p.rotate.at(i));
+                    (dx, dy) = (dx + p.x.at(i) * w, dy + p.y.at(i) * h);
+                    grows |= !matches!(p.scale, Val::Fixed(_));
+                }
+                let u = spin((at.0 - *tw as f64 / 2., at.1 - *th as f64 / 2.), q, turn);
+                let a = fade(g);
+                let px = match low && a < 1. && same.is_none() {
+                    true => Arc::new(text::behind(g, &fills[nth], a)),
+                    false => g.px.clone(),
+                };
+                let (to, a, mul) = match same {
+                    Some(_) => (&mut sheet[..], 1., false),
+                    None => (&mut *out, if low { a * ink } else { a }, mul),
+                };
+                let small = shrunk(&mut self.small, &px, (g.w, g.h), if grows { q * ps } else { 1. });
+                let spot = under(
+                    to,
+                    (pw, ph),
+                    &px,
+                    (g.w, g.h),
+                    q * ps,
+                    turn + pr,
+                    (mid.0 + u.0 + dx, mid.1 + u.1 + dy),
+                    a,
+                    mul,
+                    [0, 0, g.w, g.h],
+                    &[],
+                    &[],
+                    small,
+                );
+                drawn = join(drawn, spot);
             }
-            let u = spin((at.0 - *tw as f64 / 2., at.1 - *th as f64 / 2.), q, turn);
-            let small = shrunk(&mut self.small, &g.px, (g.w, g.h), if grows { q * ps } else { 1. });
-            let drawn = under(
-                out,
-                (pw, ph),
-                &g.px,
-                (g.w, g.h),
-                q * ps,
-                turn + pr,
-                (mid.0 + u.0 + dx, mid.1 + u.1 + dy),
-                (a * pa).min(1.),
-                mul,
-                [0, 0, g.w, g.h],
-                &[],
-                &[],
-                small,
-            );
-            used = join(used, drawn);
+            if low && same.is_some() && ink < 1. {
+                let rows = &mut sheet[drawn[1] * pw * 4..drawn[3] * pw * 4];
+                rows.iter_mut().for_each(|v| *v = (*v as f64 * ink).round() as u8);
+            }
         }
-        used
+        let [x0, y0, x1, y1] = drawn;
+        if let Some(a) = same.filter(|_| x0 < x1 && y0 < y1) {
+            let (px, part) = (straight(lift(&sheet, [0, 0, pw, ph], drawn)), [x0, y0, x1 - x0, y1 - y0]);
+            blit(out, (pw, ph), &px, (pw, ph), 1., 0., (w / 2., h / 2.), a, mul, part);
+        }
+        join(used, drawn)
     }
 
     fn chart(&mut self, tl: &Timeline, (pw, ph): (usize, usize)) -> Option<Eye> {
@@ -2243,7 +2285,7 @@ impl Preview {
                                 Some((*c, f, l, inked(&px, SIDE), px, of, up))
                             }));
                         }
-                        flats.push((*c, f, a, baked, mips, size, (1., 1.), Some(depth)));
+                        flats.push((*c, f, a, baked, mips, (size.0, size.1, 0.), (1., 1.), Some(depth)));
                     }
                     Some(_) => {}
                     None => ghosts.push((*c, f, a)),
@@ -2258,6 +2300,8 @@ impl Preview {
                 place(c, size, k),
                 c.kind == Kind::Video || kids.iter().any(|m| matches!(m.kind, Kind::Video | Kind::Model)),
             );
+            let over = |k: f64| if baked { 0. } else { text::spill(c, k) as f64 };
+            let (tw, th) = (tw + 2. * over(k), th + 2. * over(k));
             let slim = (c.kind == Kind::Path).then(|| {
                 let [x0, y0, x1, y1] = shape::bounds(c).map(Val::Fixed);
                 Clip {
@@ -2267,7 +2311,7 @@ impl Preview {
                 }
             });
             let slim = slim.as_ref().unwrap_or(c);
-            let turn = |s: f64| pose(slim, f + s, size, (tw, th), baked);
+            let turn = |s: f64| pasted(slim, f + s, size, (tw, th, over(k)), baked);
             if c.kind == Kind::Image {
                 let name = format!("{}|{}x{}", c.src, tw as usize, th as usize);
                 self.stills.extend(self.was.0.remove_entry(&name));
@@ -2304,10 +2348,10 @@ impl Preview {
                     ..(*c).clone()
                 };
                 self.moved(&mut own, &bare, at, tl, (pw, ph), k, i, 1., false);
-                Some((Arc::new(straight(own)), (pw, ph), [0, 0, pw, ph], (tw, th), (1., 1.), [0; 4]))
+                Some((Arc::new(straight(own)), (pw, ph), [0, 0, pw, ph], (tw, th, 0.), (1., 1.), [0; 4]))
             } else {
-                let seen =
-                    [(0., &front), (-open / 2., &ends[0]), (open / 2., &ends[1])].map(|(a, e)| (pose(c, f + a, size, (tw, th), false), e));
+                let seen = [(0., &front), (-open / 2., &ends[0]), (open / 2., &ends[1])]
+                    .map(|(a, e)| (pasted(c, f + a, size, (tw, th, over(k)), false), e));
                 let grain = |m: &Clip| m.fx.iter().any(|f| matches!(f, Fx::Noise(..) | Fx::Fractal { .. }));
                 let small = c.kind == Kind::Group
                     && c.casts.is_empty()
@@ -2321,8 +2365,8 @@ impl Preview {
                 let fill = fine < 1. && matches!(c.kind, Kind::Rect | Kind::Line | Kind::Image | Kind::Color);
                 let (fit, near) = ((size.0 * fine, size.1 * fine), tw * th * fine * fine / (size.0 * size.1));
                 let full = || {
-                    let (w, h, ..) = place(c, fit, k * fine);
-                    (w as usize, h as usize)
+                    let ((w, h, ..), over) = (place(c, fit, k * fine), 2 * text::spill(c, k * fine));
+                    (w as usize + over, h as usize + over)
                 };
                 let shape = matches!(c.kind, Kind::Rect | Kind::Line | Kind::Path | Kind::Star) && c.fx.is_empty();
                 let even = c.grade.as_ref().is_none_or(|g| g.vignette.is_none());
@@ -2366,8 +2410,11 @@ impl Preview {
                 }
                 let hole = hole.unwrap_or([0; 4]);
                 got.map(|(px, s, _, cut)| match fill {
-                    true => (px, s, cut, (tw, th), (s.0 as f64 / tw, s.1 as f64 / th), hole),
-                    false => (px, s, cut, (s.0 as f64 / fine, s.1 as f64 / fine), (fine, fine), hole),
+                    true => (px, s, cut, (tw, th, 0.), (s.0 as f64 / tw, s.1 as f64 / th), hole),
+                    false => {
+                        let tile = (s.0 as f64 / fine, s.1 as f64 / fine, over(k * fine) / fine);
+                        (px, s, cut, tile, (fine, fine), hole)
+                    }
                 })
             };
             if let Some((px, s, cut, tile, fine, hole)) = got
@@ -2392,7 +2439,7 @@ impl Preview {
                 let (id, how) = c.matte.as_ref()?;
                 let ((w, h), how) = (mips.size(), (how.starts_with("luma"), how.ends_with("Inverted")));
                 let lay = |a: f64| {
-                    let world = pose(c, i + a, size, *tile, *baked).map(|r| [r[0] / fine.0, r[1] / fine.1, r[2], r[3]]);
+                    let world = pasted(c, i + a, size, *tile, *baked).map(|r| [r[0] / fine.0, r[1] / fine.1, r[2], r[3]]);
                     plane(&world, &see(a), (pw, ph), (w, h)).and_then(|(back, _)| Some((back, flip(&back)?)))
                 };
                 let base = lay(0.);
@@ -2512,7 +2559,7 @@ impl Preview {
         };
         let shining = |l: &&Clip| l.kind == Kind::Light && l.shadow && l.lamp != "point" && sees(l, by, t) && self.look.is_none();
         let sheet = |ahead: f64, e: &Eye, ((c, i, a, baked, mips, tile, fine, depth), cut): (&'_ Flat3, &Option<Cut>)| {
-            let world = pose(c, i + ahead, size, *tile, *baked).map(|r| [r[0] / fine.0, r[1] / fine.1, r[2], r[3]]);
+            let world = pasted(c, i + ahead, size, *tile, *baked).map(|r| [r[0] / fine.0, r[1] / fine.1, r[2], r[3]]);
             let (back, span) = match depth {
                 Some(d) => ([[0.; 3]; 3], d.span(e)?),
                 None => plane(&world, e, (pw, ph), mips.size())?,
@@ -2600,15 +2647,19 @@ impl Preview {
                 )
             })
             .collect();
-        let rests = |c: &Clip, i: f64, tile: (f64, f64), baked: bool| {
-            pose(c, i - open / 2., size, tile, baked) == pose(c, i + open / 2., size, tile, baked)
+        let rests = |c: &Clip, i: f64, tile: (f64, f64, f64), baked: bool| {
+            pasted(c, i - open / 2., size, tile, baked) == pasted(c, i + open / 2., size, tile, baked)
         };
         let cover = |small: bool| asks.iter().filter(|a| a.1 == small).map(|a| a.2).sum::<usize>();
         let apart = poses.iter().all(|s| s.1.iris == 0.)
             && cover(false) > cover(true)
             && (0..flats.len()).any(|j| !asks[j].1 && poses.iter().any(|s| s.0[j] != poses[0].0[j]))
             && flats.iter().all(|f| f.0.casts.is_empty() || rests(f.0, f.1, f.5, f.3))
-            && tl.clips.iter().filter(shining).all(|l| rests(l, nth(l, t, fps), (0., 0.), false));
+            && tl
+                .clips
+                .iter()
+                .filter(shining)
+                .all(|l| rests(l, nth(l, t, fps), (0., 0., 0.), false));
         let needs = asks.iter().fold(least, |n, a| n.max(a.0));
         let shots = match (rest, apart) {
             (true, _) => 1,
@@ -5157,6 +5208,129 @@ mod tests {
         ] {
             assert_eq!(fine(&how), 0, "{how}");
         }
+    }
+
+    // an outline changes nothing inside the letters and darkens what is around them, however the text is placed, moved or
+    // animated, flat or in 3D, and in a smaller preview too
+    #[test]
+    fn outlines_stay_around_the_letters() {
+        let dir = scratch("outlines");
+        for how in [
+            "",
+            ".pos(0.1, 0.2)",
+            ".centered().pos(0.5, 0.5).rotate(20)",
+            ".pos((t, d, T) => 0.1 + T / 97, 0.2)",
+            ".pos(0.1, 0.2).scale(t => 0.6 + t / 5)",
+            ".pos(0.1, 0.2).shown(0.8)",
+            ".pos(0.1, 0.2).each('char', i => ({ y: i / 50, rotate: i * 4, scale: 0.9 }))",
+            ".pos(0.1, 0.2).exposure(0)",
+            ".pos(0.1, 0.2).depth(0).rotateY(25)",
+            ".pos(0.1, 0.2).depth(-0.3).shown(0.9)",
+        ] {
+            let draw = |more: &str, k: usize| {
+                let text = format!("text('Way\\nfox', {{ font: 'Impact', size: 60{more} }}){how}");
+                let src = format!("settings({{ size: [320, 180] }})\nstack(color('#406080'), {text}).for(1)");
+                Preview::default().frame(&script(&dir, &src), 0.2, (320 / k, 180 / k))
+            };
+            for k in [1, 2] {
+                let (plain, lined) = (draw("", k), draw(", outline: '#000000', outlineWidth: 6", k));
+                let white = |p: &&[u8]| p[..3].iter().all(|v| *v >= 250);
+                let black = |px: &[u8]| px.chunks(4).filter(|p| p[..3].iter().all(|v| *v < 20)).count();
+                assert!(plain.chunks(4).filter(white).count() > 40 && black(&plain) == 0, "{how} {k}");
+                assert!(black(&lined) > 150, "{how} {k} {}", black(&lined));
+                let mut held = plain.chunks(4).zip(lined.chunks(4)).filter(|(p, _)| white(p));
+                assert!(held.all(|(_, q)| q[0] > 240), "{how} {k}");
+            }
+        }
+    }
+
+    // an outline shows while its letters are off the frame, counts in the size limits, and two widths of one text stay apart
+    #[test]
+    fn outlines_count_past_the_letters() {
+        let dir = scratch("outline-reach");
+        let read = |body: &str| {
+            script(
+                &dir,
+                &format!("settings({{ size: [320, 180] }})\nstack(color('#ffffff').for(2), {body})"),
+            )
+        };
+        let draw = |body: &str| Preview::default().frame(&read(body), 0., (320, 180));
+        let black = |px: &[u8]| px.chunks(4).filter(|p| p[..3].iter().all(|v| *v < 20)).count();
+        for how in ["", ".scale(t => 1 + t)", ".rotate(3)"] {
+            let text = format!("text('HHH', {{ size: 60, outline: '#000', outlineWidth: 30 }}).pos(1.02, 0.3){how}.for(2)");
+            assert!(black(&draw(&text)) > 500, "{how} {}", black(&draw(&text)));
+        }
+        let mut view = Preview::default();
+        let two = |n: usize| format!("text('Way', {{ size: 60, outline: '#000', outlineWidth: {n} }}).shown(0.9).pos(0.2, 0.2).for(2)");
+        let [thin, wide] = [2, 9].map(|n| view.frame(&read(&two(n)), 0., (320, 180)));
+        assert!(thin == draw(&two(2)) && wide == draw(&two(9)) && black(&wide) > 2 * black(&thin));
+        let tall = |more: &str| read(&format!("text('H', {{ size: 1000{more} }}).for(2)"));
+        let out = dir.join("out.mp4").to_string_lossy().to_string();
+        let opts = crate::export::Opts {
+            height: 1440,
+            ..Default::default()
+        };
+        let e = crate::export::render(&tall(", outline: '#000', outlineWidth: 1000"), &out, &opts, |_| {}).unwrap_err();
+        assert!(e.to_string().contains("over 16384 pixels"), "{e}");
+        let sizes = |more: &str| crate::footprint(&tall(more).clips, (320., 180.))[1];
+        let (bare, lined) = (sizes(""), sizes(", outline: '#000', outlineWidth: 50"));
+        assert_eq!(lined, (bare.0 + 100., bare.1 + 100.));
+    }
+
+    // letters fading in on their own, each at its own strength, do not show their outlines through themselves
+    #[test]
+    fn fading_letters_hide_their_outline() {
+        let dir = scratch("outline-fade");
+        let draw = |how: &str| {
+            let text = format!("text('O   O', {{ size: 90, outline: '#000000', outlineWidth: 5 }}){how}");
+            let src = format!("settings({{ size: [320, 120] }})\nstack(color('#406080'), {text}).for(1)");
+            Preview::default().frame(&script(&dir, &src), 0., (320, 120))
+        };
+        let own = draw(".each('char', i => ({ opacity: i ? 0.7 : 0.4 }))");
+        let (faint, strong) = (draw(".opacity(0.4)"), draw(".opacity(0.7)"));
+        let halves = own.chunks(4).zip(faint.chunks(4).zip(strong.chunks(4))).enumerate();
+        let mut apart = halves.map(|(i, (o, (f, s)))| (o, if i % 320 < 160 { f } else { s }));
+        assert!(faint != strong && apart.all(|(a, b)| a.iter().zip(b).all(|(a, b)| a.abs_diff(*b) <= 2)));
+    }
+
+    // letters drawn one by one at one shared strength look like the whole text at that strength, also where their outlines
+    // meet, when the text fades, is typed or moves by letter, with a see-through outline and over a background
+    #[test]
+    fn typed_letters_share_one_outline() {
+        let dir = scratch("outline-shared");
+        let draw = |ink: &str, how: &str| {
+            let text = format!("text('Wavy', {{ font: 'Impact', size: 160, outline: '{ink}' }}){how}");
+            let src = format!("settings({{ size: [480, 270] }})\nstack(color('#406080'), {text}).for(2)");
+            Preview::default().frame(&script(&dir, &src), 0.5, (480, 270))
+        };
+        for (ink, whole, own) in [
+            ("#000", ".opacity(0.5)", ".opacity(0.5).shown(0.99)"),
+            ("#000", ".fade(1)", ".fade(1).shown(0.99)"),
+            ("#000", ".opacity(0.5)", ".each('char', () => ({ opacity: 0.5 }))"),
+            ("#00000080", "", ".shown(0.99)"),
+            ("#ff000080", ".opacity(0.6)", ".opacity(0.6).each('char', () => ({ y: 0 }))"),
+        ] {
+            let (a, b) = (draw(ink, whole), draw(ink, own));
+            let off = |n: u8| a.iter().zip(&b).filter(|(a, b)| a.abs_diff(**b) > n).count();
+            assert!(off(16) == 0 && off(2) < 200, "{ink} {own} {} {}", off(16), off(2));
+        }
+    }
+
+    // the same words at half the size and twice the scale have an outline twice as wide, also in one frame
+    #[test]
+    fn scaled_words_keep_their_own_outline() {
+        let dir = scratch("outline-scaled");
+        let (large, small) = (
+            "text('Way', { size: 80, outline: '#000', outlineWidth: 5 }).shown(0.9).pos(0.3, 0.3)",
+            "text('Way', { size: 40, outline: '#000', outlineWidth: 5 }).scale(2).shown(0.9).pos(0.3, 0.6)",
+        );
+        let draw = |text: &str| {
+            let src = format!("settings({{ size: [480, 400] }})\nstack(color('#ffffff'), {text}).for(1)");
+            Preview::default().frame(&script(&dir, &src), 0., (480, 400))
+        };
+        let (both, one, two) = (draw(&format!("{large}, {small}")), draw(large), draw(small));
+        let least = one.iter().zip(&two).map(|(a, b)| *a.min(b));
+        assert!(one != two && both.iter().copied().eq(least));
     }
 
     // an export sends a frame again only while nothing in it changes, whatever makes it change, also in a clip that

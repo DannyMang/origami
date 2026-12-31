@@ -229,6 +229,10 @@ fn first(face: &u32) -> bool {
     *face == 0
 }
 
+fn nil(v: &f64) -> bool {
+    *v == 0.
+}
+
 fn flat(v: &Val) -> bool {
     *v == zero()
 }
@@ -296,6 +300,10 @@ pub struct Clip {
     pub ends: [f64; 4],
     #[serde(default)]
     pub background: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub outline: String,
+    #[serde(default, skip_serializing_if = "nil")]
+    pub outline_width: f64,
     #[serde(default)]
     pub align: String,
     #[serde(default)]

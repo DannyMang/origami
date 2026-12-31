@@ -105,6 +105,11 @@ pub fn pose(c: &Clip, f: f64, (w, h): (f64, f64), (tw, th): (f64, f64), baked: b
     mul(&shift(p[0], p[1], p[2]), &mul(&toward, &own))
 }
 
+pub fn pasted(c: &Clip, f: f64, size: (f64, f64), (tw, th, over): (f64, f64, f64), baked: bool) -> Mat {
+    let own = pose(c, f, size, (tw - 2. * over, th - 2. * over), baked);
+    if over > 0. { mul(&own, &shift(-over, -over, 0.)) } else { own }
+}
+
 fn fit(tl: &Timeline, (w, h): (f64, f64), spin: &Mat) -> ([f64; 3], f64, f64) {
     let (lens, deep) = (w * 50. / 36., |c: &&Clip| {
         c.kind != Kind::Light && (c.depth.is_some() || matches!(c.kind, Kind::Camera | Kind::Model))
