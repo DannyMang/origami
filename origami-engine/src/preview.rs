@@ -5224,6 +5224,39 @@ mod tests {
         }
     }
 
+    // an outline shows while its letters are off the frame, counts in the size limits, and two widths of one text stay apart
+    #[test]
+    fn outlines_count_past_the_letters() {
+        let dir = scratch("outline-reach");
+        let read = |body: &str| {
+            script(
+                &dir,
+                &format!("settings({{ size: [320, 180] }})\nstack(color('#ffffff').for(2), {body})"),
+            )
+        };
+        let draw = |body: &str| Preview::default().frame(&read(body), 0., (320, 180));
+        let black = |px: &[u8]| px.chunks(4).filter(|p| p[..3].iter().all(|v| *v < 20)).count();
+        for how in ["", ".scale(t => 1 + t)", ".rotate(3)"] {
+            let text = format!("text('HHH', {{ size: 60, outline: '#000', outlineWidth: 30 }}).pos(1.02, 0.3){how}.for(2)");
+            assert!(black(&draw(&text)) > 500, "{how} {}", black(&draw(&text)));
+        }
+        let mut view = Preview::default();
+        let two = |n: usize| format!("text('Way', {{ size: 60, outline: '#000', outlineWidth: {n} }}).shown(0.9).pos(0.2, 0.2).for(2)");
+        let [thin, wide] = [2, 9].map(|n| view.frame(&read(&two(n)), 0., (320, 180)));
+        assert!(thin == draw(&two(2)) && wide == draw(&two(9)) && black(&wide) > 2 * black(&thin));
+        let tall = |more: &str| read(&format!("text('H', {{ size: 1000{more} }}).for(2)"));
+        let out = dir.join("out.mp4").to_string_lossy().to_string();
+        let opts = crate::export::Opts {
+            height: 1080,
+            ..Default::default()
+        };
+        let e = crate::export::render(&tall(", outline: '#000', outlineWidth: 1000"), &out, &opts, |_| {}).unwrap_err();
+        assert!(e.to_string().contains("over 16384 pixels"), "{e}");
+        let sizes = |more: &str| crate::footprint(&tall(more).clips, (320., 180.))[1];
+        let (bare, lined) = (sizes(""), sizes(", outline: '#000', outlineWidth: 50"));
+        assert_eq!(lined, (bare.0 + 100., bare.1 + 100.));
+    }
+
     // a letter fading in on its own does not show its outline through itself
     #[test]
     fn fading_letters_hide_their_outline() {
