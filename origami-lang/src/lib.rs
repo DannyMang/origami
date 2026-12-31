@@ -26,7 +26,7 @@ pub use ir::{Bend, Clip, Dissolve, Fx, Joint, Kind, Part, Timeline, Val, Veil};
 pub use picture::picture;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-pub use sites::reads;
+pub use sites::{methods, reads};
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet},

@@ -248,6 +248,28 @@ fn told(lines: &[String], code: &[String]) -> String {
     plain(&text).into()
 }
 
+fn poured(lines: &mut Vec<String>, items: &[String]) -> usize {
+    let (first, rest) = items.split_at(items.len().min(2));
+    let mut row = 0;
+    for item in first {
+        row = placed(lines, item, &["stack("]);
+        *lines = split(&lines.join("\n"));
+    }
+    if !rest.is_empty() {
+        let line = &lines[row];
+        let pad = &line[..line.len() - line.trim_start().len()];
+        let alone = format!("{},", first[1]).split('\n').next() == Some(&line[pad.len()..]);
+        let breaks = rest[..rest.len() - 1].iter().map(|i| i.matches('\n').count()).sum::<usize>();
+        let (gap, more) = match alone {
+            true => (format!(",\n{pad}"), breaks + rest.len() - 1),
+            false => (", ".into(), breaks),
+        };
+        row = placed(lines, &rest.join(&gap), &["stack("]) + more;
+        *lines = split(&lines.join("\n"));
+    }
+    row
+}
+
 fn brief(item: &str) -> String {
     item.split_once('\n').map_or(item.into(), |(head, _)| format!("{head} \u{2026}"))
 }
@@ -656,15 +678,14 @@ impl Origami {
                     amend(&mut item, op, |_| String::new());
                 }
             }
+            let code = |c: &u8| !c.is_ascii_whitespace() && *c != b',';
+            item.truncate(blank(&item).iter().rposition(code).map_or(0, |i| i + 1));
             amend(&mut item, "at", |_| short(at + by));
-            item
+            item.trim_start().into()
         };
         let (items, mut row): (Vec<String>, _) = (items.into_iter().map(timed).collect(), 0);
         let grown = self.graft(|this| {
-            for item in &items {
-                row = placed(&mut this.lines, item, &["stack("]);
-            }
-            this.lines = split(&this.lines.join("\n"));
+            row = poured(&mut this.lines, &items);
         });
         if !grown {
             return;
@@ -779,6 +800,45 @@ mod tests {
             "lay" => o.lay(cx),
             _ => o.delete(cx),
         }
+    }
+
+    // many clips pasted at once are written as if they were pasted one by one, in any script, and quickly
+    #[test]
+    fn many_clips_are_pasted_at_once() {
+        let one = |i: usize| match i % 3 {
+            2 => format!("text(\"{i}\", {{\n    size: 9,\n  }}).for(1).at({i})"),
+            _ => format!("text(\"{i}\").for(1).at({i})"),
+        };
+        let items = |n: usize| (0..n).map(one).collect::<Vec<_>>();
+        for src in [
+            "",
+            "const a = 1",
+            "settings({ fps: 30 })",
+            "v.trim(0, 1)",
+            "v.trim(0, 1); // one",
+            "cat(a, b)",
+            "stack()",
+            "stack(a, b)",
+            "stack(a, b, )",
+            "stack(\n  a,\n  b,\n)",
+            "stack(\n  a,\n  b // last\n)",
+            "stack(\n    a,\n    b)",
+            "  stack(\n    a,\n  )\nconst z = 2",
+            "stack(\n  a,\n).fade(1)",
+            "stack(\n  a,\n).at(1)",
+        ] {
+            for n in [1, 2, 3, 5, 6] {
+                let (mut one, mut all, mut row) = (split(src), split(src), 0);
+                for item in items(n) {
+                    row = placed(&mut one, &item, &["stack("]);
+                    one = split(&one.join("\n"));
+                }
+                assert_eq!((super::poured(&mut all, &items(n)), all), (row, one), "{src} {n}");
+            }
+        }
+        let at = crate::tests::spent();
+        super::poured(&mut split("stack(\n  a,\n)"), &items(4000));
+        assert!(crate::tests::spent() - at < 0.5);
     }
 
     // clips removed together take each shared line or stretch of a line out once, last one first
@@ -899,6 +959,31 @@ mod tests {
                 }
             }
         }
+    }
+
+    // clips on the clipboard that end in a comma, a new line or a comment are pasted like any other, and code nested too
+    // deep to read is refused
+    #[gpui::test]
+    fn odd_clips_are_pasted(cx: &mut TestAppContext) {
+        let src = "stack(color(\"#000\").for(9))";
+        let (view, cx) = crate::tests::window(cx, "clip-odd", src);
+        let mut paste = |items: &[String]| {
+            let items = items.iter().map(|i| (0., i.clone())).collect();
+            let held = super::Held("/elsewhere.js".into(), Ok(items), Err(String::new()));
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string_with_json_metadata("a".into(), held));
+            view.update(cx, |o, cx| {
+                (o.lines, o.t) = (split(src), 0.);
+                o.lay(cx);
+                o.lines.join("\n")
+            })
+        };
+        let clean = paste(&["a()", "b()", "c()", "d()", "e()"].map(String::from));
+        assert!(clean.contains("a().at(0), b().at(0), c().at(0), d().at(0), e().at(0)"), "{clean}");
+        assert_eq!(paste(&["a()", " b()", "c() // c", "d(),", "e()\n"].map(String::from)), clean);
+        let deep = format!("rect({}1{})", "[".repeat(20_000), "]".repeat(20_000));
+        assert_eq!(paste(&[deep]), src);
+        let deep = format!("rect({}1)", "!".repeat(200_000));
+        assert!(paste(std::slice::from_ref(&deep)).contains(&deep));
     }
 
     // pasting a clip or dropping a file while a conflict is open says it was refused, not that it worked

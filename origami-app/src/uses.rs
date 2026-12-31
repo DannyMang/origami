@@ -10,6 +10,9 @@ pub struct Step {
     pub own: bool,
 }
 
+const MOST: usize = 256;
+const DEEP: usize = 32;
+
 pub type Traced = (String, HashMap<usize, Rc<Vec<Vec<Step>>>>);
 
 fn tail(code: &str) -> &str {
@@ -34,8 +37,14 @@ fn member(code: &str) -> bool {
 }
 
 pub fn paths(code: &str, maker: usize) -> Option<Vec<Vec<Step>>> {
-    let (calls, mut out) = (trail(code, maker)?, vec![]);
-    climb(code, (maker, end(&calls)), vec![Step { calls, own: true }], false, &mut out)?;
+    let (calls, mut out, mut left) = (trail(code, maker)?, vec![], MOST * DEEP);
+    climb(
+        code,
+        (maker, end(&calls)),
+        vec![Step { calls, own: true }],
+        false,
+        (&mut out, &mut left),
+    )?;
     out.sort_by_cached_key(|p| p.iter().rev().map(|s| s.calls[0].0).collect::<Vec<_>>());
     Some(out)
 }
@@ -44,8 +53,15 @@ pub fn end(calls: &[Call]) -> usize {
     calls[calls.len() - 1].2 + 1
 }
 
-fn climb(code: &str, (from, to): (usize, usize), mut path: Vec<Step>, list: bool, out: &mut Vec<Vec<Step>>) -> Option<()> {
-    if path.len() > 32 || out.len() > 256 {
+fn climb(
+    code: &str,
+    (from, to): (usize, usize),
+    mut path: Vec<Step>,
+    list: bool,
+    (out, left): (&mut Vec<Vec<Step>>, &mut usize),
+) -> Option<()> {
+    *left = left.checked_sub(1)?;
+    if path.len() > DEEP || out.len() > MOST {
         return None;
     }
     let head = code[..from].trim_end();
@@ -55,7 +71,7 @@ fn climb(code: &str, (from, to): (usize, usize), mut path: Vec<Step>, list: bool
         if next.is_some_and(|c| "?|&.[:+=".contains(c)) {
             return None;
         }
-        return settle(code, head, path, list, out);
+        return settle(code, head, path, list, (out, left));
     };
     if !head.ends_with(['(', '[', ',']) || !next.is_some_and(|c| ",)]".contains(c)) {
         return None;
@@ -67,16 +83,18 @@ fn climb(code: &str, (from, to): (usize, usize), mut path: Vec<Step>, list: bool
             let calls = trail(code, start)?;
             let span = (start, end(&calls));
             path.push(Step { calls, own: false });
-            climb(code, span, path, false, out)
+            climb(code, span, path, false, (out, left))
         }
-        ("[", "", _) if !code[..open].trim_end().ends_with([')', ']']) => climb(code, (open, shut(code, open)? + 1), path, true, out),
+        ("[", "", _) if !code[..open].trim_end().ends_with([')', ']']) => {
+            climb(code, (open, shut(code, open)? + 1), path, true, (out, left))
+        }
         ("(", "matte", true) => Some(out.push(path)),
         ("(", "parent" | "follow", true) => Some(()),
         _ => None,
     }
 }
 
-fn settle(code: &str, head: &str, path: Vec<Step>, list: bool, out: &mut Vec<Vec<Step>>) -> Option<()> {
+fn settle(code: &str, head: &str, path: Vec<Step>, list: bool, (out, left): (&mut Vec<Vec<Step>>, &mut usize)) -> Option<()> {
     let maker = head.strip_suffix("=>").map(|h| {
         let h = h.trim_end();
         let cut = if h.ends_with(')') {
@@ -113,7 +131,36 @@ fn settle(code: &str, head: &str, path: Vec<Step>, list: bool, out: &mut Vec<Vec
         }
         let (mut path, own) = (path.clone(), !list && path.iter().all(|s| s.own));
         path.push(Step { calls, own });
-        climb(code, (i, to), path, list, out)?;
+        climb(code, (i, to), path, list, (out, left))?;
     }
     Some(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MOST, paths};
+    use crate::tests::spent;
+    use std::fmt::Write;
+
+    // functions that use each other many times over and end nowhere are given up on, and the most uses a clip may have,
+    // each through its own consts and groups, are all found
+    #[test]
+    fn tangled_uses_are_given_up_on() {
+        let mut nest = String::from("const a0 = () => video('v.mp4')\n");
+        (1..13).for_each(|i| writeln!(nest, "const a{i} = () => cat(a{0}(), a{0}(), a{0}())", i - 1).unwrap());
+        nest += "text('x').follow(a12())";
+        let at = spent();
+        assert!(paths(&nest, nest.find("video").unwrap()).is_none());
+        assert!(spent() - at < 0.5);
+        let mut wide = String::from("const v = video('v.mp4')\n");
+        (0..MOST).for_each(|i| {
+            writeln!(
+                wide,
+                "const a{i} = v.trim(0, 1)\nconst b{i} = cat([a{i}])\nconst c{i} = stack(b{i})"
+            )
+            .unwrap()
+        });
+        write!(wide, "stack({})", (0..MOST).map(|i| format!("c{i}")).collect::<Vec<_>>().join(", ")).unwrap();
+        assert_eq!(paths(&wide, wide.find("video").unwrap()).map(|p| p.len()), Some(MOST));
+    }
 }
