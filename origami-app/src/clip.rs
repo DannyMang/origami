@@ -260,12 +260,10 @@ fn poured(lines: &mut Vec<String>, items: &[String]) -> usize {
         let line = &lines[row];
         let pad = &line[..line.len() - line.trim_start().len()];
         let alone = format!("{},", first[1]).split('\n').next() == Some(&line[pad.len()..]);
+        let breaks = rest[..rest.len() - 1].iter().map(|i| i.matches('\n').count()).sum::<usize>();
         let (gap, more) = match alone {
-            true => (
-                format!(",\n{pad}"),
-                rest[1..].len() + rest[..rest.len() - 1].iter().map(|i| i.matches('\n').count()).sum::<usize>(),
-            ),
-            false => (", ".into(), 0),
+            true => (format!(",\n{pad}"), breaks + rest.len() - 1),
+            false => (", ".into(), breaks),
         };
         row = placed(lines, &rest.join(&gap), &["stack("]) + more;
         *lines = split(&lines.join("\n"));
@@ -806,7 +804,11 @@ mod tests {
     // many clips pasted at once are written as if they were pasted one by one, in any script, and quickly
     #[test]
     fn many_clips_are_pasted_at_once() {
-        let items = |n: usize| (0..n).map(|i| format!("text(\"{i}\").for(1).at({i})")).collect::<Vec<_>>();
+        let one = |i: usize| match i % 3 {
+            2 => format!("text(\"{i}\", {{\n    size: 9,\n  }}).for(1).at({i})"),
+            _ => format!("text(\"{i}\").for(1).at({i})"),
+        };
+        let items = |n: usize| (0..n).map(one).collect::<Vec<_>>();
         for src in [
             "",
             "const a = 1",
@@ -824,16 +826,13 @@ mod tests {
             "stack(\n  a,\n).fade(1)",
             "stack(\n  a,\n).at(1)",
         ] {
-            for n in [1, 2, 3, 5] {
+            for n in [1, 2, 3, 5, 6] {
                 let (mut one, mut all, mut row) = (split(src), split(src), 0);
                 for item in items(n) {
                     row = placed(&mut one, &item, &["stack("]);
+                    one = split(&one.join("\n"));
                 }
-                assert_eq!(
-                    (super::poured(&mut all, &items(n)), all),
-                    (row, split(&one.join("\n"))),
-                    "{src} {n}"
-                );
+                assert_eq!((super::poured(&mut all, &items(n)), all), (row, one), "{src} {n}");
             }
         }
         let at = crate::tests::spent();
