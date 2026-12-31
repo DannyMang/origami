@@ -1,6 +1,6 @@
 use crate::{
     Origami,
-    adjust::{Hold, marks, units},
+    adjust::{CODE, Hold, marks, units},
     clip::cut,
     edit::pasted,
     grip::Berth,
@@ -1047,6 +1047,9 @@ impl Origami {
         let Some(e) = self.entry.take().filter(|e| e.text != e.was) else {
             return;
         };
+        if e.name == CODE {
+            return self.recolour(e);
+        }
         let text = e.text.trim();
         let text = e
             .dial

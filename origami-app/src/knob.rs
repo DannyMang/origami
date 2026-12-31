@@ -5,8 +5,8 @@ use crate::{
     view::{BLUE, BORDER, DIM, GREEN, INK, RED, TEXT, card},
 };
 use gpui::{
-    Context, Div, MouseButton, MouseDownEvent, Pixels, Point, RenderImage, Rgba, Window, div, img, linear_color_stop, linear_gradient,
-    prelude::*, px, rgb, rgba,
+    Context, Div, MouseButton, MouseDownEvent, Pixels, Point, RenderImage, Rgba, Stateful, Window, div, img, linear_color_stop,
+    linear_gradient, prelude::*, px, rgb, rgba,
 };
 use origami_engine::tone;
 use origami_lang::Clip;
@@ -536,8 +536,8 @@ impl Origami {
         }
     }
 
-    pub fn shade(&self, value: f64, (wide, tall): (f32, f32), cx: &Context<Self>) -> Div {
-        let (hue, vivid, light) = self.tinted(value);
+    pub fn shade(&self, value: Option<f64>, (wide, tall): (f32, f32), lead: Option<Stateful<Div>>, cx: &Context<Self>) -> Div {
+        let (hue, vivid, light) = self.tinted(value.unwrap_or(0.));
         let (chip, many) = if wide < WIDE { (22., 8) } else { (18., 10) };
         let pure = |hue: f32| rgb(pack(hue, 1., 1.) as u32);
         let grab = |turn: Turn| {
@@ -566,7 +566,7 @@ impl Origami {
             .cursor_pointer()
             .on_mouse_down(MouseButton::Left, grab(Turn::Shade))
             .child(div().absolute().inset_0().rounded(px(3.)).bg(fade(180., rgba(0), rgb(0))))
-            .child(ring(vivid * wide, (1. - light) * tall, rgb(value as u32)));
+            .children(value.map(|v| ring(vivid * wide, (1. - light) * tall, rgb(v as u32))));
         let band = (0..6).map(|n| div().flex_1().bg(fade(90., pure(n as f32 * 60.), pure(n as f32 * 60. + 60.))));
         let slider = div()
             .w(px(wide))
@@ -574,11 +574,11 @@ impl Origami {
             .cursor_pointer()
             .on_mouse_down(MouseButton::Left, grab(Turn::Hue))
             .child(div().size_full().flex().rounded(px(6.)).overflow_hidden().children(band))
-            .child(ring(hue / 360. * wide, 6., pure(hue)));
+            .children(value.map(|_| ring(hue / 360. * wide, 6., pure(hue))));
         let chips = [0xffffff, 0]
             .into_iter()
             .chain(self.prefs.swatches.iter().copied())
-            .take(many)
+            .take(many - lead.is_some() as usize)
             .enumerate()
             .map(|(n, c)| {
                 let chip = div()
@@ -600,6 +600,7 @@ impl Origami {
             .h(px(chip))
             .flex()
             .gap(px((wide - chip * many as f32) / (many - 1) as f32))
+            .children(lead)
             .children(chips);
         div()
             .mb(px(10.))
@@ -725,7 +726,10 @@ impl Origami {
                 }),
             )
             .children(marks);
-        let dye = found.iter().find(|k| k.label == "#").map(|k| self.shade(k.value, (WIDE, TALL), cx));
+        let dye = found
+            .iter()
+            .find(|k| k.label == "#")
+            .map(|k| self.shade(Some(k.value), (WIDE, TALL), None, cx));
         let tinted = dye.is_some();
         let both = !found.iter().any(|k| k.label == "1");
         let rows = found.iter().enumerate().map(|(i, k)| {

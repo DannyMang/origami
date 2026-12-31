@@ -182,8 +182,8 @@ The Adjust tab beside Assets changes the outlined clip: the one you clicked, or 
 |---|---|
 | Font | `font` of a text or caption. The list shows each name in its own font and has a search field: type a part of the name, then press Enter or click one. "default" takes the font out of the script |
 | Size | `size` of a text or caption. A typed size may go up to 1000 |
-| Text colour, Background | `color` and `background` of a text or caption. Click the square to pick a colour. A background says "none" until one is picked |
-| Fill | `color` of a rectangle |
+| Text colour, Background | `color` and `background` of a text or caption. Click the square to pick a colour. A background says "none" until one is picked, and the crossed-out square in the picker takes it out again |
+| Fill | `color` of a rectangle or a drawn shape. For an open line it is the colour of the line |
 | Width, Height | the first two numbers of `rect`, up to the size of the project |
 | Corners | `radius` of a rectangle, up to half its shorter side |
 | Position x, Position y | `pos`, the top left corner as a share of the frame: 0 is the left or top edge, 1 the right or bottom edge |
@@ -198,11 +198,12 @@ The Adjust tab beside Assets changes the outlined clip: the one you clicked, or 
 | Exposure, Contrast, Saturation, Temperature, Tint | the [colour](color.html) method of that name |
 
 - Click a number to type one, then press Enter. A typed volume, speed, position, scale, rotation, width, height or corner may go past the ends of the slider, but a speed has to be above 0. What is not a plain number, such as `-12 dB`, is not taken. Double-click a slider to put it back to its default, which takes the method out of the script. Width and height have no default, so a double-click leaves them as they are.
+- The two fields below the colours take a code, such as `#ff8800`, and an opacity in percent. The code has 3, 6 or 8 digits, with or without `#`, and the last two of 8 are the opacity. Enter applies, Esc keeps the old value.
 - One drag is one undo step, and Esc while you drag puts the value back.
 - The length at the top is the clip's own, from cut to cut. Beside a [dissolve](#dissolve-two-clips) the timeline draws the clip longer, as it plays on for half the dissolve.
 - Making a clip faster or slower moves no other clip in a `stack`, so a faster clip leaves a hole after it. See [Close gaps](#close-gaps).
 - Hold to see before shows the picture without the clip's colour changes for as long as you press it. Reset colour takes away the five colour values above and the colour controls you [added](#choose-the-controls), and leaves curves, looks and other colour methods. Neither one touches Blur, which is an effect.
-- Font, Size, the colours and the shape of a rectangle are kept once, where the text or rectangle is made. One the script uses several times, those of a loop and the captions of one `.srt` file therefore change together.
+- Font, Size, the colours and the shape of a rectangle are kept once, where the text, rectangle or drawn shape is made. One the script uses several times, those of a loop and the captions of one `.srt` file therefore change together.
 - With several clips selected, a change goes to all of them in one undo step. If one cannot take it, none changes. A dash means the clips have different values.
 - A position, scale, rotation or opacity with [keyframes](motion.html#keys) shows a diamond and how many keys it has. Adjust leaves it as it is, and Show in Motion opens the clip in the Motion tab.
 - A control is grey when its value is not a plain number in the script, such as `.volume(level)`, or when it is set on a group around the clip. Click it and the status bar says why.

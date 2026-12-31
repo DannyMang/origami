@@ -9,17 +9,17 @@ use crate::{
     mouse::Grab,
     prefs::Prefs,
     pulse,
-    scene::{gem, stem, title, typing},
+    scene::{gem, stem, stroke, title, typing},
     several::mark,
     ship::button,
     site::{Page, Place, blank, bred, every, outer, without},
     tune::{told, tuned},
-    view::{self, BAR, BG, BLUE, BORDER, DIM, MUTED, PANEL, TEXT},
+    view::{self, BAR, BG, BLUE, BORDER, DIM, MUTED, PANEL, RED, TEXT},
     windows::label,
 };
 use gpui::{
-    Anchored, AnyElement, Bounds, Context, Corner, Div, FontWeight, MouseButton, MouseDownEvent, Pixels, Point, ScrollStrategy,
-    SharedString, Stateful, Window, anchored, canvas, deferred, div, prelude::*, px, rgb, rgba, uniform_list,
+    Anchored, AnyElement, App, Bounds, Context, Corner, Div, FontWeight, MouseButton, MouseDownEvent, Pixels, Point, ScrollStrategy,
+    SharedString, Stateful, Window, anchored, canvas, deferred, div, point, prelude::*, px, rgb, rgba, uniform_list,
 };
 use origami_engine::tone;
 use origami_lang::{Clip, Fx, Grade, Kind, Timeline, Val};
@@ -161,6 +161,7 @@ const ROWS: [Row; 30] = [
     }),
 ];
 const UNSAVED: &str = "the code has unsaved changes, cmd+s saves them so you can use Adjust";
+pub const CODE: &str = "code";
 const FONT: usize = 0;
 const VOLUME: usize = 14;
 const FACES: usize = 8;
@@ -177,6 +178,8 @@ struct Code {
     place: Place,
     made: Option<Vec<Call>>,
 }
+
+pub type Dye = (Option<u32>, Option<u32>);
 
 pub struct Paint {
     row: usize,
@@ -216,6 +219,11 @@ pub struct Hand {
     held: Hold,
     tl: Arc<Timeline>,
     all: Vec<Clip>,
+}
+
+fn boxed(on: bool) -> Div {
+    let line = div().flex().flex_none().items_center().rounded(px(4.)).bg(rgb(PANEL));
+    line.border_1().border_color(rgb(if on { BLUE } else { BORDER })).cursor_text()
 }
 
 fn still(v: &Val) -> f64 {
@@ -267,7 +275,10 @@ pub fn units(call: &str) -> &'static [&'static str] {
 }
 
 pub fn marks(i: usize) -> &'static [&'static str] {
-    if ROWS[i].look == Look::Clear { &["%"] } else { units(ROWS[i].call) }
+    match ROWS[i].look {
+        Look::Clear | Look::Ink => &["%"],
+        _ => units(ROWS[i].call),
+    }
 }
 
 fn fold(text: String, mut edits: Vec<Edit>) -> Result<Vec<String>, String> {
@@ -326,6 +337,14 @@ impl Row {
             "Scale" => "grow",
             "Fill" => "fill",
             _ => self.attr(),
+        }
+    }
+
+    fn fresh(&self) -> f64 {
+        if self.call == "background" {
+            0x88 as f64
+        } else {
+            0xffffffff_u32 as f64
         }
     }
 
@@ -455,7 +474,7 @@ impl Origami {
             "Sound" => c.audio,
             "Speed" => matches!(c.kind, Kind::Video | Kind::Sound),
             "Text" => c.kind == Kind::Text,
-            "Shape" => c.kind == Kind::Rect,
+            "Shape" => c.kind == Kind::Rect || c.kind == Kind::Path && row.call == "color",
             _ => c.video && !matches!(c.kind, Kind::Camera | Kind::Light),
         }
     }
@@ -545,7 +564,7 @@ impl Origami {
             let word = &page.text[m[0].0..m[0].1];
             makes(word, c.kind) || word == "captions" && c.kind == Kind::Text
         };
-        let optional = matches!(c.kind, Kind::Text | Kind::Rect);
+        let optional = matches!(c.kind, Kind::Text | Kind::Rect | Kind::Path);
         let at = self.root(c, page.text).filter(|_| optional);
         Code {
             place: self.seats(c, page),
@@ -578,14 +597,17 @@ impl Origami {
             Look::Face => self.lettered_as(c, page, code, old.and_then(literal).unwrap_or_default()),
             _ => (v - (row.now)(c)).abs() < 1e-3,
         };
-        match (real, self.dirty) {
-            (true, _) => Ok(v),
-            (false, true) => Err(UNSAVED.into()),
-            (false, false) => Err(format!(
+        if real { Ok(v) } else { Err(self.astray(c, row)) }
+    }
+
+    fn astray(&self, c: &Clip, row: &Row) -> String {
+        match self.dirty {
+            true => UNSAVED.into(),
+            false => format!(
                 "the {} of {} is set somewhere else in the script, change it there",
                 row.name.to_lowercase(),
                 c.name()
-            )),
+            ),
         }
     }
 
@@ -603,6 +625,9 @@ impl Origami {
                 .made
                 .filter(|_| !matches!(row.call, "width" | "height"))
                 .and_then(|m| surplus(page.text, &m, row.call));
+            if gone.is_none() && row.call == "background" && (row.now)(c) >= 0. {
+                return Err(self.astray(c, row));
+            }
             return Ok(gone.map(|(a, b)| (a, b, Some(String::new()))));
         };
         if written(page.text, made, row.call) == Some(&new) {
@@ -967,12 +992,51 @@ impl Origami {
 
     pub fn entered(&mut self, e: &Entry, v: f64) -> bool {
         let Some(i) = e.dial else { return false };
+        if ROWS[i].look == Look::Ink {
+            if format!("{v}%") != e.was {
+                self.infuse(e.held.clone(), i, (None, Some((v.clamp(0., 100.) * 255. / 100.).round() as u32)));
+            }
+            return true;
+        }
         if ROWS[i].look == Look::Times && v <= 0. {
             self.note = format!("{} has to be above 0, so it stays {}", ROWS[i].call, e.was);
         } else {
             self.dictate(e.held.clone(), vec![(i, Some(ROWS[i].typed(v)))]);
         }
         true
+    }
+
+    pub fn recolour(&mut self, e: Entry) {
+        let Some(i) = e.dial else { return };
+        let code = e.text.trim().trim_start_matches('#');
+        let plain = [3, 6, 8].contains(&code.len()) && code.bytes().all(|c| c.is_ascii_hexdigit());
+        let Some(dye) = Some(inked(code) as u32).filter(|_| plain) else {
+            let name = ROWS[i].name.to_lowercase();
+            return self.note = format!("{name} needs a colour code, like #ff8800, so it stays {}", e.was);
+        };
+        self.infuse(e.held, i, (Some(dye >> 8), Some(dye & 255).filter(|_| code.len() == 8)));
+    }
+
+    pub fn infuse(&mut self, held: Hold, i: usize, (rgb, strength): Dye) {
+        if self.waits() {
+            return self.park(Act::Dye(held, i, (rgb, strength)));
+        }
+        let Some(all) = self.grasped(held) else { return };
+        let bare = |c: &Clip| rgb.is_none() && (ROWS[i].now)(c) < 0.;
+        let some = !all.iter().all(bare);
+        let dye = |c: &Clip| {
+            if some && bare(c) {
+                return vec![];
+            }
+            let now = Some((ROWS[i].now)(c)).filter(|v| *v >= 0.).unwrap_or(ROWS[i].fresh()) as u32;
+            vec![(i, Some((rgb.unwrap_or(now >> 8) << 8 | strength.unwrap_or(now & 255)) as f64))]
+        };
+        let sets: Vec<Sets> = all.iter().map(dye).collect();
+        match self.revise(all.iter().zip(&sets)) {
+            Ok(lines) if lines != self.lines => self.change(|this| this.lines = lines),
+            Ok(_) => {}
+            Err(why) => self.balk(why, all.len()),
+        }
     }
 
     fn fasten(&mut self, i: usize) -> Option<f64> {
@@ -1227,19 +1291,11 @@ impl Origami {
             if same { said.clone() } else { String::new() },
             if same { said.clone() } else { "\u{2013}".into() },
         );
-        let field = div()
+        let field = boxed(entry.is_some())
             .debug_selector(|| format!("adjust-{}-value", row.key()))
             .w(px(64.))
             .h(px(22.))
-            .flex()
-            .flex_none()
-            .items_center()
             .justify_center()
-            .rounded(px(4.))
-            .bg(rgb(PANEL))
-            .border_1()
-            .border_color(rgb(if entry.is_some() { BLUE } else { BORDER }))
-            .cursor_text()
             .child(match entry {
                 Some(e) => typing(e),
                 None if same => div().child(format!("{said}{unit}")),
@@ -1295,8 +1351,7 @@ impl Origami {
             .find(|r| r.0 == p.row)
             .and_then(|r| r.1.last()?.as_ref().ok())
             .copied();
-        let first = if ROWS[p.row].call == "background" { 0x88 } else { 0xffffffff };
-        let ink = p.wet.or(now.filter(|v| *v >= 0.)).map_or(first, |v| v as u32);
+        let ink = p.wet.or(now.filter(|v| *v >= 0.)).unwrap_or(ROWS[p.row].fresh()) as u32;
         ((ink >> 8) as f64, ink & 255)
     }
 
@@ -1343,14 +1398,52 @@ impl Origami {
     }
 
     fn palette(&self, p: &Paint, cx: &Context<Self>) -> Anchored {
-        let ((now, strength), area) = (self.tone(p), p.area.clone());
+        let (i, area) = (p.row, p.area.clone());
+        let inks: Vec<f64> = match p.wet {
+            Some(wet) => vec![wet],
+            None => {
+                let dials = self.dials.borrow();
+                let all = dials.1.iter().find(|r| r.0 == i).map_or(&[][..], |r| &r.1);
+                all.iter().filter_map(|v| v.as_ref().ok().copied()).collect()
+            }
+        };
+        let none = inks.iter().all(|v| *v < 0.);
+        let shown = |what: fn(u32) -> String| {
+            let mut all = inks.iter().map(|v| if *v < 0. { String::new() } else { what(*v as u32) });
+            let first = all.next().filter(|s| !s.is_empty());
+            first.filter(|s| all.all(|o| o == *s))
+        };
         let mark = canvas(move |b, _, _| area.set(b), |_, _, _, _| ()).absolute().size_full();
-        let board = div().relative().child(mark).child(self.shade(now, SMALL, cx));
+        let (held, last) = (p.held.clone(), inks.last().filter(|v| **v >= 0.).map(|v| (*v as u32 >> 8) as f64));
+        let lead = (ROWS[i].call == "background").then(|| {
+            let slash = |b: Bounds<Pixels>, _, window: &mut Window, _: &mut App| {
+                stroke(window, 1.5, rgb(RED), |line| {
+                    line.move_to(point(b.left() + px(3.), b.bottom() - px(3.)));
+                    line.line_to(point(b.right() - px(3.), b.top() + px(3.)));
+                })
+            };
+            let clear = Self::touch(cx, move |this, _, _, _| {
+                this.paint = this.wiped.take();
+                this.dictate(held.clone(), vec![(i, None)]);
+            });
+            press(div(), "none")
+                .debug_selector(|| "palette-none".into())
+                .size(px(22.))
+                .rounded(px(4.))
+                .border_1()
+                .border_color(rgb(if none { BLUE } else { MUTED }))
+                .cursor_pointer()
+                .child(canvas(|_, _, _| (), slash).size_full())
+                .on_mouse_down(MouseButton::Left, clear)
+        });
+        let board = div().relative().child(mark).child(self.shade(last, SMALL, lead, cx));
+        let code = shown(|v| format!("#{:06x}", v >> 8));
+        let strength = shown(|v| ((v & 255) as f32 / 2.55).round().to_string());
         let said = div()
             .flex()
             .justify_between()
-            .child(format!("#{:06x}", now as u32))
-            .child(div().text_color(rgb(MUTED)).child(format!("{}%", (strength as f32 / 2.55).round())));
+            .child(self.cell(p, CODE, code, none, cx).w(px(162.)).px(px(10.)))
+            .child(self.cell(p, "opacity", strength, none, cx).w(px(64.)).justify_center());
         let sheet = view::card().w(px(SMALL.0 + 26.)).p(px(12.)).text_color(rgb(TEXT));
         let sheet = sheet
             .debug_selector(|| "palette".into())
@@ -1361,6 +1454,36 @@ impl Origami {
         anchored()
             .snap_to_window_with_margin(px(8.))
             .child(enter(sheet, "palette", ENTER, true))
+    }
+
+    fn cell(&self, p: &Paint, name: &'static str, now: Option<String>, none: bool, cx: &Context<Self>) -> Div {
+        let (i, held) = (p.row, p.held.clone());
+        let entry = self.entry.as_ref().filter(|e| e.dial == Some(i) && e.name == name);
+        let was = match &now {
+            Some(now) if name == CODE => now.clone(),
+            Some(now) => format!("{now}%"),
+            None if none && name == CODE => "none".into(),
+            None => "\u{2013}".into(),
+        };
+        let shown = entry.map_or(div().child(was.clone()), typing);
+        boxed(entry.is_some())
+            .debug_selector(|| format!("palette-{name}"))
+            .h(px(24.))
+            .child(shown)
+            .on_mouse_down(
+                MouseButton::Left,
+                Self::touch(cx, move |this, _, _, _| {
+                    this.paint = this.wiped.take();
+                    this.entry = Some(Entry {
+                        name,
+                        text: now.clone().unwrap_or_default(),
+                        all: true,
+                        was: was.clone(),
+                        held: held.clone(),
+                        dial: Some(i),
+                    });
+                }),
+            )
     }
 
     fn swatch(&self, i: usize, all: &[Result<f64, String>], held: Hold, cx: &Context<Self>) -> Div {
@@ -2318,6 +2441,196 @@ mod tests {
         }
     }
 
+    fn picker(view: &Entity<Origami>, cx: &mut VisualTestContext, src: &str, picked: &[usize], name: &'static str) {
+        view.update(cx, |o, _| (o.paint, o.entry) = (None, None));
+        reset(view, cx, src, picked);
+        let spot = at(cx, name).origin + point(px(10.), px(12.));
+        click(cx, spot, 1);
+        cx.run_until_parked();
+    }
+
+    fn typed(view: &Entity<Origami>, cx: &mut VisualTestContext, field: &'static str, keys: &str) -> (String, usize, String) {
+        let spot = at(cx, field).center();
+        click(cx, spot, 1);
+        cx.simulate_keystrokes(keys);
+        rest(view, cx);
+        said(view, cx)
+    }
+
+    // a colour code or an opacity typed in the picker is one undo step, enter applies it, escape and a wrong value keep the
+    // old one, and no letter typed there reaches a shortcut or closes the picker
+    #[gpui::test]
+    fn colours_can_be_typed(cx: &mut TestAppContext) {
+        let look = |c: &str| format!("stack(text(\"a\", {{\n  background: \"{c}\", // box\n  size: 40,\n}}).for(1))");
+        let src = look("#9e3e3e88");
+        let (view, cx) = open(cx, "colour-code", &src);
+        for (field, keys, want) in [
+            ("palette-code", "# f 8 0 enter", "#ff880088"),
+            ("palette-code", "c c c enter", "#cccccc88"),
+            ("palette-code", "# 0 0 F F c c enter", "#00ffcc88"),
+            ("palette-code", "1 2 3 4 5 6 7 8 enter", "#12345678"),
+            ("palette-code", "# 1 2 3 4 5 6 f f enter", "#123456"),
+            ("palette-opacity", "0 enter", "#9e3e3e00"),
+            ("palette-opacity", "1 0 0 % enter", "#9e3e3e"),
+            ("palette-opacity", "2 5 0 enter", "#9e3e3e"),
+        ] {
+            picker(&view, cx, &src, &[0], "adjust-background");
+            assert_eq!(typed(&view, cx, field, keys), (look(want), 1, String::new()), "{keys}");
+            assert!(view.update(cx, |o, _| o.paint.is_some() && o.entry.is_none()), "{keys}");
+            view.update(cx, |o, _| o.undo());
+            assert_eq!(said(&view, cx).0, src);
+        }
+        for (field, keys, why) in [
+            ("palette-code", "t r c f x s d v escape", ""),
+            ("palette-code", "enter", ""),
+            ("palette-opacity", "enter", ""),
+            ("palette-opacity", "5 3 % enter", ""),
+            ("palette-code", "t r c f x s d v enter", "stays #9e3e3e"),
+            ("palette-code", "f f f f enter", "stays #9e3e3e"),
+            ("palette-code", "backspace enter", "stays #9e3e3e"),
+            ("palette-opacity", "h a l f enter", "stays 53%"),
+        ] {
+            picker(&view, cx, &src, &[0], "adjust-background");
+            let (text, steps, note) = typed(&view, cx, field, keys);
+            assert_eq!(
+                (text.as_str(), steps, note.is_empty()),
+                (src.as_str(), 0, why.is_empty()),
+                "{keys}: {note}"
+            );
+            assert!(note.contains(why), "{keys}: {note}");
+            view.update(cx, |o, _| {
+                assert!(
+                    o.paint.is_some() && o.entry.is_none() && o.adjust && !o.pen && !o.commenting && !o.full,
+                    "{keys}"
+                );
+                assert!(o.oblong.is_none() && o.tl.clips.len() == 1, "{keys}");
+            });
+        }
+    }
+
+    // a colour typed for several clips keeps the opacity of each and an opacity keeps the colour of each, as one step
+    #[gpui::test]
+    fn typed_colours_keep_the_rest(cx: &mut TestAppContext) {
+        let row = |a: &str, b: &str| format!("stack(\n  text(\"a\", {{ background: \"{a}\" }}).for(1),\n  text(\"b\"{b}).for(1),\n)");
+        let src = row("#11223344", ", { background: \"#ff0000\" }");
+        let (view, cx) = open(cx, "colour-several", &src);
+        picker(&view, cx, &src, &[0, 1], "adjust-background");
+        let want = row("#00ff0044", ", { background: \"#00ff00\" }");
+        assert_eq!(typed(&view, cx, "palette-code", "0 f 0 enter"), (want, 1, String::new()));
+        picker(&view, cx, &src, &[0, 1], "adjust-background");
+        let want = row("#11223380", ", { background: \"#ff000080\" }");
+        assert_eq!(typed(&view, cx, "palette-opacity", "5 0 enter"), (want, 1, String::new()));
+        picker(&view, cx, &src, &[0, 1], "adjust-background");
+        assert_eq!(
+            typed(&view, cx, "palette-code", "x enter").2,
+            "background needs a colour code, like #ff8800, so it stays \u{2013}"
+        );
+    }
+
+    // an opacity typed for several texts gives no background to one without, and a text alone gets a black one
+    #[gpui::test]
+    fn opacity_adds_no_boxes(cx: &mut TestAppContext) {
+        let src = "stack(\n  text(\"a\", { background: \"#ff0000\" }).for(1),\n  text(\"b\").for(1),\n)";
+        let (view, cx) = open(cx, "colour-bare", src);
+        picker(&view, cx, src, &[0, 1], "adjust-background");
+        let want = src.replace("#ff0000", "#ff000080");
+        assert_eq!(typed(&view, cx, "palette-opacity", "5 0 enter"), (want, 1, String::new()));
+        picker(&view, cx, src, &[1], "adjust-background");
+        let want = src.replace("\"b\"", "\"b\", { background: \"#00000080\" }");
+        assert_eq!(typed(&view, cx, "palette-opacity", "5 0 enter"), (want, 1, String::new()));
+    }
+
+    // none takes the background out of every selected clip in one step and leaves the other options and comments, is only
+    // offered for a background, and says why when the background comes from somewhere else
+    #[gpui::test]
+    fn none_takes_the_background_out(cx: &mut TestAppContext) {
+        let src = "stack(\n  text(\"a\", { size: 40, /* big */ background: \"#0008\" }).for(1),\n  text(\"b\").for(1),\n  text(\"c\", { background: \"#ff0000\" }).for(1),\n)";
+        let (view, cx) = open(cx, "colour-none", src);
+        let none = |cx: &mut VisualTestContext| {
+            let spot = at(cx, "palette-none").center();
+            click(cx, spot, 1);
+            rest(&view, cx);
+            said(&view, cx)
+        };
+        picker(&view, cx, src, &[0], "adjust-color");
+        assert!(cx.debug_bounds("palette-none").is_none());
+        picker(&view, cx, src, &[0], "adjust-background");
+        let one = src.replace("background: \"#0008\" }", "}");
+        assert_eq!(none(cx), (one.clone(), 1, String::new()));
+        assert_eq!(none(cx), (one, 1, String::new()));
+        assert!(view.update(cx, |o, _| o.paint.is_some()));
+        view.update(cx, |o, _| o.undo());
+        assert_eq!(said(&view, cx).0, src);
+        picker(&view, cx, src, &[0, 1, 2], "adjust-background");
+        let all = src
+            .replace("background: \"#0008\" }", "}")
+            .replace(", { background: \"#ff0000\" }", "");
+        assert_eq!(none(cx), (all, 1, String::new()));
+        let look = "const look = { background: \"#ff0000\" }\nstack(\n  text(\"a\", { ...look }).for(1),\n  text(\"b\").for(1),\n)";
+        for (picked, why) in [
+            (vec![0], "the background of a is set somewhere else in the script, change it there"),
+            (
+                vec![1, 0],
+                "the background of a is set somewhere else in the script, change it there \u{b7} nothing changed",
+            ),
+        ] {
+            picker(&view, cx, look, &picked, "adjust-background");
+            assert_eq!(none(cx), (look.into(), 0, why.into()));
+        }
+        let look = look.replace("{ ...look }", "look");
+        reset(&view, cx, &look, &[0]);
+        let spot = at(cx, "adjust-background-held").center();
+        click(cx, spot, 1);
+        assert!(said(&view, cx).2.contains("not written as a plain colour"));
+    }
+
+    // opening another project while a colour is typed drops what was typed
+    #[gpui::test]
+    fn another_project_drops_a_typed_colour(cx: &mut TestAppContext) {
+        let src = "stack(\n  text(\"a\").for(1),\n)";
+        let (view, cx) = open(cx, "colour-switch", src);
+        let path = view.update(cx, |o, _| o.script.with_file_name("second.js"));
+        fs::write(&path, src).unwrap();
+        picker(&view, cx, src, &[0], "adjust-color");
+        typed(&view, cx, "palette-code", "f 0 0");
+        view.update(cx, |o, cx| o.open(path.clone(), cx));
+        rest(&view, cx);
+        assert!(view.update(cx, |o, _| o.entry.is_none() && o.paint.is_none()));
+        cx.simulate_keystrokes("enter");
+        rest(&view, cx);
+        assert_eq!(
+            (said(&view, cx).0.as_str(), fs::read_to_string(&path).unwrap().as_str()),
+            (src, src)
+        );
+    }
+
+    // a path has a fill and no size or corners, also an open line, whose colour it is, and beside a rectangle they share it
+    #[gpui::test]
+    fn paths_take_a_fill(cx: &mut TestAppContext) {
+        let shape = |look: &str| {
+            format!(
+                "const shape = path([\n  [0.2, 0.2], [0.8, 0.2], [0.5, 0.8],\n]{look})\nstack(\n  shape.for(1),\n  rect(20, 30).for(1),\n)"
+            )
+        };
+        let (view, cx) = open(cx, "path-fill", &shape(""));
+        for (was, now) in [
+            ("", ", { color: \"#ff0000\" }"),
+            (", { color: \"#00ff00\" }", ", { color: \"#ff0000\" }"),
+            (", { curve: true, width: 4 }", ", { curve: true, width: 4, color: \"#ff0000\" }"),
+            (", { width: 4, closed: true }", ", { width: 4, closed: true, color: \"#ff0000\" }"),
+        ] {
+            picker(&view, cx, &shape(was), &[0], "adjust-fill");
+            view.update(cx, |o, _| {
+                let rows: Vec<_> = o.seen(&o.subjects()).iter().map(|r| ROWS[r.0].key()).take(2).collect();
+                assert_eq!(rows, ["fill", "x"], "{was}");
+            });
+            assert_eq!(typed(&view, cx, "palette-code", "f 0 0 enter"), (shape(now), 1, String::new()));
+        }
+        picker(&view, cx, &shape(""), &[0, 1], "adjust-fill");
+        let both = shape(", { color: \"#ff0000\" }").replace("rect(20, 30)", "rect(20, 30, { color: \"#ff0000\" })");
+        assert_eq!(typed(&view, cx, "palette-code", "f 0 0 enter"), (both, 1, String::new()));
+    }
+
     // the swatch opens the colour picker under it, a drag in the picker and a click on a saved colour are one undo step
     // each and colour every selected title, opening it changes nothing, and Escape closes it before the tab
     #[gpui::test]
@@ -2364,7 +2677,7 @@ mod tests {
         let spot = at(cx, "adjust-background").origin + point(px(10.), px(12.));
         click(cx, spot, 1);
         cx.run_until_parked();
-        let white = at(cx, "palette").origin + point(px(24.), px(190.));
+        let white = at(cx, "palette").origin + point(px(54.), px(190.));
         click(cx, white, 1);
         rest(&view, cx);
         assert!(
