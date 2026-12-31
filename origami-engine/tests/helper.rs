@@ -112,7 +112,8 @@ stack(cat(t, rect(300, 80, { radius: 9 }).for(1).loop(2)), tag, line(0, 0, 1, 1)
     let _ = fs::remove_dir_all(&dir);
 }
 
-// a font that would take endless memory to draw is replaced by the plain font, a normal font is used, and origami stays small
+// a font that would take endless memory to draw is replaced by the plain font, also when its path starts in the system folder,
+// and so is one with giant letters; a normal font is used, and origami stays small
 #[test]
 fn crafted_fonts_stay_out() {
     let dir = env::temp_dir().join(format!("origami-engine-font-{}", process::id()));
@@ -120,6 +121,11 @@ fn crafted_fonts_stay_out() {
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("deep.ttf"), deep()).unwrap();
     fs::copy("/System/Library/Fonts/Supplemental/Arial.ttf", dir.join("good.ttf")).unwrap();
+    let mut tall = fs::read(dir.join("good.ttf")).unwrap();
+    let row = (12..).step_by(16).find(|r| &tall[*r..*r + 4] == b"head").unwrap();
+    let head = u32::from_be_bytes(tall[row + 8..row + 12].try_into().unwrap()) as usize;
+    tall[head + 18..head + 20].copy_from_slice(&[0, 16]);
+    fs::write(dir.join("tall.ttf"), tall).unwrap();
     let frame = |font: &str, more: &str| {
         let src = format!("settings({{ size: [64, 36] }})\ntext('Ag\\0', {{ font: '{font}', size: 30{more} }}).for(1)");
         fs::write(dir.join("edit.js"), src).unwrap();
@@ -138,8 +144,12 @@ fn crafted_fonts_stay_out() {
         assert!(out.status.success() && peak < 256 << 20, "{said}");
         fs::read(dir.join("still.png")).unwrap()
     };
+    let round = format!("/System/Library/Fonts/../../..{}/deep.ttf", dir.canonicalize().unwrap().display());
     for more in ["", ", outline: '#f00', outlineWidth: 4"] {
-        assert_ne!(frame("deep.ttf", more), frame("good.ttf", more));
+        let plain = frame("deep.ttf", more);
+        assert_ne!(plain, frame("good.ttf", more));
+        assert_eq!(plain, frame("tall.ttf", more));
+        assert_eq!(plain, frame(&round, more));
     }
     let _ = fs::remove_dir_all(&dir);
 }

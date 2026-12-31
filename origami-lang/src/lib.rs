@@ -1048,6 +1048,7 @@ const HELP: &str = "--origami-evaluate";
 const FACE: &str = "--origami-font";
 const HEAVY: u64 = if cfg!(test) { 1 << 28 } else { 2 << 30 };
 static FAR: AtomicBool = AtomicBool::new(false);
+static VETTED: Mutex<BTreeMap<(u64, u64, i64, i64, u32), Option<BTreeSet<String>>>> = Mutex::new(BTreeMap::new());
 static SERVING: AtomicBool = AtomicBool::new(false);
 type Helper = (Child, ChildStdin, mpsc::Receiver<Vec<u8>>);
 static HELPER: Mutex<Option<Helper>> = Mutex::new(None);
@@ -1173,14 +1174,36 @@ fn answer(cx: &mut Context, job: &[u8], measure: Measure) -> Vec<u8> {
 }
 
 pub fn vet(font: &str, face: u32, text: String, lined: bool) -> bool {
-    if !FAR.load(Relaxed) || font.starts_with("/System/Library/Fonts/") {
+    if !FAR.load(Relaxed) {
+        return true;
+    }
+    let real = fs::canonicalize(font).and_then(|p| Ok((fs::metadata(&p)?, p)));
+    let Ok((m, path)) = real else {
+        return false;
+    };
+    if path.starts_with("/System/Library/Fonts") {
         return true;
     }
     let outline = if lined { "#fff" } else { "" };
     let clip = serde_json::json!({ "kind": "text", "src": text, "font": font, "face": face, "outline": outline,
         "end": 1, "label": "", "line": 1, "size": 100 });
+    let (key, clip) = ((m.dev(), m.ino(), m.mtime(), m.mtime_nsec(), face), clip.to_string());
+    let vetted = || VETTED.lock().unwrap_or_else(PoisonError::into_inner);
+    match vetted().get(&key) {
+        Some(None) => return false,
+        Some(Some(passed)) if passed.contains(&clip) => return true,
+        _ => {}
+    }
     let mut cmd = Command::new(env::current_exe().unwrap_or_default());
-    tool::weighed(cmd.arg(FACE).arg(clip.to_string()), Some(1 << 29)).is_ok_and(|o| o.status.success())
+    let fine = tool::weighed(cmd.arg(FACE).arg(&clip), Some(1 << 29)).is_ok_and(|o| o.status.success());
+    let mut vetted = vetted();
+    match vetted.entry(key).or_insert_with(|| Some(BTreeSet::new())) {
+        Some(passed) if fine => {
+            passed.insert(clip);
+        }
+        verdict => *verdict = None,
+    }
+    fine
 }
 
 fn hire(cmd: &mut Command) -> io::Result<Helper> {
