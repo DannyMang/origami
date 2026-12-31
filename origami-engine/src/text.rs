@@ -353,8 +353,10 @@ fn laid(
         }
         layout.append(&fonts, &TextStyle::with_user_data(&c.src[from..b], size as f32, f, from));
     }
-    if layout.glyphs().iter().map(|g| g.width as u64 * g.height as u64).sum::<u64>() > 1 << 28 {
-        return (vec![], 0, 0);
+    let all = layout.glyphs().iter();
+    if all.clone().map(|g| g.width as u64 * g.height as u64).sum::<u64>() > 1 << 28 {
+        let most = all.fold((0, 0), |m, g| (g.width.max(m.0), g.height.max(m.1)));
+        return (vec![], most.0, most.1);
     }
     let rows: Vec<(usize, usize)> = layout.lines().into_iter().flatten().map(|l| (l.glyph_start, l.glyph_end)).collect();
     let (mut pen, mut xs) = (0f32, vec![]);

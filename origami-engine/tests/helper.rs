@@ -127,7 +127,7 @@ fn crafted_fonts_stay_out() {
         tall[from..from + to.len()].copy_from_slice(to);
     };
     patch(b"head", 18, &[0, 16]);
-    patch(b"hhea", 4, &[0, 1, 0, 0, 0, 0]);
+    patch(b"hhea", 4, &[0, 1, 255, 255, 0, 1]);
     fs::write(dir.join("tall.ttf"), tall).unwrap();
     let frame = |text: &str, font: &str, more: &str| {
         let src = format!("settings({{ size: [64, 36] }})\ntext('{text}', {{ font: '{font}'{more} }}).for(1)");
@@ -144,16 +144,20 @@ fn crafted_fonts_stay_out() {
             .lines()
             .find_map(|l| l.strip_suffix("peak memory footprint")?.trim().parse().ok())
             .unwrap();
-        assert!(out.status.success() && peak < 256 << 20, "{said}");
-        fs::read(dir.join("still.png")).unwrap()
+        assert!(peak < 256 << 20, "{said}");
+        out.status
+            .success()
+            .then(|| fs::read(dir.join("still.png")).unwrap())
+            .ok_or(said.to_string())
     };
     let round = format!("/System/Library/Fonts/../../..{}/deep.ttf", dir.canonicalize().unwrap().display());
     for more in ["", ", outline: '#f00', outlineWidth: 4"] {
-        let small = |font| frame("Ag\\0", font, &format!(", size: 30{more}"));
+        let small = |font| frame("Ag\\0", font, &format!(", size: 30{more}")).unwrap();
         let plain = small("deep.ttf");
         assert_ne!(plain, small("good.ttf"));
         assert_eq!(plain, small(&round));
-        frame("|", "tall.ttf", &format!(", size: 600{more}"));
+        let tall = frame("/", "tall.ttf", &format!(", size: 400{more}")).unwrap_err();
+        assert!(tall.contains("over 16384 on a side"), "{tall}");
     }
     let _ = fs::remove_dir_all(&dir);
 }
