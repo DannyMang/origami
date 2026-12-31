@@ -14,6 +14,7 @@ use std::{
 };
 use ttf_parser::{Face, GlyphId, OutlineBuilder, PlatformId, cmap};
 
+pub const LARGEST_FONT: u64 = 1 << 27;
 const SPARE: &str = "/System/Library/Fonts/Supplemental/Arial Unicode.ttf";
 const PLAIN: &str = "/System/Library/Fonts/HelveticaNeue.ttc";
 const TYPED: [char; 7] = ['\n', '\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}'];
@@ -150,7 +151,7 @@ fn id(path: &str, at: u32) -> Id {
     if let Some(file) = files.get(path) {
         return file.map(|(dev, ino)| (dev, ino, at));
     }
-    let meta = fs::metadata(path).ok().filter(|m| m.is_file() && m.len() < 1 << 27);
+    let meta = fs::metadata(path).ok().filter(|m| m.is_file() && m.len() < LARGEST_FONT);
     let file = meta.map(|m| (m.dev(), m.ino()));
     files.insert(path.into(), file);
     file.map(|(dev, ino)| (dev, ino, at))

@@ -36,7 +36,7 @@ pub use origami_lang::NEEDS;
 pub use place::{between, cut, footprint, held, level, opens, passed, place, seat, sounding};
 pub use preview::{Preview, near, peaks, pressure, thumb, warm};
 pub use space::{Look, corners};
-pub use text::{fontless, glyphs, tone};
+pub use text::{LARGEST_FONT, fontless, glyphs, tone};
 
 #[cfg(test)]
 mod tests {
