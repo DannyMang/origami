@@ -356,7 +356,9 @@ impl Agent {
     ) -> Result<CallToolResult, String> {
         mark(&by, "looked at a frame");
         let seen = seen(project)?;
-        let (tl, t) = (seen.tl, time.unwrap_or(seen.t));
+        let tl = seen.tl;
+        let last = (tl.duration - 1. / tl.fps.max(1) as f64).max(0.);
+        let t = time.unwrap_or(seen.t.min(last));
         if !(0.0..tl.duration.max(f64::MIN_POSITIVE)).contains(&t) {
             return Err(format!("{t} is outside the video, which is {} s long", tl.duration));
         }
@@ -795,6 +797,10 @@ mod tests {
         let kept = callers();
         assert!(kept.len() == 8 && kept.iter().all(|c| c.0.len() == 32));
         assert_eq!(connect(&view, cx), "copied");
+        view.update(cx, |o, _| (o.hushed, o.t) = (9., 8.));
+        let ask = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "get_frame", "arguments": {} } });
+        let (frame, _) = post(&view, cx, ask, "X-None: 1");
+        assert_eq!(frame["result"]["content"][0]["type"], "image", "{frame}");
         let list = post(&view, cx, json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }), "X-None: 1").0;
         assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 10);
         for page in ["Origin: https://example.com", "Origin: null", "Host: rebind.example"] {
