@@ -326,7 +326,8 @@ impl Origami {
         self.many = self.many.iter().map(|z| now(*z)).collect::<Option<_>>().unwrap_or_default();
         let [was, held] = lift.ends;
         if let Some(z) = now(held.z) {
-            self.cuts.push([(lift.base.clone(), was), (new[0].clone(), Clip { z, ..held })]);
+            self.cuts
+                .push(([(lift.base.clone(), was), (new[0].clone(), Clip { z, ..held })], false));
         }
         if lift.base == lift.lines {
             self.past.push(lift.base);

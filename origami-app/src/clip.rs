@@ -456,7 +456,10 @@ impl Origami {
             };
             let picked = self.opened().filter(|o| o.z != c.z).map(between);
             self.follow = Some((self.sel, picked.unwrap_or(half.clone())));
-            self.cuts.push([(was, c.clone()), (self.lines.clone(), half)]);
+            self.borrow();
+            let freed = self.lent && verb != "split";
+            self.lent &= !freed;
+            self.cuts.push(([(was, c.clone()), (self.lines.clone(), half)], freed));
         }
     }
 
@@ -523,7 +526,7 @@ impl Origami {
             return self.strew(apart(&all), end, "duplicated");
         }
         let unread = self.follow.as_ref().is_some_and(|f| self.like(&f.1) == f.1.z);
-        if unread && self.cuts.last().is_some_and(|cut| cut[1].0 == self.lines) {
+        if unread && self.cuts.last().is_some_and(|cut| cut.0[1].0 == self.lines) {
             return self.note = "the script is still being read, duplicate again in a moment".into();
         }
         if let Some((c, spot, _)) = self.usage("duplicate") {
@@ -651,7 +654,7 @@ impl Origami {
         }
         let first = self.tl.clips.len() as u32;
         self.many = (first..first + items.len() as u32).collect();
-        self.sel = self.many.last().copied();
+        (self.sel, self.lent) = (self.many.last().copied(), false);
         self.reveal(row);
         self.note = match &items[..] {
             [one] => format!("{verb} {}", brief(one)),
