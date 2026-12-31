@@ -1,21 +1,29 @@
 use crate::{clip::plain, shelf::diff, tune::blank};
 use origami_lang::Clip;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub struct Page<'a> {
     pub lines: &'a [String],
     pub clips: &'a [Clip],
 }
 
-fn bare(line: &str) -> Vec<u8> {
+fn parts(line: &str) -> [Vec<u8>; 2] {
     let (line, mut said) = (plain(line), false);
-    let code = blank(line);
-    let seen = line.bytes().zip(code.bytes()).filter(|(_, c)| {
-        let quote = b"\"'`".contains(c);
+    let (code, mut parts) = (blank(line), [vec![], vec![]]);
+    for (l, c) in line.bytes().zip(code.bytes()) {
+        let quote = b"\"'`".contains(&c);
         said ^= quote;
-        quote || !said
-    });
-    seen.map(|(l, _)| l).collect()
+        parts[(said && !quote) as usize].push(l);
+        if quote && !said {
+            parts[1].push(0);
+        }
+    }
+    parts
+}
+
+fn bare(line: &str) -> Vec<u8> {
+    let [code, _] = parts(line);
+    code
 }
 
 fn tweaked(a: &[u8], b: &[u8]) -> bool {
@@ -56,9 +64,31 @@ pub fn rows(old: &[String], new: &[String]) -> Vec<Option<usize>> {
         }
     }
     let lone = gaps.values().map(|g| g[0].len().max(g[1].len())).sum::<usize>() == 1;
+    let mut said: HashMap<Vec<u8>, [Vec<(usize, usize)>; 2]> = HashMap::new();
+    for (gap, sides) in &gaps {
+        for (side, lines) in [&a, &b].into_iter().enumerate() {
+            for i in &sides[side] {
+                let [_, words] = parts(lines[*i]);
+                if words.iter().any(|c| *c != 0) {
+                    said.entry(words).or_default()[side].push((*gap, *i));
+                }
+            }
+        }
+    }
+    let mut done = HashSet::new();
+    for all in said.values() {
+        if let ([(from, i)], [(on, j)]) = (&all[0][..], &all[1][..]) {
+            to[*i] = Some(*j).filter(|_| lone || from == on && tweaked(&bare(a[*i]), &bare(b[*j])));
+            done.extend([(0, *i), (1, *j)]);
+        }
+    }
+    for (side, lines) in gaps.values_mut().flat_map(|g| g.iter_mut().enumerate()) {
+        lines.retain(|l| !done.contains(&(side, *l)));
+    }
     for [from, on] in gaps.values().filter(|g| g[0].len() * g[1].len() < 1 << 16) {
+        let same = |(i, j): (&usize, &usize)| tweaked(a[*i].as_bytes(), b[*j].as_bytes());
         let [was, now] = [(from, &a), (on, &b)].map(|(all, l)| all.iter().map(|i| bare(l[*i])).collect::<Vec<_>>());
-        if from.len() == on.len() && was.iter().zip(&now).all(|(a, b)| tweaked(a, b)) {
+        if from.len() == on.len() && from.iter().zip(on).all(same) {
             from.iter().zip(on).for_each(|(i, j)| to[*i] = Some(*j));
             continue;
         }
@@ -220,6 +250,29 @@ mod tests {
             }
         }
         assert!(kept * 10 > all * 8, "{kept} of {all}");
+    }
+
+    // two captions in a row that swap their words are followed by the words; with a line between them, or when the words
+    // changed as well, neither is taken for the other
+    #[test]
+    fn swapped_words_are_followed() {
+        let script = scratch("regain-swap").join("edit.js");
+        std::fs::write(&script, "").unwrap();
+        let read = |first: &str, between: &str, second: &str| {
+            let src =
+                format!("stack(\n  caption(\"{first}\").for(1),\n{between}  caption(\"{second}\").for(1).at(1),\n  rect(9, 9).for(2),\n)");
+            let tl = origami_lang::peek(&script, &src, origami_engine::footprint).unwrap();
+            (src.lines().map(String::from).collect::<Vec<_>>(), tl)
+        };
+        let far = "  color(\"#111\").for(2),\n";
+        for (a, b) in [("it (is) a", "b, or"), ("one", "two")] {
+            let got = found(&read(a, "", b), &read(b, "", a));
+            assert_eq!((got[0], got[1]), (Some(1), Some(0)), "{a}");
+            let got = found(&read(a, far, b), &read(b, far, a));
+            assert_eq!((got[0], got[2]), (None, None), "{a}");
+        }
+        let got = found(&read("it (is) a", "", "b, or"), &read("b, or (so)", "", "it [is] a, b"));
+        assert_eq!((got[0], got[1]), (None, None));
     }
 
     // a clip picked beside its look-alike is the one delete takes after its move is undone, after its own code is typed over,
