@@ -13,7 +13,7 @@ use crate::{
     quill::trail,
     release::{VERSION, back},
     settings::gear,
-    ship::{hint, quiet},
+    ship::{button, hint, quiet},
     stage::{draw, letterbox},
     tracks::heard,
     windows::label,
@@ -853,14 +853,15 @@ impl Origami {
                     )
                     .on_drag_move(cx.listener(|this, e: &DragMoveEvent<ExternalPaths>, window, cx| {
                         let paths = e.drag(cx).paths().to_vec();
-                        this.hover(&paths, e.bounds, e.event.position, window, cx);
+                        this.hover(&paths, None, e.bounds, e.event.position, window, cx);
                     }))
                     .on_drag_move(cx.listener(|this, e: &DragMoveEvent<Carry>, window, cx| {
-                        let paths = [e.drag(cx).0.clone()];
-                        this.hover(&paths, e.bounds, e.event.position, window, cx);
+                        let Carry(path, part) = e.drag(cx);
+                        let (paths, part) = ([path.clone()], *part);
+                        this.hover(&paths, part, e.bounds, e.event.position, window, cx);
                     }))
-                    .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.alight(paths.paths(), cx)))
-                    .on_drop(cx.listener(|this, held: &Carry, _, cx| this.alight(std::slice::from_ref(&held.0), cx)))
+                    .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.alight(paths.paths(), None, cx)))
+                    .on_drop(cx.listener(|this, held: &Carry, _, cx| this.alight(std::slice::from_ref(&held.0), held.1, cx)))
                     .children(body),
             )
             .child(self.grip(false, cx))
@@ -1654,8 +1655,8 @@ impl Render for Origami {
                     }
                 }),
             )
-            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.insert(paths.paths(), cx)))
-            .on_drop(cx.listener(|this, held: &Carry, _, cx| this.insert(std::slice::from_ref(&held.0), cx)))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.insert(paths.paths(), None, cx)))
+            .on_drop(cx.listener(|this, held: &Carry, _, cx| this.insert(std::slice::from_ref(&held.0), held.1, cx)))
             .when((self.pen || self.trace.is_some() || self.oblong.is_some()) && !self.full, |d| {
                 d.cursor_crosshair()
             })
@@ -1771,10 +1772,11 @@ impl Render for Origami {
                 .pl(px(72.))
                 .child(
                     div()
+                        .min_w_0()
                         .flex()
                         .items_center()
                         .child(self.projects(cx))
-                        .child(div().text_color(rgb(DIM)).child("origami")),
+                        .child(div().flex_none().text_color(rgb(DIM)).child("origami")),
                 )
                 .child(div().flex_1())
                 .child(self.inbox(cx))
@@ -1782,7 +1784,17 @@ impl Render for Origami {
                     self.tool(sides(self.prefs.panel), cx, |t, _, cx| t.tuck(cx))
                         .debug_selector(|| "panel".into()),
                 )
-                .child(self.tool(gear(), cx, |t, _, cx| t.tuning(cx)).mr(px(6.))),
+                .child(self.tool(gear(), cx, |t, _, cx| t.tuning(cx)))
+                .child(
+                    button("Export", true)
+                        .id("export-open")
+                        .debug_selector(|| "export-open".into())
+                        .flex_none()
+                        .h(px(24.))
+                        .px(px(12.))
+                        .mr(px(10.))
+                        .on_mouse_down(MouseButton::Left, Self::touch(cx, |t, _, _, _| t.ask())),
+                ),
         )
         .child(
             div()
@@ -1972,6 +1984,35 @@ mod tests {
         }
         let ([_, _, mid, _], pane) = laid(1512., 520.);
         assert!(((mid.0 + mid.1) / 2. - pane / 2.).abs() < 1., "{mid:?} {pane}");
+    }
+
+    // Export at the top right opens the dialog that cmd+shift+e opens, and stays in the window beside the other buttons at
+    // the smallest size, also when the project's name is long
+    #[gpui::test]
+    fn export_has_a_button(cx: &mut gpui::TestAppContext) {
+        let path = crate::tests::scratch("export-button").join(format!("{}.js", "long".repeat(40)));
+        fs::write(&path, "color('#000').for(1)").unwrap();
+        let (view, cx) = crate::tests::shown(cx, true, |o, cx| o.open(path, cx));
+        crate::tests::settle(&view, cx);
+        for w in [680., 1512.] {
+            cx.simulate_resize(gpui::size(gpui::px(w), gpui::px(600.)));
+            cx.run_until_parked();
+            let [name, notes, panel, export] =
+                ["projects", "comments", "panel", "export-open"].map(|name| cx.debug_bounds(name).unwrap_or_else(|| panic!("no {name}")));
+            assert!(
+                name.right() <= notes.left() && notes.right() <= panel.left(),
+                "{w} {name:?} {notes:?}"
+            );
+            assert!(
+                panel.right() < export.left() && export.right() == gpui::px(w - 10.),
+                "{w} {export:?}"
+            );
+            assert!(export.top() > gpui::px(0.) && export.bottom() < gpui::px(34.), "{export:?}");
+            assert!(view.update(cx, |o, _| o.ship.is_none()));
+            cx.simulate_click(export.center(), Default::default());
+            assert!(cx.debug_bounds("export-go").is_some() && view.update(cx, |o, _| o.ship.is_some()));
+            cx.simulate_keystrokes("escape");
+        }
     }
 
     // the help panel stays inside the window with a margin, at the default and the smallest window size

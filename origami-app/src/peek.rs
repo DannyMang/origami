@@ -3,7 +3,10 @@ use crate::{
     feel::{ENTER, calm, enter, press},
     keys::stamp,
     knob::groove,
-    land::{call, kind},
+    land::{Carry, Chip, Part, call, kind},
+    later::Act,
+    mouse::down,
+    ship::button,
     view::{BG, BLUE, BORDER, DIM, GREEN, INK, MUTED, TEXT, card},
     voice::defined,
 };
@@ -50,6 +53,8 @@ pub struct Peek {
     hold: Hold,
     tl: Arc<Timeline>,
     t: f64,
+    part: (f64, f64),
+    held: Option<(bool, f32)>,
     run: Option<(Instant, f64, Option<Player>)>,
     cued: bool,
     image: Option<Arc<RenderImage>>,
@@ -68,6 +73,8 @@ impl Peek {
             row,
             facts: None,
             hold: Hold::Pinned,
+            part: (0., tl.duration),
+            held: None,
             tl: Arc::new(tl),
             t: 0.,
             run: None,
@@ -77,6 +84,37 @@ impl Peek {
             rough: false,
             busy: false,
         }
+    }
+
+    fn cuts(&self) -> bool {
+        let runs = |c: &Clip| matches!(c.kind, Kind::Video | Kind::Sound);
+        self.hold == Hold::Pinned && self.facts.is_some() && self.tl.clips.first().is_some_and(runs)
+    }
+
+    fn frame(&self) -> f64 {
+        1. / self.tl.fps.max(1) as f64
+    }
+
+    fn seek(&mut self, t: f64) {
+        let last = (self.tl.duration - self.frame()).max(0.);
+        (self.cued, self.run, self.t) = (false, None, t.clamp(0., last));
+    }
+
+    fn mark(&mut self, out: bool, t: f64) {
+        let (frame, all) = (self.frame(), self.tl.duration);
+        let t = if out { t } else { t.min((all - frame).max(0.)) };
+        let t = down((t / frame).round() * frame, 1e3);
+        let (a, b) = self.part;
+        self.part = match out {
+            true if t > all - frame / 2. => (a, all),
+            true => (if a < t { a } else { 0. }, t),
+            false => (t, if b > t { b } else { all }),
+        };
+    }
+
+    fn part(&self) -> Part {
+        let ((a, b), all) = (self.part, self.tl.duration);
+        (self.cuts() && (a > 0. || b < all)).then(|| (a, (b < all).then_some(b)))
     }
 }
 
@@ -194,7 +232,9 @@ impl Origami {
                 return;
             }
             this.blink(cx);
-            let mut peek = Peek::new(0, tl.unwrap_or_default());
+            let mut tl = tl.unwrap_or_default();
+            tl.fps = this.tl.fps.max(1);
+            let mut peek = Peek::new(0, tl);
             (peek.facts, peek.hold) = (Some(facts), hold);
             peek.run = (hold == Hold::Tile).then(|| (Instant::now(), 0., None));
             this.peek = Some(peek);
@@ -286,6 +326,7 @@ impl Origami {
             None => 0.,
         };
         if let Some(f) = &p.facts {
+            let tall = tall + if p.cuts() { 62. } else { 0. };
             return Some((w - self.side - 288., f.top.min(h - 158. - tall).max(0.)));
         }
         let y = self.line_y(p.row)?;
@@ -301,19 +342,65 @@ impl Origami {
 
     pub fn scan(&mut self, x: Pixels, window: &Window) {
         let Some((left, _)) = self.perch(window) else { return };
+        let Some(p) = self.peek.as_mut() else { return };
+        let (off, all) = (p.held.map_or(0., |h| h.1), p.tl.duration);
+        let t = ((f32::from(x) - left - 11. - off) / p.wide()) as f64 * all;
+        let Some((out, _)) = p.held else { return p.seek(t) };
+        let (a, b) = p.part;
+        let t = match out {
+            true => t.clamp(a + p.frame(), all.max(a + p.frame())),
+            false => t.clamp(0., (b - p.frame()).max(0.)),
+        };
+        p.mark(out, t);
+        p.seek(if out { p.part.1 - p.frame() } else { p.part.0 });
+    }
+
+    fn nip(&mut self, out: bool, x: Pixels, window: &Window) {
+        let Some((left, _)) = self.perch(window) else { return };
         if let Some(p) = self.peek.as_mut() {
-            let end = (p.tl.duration - 1. / p.tl.fps.max(1) as f64).max(0.);
-            (p.cued, p.run, p.t) = (
-                false,
-                None,
-                (((f32::from(x) - left - 11.) / p.wide()) as f64 * p.tl.duration).clamp(0., end),
-            );
+            let end = if out { p.part.1 } else { p.part.0 };
+            let at = left + 11. + (end / p.tl.duration) as f32 * p.wide();
+            (p.held, self.eyeing) = (Some((out, f32::from(x) - at)), true);
+        }
+    }
+
+    pub fn drive(&mut self, k: &str, again: bool, cx: &mut Context<Self>) -> bool {
+        let Some(p) = self.peek.as_mut().filter(|p| p.cuts()) else {
+            return false;
+        };
+        let (t, frame) = (p.t, p.frame());
+        let step = |by: f64| ((t / frame).round() + by) * frame;
+        let stops = [0., p.part.0, p.part.1 - frame, p.tl.duration - frame];
+        match (k, self.prefs.plain(k)) {
+            ("i" | "I", _) => p.mark(false, t),
+            ("o" | "O", _) => p.mark(true, t + frame),
+            (_, "left") => p.seek(step(-1.)),
+            (_, "right") => p.seek(step(1.)),
+            (_, "up") => p.seek(stops.into_iter().rfind(|s| *s < t - frame / 2.).unwrap_or(0.)),
+            (_, "down") => p.seek(stops.into_iter().find(|s| *s > t + frame / 2.).unwrap_or(t)),
+            (_, "space") if !again => self.eye(cx),
+            ("enter", _) if !again => self.embed(cx),
+            (_, "space") | ("enter", _) => {}
+            _ => return false,
+        }
+        true
+    }
+
+    fn embed(&mut self, cx: &mut Context<Self>) {
+        let made = self.peek.as_ref().and_then(|p| Some((p.facts.as_ref()?.path.clone(), p.part())));
+        match made {
+            Some((path, _)) if self.copied(&path).is_some() => self.note = "that file is still being copied".into(),
+            Some((path, part)) => self.act(Act::Put(path, part), cx),
+            None => {}
         }
     }
 
     pub fn peep(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.media.open && self.peek.as_ref().is_some_and(|p| p.facts.is_some()) {
             self.blink(cx);
+        }
+        if cx.has_active_drag() {
+            return None;
         }
         let (left, top) = self.perch(window)?;
         let c = self.peek.as_ref()?.tl.clips.first().cloned();
@@ -372,6 +459,50 @@ impl Origami {
             .debug_selector(|| "peek-play".into())
             .child(if p.cued || p.run.is_some() { "||" } else { "\u{25b6}" })
             .on_mouse_down(MouseButton::Left, Self::touch(cx, |this, _, _, cx| this.eye(cx)));
+        let (cuts, (a, b)) = (p.cuts(), p.part);
+        let spot = |t: f64| (t / p.tl.duration.max(0.001)) as f32 * wide;
+        let kept = div().absolute().left(px(spot(a))).w(px(spot(b) - spot(a))).h_full().bg(rgb(BLUE));
+        let dot = groove(done * wide, rgba(0)).bg(rgba(0)).absolute().inset_0();
+        let track = div().w_full().h(px(4.)).rounded(px(2.)).bg(rgb(BORDER)).child(kept).child(dot);
+        let end = |out: bool| {
+            let (x, inset) = if out { (spot(b) + 1., -1.) } else { (spot(a) - 11., 7.) };
+            let grip = div().absolute().left(px(inset)).w(px(4.)).h_full().rounded(px(1.)).bg(rgb(TEXT));
+            div()
+                .absolute()
+                .top(px(-2.))
+                .left(px(x))
+                .w(px(10.))
+                .h(px(18.))
+                .cursor_col_resize()
+                .debug_selector(move || format!("peek-{}", if out { "out" } else { "in" }))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    Self::touch(cx, move |this, e: &MouseDownEvent, window, _| this.nip(out, e.position.x, window)),
+                )
+                .child(grip)
+        };
+        let marks = cuts.then(|| {
+            let said = |label: &'static str, t: f64| {
+                let label = div().text_color(rgb(MUTED)).child(label);
+                div().flex().gap(px(6.)).child(label).child(stamp(t))
+            };
+            let long = ((b * 100.).round() - (a * 100.).round()) / 100.;
+            let long = div().text_color(rgb(BLUE)).child(format!("{long:.2} s"));
+            let row = div().flex().justify_between().whitespace_nowrap();
+            row.child(said("in", a)).child(said("out", b)).child(long)
+        });
+        let add = cuts.then(|| {
+            button("Add this part", false)
+                .debug_selector(|| "peek-add".into())
+                .px(px(12.))
+                .justify_between()
+                .child(div().text_size(px(11.)).text_color(rgb(DIM)).child("\u{21b5}"))
+                .on_mouse_down(MouseButton::Left, Self::touch(cx, |this, _, _, cx| this.embed(cx)))
+        });
+        let held = p.facts.as_ref().filter(|f| cuts && self.copied(&f.path).is_none()).map(|f| {
+            let name = f.path.file_name().unwrap_or_default().to_string_lossy().to_string();
+            (Carry(f.path.clone(), p.part()), name)
+        });
         let bar = div()
             .h(px(14.))
             .flex()
@@ -381,10 +512,15 @@ impl Origami {
                 MouseButton::Left,
                 Self::touch(cx, |this, e: &MouseDownEvent, window, _| {
                     this.eyeing = true;
+                    this.peek.iter_mut().for_each(|p| p.held = None);
                     this.scan(e.position.x, window);
                 }),
             )
-            .child(groove(done * wide, rgb(BLUE)).w_full());
+            .map(|d| match cuts {
+                true => d.child(track).child(end(false)).child(end(true)),
+                false => d.child(groove(done * wide, rgb(BLUE)).w_full()),
+            })
+            .debug_selector(|| "peek-bar".into());
         let about = c.as_ref().filter(|_| p.facts.is_none()).map(|c| match c.video {
             true => format!("{}\u{d7}{}{}", c.w, c.h, if c.audio { " \u{b7} sound" } else { "" }),
             false => c.src.rsplit('/').next().unwrap_or_default().to_string(),
@@ -458,9 +594,20 @@ impl Origami {
                     cx.notify();
                 }),
             )
-            .children(media.map(|media| media.rounded(px(3.)).overflow_hidden()))
+            .children(media.map(|media| {
+                let media = media
+                    .rounded(px(3.))
+                    .overflow_hidden()
+                    .id("peek-media")
+                    .debug_selector(|| "peek-media".into());
+                media.when_some(held, |d, (carry, name)| {
+                    d.on_drag(carry, move |_, at, _, cx| cx.new(|_| Chip(name.clone(), at)))
+                })
+            }))
             .children(runs.is_some().then_some(bar))
             .children(runs)
+            .children(marks)
+            .children(add)
             .children(facts);
         Some(enter(div().absolute().top_0().left_0().child(shown), "peek-enter", ENTER, true))
     }
@@ -647,5 +794,183 @@ mod tests {
         open(cx);
         cx.simulate_click(point(px(200.), px(200.)), Modifiers::default());
         assert!(!shown(cx));
+    }
+
+    fn player<'a>(cx: &'a mut gpui::TestAppContext, name: &str, file: &str) -> (gpui::Entity<Origami>, &'a mut gpui::VisualTestContext) {
+        crate::tests::MUTE.set(true);
+        let dir = crate::tests::scratch(name);
+        crate::tests::film(&dir.join("shot.mp4"), "testsrc2=s=64x36:r=30:d=4", &["-an"]);
+        crate::tests::film(&dir.join("beat.wav"), "sine=d=4", &[]);
+        std::fs::write(dir.join("edit.js"), "stack(\n  color(\"#203040\").for(9),\n)\n").unwrap();
+        let (view, cx) = crate::tests::shown(cx, true, |o, cx| o.open(dir.join("edit.js"), cx));
+        crate::tests::settle(&view, cx);
+        let file = dir.join(file);
+        view.update(cx, |o, cx| {
+            o.pile(cx);
+            o.t = 1.;
+            let facts = Facts {
+                path: file.clone(),
+                size: String::new(),
+                place: String::new(),
+                top: 0.,
+            };
+            o.regard(facts, Hold::Pinned, cx);
+        });
+        cx.run_until_parked();
+        assert!(view.update(cx, |o, _| o.regards(&file)));
+        (view, cx)
+    }
+
+    fn at(view: &gpui::Entity<Origami>, cx: &mut gpui::VisualTestContext) -> [f64; 4] {
+        view.update(cx, |o, _| {
+            let p = o.peek.as_ref().unwrap();
+            [p.t, p.part.0, p.part.1, o.t].map(|t| (t * 30.).round())
+        })
+    }
+
+    fn lands(view: &gpui::Entity<Origami>, cx: &mut gpui::VisualTestContext, name: &str) -> (Vec<String>, (f64, f64, f64)) {
+        for _ in 0..4 {
+            crate::tests::settle(view, cx);
+        }
+        view.update(cx, |o, _| {
+            let near = |t: f64| (t * 100.).round() / 100.;
+            let c =
+                o.tl.clips
+                    .iter()
+                    .find(|c| c.src.ends_with(name))
+                    .unwrap_or_else(|| panic!("{:?} {}", o.lines, o.note));
+            (o.lines.clone(), (near(c.start), near(c.end - c.start), near(c.src_in)))
+        })
+    }
+
+    // while a file's player is open the arrows, I, O and Space act on it and leave the timeline alone, Enter adds the marked
+    // part at the playhead as one undo step with the frame shown at O as its last and never empty, and once it is closed the keys are the
+    // timeline's again
+    #[gpui::test]
+    fn marks_add_a_part(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = player(cx, "peek-marks", "shot.mp4");
+        assert_eq!(at(&view, cx), [0., 0., 120., 30.]);
+        for (keys, want) in [
+            ("right right right left", [2., 0., 120., 30.]),
+            ("i", [2., 2., 120., 30.]),
+            ("down", [119., 2., 120., 30.]),
+            ("o", [119., 2., 120., 30.]),
+            ("left left o", [117., 2., 118., 30.]),
+            ("up", [2., 2., 118., 30.]),
+            ("down", [117., 2., 118., 30.]),
+            ("up", [2., 2., 118., 30.]),
+            ("up o", [0., 0., 1., 30.]),
+            ("right right i", [2., 2., 120., 30.]),
+            ("down left left left o up", [2., 2., 117., 30.]),
+        ] {
+            cx.simulate_keystrokes(keys);
+            assert_eq!(at(&view, cx), want, "{keys}");
+        }
+        view.update(cx, |o, _| o.peek.as_mut().unwrap().t = 3.99);
+        cx.simulate_keystrokes("i");
+        assert_eq!(at(&view, cx)[1..3], [119., 120.]);
+        cx.simulate_keystrokes("up up right right i down left left left o up");
+        assert_eq!(at(&view, cx), [2., 2., 117., 30.]);
+        cx.simulate_keystrokes("space");
+        cx.run_until_parked();
+        assert!(view.update(cx, |o, _| o.player.is_none() && o.peek.as_ref().unwrap().run.is_some()));
+        cx.simulate_keystrokes("space enter");
+        let (lines, spot) = lands(&view, cx, "shot.mp4");
+        assert_eq!(spot, (1., 3.83, 0.07));
+        assert!(
+            lines.contains(&"const shot = video(\"shot.mp4\").trim(0.066, 3.9)".into()),
+            "{lines:?}"
+        );
+        view.update(cx, |o, _| {
+            assert_eq!(o.past.len(), 1);
+            o.undo();
+            assert!(!o.lines.iter().any(|l| l.contains("shot")));
+            o.media.held = false;
+            o.t = 1.;
+        });
+        for _ in 0..4 {
+            crate::tests::settle(&view, cx);
+        }
+        cx.simulate_keystrokes("escape right i o");
+        assert!(view.update(cx, |o, _| o.peek.is_none() && (o.t * 30.).round() == 31.));
+    }
+
+    // a file added from its player without marks goes in whole, and only a start leaves the end of the file open
+    #[gpui::test]
+    fn no_marks_add_it_all(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = player(cx, "peek-whole", "beat.wav");
+        cx.simulate_keystrokes("enter");
+        let (lines, _) = lands(&view, cx, "beat.wav");
+        assert!(lines.contains(&"const beat = sound(\"beat.wav\")".into()), "{lines:?}");
+        view.update(cx, |o, _| (o.undo(), o.t = 1.));
+        for _ in 0..4 {
+            crate::tests::settle(&view, cx);
+        }
+        cx.simulate_keystrokes("right right right i");
+        let add = cx.debug_bounds("peek-add").unwrap().center();
+        cx.simulate_click(add, Modifiers::default());
+        let (lines, _) = lands(&view, cx, "beat.wav");
+        assert!(lines.contains(&"const beat = sound(\"beat.wav\").trim(0.1)".into()), "{lines:?}");
+    }
+
+    // the playhead's dot scrubs also where it lies on a mark, the ends of the bar drag the marks without crossing, a press
+    // on an end moves nothing, and the picture or the waveform
+    // dragged to the timeline lands only the marked part where it is let go
+    #[gpui::test]
+    fn ends_and_pictures_drag(cx: &mut gpui::TestAppContext) {
+        for (name, file) in [("peek-drag-film", "shot.mp4"), ("peek-drag-sound", "beat.wav")] {
+            let (view, cx) = player(cx, name, file);
+            let left = Some(MouseButton::Left);
+            let drag = |cx: &mut gpui::VisualTestContext, end: &'static str, by: f32| {
+                let grip = cx.debug_bounds(end).unwrap();
+                let x = if end == "peek-in" {
+                    grip.left() + px(3.)
+                } else {
+                    grip.right() - px(3.)
+                };
+                let from = point(x, grip.center().y);
+                cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+                cx.simulate_mouse_move(from + point(px(by), px(40.)), left, Modifiers::default());
+                cx.simulate_mouse_up(from + point(px(by), px(40.)), MouseButton::Left, Modifiers::default());
+                cx.run_until_parked();
+            };
+            let dot = cx.debug_bounds("peek-bar").unwrap();
+            let dot = point(dot.left() + px(1.), dot.center().y);
+            cx.simulate_mouse_down(dot, MouseButton::Left, Modifiers::default());
+            cx.simulate_mouse_move(dot + point(px(63.), px(0.)), left, Modifiers::default());
+            cx.simulate_mouse_up(dot + point(px(63.), px(0.)), MouseButton::Left, Modifiers::default());
+            cx.run_until_parked();
+            assert_eq!(at(&view, cx), [30., 0., 120., 30.]);
+            for (end, by, want) in [
+                ("peek-in", 64., [30., 30., 120., 30.]),
+                ("peek-out", -64., [89., 30., 90., 30.]),
+                ("peek-in", 0., [30., 30., 90., 30.]),
+                ("peek-in", 250., [89., 89., 90., 30.]),
+                ("peek-in", -126., [30., 30., 90., 30.]),
+            ] {
+                drag(cx, end, by);
+                assert_eq!(at(&view, cx), want, "{file} {end} {by}");
+            }
+            let bar = cx.debug_bounds("peek-bar").unwrap().center();
+            cx.simulate_click(bar, Modifiers::default());
+            assert_eq!(at(&view, cx), [60., 30., 90., 30.]);
+            let from = cx.debug_bounds("peek-media").unwrap().center();
+            let to = view.update_in(cx, |o, window, _| {
+                let high = f32::from(window.viewport_size().height) - o.dock / 2. - 28.;
+                point(px(o.lead() + (2. / o.per_px(window)) as f32), px(high))
+            });
+            cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+            for spot in [from + point(px(0.), px(9.)), to, to + point(px(1.), px(0.)), to] {
+                cx.simulate_mouse_move(spot, left, Modifiers::default());
+            }
+            cx.run_until_parked();
+            assert!(view.update_in(cx, |o, window, cx| o.peep(window, cx).is_none()));
+            let ghost = view.update(cx, |o, _| o.arrivals.1.first().map(|c| (c.end - c.start, c.src_in)));
+            assert_eq!(ghost, Some((2., 1.)));
+            cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+            let (lines, spot) = lands(&view, cx, file);
+            assert!((spot.0 - 2.).abs() < 0.05 && (spot.1, spot.2) == (2., 1.), "{spot:?} {lines:?}");
+            assert!(lines.iter().any(|l| l.ends_with("trim(1, 3)")), "{lines:?}");
+        }
     }
 }

@@ -81,6 +81,7 @@ These are the keys Origami starts with. Keys without cmd work while you are not 
 | cmd+n | new project | yes |
 | cmd+o | open a script | yes |
 | tab | go to the [Assets](editor.html#assets) list and back. There the arrows pick a file and enter adds it at the playhead | |
+| i, o | in the player of a file in [Assets](editor.html#assets): mark where the part to add starts and ends. There space, the arrows and enter act on the player too | |
 | cmd+i | import files into the project, as Import… in [Assets](editor.html#assets) does | yes |
 | cmd+shift+e | export | yes |
 | cmd+y | history | yes |

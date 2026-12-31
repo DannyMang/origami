@@ -5,7 +5,7 @@ The Origami window shows the picture at the top left, the timeline under it and 
 1. Press cmd+n, type a name and press Enter. A new project opens with an empty timeline and a black frame where the picture will be. The line in the frame, which says how to begin, is never part of the video.
 2. Drag a video from Finder onto the timeline.
 3. Press Space to play.
-4. Press cmd+shift+e, then Enter, to export.
+4. Press Export at the top right, or cmd+shift+e, then Enter, to export.
 
 All keys, commands, menus and settings are on [Shortcuts and settings](shortcuts-and-settings.html).
 
@@ -167,7 +167,9 @@ The Assets tab beside the script lists the project's media: every video, sound, 
 
 - **Use one.** Drag it onto the timeline and let go where it should start, as with a file from Finder.
 - **Without a mouse.** Tab goes to the list, and opens it if the script is showing. The up and down arrows pick a file, and in Gallery left and right do too. Enter puts it on the timeline at the playhead and moves the playhead to its end, so pressing Enter for one file after another lines them up. Tab or Esc gives the arrows back to the playhead. Clicking a file picks it too, and a click anywhere else lets go of the list.
-- **Preview.** Rest the pointer on a row for a card with the picture, which plays, and the file's length, picture size and file size. Double-click to keep the card open, and again, or Esc, to close it.
+- **Preview.** Rest the pointer on a row for a card with the picture, which plays, and the file's length, picture size and file size. Double-click to keep the card open as a player, and again, or Esc, to close it.
+- **Add only a part.** In the player of a video or sound, press i where the part should start and o where it should end, or drag the two ends of the bar. The frame you see when you press o is the last one of the part. The player shows both times and the length of the part. Enter or **Add this part** puts the part on the timeline at the playhead, and dragging the picture, or the waveform of a sound, puts it where you let go. The script gets the file with a `trim`. Without marks the whole file is added. An i after the end, or an o before the start, takes the other mark away.
+- **Keys in the player.** While it is open, space plays the file, ← and → step one frame of the project, and ↑ and ↓ go to the previous and next mark or end of the file. Close it to give these keys back to the timeline and the list.
 - **Views.** Right-click for Compact, with one line for each file, Detailed, with a picture, or Gallery, with only the videos and pictures. In Gallery the video under the pointer plays without sound.
 - **Drop files in.** Drag files from Finder onto the list and let go anywhere in the dashed box. If the script is showing, hold them over the Assets tab and it opens.
 - **Import…**, cmd+i or File › Import… picks files in a dialog instead, and Assets then opens if it was closed. Either way they are copied into the project's folder and the originals stay where they are. Importing a file the project already has does nothing. A different file whose name is already taken in the folder is not imported, and neither is a folder.
@@ -497,7 +499,7 @@ Each script keeps at most about 50 MB, dropping the oldest first. History size p
 
 ## Export
 
-Press cmd+shift+e, or pick File › Export… or ⋯ › export. Enter exports, Esc cancels.
+Press **Export** at the top right of the window or cmd+shift+e, or pick File › Export… or ⋯ › export. Enter exports, Esc cancels.
 
 | Choice | Options | Starts as |
 |---|---|---|

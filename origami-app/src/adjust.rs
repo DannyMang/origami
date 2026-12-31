@@ -3497,7 +3497,7 @@ mod tests {
         let set = "settings({ size: [720, 900], fps: 25 })\nstack(\n)";
         assert_eq!((said(&view, cx).0.as_str(), said(&view, cx).1), (set, 4));
         let film = view.update(cx, |o, _| o.script.with_file_name("v.mp4"));
-        view.update(cx, |o, cx| o.insert(&[film], cx));
+        view.update(cx, |o, cx| o.insert(&[film], None, cx));
         rest(&view, cx);
         view.update(cx, |o, _| {
             assert!(o.tl.size == (720, 900) && o.tl.fps == 25 && !o.tl.clips.is_empty())

@@ -213,7 +213,7 @@ fn an_empty_project_takes_the_first_clip(cx: &mut TestAppContext) {
     };
     let dropped = |o: &mut Origami, cx: &mut gpui::Context<Origami>| {
         let film = o.script.with_file_name("tall.mp4");
-        o.alight(&[film], cx);
+        o.alight(&[film], None, cx);
     };
     let adds: [(&str, fn(&mut Origami, &mut gpui::Context<Origami>), &str, (u32, u32)); 3] = [
         ("typed", typed, "  text(\"text\").at(0).for(3).pos(0.5, 0.5),", (1920, 1080)),
@@ -230,7 +230,7 @@ fn an_empty_project_takes_the_first_clip(cx: &mut TestAppContext) {
         view.update_in(cx, |o, window, cx| {
             let all = gpui::Bounds::new(point(px(0.), px(0.)), gpui::size(px(1e5), px(1e5)));
             let at = point(window.viewport_size().width - px(o.side + 13.), px(0.));
-            o.hover(&[PathBuf::from("tall.mp4")], all, at, window, cx);
+            o.hover(&[PathBuf::from("tall.mp4")], None, all, at, window, cx);
             add(o, cx);
         });
         cx.simulate_keystrokes("enter");

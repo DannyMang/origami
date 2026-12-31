@@ -386,7 +386,7 @@ mod tests {
             o.single(0);
             o.seek(3.);
             assert_eq!(o.sel, Some(0));
-            o.put_down(dir.join("v.mp4"), cx);
+            o.put_down(dir.join("v.mp4"), None, cx);
         });
         for _ in 0..200 {
             crate::tests::settle(&view, cx);
