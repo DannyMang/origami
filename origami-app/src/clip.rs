@@ -679,8 +679,10 @@ impl Origami {
                     amend(&mut item, op, |_| String::new());
                 }
             }
+            let code = |c: &u8| !c.is_ascii_whitespace() && *c != b',';
+            item.truncate(blank(&item).iter().rposition(code).map_or(0, |i| i + 1));
             amend(&mut item, "at", |_| short(at + by));
-            item
+            item.trim_start().into()
         };
         let (items, mut row): (Vec<String>, _) = (items.into_iter().map(timed).collect(), 0);
         let grown = self.graft(|this| {
@@ -958,6 +960,31 @@ mod tests {
                 }
             }
         }
+    }
+
+    // clips on the clipboard that end in a comma, a new line or a comment are pasted like any other, and code nested too
+    // deep to read is refused
+    #[gpui::test]
+    fn odd_clips_are_pasted(cx: &mut TestAppContext) {
+        let src = "stack(color(\"#000\").for(9))";
+        let (view, cx) = crate::tests::window(cx, "clip-odd", src);
+        let mut paste = |items: &[String]| {
+            let items = items.iter().map(|i| (0., i.clone())).collect();
+            let held = super::Held("/elsewhere.js".into(), Ok(items), Err(String::new()));
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string_with_json_metadata("a".into(), held));
+            view.update(cx, |o, cx| {
+                (o.lines, o.t) = (split(src), 0.);
+                o.lay(cx);
+                o.lines.join("\n")
+            })
+        };
+        let clean = paste(&["a()", "b()", "c()", "d()", "e()"].map(String::from));
+        assert!(clean.contains("a().at(0), b().at(0), c().at(0), d().at(0), e().at(0)"), "{clean}");
+        assert_eq!(paste(&["a()", " b()", "c() // c", "d(),", "e()\n"].map(String::from)), clean);
+        let deep = format!("rect({}1{})", "[".repeat(20_000), "]".repeat(20_000));
+        assert_eq!(paste(&[deep]), src);
+        let deep = format!("rect({}1)", "!".repeat(200_000));
+        assert!(paste(std::slice::from_ref(&deep)).contains(&deep));
     }
 
     // pasting a clip or dropping a file while a conflict is open says it was refused, not that it worked
