@@ -708,19 +708,19 @@ impl Origami {
         let bred = bred(page, &item, "pos");
         let live = [&c.pos.0, &c.pos.1].map(|v| v.as_ref().map(still));
         let spans = [0, 1].map(|n| own.as_ref().and_then(|own| arg(text, own.start - 1, own.end, n)));
-        let (odd, far) = (row.unplain(c), self.far(c, "pos"));
+        let (odd, far) = (|| row.unplain(c), || self.far(c, "pos"));
         let free = own.is_some() || bred || live == [None; 2] || c.kind == Kind::Text && live == [None, Some(0.84)];
         let args = match &own {
             Some(_) => spans.map(|s| s.map_or("null", |(a, b)| &text[a..b]).to_string()),
-            None if live.iter().flatten().any(|v| v.is_nan()) => return Err(odd),
+            None if live.iter().flatten().any(|v| v.is_nan()) => return Err(odd()),
             None => live.map(|v| v.map_or("null".into(), short)),
         };
         let now = match (args[n].parse::<f64>(), live[n]) {
             (Ok(v), Some(l)) if free && (v - l).abs() < 1e-3 => v,
-            (Ok(_), _) => return Err(far),
-            _ if args[n] != "null" || args[0].ends_with(".pos") => return Err(odd),
+            (Ok(_), _) => return Err(far()),
+            _ if args[n] != "null" || args[0].ends_with(".pos") => return Err(odd()),
             (_, None) => self.centre(c, row.attr()),
-            _ => return Err(far),
+            _ => return Err(far()),
         };
         let end = last(text, &item);
         Ok(Pose {
@@ -750,16 +750,16 @@ impl Origami {
             (None, Some((own, made))) if own.is_some() || row.look == Look::Fit => (own, made),
             (own, _) => (own, item),
         };
-        let (live, odd) = ((row.now)(c), row.unplain(c));
+        let (live, odd) = ((row.now)(c), || row.unplain(c));
         let was = match &own {
             Some(arg) if row.look != Look::Switch => {
                 let (a, b) = bare(text, arg.start, arg.end);
-                text[a..b].parse::<f64>().map_err(|_| odd.clone())?
+                text[a..b].parse::<f64>().map_err(|_| odd())?
             }
             _ => row.start(),
         };
         if live.is_nan() {
-            return Err(odd);
+            return Err(odd());
         }
         let mut site = Site {
             end: last(text, &item),
@@ -770,11 +770,11 @@ impl Origami {
             own,
             mutes,
         };
-        let far = self.far(c, row.call);
+        let far = || self.far(c, row.call);
         match row.look {
             Look::Switch if row.call == "mute" && live == 1. && site.own.is_none() => {
                 let silent = find(text, &item, "volume").is_some_and(|a| text[a].trim().parse() == Ok(0.));
-                site.now = if silent { 0. } else { return Err(far) };
+                site.now = if silent { 0. } else { return Err(far()) };
             }
             Look::Switch => {}
             Look::Plain | Look::Adds | Look::Turn => {
@@ -789,14 +789,14 @@ impl Origami {
                     _ => was.clamp(lo, hi),
                 };
                 if (seen - live).abs() > 1e-6 {
-                    return Err(far);
+                    return Err(far());
                 }
                 site.keep = bred || twice;
             }
             _ => {
                 let hidden = matches!(row.look, Look::Grow | Look::Clear) && live == 0.;
                 if (silent && site.mutes.is_empty() || hidden) && was != 0. {
-                    return Err(far);
+                    return Err(far());
                 }
                 site.times = if was == 0. || live == 0. { 1. } else { live / was };
                 site.now = if silent { 0. } else { site.was * site.times };

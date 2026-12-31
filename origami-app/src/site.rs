@@ -302,19 +302,21 @@ impl Origami {
         let looped = |l: &(usize, usize)| {
             &code[l.0 + 1..l.1] == b"loop" && close(code, l.1).is_some_and(|shut| text[l.1 + 1..shut].trim().parse() == Ok(uses))
         };
-        let many = format!(
-            "{name} is one of {} clips that line {} makes, and a change there would {verb} them all: write it out on its own to {verb} it",
-            kin.len(),
-            c.home
-        );
+        let many = || {
+            format!(
+                "{name} is one of {} clips that line {} makes, and a change there would {verb} them all: write it out on its own to {verb} it",
+                kin.len(),
+                c.home
+            )
+        };
         match spot {
-            Some((_, chain)) if uses > 1 && !chain.iter().any(looped) => Err(many),
+            Some((_, chain)) if uses > 1 && !chain.iter().any(looped) => Err(many()),
             Some((_, chain)) if verb == "trim" && !chain.last().map_or(here == home, |l| here.contains(&l.1)) => Err(format!(
                 "{name} is made on line {} and changed again on line {}, edit the script to trim it",
                 c.home, c.line
             )),
             Some((end, _)) => Ok(end),
-            None if kin.len() > 1 => Err(many),
+            None if kin.len() > 1 => Err(many()),
             None => Err(format!(
                 "line {} holds more than {}, give it a line of its own to {verb} it",
                 c.line,
