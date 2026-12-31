@@ -102,6 +102,7 @@ impl Peek {
 
     fn mark(&mut self, out: bool, t: f64) {
         let (frame, all) = (self.frame(), self.tl.duration);
+        let t = if out { t } else { t.min((all - frame).max(0.)) };
         let t = down((t / frame).round() * frame, 1e3);
         let (a, b) = self.part;
         self.part = match out {
@@ -464,13 +465,13 @@ impl Origami {
         let dot = groove(done * wide, rgba(0)).bg(rgba(0)).absolute().inset_0();
         let track = div().w_full().h(px(4.)).rounded(px(2.)).bg(rgb(BORDER)).child(kept).child(dot);
         let end = |out: bool| {
-            let (x, inset) = if out { (spot(b) - 4., 2.) } else { (spot(a) - 8., 6.) };
+            let (x, inset) = if out { (spot(b) + 1., -1.) } else { (spot(a) - 11., 7.) };
             let grip = div().absolute().left(px(inset)).w(px(4.)).h_full().rounded(px(1.)).bg(rgb(TEXT));
             div()
                 .absolute()
                 .top(px(-2.))
                 .left(px(x))
-                .w(px(12.))
+                .w(px(10.))
                 .h(px(18.))
                 .cursor_col_resize()
                 .debug_selector(move || format!("peek-{}", if out { "out" } else { "in" }))
@@ -498,7 +499,7 @@ impl Origami {
                 .child(div().text_size(px(11.)).text_color(rgb(DIM)).child("\u{21b5}"))
                 .on_mouse_down(MouseButton::Left, Self::touch(cx, |this, _, _, cx| this.embed(cx)))
         });
-        let held = p.facts.as_ref().filter(|_| cuts).map(|f| {
+        let held = p.facts.as_ref().filter(|f| cuts && self.copied(&f.path).is_none()).map(|f| {
             let name = f.path.file_name().unwrap_or_default().to_string_lossy().to_string();
             (Carry(f.path.clone(), p.part()), name)
         });
@@ -843,7 +844,7 @@ mod tests {
     }
 
     // while a file's player is open the arrows, I, O and Space act on it and leave the timeline alone, Enter adds the marked
-    // part at the playhead as one undo step with the frame shown at O as its last, and once it is closed the keys are the
+    // part at the playhead as one undo step with the frame shown at O as its last and never empty, and once it is closed the keys are the
     // timeline's again
     #[gpui::test]
     fn marks_add_a_part(cx: &mut gpui::TestAppContext) {
@@ -865,6 +866,11 @@ mod tests {
             cx.simulate_keystrokes(keys);
             assert_eq!(at(&view, cx), want, "{keys}");
         }
+        view.update(cx, |o, _| o.peek.as_mut().unwrap().t = 3.99);
+        cx.simulate_keystrokes("i");
+        assert_eq!(at(&view, cx)[1..3], [119., 120.]);
+        cx.simulate_keystrokes("up up right right i down left left left o up");
+        assert_eq!(at(&view, cx), [2., 2., 117., 30.]);
         cx.simulate_keystrokes("space");
         cx.run_until_parked();
         assert!(view.update(cx, |o, _| o.player.is_none() && o.peek.as_ref().unwrap().run.is_some()));
@@ -907,7 +913,8 @@ mod tests {
         assert!(lines.contains(&"const beat = sound(\"beat.wav\").trim(0.1)".into()), "{lines:?}");
     }
 
-    // the ends of the bar drag the marks without crossing, a press on an end moves nothing, and the picture or the waveform
+    // the playhead's dot scrubs also where it lies on a mark, the ends of the bar drag the marks without crossing, a press
+    // on an end moves nothing, and the picture or the waveform
     // dragged to the timeline lands only the marked part where it is let go
     #[gpui::test]
     fn ends_and_pictures_drag(cx: &mut gpui::TestAppContext) {
@@ -927,6 +934,13 @@ mod tests {
                 cx.simulate_mouse_up(from + point(px(by), px(40.)), MouseButton::Left, Modifiers::default());
                 cx.run_until_parked();
             };
+            let dot = cx.debug_bounds("peek-bar").unwrap();
+            let dot = point(dot.left() + px(1.), dot.center().y);
+            cx.simulate_mouse_down(dot, MouseButton::Left, Modifiers::default());
+            cx.simulate_mouse_move(dot + point(px(63.), px(0.)), left, Modifiers::default());
+            cx.simulate_mouse_up(dot + point(px(63.), px(0.)), MouseButton::Left, Modifiers::default());
+            cx.run_until_parked();
+            assert_eq!(at(&view, cx), [30., 0., 120., 30.]);
             for (end, by, want) in [
                 ("peek-in", 64., [30., 30., 120., 30.]),
                 ("peek-out", -64., [89., 30., 90., 30.]),
