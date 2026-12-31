@@ -1605,9 +1605,7 @@ impl Origami {
         let items = items.track_scroll(self.rack.clone()).h(px(count.min(FACES) as f32 * 30.));
         let list = view::card().occlude().w(px(wide)).p(px(6.)).flex().flex_col().text_color(rgb(TEXT));
         let list = list.debug_selector(|| "faces".into()).child(find).child(items);
-        anchored()
-            .snap_to_window_with_margin(px(8.))
-            .child(enter(list, "face", ENTER, true))
+        anchored().snap_to_window_with_margin(px(8.)).child(self.unroll(list, "face"))
     }
 
     fn lettering(all: &[Clip]) -> Option<String> {
@@ -1850,7 +1848,7 @@ impl Origami {
         anchored()
             .anchor(Corner::BottomRight)
             .snap_to_window_with_margin(px(8.))
-            .child(enter(list, "control", ENTER, true))
+            .child(self.unroll(list, "control"))
     }
 
     pub fn hiding(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -1865,7 +1863,7 @@ impl Origami {
         let (w, h) = (f32::from(window.viewport_size().width), f32::from(window.viewport_size().height));
         let (x, y) = (f32::from(self.pin.x).min(w - 218.), f32::from(self.pin.y).min(h - 80.));
         let list = Self::list(items).w(px(210.)).left(px(x)).top(px(y)).bottom_auto();
-        Some(enter(list, "control-menu", ENTER, true))
+        Some(self.unroll(list, "control-menu"))
     }
 
     fn card(&self, n: usize, on: bool, cx: &Context<Self>) -> Stateful<Div> {

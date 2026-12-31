@@ -411,6 +411,11 @@ impl Origami {
             .children(self.dots(c, wide, &ring, cx))
     }
 
+    pub fn unroll(&self, list: Div, id: &'static str) -> AnyElement {
+        self.aired.set(id);
+        enter(list, id, ENTER, true)
+    }
+
     pub fn lull(&mut self) {
         self.caret = self.anchor.or(self.cursor);
         (self.cursor, self.anchor) = (None, None);
@@ -491,7 +496,7 @@ impl Origami {
         };
         self.tool(label, cx, move |t, _, _| t.menu = if t.shut == label { "" } else { label })
             .id(label)
-            .children((self.menu == label).then(|| deferred(enter(list(), label, ENTER, true))))
+            .children((self.menu == label).then(|| deferred(self.unroll(list(), label))))
     }
 
     fn tools(&self, wide: f32, window: &Window, cx: &mut Context<Self>) -> Div {
@@ -1872,6 +1877,12 @@ impl Render for Origami {
         .children(self.dialog(cx))
         .children(self.starter(cx))
         .children(self.doubter(cx))
+        .map(|root| {
+            if self.aired.take() != self.menu {
+                self.menu = "";
+            }
+            root
+        })
     }
 }
 

@@ -1,6 +1,6 @@
 use crate::{
     Origami,
-    feel::{ENTER, enter, press},
+    feel::press,
     journal, menu, mouse,
     prefs::Prefs,
     pulse, release,
@@ -242,7 +242,7 @@ impl Origami {
             .children(others)
             .child(div().h(px(1.)).my_1().bg(rgb(BORDER)))
             .child(self.tool("Open\u{2026}", cx, |t, window, cx| t.browse(false, None, window, cx, Self::travel)));
-        let shown = (self.menu == "projects").then(|| deferred(enter(list, "projects", ENTER, true)));
+        let shown = (self.menu == "projects").then(|| deferred(self.unroll(list, "projects")));
         let flip = |t: &mut Self, _: &MouseDownEvent, _: &mut Window, _: &mut Context<Self>| {
             t.menu = if t.shut == "projects" { "" } else { "projects" }
         };

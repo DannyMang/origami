@@ -2,7 +2,7 @@ use crate::{
     Origami,
     clip::cut,
     complete::{called, faces},
-    feel::{ENTER, enter, lit, press},
+    feel::{lit, press},
     motion::{ATTRS, Cord, Entry, FOLLOWS, Form, Link, Pull, Row, STILL, curve, name, named, secs},
     ship::hint,
     view::{BAR, BG, BLUE, BORDER, DIM, MUTED, ORANGE, RULER, TEXT, card, tint},
@@ -848,7 +848,7 @@ impl Origami {
             .child(find.h(px(20.)).mb_1())
             .child(div().h(px(FACES as f32 * 20.)).flex().flex_col().children(items))
             .child(hint(&note).h(px(18.)).px_2().flex().items_center());
-        Some(enter(list, "font", ENTER, true))
+        Some(self.unroll(list, "font"))
     }
 
     pub fn wires(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -879,7 +879,7 @@ impl Origami {
             let menu = sheet(128., up)
                 .child(item("go to source", Self::trace, cx))
                 .child(item("break", Self::sever, cx));
-            return Some(enter(menu.children(maths), "chip", ENTER, true));
+            return Some(self.unroll(menu.children(maths), "chip"));
         }
         let (text, sites) = self.sites();
         let above = self
@@ -933,7 +933,7 @@ impl Origami {
             .is_empty()
             .then(|| hint("for a key, click the diamond at the end of the row").h(px(18.)).px_2());
         let list = sheet(48., up).child(hint(&head).h(px(18.)).px_2()).children(keys).child(lines);
-        Some(enter(list, "follow", ENTER, true))
+        Some(self.unroll(list, "follow"))
     }
 
     pub fn cable(&self) -> Option<Div> {

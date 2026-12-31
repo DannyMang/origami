@@ -620,7 +620,7 @@ impl Origami {
         let tall = if self.media.aim.is_some() { 131. } else { 96. };
         let far = window.viewport_size();
         let (x, y) = (self.pin.x.min(far.width - px(178.)), self.pin.y.min(far.height - px(tall)));
-        Some(enter(list.w(px(170.)).left(x).top(y).bottom_auto(), "views", ENTER, true))
+        Some(self.unroll(list.w(px(170.)).left(x).top(y).bottom_auto(), "views"))
     }
 
     fn aimed(cx: &Context<Self>, path: Option<PathBuf>) -> impl Fn(&MouseDownEvent, &mut Window, &mut gpui::App) + 'static {

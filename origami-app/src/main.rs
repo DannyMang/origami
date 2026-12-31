@@ -74,7 +74,7 @@ use origami_engine::{Film, Look, Player, Preview, film, fontless, footprint, hal
 use origami_lang::{Clip, Fx, Kind, Timeline};
 use regain::{Page, carried};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     env,
     ffi::{OsStr, c_void},
@@ -219,6 +219,7 @@ struct Origami {
     dock: f32,
     pull: Option<bool>,
     menu: &'static str,
+    aired: Cell<&'static str>,
     sift: (String, f32, bool),
     reel: ScrollHandle,
     rack: UniformListScrollHandle,
@@ -1251,6 +1252,7 @@ fn fresh(focus: FocusHandle, recent: Vec<PathBuf>) -> Origami {
         dock: 214.,
         pull: None,
         menu: "",
+        aired: Cell::default(),
         sift: Default::default(),
         reel: ScrollHandle::new(),
         rack: UniformListScrollHandle::new(),
