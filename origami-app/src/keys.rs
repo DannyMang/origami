@@ -309,6 +309,7 @@ impl Origami {
             (true, "c" | "x") if free => self.act(Act::Copy(key.key == "x"), cx),
             (true, "v") if free => self.act(Act::Lay, cx),
             (true, "d") if free && self.mouse => self.act(Act::Twin, cx),
+            (true, "a") if self.mouse && !self.field() => self.act(Act::Every, cx),
             (true, "t") if free && self.mouse && !self.pen => self.act(Act::Mix, cx),
             (true, arrow @ ("left" | "right" | "up" | "down")) if self.cursor.is_some() => {
                 let to = ["home", "end", "top", "bottom"][["left", "right", "up", "down"].iter().position(|a| *a == arrow).unwrap_or(0)];

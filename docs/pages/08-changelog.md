@@ -7,6 +7,7 @@ What changed in each version of Origami. The launch screen shows the version you
 ### Dec 30
 
 - The clip you click stays selected while you step through frames, play or move the playhead, so Delete, Adjust and the other clip commands keep working on it. Esc or a click on an empty part of the timeline lets it go. Before, moving the playhead away from it dropped the selection, and Delete could remove the next clip. `s` still cuts at the playhead, also when that is in another clip. See [Cut, copy and split clips](editor.html#cut-copy-and-split-clips).
+- cmd+a selects every clip while you are not typing in the code or a field, and cmd+t dissolves every cut between the selected clips in one step. A cut that cannot be dissolved is skipped, and the status bar says how many. See [Dissolve two clips](editor.html#dissolve-two-clips).
 - A comment inside the options of a clip, such as `size: 40, // big`, no longer gets in the way of the Motion tab. Before, a value changed there could be written into the comment, where it did nothing, or written a second time.
 - Rectangles can be drawn in the picture: press r, or pick rectangle in the + menu, and drag from one corner to the other. See [Rectangle tool](editor.html#rectangle-tool). The + menu also shows the keys for text and rectangle.
 - A shape drawn with the ✎ keeps the points you click as straight corners. Before, it was rounded through them. Shapes already in a project look as they did, and `curve: true` still rounds one. See [Pen tool](editor.html#pen-tool).

@@ -65,13 +65,13 @@ These are the keys Origami starts with. Keys without cmd work while you are not 
 | r | [rectangle tool](editor.html#rectangle-tool) | yes |
 | c | comment tool | yes |
 | cmd+d | duplicate the selected clips | yes |
-| cmd+t | dissolve the selected clip into the next one | yes |
+| cmd+t | dissolve the selected clip into the next one, or every cut between the selected clips | yes |
 | cmd+x, cmd+c, cmd+v | cut, copy, paste: text while the caret is in the code, the selected clips otherwise | |
 | cmd+z, cmd+shift+z | undo, redo | |
 | cmd+s | save | yes |
 | cmd+f | search the code | yes |
 | cmd+g, cmd+shift+g | next, previous match | |
-| cmd+a | select all the code | |
+| cmd+a | select every clip, or all the code while the caret is in it | |
 | Esc | let the selected clips go, when nothing else is open | |
 | cmd+← cmd+→ | start, end of the line. With shift, selects | |
 | cmd+↑ cmd+↓ | start, end of the script. With shift, selects | |

@@ -27,7 +27,7 @@ const outro = text("the end").for(2)
 cat(intro, dissolve(), middle, dissolve(0.5), outro)
 ```
 
-- In the timeline, cmd+t writes one between the selected clip and the next. See [Dissolve two clips](editor.html#dissolve-two-clips).
+- In the timeline, cmd+t writes one between the selected clip and the next, or at every cut between the selected clips. See [Dissolve two clips](editor.html#dissolve-two-clips).
 - `dissolve()` lasts 1 second and `dissolve(0.5)` half a second. It is centred on the cut and the `cat` stays as long as it was: the first clip plays on for half the dissolve after the cut, and the second starts half the dissolve before it.
 - Each clip beside the dissolve is drawn as one whole picture, with everything inside it, and the two pictures are mixed. Text, shapes, see-through pictures, a `stack`, a merged group and clips smaller than the frame all mix without a dip in brightness, and nothing cuts off when the dissolve ends.
 - 3D clips keep their order in depth while a dissolve runs: other 3D clips beside the `cat` stay in front of the two pictures or behind them as they were. A `camera` or `light` inside a clip beside the dissolve belongs to that clip, so a `cat` of two camera angles dissolves from one view into the other, each side drawn through its own camera and lit by its own lights. The two sides are still two pictures: a 3D clip on one side does not cut through a 3D clip on the other.

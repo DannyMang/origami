@@ -671,7 +671,7 @@ impl Origami {
             };
         let within = c.start < self.t && self.t < c.end && matches!(c.kind, Kind::Video | Kind::Sound);
         let whole = !within && self.part(c).is_none();
-        let alone = self.pair(c).is_err();
+        let alone = !self.mixes();
         let items = vec![
             row("Split at playhead", "S", whole.then_some(DIM), cx, |t, cx| {
                 match t.focused().is_some_and(|c| t.within(c)) {
