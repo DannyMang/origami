@@ -38,6 +38,7 @@ struct Batch {
     since: Instant,
     held: (Option<u32>, Vec<u32>),
     to: Vec<usize>,
+    failed: HashSet<(u32, u32)>,
 }
 
 impl Batch {
@@ -58,6 +59,11 @@ impl Batch {
                     .enumerate()
                     .filter(|(i, _)| !taken.contains(i));
                 let left = left.map(|(_, (a, b, len))| (on(a) as u32, on(b) as u32, len));
+                self.failed = self
+                    .failed
+                    .iter()
+                    .filter_map(|(a, b)| Some((*to.get(*a as usize)? as u32, *to.get(*b as usize)? as u32)))
+                    .collect();
                 self.cuts = left
                     .filter(|(a, b, _)| !mixed(&tl.clips[*a as usize], &tl.clips[*b as usize]))
                     .collect();
@@ -66,7 +72,8 @@ impl Batch {
             }
             Err(_) if tried > 1 => self.size = tried / 2,
             Err(why) => {
-                self.cuts.remove(0);
+                let (a, b, _) = self.cuts.remove(0);
+                self.failed.insert((a, b));
                 self.skip(why);
             }
         }
@@ -214,7 +221,7 @@ fn patched(text: &str, mut edits: Vec<(Span, Option<String>)>) -> Option<String>
     Some(out)
 }
 
-fn beside(text: &str, code: &[u8], (from, to): Span) -> (usize, Span) {
+fn beside(text: &str, code: &[u8], (from, to): Span) -> (usize, [Span; 2]) {
     let empty = |c: &u8| c.is_ascii_whitespace();
     let last = code[..from].iter().rposition(|c| !empty(c)).map_or(0, |i| i + 1);
     let line = text[last..from].find('\n').map_or(from, |i| last + i + 1);
@@ -229,7 +236,13 @@ fn beside(text: &str, code: &[u8], (from, to): Span) -> (usize, Span) {
     let stop = text[end..].find('\n').map_or(end, |i| end + i);
     let tail = text[end..stop].trim();
     let own = tail.starts_with("//") || tail.starts_with("/*") && tail.ends_with("*/");
-    (lead, (end, if own && code[end..stop].iter().all(empty) { stop } else { end }))
+    let gap = if end > to && !text[to..comma].trim().is_empty() {
+        comma
+    } else {
+        to
+    };
+    let stop = if own && code[end..stop].iter().all(empty) { stop } else { end };
+    (lead, [(to, gap), (end, stop)])
 }
 
 fn joined(
@@ -242,17 +255,20 @@ fn joined(
     tail: &str,
 ) -> Vec<(Span, Option<String>)> {
     let pad = pad(text, spots[place].0);
-    let tall = spots.iter().all(|s| lone(text, beside(text, code, *s).0)) || items.iter().any(|i| i.contains('\n'));
-    let near: Vec<(usize, Span)> = spots
-        .iter()
-        .map(|s| if tall { beside(text, code, *s) } else { (s.0, (s.1, s.1)) })
+    let near: Vec<(usize, [Span; 2])> = spots.iter().map(|s| beside(text, code, *s)).collect();
+    let noted = near.iter().any(|(_, [gap, _])| gap.0 < gap.1);
+    let tall = noted || near.iter().all(|n| lone(text, n.0)) || items.iter().any(|i| i.contains('\n'));
+    let near: Vec<(usize, [Span; 2])> = near
+        .into_iter()
+        .zip(spots)
+        .map(|(n, s)| if tall { n } else { (s.0, [(s.1, s.1); 2]) })
         .collect();
     let mut new = String::from(if tall { "cat(\n" } else { "cat(" });
     for (i, item) in items.iter().enumerate() {
         let mix = i.checked_sub(1).map(|i| mixes[i]);
         match tall {
             true => {
-                let (lead, tail) = near[i];
+                let (lead, notes) = near[i];
                 let above = if i == place { "" } else { &text[lead..spots[i].0] };
                 new += &mix.map_or(String::new(), |mix| format!("{pad}  {mix},\n"));
                 new.extend(
@@ -263,7 +279,9 @@ fn joined(
                         .map(|l| format!("{pad}  {l}\n")),
                 );
                 new += rows(item, pad).trim_end();
-                new += &format!(" {}", &text[tail.0..tail.1].trim()).trim_end();
+                for (from, to) in notes {
+                    new += format!(" {}", text[from..to].trim()).trim_end();
+                }
                 new.push('\n');
             }
             false => new += &(mix.map_or(String::new(), |mix| format!(", {mix}, ")) + item.trim().trim_end_matches(',')),
@@ -274,8 +292,9 @@ fn joined(
         true => (*spot, Some(new.clone())),
         false => ((near[i].0, spot.1), None),
     };
-    let tails = near.iter().filter(|n| n.1.0 < n.1.1).map(|n| (n.1, Some(String::new())));
-    spots.iter().enumerate().map(edit).chain(tails).collect()
+    let notes = near.iter().flat_map(|n| n.1).filter(|n| n.0 < n.1);
+    let notes = notes.map(|n| (n, Some(String::new())));
+    spots.iter().enumerate().map(edit).chain(notes).collect()
 }
 
 fn met(tl: &Timeline, a: &Clip, b: &Clip) -> Option<(Clip, Clip)> {
@@ -488,6 +507,7 @@ impl Origami {
             since: Instant::now(),
             held: (self.sel, self.many.clone()),
             to: (0..self.tl.clips.len()).collect(),
+            failed: self.tried.clone(),
         };
         let mut why = "no two selected clips follow each other directly, so there is nothing to dissolve";
         for row in self.rows_by_cut() {
@@ -510,6 +530,7 @@ impl Origami {
                 }
             }
         }
+        now.cuts.sort_by_key(|(a, b, _)| self.tried.contains(&(*a, *b)));
         match now.cuts.is_empty() && now.skipped == 0 {
             true => Err(why.into()),
             false => Ok(now),
@@ -565,6 +586,7 @@ impl Origami {
         let joins = if late { vec![] } else { self.joins(&mut now) };
         if joins.is_empty() {
             self.checks -= 1;
+            self.tried = mem::take(&mut now.failed);
             if now.done > 0 {
                 self.drop_drag();
                 self.change(|this| this.lines = now.lines.clone());
@@ -772,6 +794,16 @@ mod tests {
                 format!("const a = cat(text(\"x\").for(1), {a})\nstack(\n  cat(\n    a,\n    dissolve(1),\n    {b},\n  ),\n)"),
             ),
             (
+                format!("stack(\n  {a}, // one\n  {b}.at(4) /* note */,\n)"),
+                0,
+                format!("stack(\n  cat(\n    {a}, // one\n    dissolve(1),\n    {b}, /* note */\n  ),\n)"),
+            ),
+            (
+                format!("stack({a} /* first */, {b}.at(4) /* note */, text(\"c\").for(9))"),
+                0,
+                format!("stack(cat(\n  {a}, /* first */\n  dissolve(1),\n  {b}, /* note */\n), text(\"c\").for(9))"),
+            ),
+            (
                 format!("{DEF}stack(\n  v.trim(0, 4).volume(0.5),\n  v.trim(5, 9).at(4), // two\n)"),
                 0,
                 format!("{DEF}stack(\n  cat(\n    v.trim(0, 4).volume(0.5),\n    dissolve(1),\n    v.trim(5, 9), // two\n  ),\n)"),
@@ -934,11 +966,11 @@ mod tests {
             ),
             (
                 format!(
-                    "stack(\n  // first\n  {a}, // one\n  // second,\n  // of two rows\n  {b}.at(4), /* two */\n  /* three */ {c}.at(9)\n)"
+                    "stack(\n  // first\n  {a}, // one\n  // second,\n  // of two rows\n  {b}.at(4) /* gap */, /* two */\n  /* three */ {c}.at(9)\n)"
                 ),
                 None,
                 format!(
-                    "stack(\n  // first\n  cat(\n    {a}, // one\n    {one},\n    // second,\n    // of two rows\n    {b}, /* two */\n    {one},\n    /* three */\n    {c},\n  ),\n)"
+                    "stack(\n  // first\n  cat(\n    {a}, // one\n    {one},\n    // second,\n    // of two rows\n    {b}, /* gap */ /* two */\n    {one},\n    /* three */\n    {c},\n  ),\n)"
                 ),
                 "2 dissolves added",
             ),
@@ -1091,6 +1123,27 @@ mod tests {
             view.update(cx, |o, _| {
                 assert_eq!((o.lines.join("\n"), o.note.as_str(), o.sel), (want, "1 dissolve added", None));
             });
+        }
+    }
+
+    // a cut that cannot be dissolved comes last when cmd+t is pressed again, so the ones not tried yet get their turn
+    #[gpui::test]
+    fn failed_cuts_wait_their_turn(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, "turn");
+        let src = "stack(\n  text(\"a\").for(4),\n  text(\"o\").for(2).at(3),\n  text(\"b\").for(4).at(4),\n  text(\"c\").for(4).at(8),\n)";
+        mixed(&view, cx, src, 3);
+        for want in ["0 dissolves added, 1 cut skipped, 1 cut left", "1 dissolve added, 1 cut left"] {
+            view.update(cx, |o, cx| {
+                o.every();
+                let mut now = o.batch().ok().unwrap();
+                (now.since, now.size) = (now.since.checked_sub(super::PATIENCE * 2).unwrap(), 1);
+                o.checks += 1;
+                o.blend(o.lines.clone(), now, cx);
+            });
+            for _ in 0..4 {
+                settle(&view, cx);
+            }
+            view.update(cx, |o, _| assert!(o.note.starts_with(want), "{}", o.note));
         }
     }
 

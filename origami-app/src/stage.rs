@@ -403,7 +403,8 @@ mod tests {
 
     // with nothing clicked no command leaves a clip selected for good: after a split, an undo, a dissolve and an undone copy,
     // stepping or playing on makes Delete act on the clip under the playhead again, while a clicked clip stays selected
-    // through all of them, and so do a new copy and a half that is then clicked
+    // through all of them, and so do a new copy and a half that is then clicked; a step taken before the script is read
+    // counts too, and a drag taken back with Escape makes nothing permanent
     #[gpui::test]
     fn commands_select_nothing_for_good(cx: &mut gpui::TestAppContext) {
         let pair = "cat(\n  text(\"a\").for(4),\n  text(\"b\").for(5),\n)";
@@ -481,15 +482,56 @@ mod tests {
             o.seek(1.);
             assert_eq!(o.sel, Some(half));
         });
+        let (view, cx) = crate::tests::window(cx, "stage-quick", acts[0].0);
+        cx.run_until_parked();
+        for t in [3., 5.] {
+            view.update(cx, |o, _| {
+                o.seek(t);
+                o.split();
+                assert!(o.follow.is_some());
+                if t == 5. {
+                    o.step(-1.);
+                }
+            });
+            crate::tests::settle(&view, cx);
+        }
+        view.update(cx, |o, cx| {
+            assert_eq!(o.focused().map(|c| c.start), Some(3.));
+            o.seek(3.5);
+            o.split();
+            cx.notify();
+        });
+        crate::tests::settle(&view, cx);
+        let (at, held) = view.update(cx, |o, _| (o.focused().unwrap().start, o.sel));
+        assert_eq!((at, held.is_some()), (3.5, true));
+        let far = cx.debug_bounds("clip-0").unwrap().center();
+        let (left, plain) = (gpui::MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_down(far, left, plain);
+        cx.simulate_mouse_move(far + gpui::point(gpui::px(90.), gpui::px(0.)), left, plain);
+        view.update_in(cx, |o, window, _| window.focus(&o.focus));
+        cx.simulate_keystrokes("escape");
+        view.update(cx, |o, _| {
+            assert_eq!(o.sel, held);
+            o.seek(8.);
+            assert_eq!(o.sel, None);
+        });
     }
 
     // a click on a clip's line of code selects that clip, also when the one selected before is at the same time or several
-    // are selected, and it then stays selected; a line that is no clip changes nothing
+    // are selected, and it then stays selected; a line that is no clip changes nothing; the
+    // Motion tab opens the clip's properties
     #[gpui::test]
     fn a_line_selects_its_clip(cx: &mut gpui::TestAppContext) {
         let src = "stack(\n  text(\"a\").for(4),\n  text(\"b\").for(4),\n  text(\"c\").for(1).at(5),\n)";
         let (view, cx) = crate::tests::window(cx, "stage-line", src);
         cx.run_until_parked();
+        let line = cx.debug_bounds("line-3").unwrap().center();
+        view.update(cx, |o, _| (o.motion, o.sel) = (true, Some(0)));
+        cx.simulate_click(line, gpui::Modifiers::default());
+        view.update(cx, |o, _| {
+            assert_eq!((o.sel, o.open.contains(&1)), (Some(1), true));
+            o.motion = false;
+        });
         for many in [vec![], vec![0, 2]] {
             for (line, want, t) in [("line-1", Some(2), 2.), ("line-3", Some(1), 0.), ("line-4", Some(2), 5.)] {
                 view.update(cx, |o, _| {

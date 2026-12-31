@@ -260,7 +260,7 @@ impl Origami {
         if !self.graft(|this| row = added(&mut this.lines, &name, &call, cents(take.start.unwrap_or(take.from)))) {
             return self.note = format!("voice/take-{}.wav is recorded but not added: add {call} in the code", take.n);
         }
-        self.sel = Some(self.tl.clips.len() as u32);
+        (self.sel, self.lent) = (Some(self.tl.clips.len() as u32), false);
         self.reveal(row);
         pulse::beat("voiceover recorded");
         self.note = match cut {
