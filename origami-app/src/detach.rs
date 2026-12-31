@@ -474,8 +474,8 @@ mod tests {
         }
     }
 
-    // a video muted by hand keeps its sound bar, and each detached sound hides the bar of one video, the one
-    // whose part of the file it plays, wherever it is moved
+    // a video muted by hand keeps its sound bar, and a detached sound hides the bars of the videos
+    // whose part of the file it plays, wherever it is moved and also when the video is split afterwards
     #[gpui::test]
     fn only_detached_bars_hide(cx: &mut TestAppContext) {
         let (view, cx) = open(cx, "bars");
@@ -486,7 +486,7 @@ mod tests {
             ("stack(v.mute())", &[0]),
             ("cat(v.trim(0, 2).mute(), v.trim(2, 4).mute(), v_sound.trim(0, 2))", &[1]),
             ("cat(v.trim(0, 2).mute(), v.trim(2, 4).mute(), v_sound.trim(2, 4).at(9))", &[0]),
-            ("cat(v.trim(0, 2).mute(), v.trim(2, 4).mute(), v_sound.trim(1, 4).at(1))", &[0]),
+            ("cat(v.trim(0, 2).mute(), v.trim(2, 4).mute(), v_sound)", &[]),
             (
                 "cat(v.trim(0, 2).mute(), v.trim(2, 4).mute(), v_sound.trim(2.5, 4).speed(2).at(1))",
                 &[0],
