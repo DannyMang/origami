@@ -105,8 +105,8 @@ impl Peek {
         let t = down((t / frame).round() * frame, 1e3);
         let (a, b) = self.part;
         self.part = match out {
-            true if t > all - 1.5 * frame => (a, all),
-            true => (if a < t { a } else { 0. }, t.max(down(frame, 1e3))),
+            true if t > all - frame / 2. => (a, all),
+            true => (if a < t { a } else { 0. }, t),
             false => (t, if b > t { b } else { all }),
         };
     }
@@ -351,7 +351,7 @@ impl Origami {
             false => t.clamp(0., (b - p.frame()).max(0.)),
         };
         p.mark(out, t);
-        p.seek(if out { p.part.1 } else { p.part.0 });
+        p.seek(if out { p.part.1 - p.frame() } else { p.part.0 });
     }
 
     fn nip(&mut self, out: bool, x: Pixels, window: &Window) {
@@ -369,10 +369,10 @@ impl Origami {
         };
         let (t, frame) = (p.t, p.frame());
         let step = |by: f64| ((t / frame).round() + by) * frame;
-        let stops = [0., p.part.0, p.part.1, p.tl.duration];
+        let stops = [0., p.part.0, p.part.1 - frame, p.tl.duration - frame];
         match (k, self.prefs.plain(k)) {
             ("i" | "I", _) => p.mark(false, t),
-            ("o" | "O", _) => p.mark(true, t),
+            ("o" | "O", _) => p.mark(true, t + frame),
             (_, "left") => p.seek(step(-1.)),
             (_, "right") => p.seek(step(1.)),
             (_, "up") => p.seek(stops.into_iter().rfind(|s| *s < t - frame / 2.).unwrap_or(0.)),
@@ -387,8 +387,10 @@ impl Origami {
 
     fn embed(&mut self, cx: &mut Context<Self>) {
         let made = self.peek.as_ref().and_then(|p| Some((p.facts.as_ref()?.path.clone(), p.part())));
-        if let Some((path, part)) = made {
-            self.act(Act::Put(path, part), cx);
+        match made {
+            Some((path, _)) if self.copied(&path).is_some() => self.note = "that file is still being copied".into(),
+            Some((path, part)) => self.act(Act::Put(path, part), cx),
+            None => {}
         }
     }
 
@@ -841,7 +843,8 @@ mod tests {
     }
 
     // while a file's player is open the arrows, I, O and Space act on it and leave the timeline alone, Enter adds the marked
-    // part at the playhead as one undo step, and once it is closed the keys are the timeline's again
+    // part at the playhead as one undo step with the frame shown at O as its last, and once it is closed the keys are the
+    // timeline's again
     #[gpui::test]
     fn marks_add_a_part(cx: &mut gpui::TestAppContext) {
         let (view, cx) = player(cx, "peek-marks", "shot.mp4");
@@ -851,11 +854,13 @@ mod tests {
             ("i", [2., 2., 120., 30.]),
             ("down", [119., 2., 120., 30.]),
             ("o", [119., 2., 120., 30.]),
-            ("left left o", [117., 2., 117., 30.]),
-            ("up", [2., 2., 117., 30.]),
+            ("left left o", [117., 2., 118., 30.]),
+            ("up", [2., 2., 118., 30.]),
+            ("down", [117., 2., 118., 30.]),
+            ("up", [2., 2., 118., 30.]),
             ("up o", [0., 0., 1., 30.]),
             ("right right i", [2., 2., 120., 30.]),
-            ("down left left left o up", [2., 2., 116., 30.]),
+            ("down left left left o up", [2., 2., 117., 30.]),
         ] {
             cx.simulate_keystrokes(keys);
             assert_eq!(at(&view, cx), want, "{keys}");
@@ -865,9 +870,9 @@ mod tests {
         assert!(view.update(cx, |o, _| o.player.is_none() && o.peek.as_ref().unwrap().run.is_some()));
         cx.simulate_keystrokes("space enter");
         let (lines, spot) = lands(&view, cx, "shot.mp4");
-        assert_eq!(spot, (1., 3.8, 0.07));
+        assert_eq!(spot, (1., 3.83, 0.07));
         assert!(
-            lines.contains(&"const shot = video(\"shot.mp4\").trim(0.066, 3.866)".into()),
+            lines.contains(&"const shot = video(\"shot.mp4\").trim(0.066, 3.9)".into()),
             "{lines:?}"
         );
         view.update(cx, |o, _| {
@@ -924,7 +929,7 @@ mod tests {
             };
             for (end, by, want) in [
                 ("peek-in", 64., [30., 30., 120., 30.]),
-                ("peek-out", -64., [90., 30., 90., 30.]),
+                ("peek-out", -64., [89., 30., 90., 30.]),
                 ("peek-in", 0., [30., 30., 90., 30.]),
                 ("peek-in", 250., [89., 89., 90., 30.]),
                 ("peek-in", -126., [30., 30., 90., 30.]),

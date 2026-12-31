@@ -516,7 +516,7 @@ impl Origami {
         found.unwrap_or(file.into())
     }
 
-    fn copied(&self, path: &Path) -> Option<(f32, String)> {
+    pub fn copied(&self, path: &Path) -> Option<(f32, String)> {
         let n = self.media.coming.iter().position(|l| l.item.path == path)?;
         let done = (self.media.got as f32 / self.media.coming[n].item.size.max(1) as f32).min(1.);
         Some(if n == 0 {
