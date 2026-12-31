@@ -215,7 +215,9 @@ impl Origami {
             }
         }
         let pushed = |item: &Range<usize>| {
-            let open = item.start + page.code[item.clone()].find(".push(")? + 5;
+            let name = page.code[item.clone()].find(|c: char| !c.is_alphanumeric() && !"_$".contains(c))?;
+            let open = item.start + name + 5;
+            page.code[item.start + name..].starts_with(".push(").then_some(())?;
             Some(open + 1..close(page.code.as_bytes(), open)?)
         };
         seats.map(|(item, made)| ([pushed(&item).unwrap_or(item)].into_iter().chain(made).collect(), None))
@@ -448,6 +450,11 @@ mod tests {
                 "const wrap = (...c) => cat(...c)\nwrap(\n  v.trim(0, 1).exposure(1),\n  v.trim(1, 2).exposure(1),\n)",
             ),
             (
+                "const seen = []\nconst wrap = (...c) => cat(...c)\nwrap(\n  v.trim(0, 1).exposure(1),\n  text('ab').for(1).each('char', (i) => { seen.push(i); return { y: 0 } }),\n)",
+                &[1],
+                "const seen = []\nconst wrap = (...c) => cat(...c)\nwrap(\n  v.trim(0, 1).exposure(1),\n  text('ab').for(1).each('char', (i) => { seen.push(i); return { y: 0 } }).exposure(1),\n)",
+            ),
+            (
                 "const all = []\nall.push(v.trim(0, 1).exposure(1))\nall.push(v.trim(1, 2).blur(3))\nstack(...all)",
                 &[1],
                 "const all = []\nall.push(v.trim(0, 1).exposure(1))\nall.push(v.trim(1, 2).exposure(1))\nstack(...all)",
@@ -538,7 +545,7 @@ mod tests {
     }
 
     // a clip that starts the script and is named like an effect takes a look, and a clip made in a loop, whose code
-    // cannot be copied, still gives its look
+    // cannot be copied, still gives its look, and not one copied earlier in another window
     #[gpui::test]
     fn odd_clips_give_and_take(cx: &mut TestAppContext) {
         let (view, cx) = open(cx, "odd");
@@ -556,6 +563,9 @@ mod tests {
         });
         let body = "stack(\n  ...[0, 1].map((i) => v.trim(i, i + 1).exposure(1)),\n  v.trim(2, 3)";
         reset(&view, cx, &format!("{HEAD}{body},\n)"));
+        let old = Ok((origami_lang::Grade::default(), vec![(false, "blur(9)".into())]));
+        let old = crate::clip::Held("/other/edit.js".into(), Err("old".into()), old);
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string_with_json_metadata("old".into(), old));
         assert_eq!(pasted(&view, cx, 0, &[2]).0, format!("{HEAD}{body}.exposure(1),\n)"));
     }
 

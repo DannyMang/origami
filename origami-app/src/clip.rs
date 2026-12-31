@@ -575,6 +575,11 @@ impl Origami {
         let verb = if cut { "cut" } else { "copy" };
         let look = self.focused().filter(|_| !self.behind()).cloned().map(|c| self.look_of(&c));
         let Some(all) = self.usages(verb) else {
+            if let Some(Ok(style)) = &look {
+                let dir = self.script.parent().unwrap_or(Path::new(""));
+                let held = Held(self.script.clone(), Err(self.note.clone()), self.portable(Ok(style.clone()), dir));
+                cx.write_to_clipboard(ClipboardItem::new_string_with_json_metadata(self.note.clone(), held));
+            }
             self.style = look;
             return self.copied.clear();
         };

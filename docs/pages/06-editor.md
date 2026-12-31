@@ -121,7 +121,7 @@ Copy a clip, select one or more others and press opt+cmd+v, or pick Paste look i
 
 Detach sound in the menu of a video writes its sound as a clip of its own, under the video's name with `_sound` after it: `falls.trim(0, 6)` becomes `falls.trim(0, 6).mute()` and `falls_sound.trim(0, 6)`.
 
-It has the same trim, speed, volume, fades and place, so the video sounds as before until you move or trim one of the two. The video is muted and its empty sound bar is hidden. Drag the left end of the sound to let it start before the picture. One cmd+z joins the two again. Where the video dissolves into another clip, the sound gets a fade over the same time, a little different in shape from that of the dissolve.
+It has the same trim, speed, volume, fades and place, so the video sounds as before until you move or trim one of the two. The video is muted, and its empty sound bar is hidden while the sound plays any of the same footage. Drag the left end of the sound to let it start before the picture. One cmd+z joins the two again. Where the video dissolves into another clip, the sound gets a fade over the same time, a little different in shape from that of the dissolve.
 
 ## Dissolve two clips
 
