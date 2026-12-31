@@ -58,6 +58,7 @@ What changed in each version of Origami. The launch screen shows the version you
 - The bar with keep mine and use disk says that your code differs from the file on disk. Before, it said that the file had changed while you were editing, also after a crash or force quit when nothing had touched it.
 - A caption or text stays selected when its words are changed in the code, whatever they are, also when a control in Adjust is dragged before the script is saved. Before, Adjust could jump to Project.
 - A clip keeps its track when the gap before it is closed or when it is dragged along that track. Before, it could jump back to a track it had been on earlier.
+- Muting music that goes on after the picture no longer makes the timeline shorter. The exported video still ends with the last clip that is seen or heard.
 
 ### Dec 29
 
@@ -65,7 +66,7 @@ What changed in each version of Origami. The launch screen shows the version you
 - The dot of a fade sits where the fade ends, or where a fade out begins, and dragging it by a second changes the fade by a second. Before, it sat halfway along the curve and the fade changed twice as fast as the drag.
 - A new Adjust tab beside Assets changes a clip with sliders and buttons: Fit or Fill, volume, mute, speed, backwards and five colour values. With several clips selected it changes all of them, and its Project side sets the project's shape, size and frames per second. See [Adjust](editor.html#adjust).
 - The controls in the Adjust tab can be chosen. "+ Add control" adds Blur, Vibrance, Highlights, Shadows, Whites, Blacks or Faded film, and a right-click on a control hides it or restores the first set. The choice is kept for all projects and never changes a script. See [Choose the controls](editor.html#choose-the-controls).
-- A muted sound stays on the timeline, so it can be selected and turned on again. Its waveform is flat, and it still does not make the video longer. Before, it disappeared from the timeline.
+- A muted sound stays on the timeline, so it can be selected and turned on again. Its waveform is flat, and it still does not make the exported video longer. Before, it disappeared from the timeline.
 - A selected text, caption, image, video or shape can be resized by its corners in the picture. The opposite corner stays in place. Text changes its `size` and stays sharp, everything else changes its `scale`. See [Resize by a corner](motion.html#resize-by-a-corner).
 - A shape that grows from its middle still does after it is dragged in the picture. Before, the first drag made it grow from its top left corner.
 - Files can be added without a mouse: Tab goes to Assets, the arrows pick a file and Enter puts it at the playhead. Pressing Enter for several files lines them up. See [Assets](editor.html#assets).

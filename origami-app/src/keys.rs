@@ -387,7 +387,7 @@ impl Origami {
                     "s" | "S" => self.act(Act::Split, cx),
                     "home" | "end" | "up" | "down" | "j" | "k" | "l" if self.take.is_some() || self.comparing() => {}
                     "home" => self.seek(0.),
-                    "end" => self.jump(self.tl.duration),
+                    "end" => self.jump(self.long()),
                     "j" => self.seek(self.t - 1.),
                     "k" if self.player.is_some() => (self.player, self.rate) = (None, self.rate.min(1.)),
                     "l" if self.player.is_none() => self.play(),
@@ -438,7 +438,7 @@ impl Origami {
             "L" => self.seek(t + n),
             "w" | "b" => self.leap(k == "w", n as usize),
             "0" => self.seek(0.),
-            "$" | "G" => self.jump(self.tl.duration),
+            "$" | "G" => self.jump(self.long()),
             "g" | "m" | "'" | "z" => self.pending = k.chars().next(),
             "j" | "k" => {
                 let top = self.under().len().saturating_sub(1);

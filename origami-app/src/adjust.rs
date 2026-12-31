@@ -1950,7 +1950,7 @@ impl Origami {
             (name.to_string(), None, live, live.then(|| Box::new(turn) as _))
         });
         let side = group("side", side.collect(), Some(whole as usize), self.moved).debug_selector(|| "adjust-side".into());
-        let secs = self.tl.duration.round() as u64;
+        let secs = self.long().round() as u64;
         let (name, long) = match &all[..] {
             [] if !whole => Default::default(),
             [] => (label(&self.script).0, format!("{}:{:02}", secs / 60, secs % 60)),
@@ -3563,6 +3563,32 @@ mod tests {
         });
         rest(&view, cx);
         assert_eq!(said(&view, cx).0, src);
+    }
+
+    // muting music that goes on after the picture leaves the timeline as long as it was, and playback, the end key and the
+    // clock go there too; the length of the video that is exported still ends with the last thing seen or heard
+    #[gpui::test]
+    fn muting_keeps_the_length(cx: &mut TestAppContext) {
+        let src = "stack(\n  color(\"#111\").for(1),\n  sound(\"a.wav\"),\n)";
+        let (view, cx) = open(cx, "mute-length", src);
+        reset(&view, cx, src, &[1]);
+        let seen = |cx: &mut VisualTestContext| {
+            cx.simulate_keystrokes("end");
+            view.update(cx, |o, _| (o.span(), o.end(), o.t, o.tail()))
+        };
+        let was = seen(cx);
+        assert_eq!((was.0, was.3), (4., 4.));
+        view.update(cx, |o, _| o.dictate(o.holding(), vec![(n("mute"), Some(1.))]));
+        rest(&view, cx);
+        assert_eq!((seen(cx), said(&view, cx).0.contains(".mute()")), (was, true));
+        view.update_in(cx, |o, window, cx| {
+            assert_eq!((o.tl.duration, o.score().duration), (1., 4.));
+            o.t = 2.;
+            o.play();
+            o.tick(window, cx);
+            assert!(o.player.is_some() && o.t >= 2.);
+            o.player = None;
+        });
     }
 
     // words typed into a caption in the code and not saved yet leave it selected when a control changes it in the same read,

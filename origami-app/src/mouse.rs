@@ -76,7 +76,7 @@ pub enum Grab {
 
 impl Origami {
     pub fn span(&self) -> f64 {
-        self.held.unwrap_or(self.tl.duration).max(1e-3) / self.zoom
+        self.held.unwrap_or(self.long()).max(1e-3) / self.zoom
     }
 
     pub fn lead(&self) -> f32 {
@@ -84,7 +84,7 @@ impl Origami {
     }
 
     pub fn depth(&self) -> f64 {
-        deep(f64::MAX, self.tl.duration, self.fps()).ln().max(1e-9)
+        deep(f64::MAX, self.long(), self.fps()).ln().max(1e-9)
     }
 
     pub fn per_px(&self, window: &Window) -> f64 {
@@ -138,6 +138,7 @@ impl Origami {
         self.marks.clear();
         self.tracks = Default::default();
         (self.tl, self.rev, self.shown, self.boot) = (Arc::default(), self.rev + 1, None, Some((Instant::now(), false)));
+        self.hushed = 0.;
         self.walls.clear();
         if let Some(old) = self.image.take() {
             crate::shed(old, cx);
@@ -186,8 +187,8 @@ impl Origami {
     }
 
     pub fn magnify(&mut self, k: f64) {
-        self.zoom = deep(self.zoom * k, self.tl.duration, self.fps());
-        self.pan = within(self.t - self.span() / 2., self.tl.duration, self.span());
+        self.zoom = deep(self.zoom * k, self.long(), self.fps());
+        self.pan = within(self.t - self.span() / 2., self.long(), self.span());
     }
 
     pub fn scrub(&mut self, x: Pixels, window: &Window) {
@@ -220,7 +221,7 @@ impl Origami {
         let on = self.tracks.on(&self.tl.clips, self.fps());
         let lane = self.tl.clips.iter().position(|o| o.z == c.z).map(|i| on[i]);
         self.hop = lane.map(|lane| (floor, high, lane));
-        (self.drag, self.base, self.held) = (Some((grab, c.clone(), t, 0.)), self.lines.clone(), Some(self.tl.duration));
+        (self.drag, self.base, self.held) = (Some((grab, c.clone(), t, 0.)), self.lines.clone(), Some(self.long()));
     }
 
     pub fn halt(&self, grab: &Grab, c: &Clip, dt: f64) -> f64 {
@@ -338,7 +339,7 @@ impl Origami {
         let still = matches!(self.drag, None | Some((Grab::Volume(..), ..)));
         self.push = Some(x).filter(|_| past && !still);
         if self.push.is_some() {
-            self.held = Some(self.tl.duration);
+            self.held = Some(self.long());
         }
         let (t, f, snap) = (self.at(x, window), self.fps(), 8. * self.per_px(window));
         if self.scrubbing {
@@ -467,8 +468,8 @@ impl Origami {
         self.roll(0.);
         self.sway(0.);
         if self.held.is_none() {
-            self.zoom = deep(self.zoom, self.tl.duration, self.fps());
-            self.pan = within(self.pan, self.tl.duration, self.span());
+            self.zoom = deep(self.zoom, self.long(), self.fps());
+            self.pan = within(self.pan, self.long(), self.span());
         }
     }
 
@@ -540,9 +541,9 @@ impl Origami {
         match (!self.motion && free && self.climb.1 > 0., self.prefs.pans && free) {
             (true, _) => self.climb.0 -= f32::from(d.y),
             (_, true) => along += f64::from(d.y),
-            _ => self.zoom = deep(self.zoom * (f64::from(d.y) / 200.).exp(), self.tl.duration, self.fps()),
+            _ => self.zoom = deep(self.zoom * (f64::from(d.y) / 200.).exp(), self.long(), self.fps()),
         }
-        self.pan = within(t - k * self.span() - along * per, self.tl.duration, self.span());
+        self.pan = within(t - k * self.span() - along * per, self.long(), self.span());
     }
 }
 

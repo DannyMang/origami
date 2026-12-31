@@ -494,7 +494,7 @@ impl Origami {
             .children((self.menu == label).then(|| deferred(enter(list(), label, ENTER, true))))
     }
 
-    fn tools(&self, tl: &Timeline, wide: f32, window: &Window, cx: &mut Context<Self>) -> Div {
+    fn tools(&self, wide: f32, window: &Window, cx: &mut Context<Self>) -> Div {
         let pace = match self.rate {
             0.5 => "0.5x",
             2. => "2x",
@@ -569,7 +569,7 @@ impl Origami {
                 .child(self.menu("+", add, window, cx))
         });
         let clock = (wide >= 900.).then(|| {
-            self.tool(format!("{} / {}", self.timecode(), stamp(tl.duration)), cx, |t, _, cx| {
+            self.tool(format!("{} / {}", self.timecode(), stamp(self.long())), cx, |t, _, cx| {
                 let s = ((t.t * t.fps()).round() / t.fps() * 1000. + 1e-6).floor() / 1000.;
                 cx.write_to_clipboard(ClipboardItem::new_string(s.to_string()));
                 t.note = format!("copied {s}");
@@ -822,7 +822,7 @@ impl Origami {
             .bg(rgb(PANEL))
             .border_t_1()
             .border_color(rgb(BORDER))
-            .child(self.tools(tl, wide, window, cx))
+            .child(self.tools(wide, window, cx))
             .child(
                 div()
                     .flex()
