@@ -249,6 +249,30 @@ fn told(lines: &[String], code: &[String]) -> String {
     plain(&text).into()
 }
 
+fn poured(lines: &mut Vec<String>, items: &[String]) -> usize {
+    let (first, rest) = items.split_at(items.len().min(2));
+    let mut row = 0;
+    for item in first {
+        row = placed(lines, item, &["stack("]);
+        *lines = split(&lines.join("\n"));
+    }
+    if !rest.is_empty() {
+        let line = &lines[row];
+        let pad = &line[..line.len() - line.trim_start().len()];
+        let alone = format!("{},", first[1]).split('\n').next() == Some(&line[pad.len()..]);
+        let (gap, more) = match alone {
+            true => (
+                format!(",\n{pad}"),
+                rest[1..].len() + rest[..rest.len() - 1].iter().map(|i| i.matches('\n').count()).sum::<usize>(),
+            ),
+            false => (", ".into(), 0),
+        };
+        row = placed(lines, &rest.join(&gap), &["stack("]) + more;
+        *lines = split(&lines.join("\n"));
+    }
+    row
+}
+
 fn brief(item: &str) -> String {
     item.split_once('\n').map_or(item.into(), |(head, _)| format!("{head} \u{2026}"))
 }
@@ -662,10 +686,7 @@ impl Origami {
         };
         let (items, mut row): (Vec<String>, _) = (items.into_iter().map(timed).collect(), 0);
         let grown = self.graft(|this| {
-            for item in &items {
-                row = placed(&mut this.lines, item, &["stack("]);
-            }
-            this.lines = split(&this.lines.join("\n"));
+            row = poured(&mut this.lines, &items);
         });
         if !grown {
             return;
@@ -780,6 +801,44 @@ mod tests {
             "lay" => o.lay(cx),
             _ => o.delete(cx),
         }
+    }
+
+    // many clips pasted at once are written as if they were pasted one by one, in any script, and quickly
+    #[test]
+    fn many_clips_are_pasted_at_once() {
+        let items = |n: usize| (0..n).map(|i| format!("text(\"{i}\").for(1).at({i})")).collect::<Vec<_>>();
+        for src in [
+            "",
+            "const a = 1",
+            "settings({ fps: 30 })",
+            "v.trim(0, 1)",
+            "v.trim(0, 1); // one",
+            "cat(a, b)",
+            "stack()",
+            "stack(a, b)",
+            "stack(a, b, )",
+            "stack(\n  a,\n  b,\n)",
+            "stack(\n  a,\n  b // last\n)",
+            "stack(\n    a,\n    b)",
+            "  stack(\n    a,\n  )\nconst z = 2",
+            "stack(\n  a,\n).fade(1)",
+            "stack(\n  a,\n).at(1)",
+        ] {
+            for n in [1, 2, 3, 5] {
+                let (mut one, mut all, mut row) = (split(src), split(src), 0);
+                for item in items(n) {
+                    row = placed(&mut one, &item, &["stack("]);
+                }
+                assert_eq!(
+                    (super::poured(&mut all, &items(n)), all),
+                    (row, split(&one.join("\n"))),
+                    "{src} {n}"
+                );
+            }
+        }
+        let at = crate::tests::spent();
+        super::poured(&mut split("stack(\n  a,\n)"), &items(4000));
+        assert!(crate::tests::spent() - at < 0.5);
     }
 
     // clips removed together take each shared line or stretch of a line out once, last one first
