@@ -515,7 +515,7 @@ impl Origami {
             return;
         }
         if self.paint.is_some() {
-            return self.speck(rgb);
+            return self.speck(rgb as u32);
         }
         let Some((_, _, _, found)) = self.panel() else { return };
         if let Some(i) = found.iter().position(|k| k.label == "#" && k.value != rgb) {
@@ -527,7 +527,7 @@ impl Origami {
 
     pub fn stash(&mut self) {
         let dye = self.panel().and_then(|p| p.3.iter().find(|k| k.label == "#").map(|k| k.value));
-        let dye = self.paint.as_ref().map(|p| self.tone(p).0).or(dye).map(|v| v as u32);
+        let dye = self.paint.as_ref().map(|p| self.tone(p)).or(dye).map(|v| v as u32);
         if let Some(rgb) = dye.filter(|c| ![0, 0xffffff].contains(c)) {
             self.prefs.swatches.retain(|c| *c != rgb);
             self.prefs.swatches.insert(0, rgb);

@@ -1697,8 +1697,7 @@ impl Render for Origami {
                 this.down = e.button == MouseButton::Left;
                 this.pinned();
                 this.lull();
-                this.later
-                    .retain(|act| matches!(act, Act::Adjust(..) | Act::Face(..) | Act::Frame(..)));
+                this.later.retain(Act::firm);
                 (this.press, this.media.held, this.spent) = (None, false, false);
                 this.stir = Instant::now();
                 cx.notify();

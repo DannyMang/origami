@@ -99,7 +99,7 @@ impl Origami {
         (self.keyed, self.hover) = (true, None);
         let key = &e.keystroke;
         if key.key == "escape" || self.cursor.is_some() {
-            self.later.clear();
+            self.later.retain(Act::firm);
         }
         if key.key == "escape" {
             self.tracks.aim(None);

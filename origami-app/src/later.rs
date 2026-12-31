@@ -23,6 +23,12 @@ pub enum Act {
     Key(KeyDownEvent),
 }
 
+impl Act {
+    pub fn firm(&self) -> bool {
+        matches!(self, Act::Adjust(..) | Act::Dye(..) | Act::Face(..) | Act::Frame(..))
+    }
+}
+
 impl Origami {
     pub fn queued(&self) -> bool {
         !self.later.is_empty() || self.checks > 0

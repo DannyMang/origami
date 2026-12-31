@@ -1,6 +1,6 @@
 use crate::{
     Origami,
-    adjust::{CODE, Hold, marks, units},
+    adjust::{CODE, Hold, changed, marks, units},
     clip::cut,
     edit::pasted,
     grip::Berth,
@@ -1044,7 +1044,7 @@ impl Origami {
     }
 
     pub fn enact(&mut self) {
-        let Some(e) = self.entry.take().filter(|e| e.text != e.was) else {
+        let Some(e) = self.entry.take().filter(changed) else {
             return;
         };
         if e.name == CODE {

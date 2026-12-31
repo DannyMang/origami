@@ -185,7 +185,7 @@ pub struct Paint {
     row: usize,
     held: Hold,
     area: Rc<Cell<Bounds<Pixels>>>,
-    pub wet: Option<f64>,
+    pub wet: Option<u32>,
 }
 
 struct Pose {
@@ -219,6 +219,35 @@ pub struct Hand {
     held: Hold,
     tl: Arc<Timeline>,
     all: Vec<Clip>,
+}
+
+fn percent(ink: u32) -> f32 {
+    ((ink & 255) as f32 / 2.55).round()
+}
+
+fn blend(i: usize, inks: &[f64], (rgb, strength): Dye) -> Vec<f64> {
+    let some = inks.iter().any(|v| *v >= 0.);
+    let one = |v: &f64| {
+        if *v < 0. && rgb.is_none() && some {
+            return *v;
+        }
+        let now = if *v < 0. { ROWS[i].fresh() } else { *v } as u32;
+        let strength = strength.filter(|s| *v < 0. || rgb.is_some() || percent(*s) != percent(now));
+        (rgb.unwrap_or(now >> 8) << 8 | strength.unwrap_or(now & 255)) as f64
+    };
+    inks.iter().map(one).collect()
+}
+
+fn dyes(i: usize, all: &[Clip], dye: Dye) -> Vec<Sets> {
+    let inks: Vec<f64> = all.iter().map(ROWS[i].now).collect();
+    let set = |v: &f64| if *v < 0. { vec![] } else { vec![(i, Some(*v))] };
+    blend(i, &inks, dye).iter().map(set).collect()
+}
+
+pub fn changed(e: &Entry) -> bool {
+    let ink = e.dial.is_some_and(|i| ROWS[i].look == Look::Ink);
+    let same = e.text == e.was || ink && e.text == e.was.trim_end_matches('%');
+    !(e.all && (same || e.text.is_empty()) || same && !ink)
 }
 
 fn boxed(on: bool) -> Div {
@@ -993,9 +1022,7 @@ impl Origami {
     pub fn entered(&mut self, e: &Entry, v: f64) -> bool {
         let Some(i) = e.dial else { return false };
         if ROWS[i].look == Look::Ink {
-            if format!("{v}%") != e.was {
-                self.infuse(e.held.clone(), i, (None, Some((v.clamp(0., 100.) * 255. / 100.).round() as u32)));
-            }
+            self.stain(e.held.clone(), i, (None, Some((v.clamp(0., 100.) * 255. / 100.).round() as u32)));
             return true;
         }
         if ROWS[i].look == Look::Times && v <= 0. {
@@ -1014,24 +1041,31 @@ impl Origami {
             let name = ROWS[i].name.to_lowercase();
             return self.note = format!("{name} needs a colour code, like #ff8800, so it stays {}", e.was);
         };
-        self.infuse(e.held, i, (Some(dye >> 8), Some(dye & 255).filter(|_| code.len() == 8)));
+        self.stain(e.held, i, (Some(dye >> 8), Some(dye & 255).filter(|_| code.len() == 8)));
     }
 
-    pub fn infuse(&mut self, held: Hold, i: usize, (rgb, strength): Dye) {
-        if self.waits() {
-            return self.park(Act::Dye(held, i, (rgb, strength)));
+    fn stain(&mut self, held: Hold, i: usize, dye: Dye) {
+        self.latch();
+        let held = held.filter(|_| !self.unsettled());
+        self.foresee(i, |inks| blend(i, inks, dye));
+        match self.waits() {
+            true => self.park(Act::Dye(held, i, dye)),
+            false => self.infuse(held, i, dye),
         }
+    }
+
+    fn foresee(&self, i: usize, to: impl Fn(&[f64]) -> Vec<f64>) {
+        let mut kept = self.dials.borrow_mut();
+        kept.0.1 = 0;
+        if let Some(row) = Rc::make_mut(&mut kept.1).iter_mut().find(|r| r.0 == i) {
+            let now: Vec<f64> = row.1.iter().map(|v| *v.as_ref().unwrap_or(&-1.)).collect();
+            row.1 = to(&now).into_iter().map(Ok).collect();
+        }
+    }
+
+    pub fn infuse(&mut self, held: Hold, i: usize, dye: Dye) {
         let Some(all) = self.grasped(held) else { return };
-        let bare = |c: &Clip| rgb.is_none() && (ROWS[i].now)(c) < 0.;
-        let some = !all.iter().all(bare);
-        let dye = |c: &Clip| {
-            if some && bare(c) {
-                return vec![];
-            }
-            let now = Some((ROWS[i].now)(c)).filter(|v| *v >= 0.).unwrap_or(ROWS[i].fresh()) as u32;
-            vec![(i, Some((rgb.unwrap_or(now >> 8) << 8 | strength.unwrap_or(now & 255)) as f64))]
-        };
-        let sets: Vec<Sets> = all.iter().map(dye).collect();
+        let sets = dyes(i, &all, dye);
         match self.revise(all.iter().zip(&sets)) {
             Ok(lines) if lines != self.lines => self.change(|this| this.lines = lines),
             Ok(_) => {}
@@ -1083,37 +1117,31 @@ impl Origami {
     pub fn twist(&mut self, i: usize, by: f64) {
         if let Some(from) = self.fasten(i) {
             let row = self.scoped(i, self.hand.as_ref().map_or(&[], |h| &h.all));
-            self.redraw(i, row.at(from + by));
+            let want = row.at(from + by);
+            let many = self.hand.as_ref().map_or(0, |h| h.all.len());
+            if self.redraw(&vec![vec![(i, Some(want))]; many]) {
+                self.foresee(i, |all| vec![want; all.len()]);
+            }
         }
     }
 
-    fn redraw(&mut self, i: usize, want: f64) {
-        let Some(hand) = self.hand.take() else { return };
+    fn redraw(&mut self, sets: &[Sets]) -> bool {
+        let Some(hand) = self.hand.take() else { return false };
         let old = std::mem::replace(&mut self.lines, self.base.clone());
         let now = std::mem::replace(&mut self.tl, hand.tl.clone());
-        let sets = vec![(i, Some(want))];
-        let made = self.revise(hand.all.iter().map(|c| (c, &sets)));
-        self.hush = self.unmuting(&hand.all, &sets);
+        let made = self.revise(hand.all.iter().zip(sets));
+        self.hush = self.unmuting(&hand.all, &sets[0]);
         (self.tl, self.hand) = (now, Some(hand));
         self.note.clear();
+        let done = made.is_ok();
         match made {
-            Ok(lines) => {
-                self.lines = lines;
-                self.dials.borrow_mut().1 = Rc::new(self.shown_at(i, want));
-            }
+            Ok(lines) => self.lines = lines,
             Err(why) => (self.lines, self.note) = (old.clone(), why),
         }
         if self.lines != old {
             self.store();
         }
-    }
-
-    fn shown_at(&self, i: usize, want: f64) -> Seen {
-        let set = |(n, all, keys): &(usize, Vec<Result<f64, String>>, usize)| match *n == i {
-            true => (*n, vec![Ok(want); all.len()], *keys),
-            false => (*n, all.clone(), *keys),
-        };
-        self.dials.borrow().1.iter().map(set).collect()
+        done
     }
 
     fn seen(&self, all: &[Clip]) -> Rc<Seen> {
@@ -1125,7 +1153,7 @@ impl Origami {
             self.dirty,
         );
         let mut kept = self.dials.borrow_mut();
-        let late = self.reading || self.behind() || self.hand.is_some();
+        let late = self.reading || self.behind() || self.hand.is_some() || !self.later.is_empty();
         if kept.0 == key || late && kept.0.0 == key.0 {
             return kept.1.clone();
         }
@@ -1343,16 +1371,19 @@ impl Origami {
         line.when(!same && all.len() > 1, |d| d.child(dash))
     }
 
-    pub fn tone(&self, p: &Paint) -> (f64, u32) {
+    fn inks(&self, p: &Paint) -> Vec<f64> {
         let dials = self.dials.borrow();
-        let now = dials
-            .1
-            .iter()
-            .find(|r| r.0 == p.row)
-            .and_then(|r| r.1.last()?.as_ref().ok())
-            .copied();
-        let ink = p.wet.or(now.filter(|v| *v >= 0.)).unwrap_or(ROWS[p.row].fresh()) as u32;
-        ((ink >> 8) as f64, ink & 255)
+        let all = dials.1.iter().find(|r| r.0 == p.row).map_or(&[][..], |r| &r.1);
+        let now: Vec<f64> = all.iter().filter_map(|v| v.as_ref().ok().copied()).collect();
+        match p.wet {
+            Some(rgb) => blend(p.row, &now, (Some(rgb), None)),
+            None => now,
+        }
+    }
+
+    pub fn tone(&self, p: &Paint) -> f64 {
+        let now = self.inks(p).last().copied().filter(|v| *v >= 0.);
+        (now.unwrap_or(ROWS[p.row].fresh()) as u32 >> 8) as f64
     }
 
     pub fn dip(&mut self) {
@@ -1373,40 +1404,37 @@ impl Origami {
         let (Some(turn), Some(p)) = (self.turning, &self.paint) else {
             return;
         };
-        let (row, area, (was, strength)) = (p.row, p.area.get(), self.tone(p));
+        let (row, area, was) = (p.row, p.area.get(), self.tone(p));
         let far = |at: Pixels, from: Pixels, wide: f32| (f32::from(at - from) / wide).clamp(0., 1.);
         let spot = (far(at.x, area.left(), SMALL.0), far(at.y, area.top(), SMALL.1));
-        let want = self.mixed(turn, was, spot) * 256. + strength as f64;
-        let done = self.fasten(row).map(|_| self.redraw(row, want)).is_some();
+        let rgb = self.mixed(turn, was, spot) as u32;
+        let dye = (Some(rgb), None);
+        let held = self.fasten(row).is_some();
+        let sets = self.hand.as_ref().filter(|_| held).map(|h| dyes(row, &h.all, dye));
+        if sets.is_some_and(|sets| self.redraw(&sets)) {
+            self.foresee(row, |inks| blend(row, inks, dye));
+        }
         if let Some(p) = &mut self.paint {
-            p.wet = Some(want).filter(|_| !done);
+            p.wet = Some(rgb).filter(|_| !held);
         }
     }
 
-    pub fn speck(&mut self, rgb: f64) {
+    pub fn speck(&mut self, rgb: u32) {
         let Some(p) = &self.paint else { return };
-        let want = rgb * 256. + self.tone(p).1 as f64;
-        self.dictate(p.held.clone(), vec![(p.row, Some(want))]);
+        self.stain(p.held.clone(), p.row, (Some(rgb), None));
     }
 
     pub fn dried(&mut self) {
         let wet = self.paint.as_mut().and_then(|p| Some((p.held.clone(), p.row, p.wet.take()?)));
-        if let Some((held, row, want)) = wet {
+        if let Some((held, row, rgb)) = wet {
             self.hand = None;
-            self.dictate(held, vec![(row, Some(want))]);
+            self.stain(held, row, (Some(rgb), None));
         }
     }
 
     fn palette(&self, p: &Paint, cx: &Context<Self>) -> Anchored {
         let (i, area) = (p.row, p.area.clone());
-        let inks: Vec<f64> = match p.wet {
-            Some(wet) => vec![wet],
-            None => {
-                let dials = self.dials.borrow();
-                let all = dials.1.iter().find(|r| r.0 == i).map_or(&[][..], |r| &r.1);
-                all.iter().filter_map(|v| v.as_ref().ok().copied()).collect()
-            }
-        };
+        let inks = self.inks(p);
         let none = inks.iter().all(|v| *v < 0.);
         let shown = |what: fn(u32) -> String| {
             let mut all = inks.iter().map(|v| if *v < 0. { String::new() } else { what(*v as u32) });
@@ -1424,6 +1452,7 @@ impl Origami {
             };
             let clear = Self::touch(cx, move |this, _, _, _| {
                 this.paint = this.wiped.take();
+                this.foresee(i, |inks| vec![-1.; inks.len()]);
                 this.dictate(held.clone(), vec![(i, None)]);
             });
             press(div(), "none")
@@ -1438,7 +1467,7 @@ impl Origami {
         });
         let board = div().relative().child(mark).child(self.shade(last, SMALL, lead, cx));
         let code = shown(|v| format!("#{:06x}", v >> 8));
-        let strength = shown(|v| ((v & 255) as f32 / 2.55).round().to_string());
+        let strength = shown(|v| percent(v).to_string());
         let said = div()
             .flex()
             .justify_between()
@@ -2629,6 +2658,190 @@ mod tests {
         picker(&view, cx, &shape(""), &[0, 1], "adjust-fill");
         let both = shape(", { color: \"#ff0000\" }").replace("rect(20, 30)", "rect(20, 30, { color: \"#ff0000\" })");
         assert_eq!(typed(&view, cx, "palette-code", "f 0 0 enter"), (both, 1, String::new()));
+    }
+
+    fn quick(cx: &mut VisualTestContext, field: &'static str, keys: &str) {
+        let spot = at(cx, field).center();
+        click(cx, spot, 1);
+        if !keys.is_empty() {
+            cx.simulate_keystrokes(keys);
+        }
+    }
+
+    fn white(cx: &mut VisualTestContext) {
+        let spot = at(cx, "palette").origin + point(px(54.), px(190.));
+        click(cx, spot, 1);
+    }
+
+    // quick changes to a colour all land, each on what the one before made, before the script is read again
+    #[gpui::test]
+    fn quick_colours_all_land(cx: &mut TestAppContext) {
+        let look = |c: &str| format!("stack(\n  text(\"a\"{c}).for(1),\n)");
+        let ink = |c: &str| look(&format!(", {{ background: \"{c}\" }}"));
+        let src = ink("#9e3e3e88");
+        let (view, cx) = open(cx, "colour-quick", &src);
+        let drag = |cx: &mut VisualTestContext| {
+            let from = at(cx, "palette").origin + point(px(13.), px(13.));
+            cx.simulate_mouse_down(from + point(px(20.), px(20.)), MouseButton::Left, Modifiers::default());
+            cx.simulate_mouse_move(from + point(px(234.), px(0.)), MouseButton::Left, Modifiers::default());
+            cx.simulate_mouse_up(from + point(px(234.), px(0.)), MouseButton::Left, Modifiers::default());
+        };
+        type Step<'a> = &'a dyn Fn(&mut VisualTestContext);
+        let code = |keys: &'static str| move |cx: &mut VisualTestContext| quick(cx, "palette-code", keys);
+        let strength = |keys: &'static str| move |cx: &mut VisualTestContext| quick(cx, "palette-opacity", keys);
+        let none = |cx: &mut VisualTestContext| quick(cx, "palette-none", "");
+        let undo = |cx: &mut VisualTestContext| view.update(cx, |o, _| o.undo());
+        let brush = |cx: &mut VisualTestContext| {
+            let spot = at(cx, "palette").origin + point(px(247.), px(13.));
+            view.update(cx, |o, _| {
+                o.dip();
+                o.past.push(o.lines.clone());
+                o.turning = Some(crate::knob::Turn::Shade);
+                o.brush(spot);
+                o.release();
+            });
+        };
+        let redo = |cx: &mut VisualTestContext| view.update(cx, |o, _| o.redo());
+        let speck = |cx: &mut VisualTestContext| view.update(cx, |o, _| o.speck(0xffffff));
+        let cases: [(&str, &[Step], String, usize); 18] = [
+            (
+                "two codes, opacity",
+                &[&code("f 0 0 enter"), &code("0 f 0 enter"), &strength("1 0 enter")],
+                ink("#00ff001a"),
+                3,
+            ),
+            ("opacity left open, swatch", &[&strength("2 0"), &white], ink("#ffffff33"), 2),
+            ("opacity left open, drag", &[&strength("2 0"), &drag], ink("#ff000033"), 2),
+            ("green, drag", &[&code("0 0 3 3 0 0 2 0 enter"), &drag], ink("#00ff0020"), 2),
+            (
+                "eight digits, old opacity",
+                &[&code("1 2 3 4 5 6 7 8 enter"), &strength("5 3 enter")],
+                ink("#12345687"),
+                2,
+            ),
+            (
+                "eight digits, opacity untouched",
+                &[&code("1 2 3 4 5 6 7 8 enter"), &strength("enter")],
+                ink("#12345678"),
+                1,
+            ),
+            ("code left open, none", &[&code("f 0 0"), &none], look(""), 2),
+            ("swatch, opacity", &[&speck, &strength("2 0 enter")], ink("#ffffff33"), 2),
+            ("none, opacity", &[&none, &strength("5 0 enter")], ink("#00000080"), 2),
+            ("none, code", &[&none, &code("f 0 0 enter")], ink("#ff000088"), 2),
+            ("none, swatch", &[&none, &white], ink("#ffffff88"), 2),
+            ("drag, opacity", &[&brush, &strength("2 0 enter")], ink("#ff000033"), 2),
+            ("drag, swatch", &[&brush, &speck], ink("#ffffff88"), 2),
+            (
+                "two codes, redo",
+                &[&code("f 0 0 enter"), &code("0 f 0 enter"), &redo],
+                ink("#00ff0088"),
+                2,
+            ),
+            ("code, undo", &[&code("f 0 0 enter"), &undo], src.clone(), 0),
+            (
+                "two codes, undo",
+                &[&code("f 0 0 enter"), &code("0 f 0 enter"), &undo],
+                ink("#ff000088"),
+                1,
+            ),
+            (
+                "opacity, undo, the same again",
+                &[&strength("2 0 enter"), &undo, &strength("2 0 enter")],
+                ink("#9e3e3e33"),
+                1,
+            ),
+            (
+                "two codes, escape",
+                &[&code("f 0 0 enter"), &code("0 f 0 enter"), &strength("9 escape")],
+                ink("#00ff0088"),
+                2,
+            ),
+        ];
+        for (name, steps, want, past) in cases {
+            picker(&view, cx, &src, &[0], "adjust-background");
+            for (n, step) in steps.iter().enumerate() {
+                assert!(n != 1 || view.update(cx, |o, _| o.waits() || o.entry.is_some()), "{name}");
+                step(cx);
+            }
+            rest(&view, cx);
+            assert_eq!(said(&view, cx), (want, past, String::new()), "{name}");
+        }
+    }
+
+    // a field of the picker offers what was just typed, and enter without typing does nothing, also with no background
+    #[gpui::test]
+    fn picker_fields_are_current(cx: &mut TestAppContext) {
+        let src = "stack(\n  text(\"a\").for(1),\n)";
+        let (view, cx) = open(cx, "colour-current", src);
+        picker(&view, cx, src, &[0], "adjust-background");
+        for field in ["palette-code", "palette-opacity"] {
+            quick(cx, field, "enter");
+            rest(&view, cx);
+            assert_eq!(said(&view, cx), (src.into(), 0, String::new()), "{field}");
+        }
+        let offered = |cx: &mut VisualTestContext, field: &'static str| {
+            quick(cx, field, "");
+            view.update(cx, |o, _| {
+                assert!(o.waits());
+                o.entry.take().map(|e| (e.text, e.was)).unwrap()
+            })
+        };
+        for checks in [0, 1] {
+            picker(&view, cx, src, &[0], "adjust-background");
+            view.update(cx, |o, _| o.checks = checks);
+            quick(cx, "palette-code", "1 2 3 4 5 6 7 8 enter");
+            assert_eq!(offered(cx, "palette-opacity"), ("47".into(), "47%".into()), "{checks}");
+            view.update(cx, |o, _| o.checks = 0);
+            rest(&view, cx);
+        }
+        quick(cx, "palette-none", "");
+        assert_eq!(offered(cx, "palette-code"), (String::new(), "none".into()));
+    }
+
+    // a swatch and a drag on several clips keep the opacity of each, as a typed code does
+    #[gpui::test]
+    fn picked_colours_keep_each_opacity(cx: &mut TestAppContext) {
+        let row = |a: &str, b: &str| {
+            format!("stack(\n  text(\"a\", {{ background: \"{a}\" }}).for(1),\n  text(\"b\", {{ background: \"{b}\" }}).for(1),\n)")
+        };
+        let src = row("#11223344", "#33221180");
+        let (view, cx) = open(cx, "colour-each", &src);
+        picker(&view, cx, &src, &[0, 1], "adjust-background");
+        white(cx);
+        rest(&view, cx);
+        assert_eq!(said(&view, cx), (row("#ffffff44", "#ffffff80"), 1, String::new()));
+        picker(&view, cx, &src, &[0, 1], "adjust-background");
+        let from = at(cx, "palette").origin + point(px(13.), px(13.));
+        cx.simulate_mouse_down(from + point(px(20.), px(20.)), MouseButton::Left, Modifiers::default());
+        for to in [point(px(90.), px(60.)), point(px(0.), px(132.))] {
+            cx.simulate_mouse_move(from + to, MouseButton::Left, Modifiers::default());
+            settle(&view, cx);
+        }
+        cx.simulate_mouse_up(from + point(px(0.), px(132.)), MouseButton::Left, Modifiers::default());
+        rest(&view, cx);
+        assert_eq!(said(&view, cx), (row("#00000044", "#00000080"), 1, String::new()));
+    }
+
+    // a swatch clicked right after a split colours the half that ends up selected, and one after a copy was added its clip
+    #[gpui::test]
+    fn swatches_follow_a_new_clip(cx: &mut TestAppContext) {
+        let src = "stack(\n  text(\"a\").for(2),\n  text(\"b\").for(2),\n)";
+        let (view, cx) = open(cx, "colour-follow", src);
+        for split in [true, false] {
+            picker(&view, cx, src, &[0], "adjust-background");
+            view.update(cx, |o, _| {
+                o.seek(1.);
+                if split { o.split() } else { o.twin() }
+            });
+            white(cx);
+            rest(&view, cx);
+            let (text, _, note) = said(&view, cx);
+            assert_eq!((text.matches("#ffffff88").count(), note.as_str()), (1, ""), "{split}: {text}");
+            view.update(cx, |o, _| {
+                assert_eq!(o.focused().unwrap().background, "#ffffff88", "{split}: {text}")
+            });
+        }
     }
 
     // the swatch opens the colour picker under it, a drag in the picker and a click on a saved colour are one undo step
