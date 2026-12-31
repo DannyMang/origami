@@ -290,6 +290,7 @@ impl Origami {
                 if !mem::take(&mut self.away) || self.finding.is_none() {
                     self.finding = self.finding.take().xor(Some(String::new()));
                 }
+                self.menu = "";
                 self.aim();
             }
             (true, "0") => self.reset(),
@@ -741,6 +742,19 @@ mod tests {
                 assert_eq!(seen, ("", 44.), "{menu} {undone}");
                 cx.simulate_resize(gpui::size(gpui::px(1512.), gpui::px(900.)));
             }
+        }
+    }
+
+    // cmd+f over an open menu closes it and the letters after it go to the search
+    #[gpui::test]
+    fn find_opens_over_a_menu(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = popup(cx, "menu-find");
+        for (menu, chord) in [("+", "cmd-f"), ("clip", "ctrl-f"), ("projects", "cmd-f")] {
+            view.update(cx, |o, _| o.finding = None);
+            assert_eq!(unfold(&view, cx, menu), menu);
+            cx.simulate_keystrokes(&format!("{chord} a s"));
+            let seen = view.update(cx, |o, _| (o.menu, o.finding.clone(), o.lines.join("\n")));
+            assert_eq!(seen, ("", Some("as".into()), LINKED.into()), "{menu}");
         }
     }
 
