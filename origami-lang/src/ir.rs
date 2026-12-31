@@ -296,6 +296,10 @@ pub struct Clip {
     pub ends: [f64; 4],
     #[serde(default)]
     pub background: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub outline: String,
+    #[serde(default)]
+    pub outline_width: f64,
     #[serde(default)]
     pub align: String,
     #[serde(default)]

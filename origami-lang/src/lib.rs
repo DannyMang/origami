@@ -4206,6 +4206,31 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
         );
     }
 
+    // an outline takes a colour and a width, a sixteenth of the size unless given, on text and captions
+    #[test]
+    fn outlines_have_a_colour_and_a_width() {
+        let t = tl("stack(
+  text('a', { size: 160, outline: '#000' }),
+  text('b', { outline: '#ff000080', outlineWidth: 3 }),
+  caption('c', { outline: '#000' }),
+  text('d', { outlineWidth: 3, outline: null }),
+  text('e', { outline: '#000', outlineWidth: 0 }),
+)");
+        let seen: Vec<_> = t.clips.iter().map(|c| (c.outline.as_str(), c.outline_width)).collect();
+        assert_eq!(seen, [("#000", 10.), ("#ff000080", 3.), ("#000", 2.75), ("", 0.), ("#000", 0.)]);
+        let dir = scratch("outline-options");
+        for (src, why) in [
+            ("{ outline: 'nope' }", "\"nope\" is not a colour"),
+            ("{ outlineWidth: -1 }", "outlineWidth takes a number, 0 or more"),
+            ("{ outlineWidth: '4' }", "outlineWidth takes a number, 0 or more"),
+            ("{ outlineWidth: Infinity }", "outlineWidth takes a number, 0 or more"),
+            ("{ outlineWidht: 4 }", "did you mean outlineWidth?"),
+        ] {
+            let e = run(&dir, &format!("stack(\ntext('a', {src}))")).unwrap_err().to_string();
+            assert!(e.contains("line 2: ") && e.contains(why), "{src}: {e}");
+        }
+    }
+
     // a colour given keys or a function of time is refused on its line, for every option that takes a colour
     #[test]
     fn colours_cannot_be_animated() {
@@ -4213,6 +4238,7 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
         for src in [
             "text('a', { color: K })",
             "caption('a', { background: K })",
+            "text('a', { outline: K })",
             "color(K)",
             "rect(9, 9, { color: K })",
             "line(0, 0, 1, 1, { color: t => '#fff' })",
@@ -4313,11 +4339,11 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
             ("caption('a', { sise: 40 })", "caption has no option \"sise\": did you mean size?"),
             (
                 "text('a', { radius: 4 })",
-                "text has no option \"radius\": it takes size, color, font, background, align, width",
+                "text has no option \"radius\": it takes size, color, font, background, outline, outlineWidth, align, width",
             ),
             (
                 "text('a', null)",
-                "text takes options written in braces: size, color, font, background, align, width",
+                "text takes options written in braces: size, color, font, background, outline, outlineWidth, align, width",
             ),
             ("rect(9, 9, { raduis: 4 })", "rect has no option \"raduis\": did you mean radius?"),
             (
