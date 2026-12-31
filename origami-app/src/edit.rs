@@ -163,6 +163,7 @@ impl Origami {
         if changed {
             self.past.push(old);
             self.future.clear();
+            self.tracks.own = Some(self.rev);
         }
         changed
     }
@@ -229,7 +230,7 @@ impl Origami {
             Some(_) if late => (self.sel, self.unpicked) = (None, true),
             _ => {}
         }
-        (self.stale, self.strange) = (None, true);
+        (self.stale, self.strange, self.tracks.own) = (None, true, None);
         let was = if back { self.future.last() } else { self.past.last() };
         let over = |(cut, _): &&([(Vec<String>, Clip); 2], bool)| Some(&cut[back as usize].0) == was && cut[!back as usize].0 == self.lines;
         let ours = |(cut, _): &&([(Vec<String>, Clip); 2], bool)| {

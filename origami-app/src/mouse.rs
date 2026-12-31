@@ -216,6 +216,7 @@ impl Origami {
         let band = self.rungs.iter().find(|r| r.0 == c.z && (r.1..r.2).contains(&(y - top)));
         let (floor, high) = band.map_or((y + 28. * self.squash, 56. * self.squash), |r| (top + r.2, r.2 - r.1));
         self.tracks.aim(None);
+        self.tracks.own = Some(self.rev);
         let on = self.tracks.on(&self.tl.clips, self.fps());
         let lane = self.tl.clips.iter().position(|o| o.z == c.z).map(|i| on[i]);
         self.hop = lane.map(|lane| (floor, high, lane));

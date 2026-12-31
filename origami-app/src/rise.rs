@@ -452,6 +452,58 @@ mod tests {
         assert_eq!(state(&view, cx), was);
     }
 
+    // a video brought down to the lower track stays there when the space before it is closed, also when it once lay at that very
+    // time on the upper one; undo and redo of the drag before that change its track with it
+    #[gpui::test]
+    fn closing_a_gap_keeps_the_track(cx: &mut TestAppContext) {
+        let src = "stack(\n  video('a.mp4'),\n  video('a.mp4').at(1),\n  sound('voice.wav').at(5),\n)";
+        let (view, cx) = open(cx, "rise-gap", src);
+        let now = |cx: &mut VisualTestContext| {
+            (0..3).for_each(|_| tests::settle(&view, cx));
+            view.update(cx, |o, _| {
+                (o.tl.clips[1].start, o.tracks.on(&o.tl.clips, 30.)[..2].to_vec(), o.note.clone())
+            })
+        };
+        let on = |t: f64, lane: usize| (t, vec![0, lane], String::new());
+        drag(&view, cx, 1, 1., 0.);
+        assert_eq!(now(cx), on(2., 1));
+        drag(&view, cx, 1, 2., -1.);
+        assert_eq!(now(cx), on(4., 0));
+        view.update(cx, |o, _| o.undo());
+        assert_eq!(now(cx), on(2., 1));
+        view.update(cx, |o, _| o.redo());
+        assert_eq!(now(cx), on(4., 0));
+        view.update(cx, |o, cx| {
+            (o.sel, o.unpicked) = (None, true);
+            o.pick_gap(false, 0, 3.);
+            o.delete(cx);
+        });
+        assert_eq!(now(cx), on(2., 0));
+        view.update(cx, |o, _| o.undo());
+        assert_eq!(now(cx), on(4., 0));
+    }
+
+    // dragged by hand along the lower track to where it once lay on the upper one, a video stays on the lower track, while it is
+    // held and afterwards
+    #[gpui::test]
+    fn a_drag_along_a_track_stays_on_it(cx: &mut TestAppContext) {
+        let src = "stack(\n  video('a.mp4'),\n  video('a.mp4').at(1),\n  sound('voice.wav').at(5),\n)";
+        let (view, cx) = open(cx, "rise-along", src);
+        for (secs, up) in [(1., 0.), (2., -1.)] {
+            drag(&view, cx, 1, secs, up);
+        }
+        view.update(cx, |o, _| o.tracks.own = None);
+        let [from, to] = ends(&view, cx, 1, -2., 0.);
+        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
+        let held = view.update(cx, |o, _| (o.ahead().clips[1].start, o.tracks.on(&o.ahead().clips, 30.)[1]));
+        assert_eq!(held, (2., 0));
+        cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+        (0..3).for_each(|_| tests::settle(&view, cx));
+        let left = view.update(cx, |o, _| (o.tl.clips[1].start, o.tracks.on(&o.tl.clips, 30.)[1]));
+        assert_eq!(left, (2., 0));
+    }
+
     // a video left on an upper track comes down when it is dropped on a free stretch of the lower one, in the same
     // drag that moves it in time, while a drag along its own track leaves it up there
     #[gpui::test]

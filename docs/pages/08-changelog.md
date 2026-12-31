@@ -57,6 +57,7 @@ What changed in each version of Origami. The launch screen shows the version you
 - A dropped file, a paste, a new title, caption or drawn shape and a voiceover no longer break a script whose lines are indented, that has several statements on one line, or that ends in a function. Before, `stack(` could be written in front of a `const`, and the script stopped with a `SyntaxError`. When a script has no safe place for the new clip, it stays as it was and the status bar says so.
 - The bar with keep mine and use disk says that your code differs from the file on disk. Before, it said that the file had changed while you were editing, also after a crash or force quit when nothing had touched it.
 - A caption or text stays selected when its words are changed in the code, whatever they are, also when a control in Adjust is dragged before the script is saved. Before, Adjust could jump to Project.
+- A clip keeps its track when the gap before it is closed or when it is dragged along that track. Before, it could jump back to a track it had been on earlier.
 
 ### Dec 29
 

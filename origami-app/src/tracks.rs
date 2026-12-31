@@ -15,6 +15,7 @@ pub type Lanes<'a> = Vec<Vec<(&'a Clip, bool)>>;
 pub struct Tracks {
     last: Vec<(Mark, Seat)>,
     seen: HashMap<u64, Vec<Seat>>,
+    pub own: Option<usize>,
     rev: Option<usize>,
     aims: Vec<(Mark, usize)>,
     held: Vec<(Mark, usize)>,
@@ -140,7 +141,7 @@ fn seat(rows: &mut Rows, c: &Clip, want: usize, frame: f64, how: How) -> usize {
 
 impl Tracks {
     fn wants(&self, new: &[Mark]) -> Vec<(u8, Seat)> {
-        if let Some(seats) = self.seen.get(&hash(new)) {
+        if let Some(seats) = self.seen.get(&hash(new)).filter(|_| self.own.is_none()) {
             return seats.iter().map(|s| (0, *s)).collect();
         }
         let (mut a, mut b): (Vec<usize>, Vec<usize>) = ((0..new.len()).collect(), (0..self.last.len()).collect());
@@ -276,6 +277,7 @@ impl Tracks {
             return;
         }
         (self.rev, self.last) = (Some(rev), self.seats(clips, 1. / fps - 1e-6).0);
+        self.own = self.own.filter(|r| *r == rev);
         if self.seen.len() > 200 {
             self.seen.clear();
         }
