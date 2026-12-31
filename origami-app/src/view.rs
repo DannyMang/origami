@@ -975,9 +975,12 @@ impl Origami {
                             .clips
                             .iter()
                             .filter(|c| c.line as usize == i + 1)
-                            .map(|c| this.first(c.start));
-                        if let Some(t) = hit.min_by(f64::total_cmp) {
-                            this.move_on(t);
+                            .map(|c| (this.first(c.start), c.z));
+                        if let Some((t, z)) = hit.min_by(|a, b| a.0.total_cmp(&b.0)) {
+                            this.key = this.key.filter(|k| k.0 == z);
+                            this.many.clear();
+                            this.single(z);
+                            this.seek(t);
                         }
                         this.ghost = None;
                         if e.click_count > 1 {

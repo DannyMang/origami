@@ -349,7 +349,7 @@ mod tests {
         }
         let line = cx.debug_bounds("line-3").unwrap();
         press(cx, line.center());
-        assert_eq!(on(cx), (None, Some(1)));
+        assert_eq!(on(cx), (Some(1), Some(1)));
         press(cx, first.center());
         view.update(cx, |o, _| (o.adjust, o.prefs.panel) = (true, true));
         assert!(!view.update(cx, |o, _| o.whole));
@@ -401,6 +401,113 @@ mod tests {
         });
     }
 
+    // with nothing clicked no command leaves a clip selected for good: after a split, an undo, a dissolve and an undone copy,
+    // stepping or playing on makes Delete act on the clip under the playhead again, while a clicked clip stays selected
+    // through all of them, and so do a new copy and a half that is then clicked
+    #[gpui::test]
+    fn commands_select_nothing_for_good(cx: &mut gpui::TestAppContext) {
+        let pair = "cat(\n  text(\"a\").for(4),\n  text(\"b\").for(5),\n)";
+        let acts: [(&str, &str, f64, &str); 6] = [
+            ("cat(\n  text(\"a\").for(9),\n)", "3 s 5 s", 4., "a 3"),
+            (pair, "1 s cmd-z", 6., "b 4"),
+            (pair, "1 cmd-t", 7., "b 4"),
+            (pair, "1 cmd-t cmd-z", 7., "b 4"),
+            (pair, "1 cmd-d cmd-z", 6., "b 4"),
+            (pair, "1 s", 6., "b 4"),
+        ];
+        for (n, (src, keys, to, want)) in acts.iter().enumerate() {
+            for (clicked, plays) in [(false, false), (false, true), (true, false)] {
+                let (view, cx) = crate::tests::window(cx, "stage-loose", src);
+                cx.run_until_parked();
+                view.update_in(cx, |o, window, _| {
+                    window.focus(&o.focus);
+                    if clicked {
+                        o.single(0);
+                    }
+                });
+                for key in keys.split(' ') {
+                    match key.parse() {
+                        Ok(t) => view.update(cx, |o, _| o.seek(t)),
+                        Err(_) => cx.simulate_keystrokes(key),
+                    }
+                    for _ in 0..3 {
+                        crate::tests::settle(&view, cx);
+                    }
+                }
+                view.update_in(cx, |o, window, cx| match plays {
+                    true => {
+                        (o.cued, o.player) = (false, Some((std::time::Instant::now(), *to, None)));
+                        o.tick(window, cx);
+                    }
+                    false => o.seek(*to),
+                });
+                view.update(cx, |o, _| {
+                    let on = o.focused().map(|c| format!("{} {}", c.name(), crate::clip::between(c).start));
+                    assert_eq!(
+                        (o.sel.is_some(), on.as_deref() == Some(want)),
+                        (clicked, !clicked),
+                        "{n} {plays} {on:?}"
+                    );
+                    o.player = None;
+                });
+            }
+        }
+        let (view, cx) = crate::tests::window(cx, "stage-copy", pair);
+        cx.run_until_parked();
+        view.update(cx, |o, _| {
+            o.seek(1.);
+            o.twin();
+        });
+        crate::tests::settle(&view, cx);
+        view.update(cx, |o, _| {
+            o.seek(10.);
+            assert_eq!(o.opened().map(|c| c.start), Some(4.));
+        });
+        view.update(cx, |o, _| {
+            o.unpick();
+            o.seek(1.);
+            o.split();
+            o.seek(6.);
+        });
+        crate::tests::settle(&view, cx);
+        view.update(cx, |o, _| {
+            assert_eq!(o.sel, None);
+            o.split();
+        });
+        crate::tests::settle(&view, cx);
+        view.update(cx, |o, _| {
+            let half = o.sel.unwrap();
+            o.single(half);
+            o.seek(1.);
+            assert_eq!(o.sel, Some(half));
+        });
+    }
+
+    // a click on a clip's line of code selects that clip, also when the one selected before is at the same time or several
+    // are selected, and it then stays selected; a line that is no clip changes nothing
+    #[gpui::test]
+    fn a_line_selects_its_clip(cx: &mut gpui::TestAppContext) {
+        let src = "stack(\n  text(\"a\").for(4),\n  text(\"b\").for(4),\n  text(\"c\").for(1).at(5),\n)";
+        let (view, cx) = crate::tests::window(cx, "stage-line", src);
+        cx.run_until_parked();
+        for many in [vec![], vec![0, 2]] {
+            for (line, want, t) in [("line-1", Some(2), 2.), ("line-3", Some(1), 0.), ("line-4", Some(2), 5.)] {
+                view.update(cx, |o, _| {
+                    (o.sel, o.many) = (Some(2), many.clone());
+                    o.seek(2.);
+                });
+                let at = cx.debug_bounds(line).unwrap().center();
+                cx.simulate_click(at, gpui::Modifiers::default());
+                view.update(cx, |o, _| {
+                    let kept = if line == "line-1" { many.clone() } else { vec![] };
+                    assert_eq!((o.sel, o.many.clone(), o.t), (want, kept, t), "{line}");
+                    o.seek(4.5);
+                    assert_eq!(o.sel, want, "{line}");
+                });
+            }
+        }
+    }
+
     // S cuts at the playhead: the selected clip when the playhead is in it, one of several selected when it is in that one,
     // or else the clip under the playhead, and then the clicked clip stays selected, also when undo takes the cut back;
     // the menu of a clip never cuts another one
@@ -412,37 +519,34 @@ mod tests {
         let inline = "cat(text(\"a\").for(2), text(\"b\").for(2), text(\"c\").for(2))";
         let split = [&whole[0], &half("b"), &whole[2]].map(String::as_str).concat();
         let src = format!("cat(\n{})", whole.concat());
-        for (src, sel, many, t, want, name, start) in [
-            (&src, Some(2), vec![], 3., format!("cat(\n{split})"), "c", 4.),
-            (&src, Some(0), vec![], 3., format!("cat(\n{split})"), "a", 0.),
-            (&src, Some(1), vec![], 3., format!("cat(\n{split})"), "b", 3.),
-            (&src, None, vec![], 3., format!("cat(\n{split})"), "b", 3.),
-            (
-                &inline.to_string(),
-                Some(2),
-                vec![],
-                3.,
-                inline.replace("text(\"b\").for(2)", "text(\"b\").for(1), text(\"b\").for(1)"),
-                "c",
-                4.,
-            ),
+        let within = inline.replace("text(\"b\").for(2)", "text(\"b\").for(1), text(\"b\").for(1)");
+        for (src, sel, want, name, start) in [
+            (&src[..], Some(2), format!("cat(\n{split})"), "c", 4.),
+            (&src, Some(0), format!("cat(\n{split})"), "a", 0.),
+            (&src, Some(1), format!("cat(\n{split})"), "b", 3.),
+            (&src, None, format!("cat(\n{split})"), "", 0.),
+            (inline, Some(2), within, "c", 4.),
         ] {
             let (view, cx) = crate::tests::window(cx, "stage-cut", src);
             cx.run_until_parked();
             view.update(cx, |o, _| {
-                (o.sel, o.many) = (sel, many);
-                o.seek(t);
+                o.sel = sel;
+                o.seek(3.);
                 o.split();
                 assert_eq!((o.lines.join("\n"), o.note.as_str()), (want.clone(), ""), "{sel:?}");
             });
             let picked = |cx: &mut gpui::VisualTestContext| {
                 crate::tests::settle(&view, cx);
-                view.update(cx, |o, _| o.opened().map(|c| (c.name(), c.start)))
+                view.update(cx, |o, _| {
+                    o.seek(5.5);
+                    o.opened().map(|c| (c.name(), c.start))
+                })
             };
-            assert_eq!(picked(cx), Some((name.to_string(), start)), "{sel:?}");
+            let want = Some((name.to_string(), start)).filter(|_| sel.is_some());
+            assert_eq!(picked(cx), want, "{sel:?}");
             view.update(cx, |o, _| o.undo());
             if name != "b" {
-                assert_eq!(picked(cx), Some((name.to_string(), start)), "{sel:?}");
+                assert_eq!(picked(cx), want, "{sel:?}");
             }
         }
         let (view, cx) = crate::tests::window(

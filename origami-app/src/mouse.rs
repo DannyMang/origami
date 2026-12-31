@@ -131,6 +131,7 @@ impl Origami {
         (self.folded, self.fresh, self.saves, self.ship) = (vec![], true, None, None);
         (self.finding, self.seeker, self.away, self.hit) = (None, None, false, 0);
         (self.pen, self.trace, self.oblong, self.laid) = (false, None, None, None);
+        (self.sel, self.many, self.follow, self.carry) = (None, vec![], None, None);
         (self.menu, self.paint, self.wiped, self.entry) = ("", None, None, None);
         (self.comments, self.commenting, self.writing, self.recalled) = (comment::read(&self.script), false, None, None);
         self.marks.clear();
@@ -587,6 +588,27 @@ mod tests {
         assert!(!dir.join("b.mp4").exists());
         assert_eq!(view.update(cx, |o, _| (o.tl.clips.len(), o.reading)), (1, false));
         assert!(!seen.borrow().is_empty() && !seen.borrow().iter().any(|(s, n)| *s == b && *n == 2));
+    }
+
+    // clips selected in one project are not selected in the next one, so Delete there takes the clip under the playhead only
+    #[gpui::test]
+    fn a_new_project_has_nothing_selected(cx: &mut TestAppContext) {
+        let dir = crate::tests::scratch("open-selected");
+        let paths = ["a.js", "b.js"].map(|n| dir.join(n));
+        for path in &paths {
+            fs::write(path, "cat(\n  text(\"a\").for(1),\n  text(\"b\").for(1),\n)\n").unwrap();
+        }
+        let (view, cx) = crate::tests::shown(cx, true, |app, cx| app.open(paths[0].clone(), cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("cmd-a");
+        view.update(cx, |o, cx| {
+            assert_eq!(o.many.len(), 2);
+            o.open(paths[1].clone(), cx);
+            assert_eq!((o.sel, o.many.len()), (None, 0));
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("backspace");
+        assert_eq!(view.update(cx, |o, _| o.lines.join("\n")), "cat(\n  text(\"b\").for(1),\n)");
     }
 
     // a project read before the window opens shows in the very first frame,

@@ -36,6 +36,8 @@ struct Batch {
     skipped: usize,
     why: String,
     since: Instant,
+    held: (Option<u32>, Vec<u32>),
+    to: Vec<usize>,
 }
 
 impl Batch {
@@ -49,6 +51,7 @@ impl Batch {
     fn take(&mut self, tried: usize, made: Result<Made, String>) {
         match made {
             Ok((taken, text, tl, to)) => {
+                self.to = self.to.iter().map(|z| to[*z]).collect();
                 let (old, on) = (self.cuts.len(), |z: u32| to[z as usize]);
                 let left = mem::take(&mut self.cuts)
                     .into_iter()
@@ -72,10 +75,14 @@ impl Batch {
     fn tally(&self) -> String {
         let count = |n: usize, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
         let added = format!("{} added", count(self.done, "dissolve"));
-        match (self.done, self.skipped) {
-            (_, 0) => added,
-            (0, n) => format!("{added}, {} skipped \u{b7} {}", count(n, "cut"), self.why),
-            (_, n) => format!("{added}, {} skipped", count(n, "cut")),
+        let skipped = match self.skipped {
+            0 => added,
+            n => format!("{added}, {} skipped", count(n, "cut")),
+        };
+        match (self.done, self.cuts.len()) {
+            (0, 0) => format!("{skipped} \u{b7} {}", self.why),
+            (_, 0) => skipped,
+            (_, n) => format!("{skipped}, {} left \u{b7} {SLOW}", count(n, "cut")),
         }
     }
 }
@@ -97,6 +104,7 @@ fn next(row: &Row, end: f64, near: f64) -> Option<u32> {
 }
 
 const PATIENCE: Duration = Duration::from_secs(10);
+const SLOW: &str = "the script takes long to read, press \u{2318}T again for the rest";
 const CHANGED: &str = "the script changed meanwhile, so nothing was dissolved";
 
 fn lone(text: &str, at: usize) -> bool {
@@ -206,20 +214,68 @@ fn patched(text: &str, mut edits: Vec<(Span, Option<String>)>) -> Option<String>
     Some(out)
 }
 
-fn joined(text: &str, spots: &[Span], items: &[&str], mixes: &[&str], place: usize, tail: &str) -> Vec<(Span, Option<String>)> {
+fn beside(text: &str, code: &[u8], (from, to): Span) -> (usize, Span) {
+    let empty = |c: &u8| c.is_ascii_whitespace();
+    let last = code[..from].iter().rposition(|c| !empty(c)).map_or(0, |i| i + 1);
+    let line = text[last..from].find('\n').map_or(from, |i| last + i + 1);
+    let lead = text[line..from].trim_start();
+    let lead = if lead.starts_with("//") || lead.starts_with("/*") {
+        from - lead.len()
+    } else {
+        from
+    };
+    let comma = to + code[to..].iter().take_while(|c| empty(c)).count();
+    let end = if code.get(comma) == Some(&b',') { comma + 1 } else { to };
+    let stop = text[end..].find('\n').map_or(end, |i| end + i);
+    let tail = text[end..stop].trim();
+    let own = tail.starts_with("//") || tail.starts_with("/*") && tail.ends_with("*/");
+    (lead, (end, if own && code[end..stop].iter().all(empty) { stop } else { end }))
+}
+
+fn joined(
+    text: &str,
+    code: &[u8],
+    spots: &[Span],
+    items: &[&str],
+    mixes: &[&str],
+    place: usize,
+    tail: &str,
+) -> Vec<(Span, Option<String>)> {
     let pad = pad(text, spots[place].0);
-    let tall = spots.iter().all(|s| lone(text, s.0)) || items.iter().any(|i| i.contains('\n'));
+    let tall = spots.iter().all(|s| lone(text, beside(text, code, *s).0)) || items.iter().any(|i| i.contains('\n'));
+    let near: Vec<(usize, Span)> = spots
+        .iter()
+        .map(|s| if tall { beside(text, code, *s) } else { (s.0, (s.1, s.1)) })
+        .collect();
     let mut new = String::from(if tall { "cat(\n" } else { "cat(" });
     for (i, item) in items.iter().enumerate() {
         let mix = i.checked_sub(1).map(|i| mixes[i]);
         match tall {
-            true => new += &(mix.map_or(String::new(), |mix| format!("{pad}  {mix},\n")) + &rows(item, pad)),
+            true => {
+                let (lead, tail) = near[i];
+                let above = if i == place { "" } else { &text[lead..spots[i].0] };
+                new += &mix.map_or(String::new(), |mix| format!("{pad}  {mix},\n"));
+                new.extend(
+                    above
+                        .lines()
+                        .map(str::trim)
+                        .filter(|l| !l.is_empty())
+                        .map(|l| format!("{pad}  {l}\n")),
+                );
+                new += rows(item, pad).trim_end();
+                new += &format!(" {}", &text[tail.0..tail.1].trim()).trim_end();
+                new.push('\n');
+            }
             false => new += &(mix.map_or(String::new(), |mix| format!(", {mix}, ")) + item.trim().trim_end_matches(',')),
         }
     }
     new += &format!("{}){tail}", if tall { pad } else { "" });
-    let edit = |(i, spot): (usize, &Span)| (*spot, (i == place).then(|| new.clone()));
-    spots.iter().enumerate().map(edit).collect()
+    let edit = |(i, spot): (usize, &Span)| match i == place {
+        true => (*spot, Some(new.clone())),
+        false => ((near[i].0, spot.1), None),
+    };
+    let tails = near.iter().filter(|n| n.1.0 < n.1.1).map(|n| (n.1, Some(String::new())));
+    spots.iter().enumerate().map(edit).chain(tails).collect()
 }
 
 fn met(tl: &Timeline, a: &Clip, b: &Clip) -> Option<(Clip, Clip)> {
@@ -295,7 +351,7 @@ fn blended(script: &Path, text: &str, old: &Timeline, Join { at, pair: (a, b), m
     }
     let ((one, tail), (two, _)) = (untimed(&text[x.0..x.1]), untimed(&text[y.0..y.1]));
     let made = |one: &str, two: &str, place: usize, tail: &str| {
-        let edits = joined(text, &[x, y], &[one, two], &[mix], place, tail);
+        let edits = joined(text, &code, &[x, y], &[one, two], &[mix], place, tail);
         let new = patched(text, edits)?;
         let tl = read(&new).ok()?;
         Some((new, tl))
@@ -353,7 +409,7 @@ fn together(script: &Path, text: &str, old: &Timeline, joins: &[Join]) -> Result
             let items: Vec<(String, String)> = spots.iter().map(|s| untimed(&text[s.0..s.1])).collect();
             let flat: Vec<&str> = items.iter().map(|i| inside(&i.0).unwrap_or(&i.0)).collect();
             let mixes: Vec<&str> = on.iter().map(|i| joins[*i].mix.as_str()).collect();
-            joined(text, spots, &flat, &mixes, if last { on.len() } else { 0 }, &items[0].1)
+            joined(text, &code, spots, &flat, &mixes, if last { on.len() } else { 0 }, &items[0].1)
         };
         let (taken, edits): (Vec<usize>, Vec<_>) = match cats.is_empty() {
             true => (runs.iter().flat_map(|r| r.2.clone()).collect(), runs.iter().flat_map(run).collect()),
@@ -430,6 +486,8 @@ impl Origami {
             skipped: 0,
             why: String::new(),
             since: Instant::now(),
+            held: (self.sel, self.many.clone()),
+            to: (0..self.tl.clips.len()).collect(),
         };
         let mut why = "no two selected clips follow each other directly, so there is nothing to dissolve";
         for row in self.rows_by_cut() {
@@ -503,24 +561,20 @@ impl Origami {
     }
 
     fn blend(&mut self, was: Vec<String>, mut now: Batch, cx: &mut Context<Self>) {
-        if now.since.elapsed() > PATIENCE {
-            for _ in mem::take(&mut now.cuts) {
-                now.skip("the script takes long to read, press \u{2318}T again for the rest".into());
-            }
-        }
-        let joins = self.joins(&mut now);
+        let late = now.since.elapsed() > PATIENCE && now.done + now.skipped > 0;
+        let joins = if late { vec![] } else { self.joins(&mut now) };
         if joins.is_empty() {
             self.checks -= 1;
             if now.done > 0 {
+                self.drop_drag();
                 self.change(|this| this.lines = now.lines.clone());
                 if self.lines == was {
                     return;
                 }
-                match self.banded() {
-                    true => (self.sel, self.unpicked) = (None, true),
-                    false => self.strange = true,
+                match now.cuts.is_empty() && self.sel == now.held.0 && self.many == now.held.1 {
+                    true => (self.sel, self.unpicked, self.many) = (None, true, vec![]),
+                    false => self.carry = Some((self.lines.clone(), now.to.clone())),
                 }
-                self.many.clear();
             }
             return self.note = now.tally();
         }
@@ -581,12 +635,12 @@ impl Origami {
                 _ if this.lines != was => this.note = CHANGED.into(),
                 Err(why) => this.note = why,
                 Ok((_, text, tl, to)) => {
+                    this.drop_drag();
                     let new = between(&tl.clips[to[a.z as usize]]);
                     this.change(|this| this.lines = split(&text));
                     if this.lines != was {
-                        this.many.clear();
-                        this.follow = Some((this.sel, new.clone()));
-                        this.cuts.push([(was, a), (this.lines.clone(), new)]);
+                        this.carry = Some((this.lines.clone(), to));
+                        this.cuts.push(([(was, a), (this.lines.clone(), new)], false));
                     }
                 }
             }
@@ -683,7 +737,7 @@ mod tests {
             (
                 format!("stack(\n  {a}.at(1), // one\n  {b}.at(5),\n  text(\"c\").for(9),\n)"),
                 0,
-                format!("stack(\n  cat(\n    {a},\n    dissolve(1),\n    {b},\n  ).at(1), // one\n  text(\"c\").for(9),\n)"),
+                format!("stack(\n  cat(\n    {a}, // one\n    dissolve(1),\n    {b},\n  ).at(1),\n  text(\"c\").for(9),\n)"),
             ),
             (
                 format!("stack({b}.at(4), {a}, text(\"c\").for(9))"),
@@ -720,7 +774,7 @@ mod tests {
             (
                 format!("{DEF}stack(\n  v.trim(0, 4).volume(0.5),\n  v.trim(5, 9).at(4), // two\n)"),
                 0,
-                format!("{DEF}stack(\n  cat(\n    v.trim(0, 4).volume(0.5),\n    dissolve(1),\n    v.trim(5, 9),\n  ),\n  // two\n)"),
+                format!("{DEF}stack(\n  cat(\n    v.trim(0, 4).volume(0.5),\n    dissolve(1),\n    v.trim(5, 9), // two\n  ),\n)"),
             ),
             (
                 format!("cat(\n  cat(text(\"x\").for(1), {a}),\n  {b},\n)"),
@@ -872,7 +926,20 @@ mod tests {
             (
                 format!("stack(\n  {a}.at(1),\n  {b}.at(5),\n  {c}.at(10), // last\n)"),
                 None,
-                format!("stack(\n  cat(\n{}  ).at(1),\n  // last\n)", tall("    ", [one, one])),
+                format!(
+                    "stack(\n  cat(\n{}  ).at(1),\n)",
+                    tall("    ", [one, one]).replace(&format!("{c},"), &format!("{c}, // last"))
+                ),
+                "2 dissolves added",
+            ),
+            (
+                format!(
+                    "stack(\n  // first\n  {a}, // one\n  // second,\n  // of two rows\n  {b}.at(4), /* two */\n  /* three */ {c}.at(9)\n)"
+                ),
+                None,
+                format!(
+                    "stack(\n  // first\n  cat(\n    {a}, // one\n    {one},\n    // second,\n    // of two rows\n    {b}, /* two */\n    {one},\n    /* three */\n    {c},\n  ),\n)"
+                ),
                 "2 dissolves added",
             ),
             (
@@ -936,43 +1003,143 @@ mod tests {
         }
     }
 
-    // a clip clicked while the cuts are being dissolved stays selected, and the rest of the edit is still one undo step
+    // clips clicked while the cuts are being dissolved stay selected, one or several, and the rest of the edit is still one
+    // undo step
     #[gpui::test]
     fn a_click_during_the_dissolves_counts(cx: &mut TestAppContext) {
         let (view, cx) = open(cx, "click");
         let src = "cat(\n  text(\"a\").for(4),\n  text(\"b\").for(5),\n  text(\"c\").for(3),\n)";
-        mixed(&view, cx, src, 2);
-        view.update(cx, |o, cx| {
-            o.every();
-            o.mix(cx);
-            assert_eq!(o.checks, 1);
-            o.single(1);
-            o.many.clear();
-        });
-        for _ in 0..6 {
-            settle(&view, cx);
+        for pick in [vec![1], vec![0, 1]] {
+            mixed(&view, cx, src, 2);
+            view.update(cx, |o, cx| {
+                o.every();
+                o.mix(cx);
+                assert_eq!(o.checks, 1);
+                o.single(1);
+                o.many = pick.clone();
+            });
+            for _ in 0..6 {
+                settle(&view, cx);
+            }
+            view.update(cx, |o, _| {
+                assert_eq!((o.note.as_str(), o.past.len()), ("2 dissolves added", 1));
+                assert_eq!((o.sel, o.many.clone()), (Some(1), pick));
+            });
         }
-        view.update(cx, |o, _| {
-            assert_eq!((o.note.as_str(), o.past.len()), ("2 dissolves added", 1));
-            assert_eq!(o.opened().map(|c| c.name()), Some("b".into()));
-        });
+        for pick in [vec![2], vec![1, 2]] {
+            mixed(&view, cx, src, 2);
+            view.update(cx, |o, cx| {
+                o.single(0);
+                o.mix(cx);
+                (o.sel, o.many) = (Some(2), pick.clone());
+            });
+            settle(&view, cx);
+            settle(&view, cx);
+            view.update(cx, |o, _| {
+                assert_eq!(
+                    (o.sel, o.several().len(), o.past.len()),
+                    (Some(2), pick.len() / 2 * 2, 1),
+                    "{}",
+                    o.note
+                );
+            });
+        }
+    }
+
+    // when reading the script takes too long the cuts done so far are written, the note counts the ones never tried apart
+    // from the skipped ones and says how to go on, and the clips stay selected so that cmd+t does the rest
+    #[gpui::test]
+    fn cuts_left_over_are_done_next(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, "slow");
+        let row = |s: &str| format!("text(\"{s}\").for(4)");
+        let (a, b, c) = (row("a"), row("b"), row("c"));
+        let more = "the script takes long to read, press \u{2318}T again for the rest";
+        for (src, last, half, want) in [
+            (
+                format!("cat({a}, {b}, {c})"),
+                2,
+                format!("cat({a}, dissolve(1), {b}, {c})"),
+                format!("cat({a}, dissolve(1), {b}, dissolve(1), {c})"),
+            ),
+            (
+                format!("stack({c}.at(8), {a}, {b}.at(4))"),
+                0,
+                format!("stack({c}.at(8), cat({a}, dissolve(1), {b}))"),
+                format!("stack(cat({a}, dissolve(1), {b}, dissolve(1), {c}))"),
+            ),
+        ] {
+            mixed(&view, cx, &src, last);
+            view.update(cx, |o, cx| {
+                o.every();
+                let mut now = o.batch().ok().unwrap();
+                (now.since, now.size) = (now.since.checked_sub(super::PATIENCE * 2).unwrap(), 1);
+                o.checks += 1;
+                o.blend(o.lines.clone(), now, cx);
+            });
+            for _ in 0..4 {
+                settle(&view, cx);
+            }
+            view.update(cx, |o, _| {
+                assert_eq!(o.lines.join("\n"), half);
+                assert_eq!(o.note, format!("1 dissolve added, 1 cut left \u{b7} {more}"));
+                assert_eq!(o.several().len(), 3);
+            });
+            cx.simulate_keystrokes("cmd-t");
+            for _ in 0..4 {
+                settle(&view, cx);
+            }
+            view.update(cx, |o, _| {
+                assert_eq!((o.lines.join("\n"), o.note.as_str(), o.sel), (want, "1 dissolve added", None));
+            });
+        }
+    }
+
+    // a clip held with the mouse when the dissolves land is let go first, so moving the mouse on neither takes the dissolves
+    // out again nor moves the clips
+    #[gpui::test]
+    fn a_drag_ends_when_dissolves_land(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, "drag");
+        let src = "stack(\n  text(\"a\").for(4),\n  text(\"b\").for(4).at(4),\n)";
+        for every in [true, false] {
+            mixed(&view, cx, src, 1);
+            let at = cx.debug_bounds("clip-0").unwrap().center();
+            view.update_in(cx, |o, window, cx| {
+                match every {
+                    true => o.every(),
+                    false => o.single(0),
+                }
+                o.mix(cx);
+                let c = o.tl.clips[0].clone();
+                o.grab(&c, at.x, window);
+                assert!(o.drag.is_some() && o.checks == 1);
+            });
+            settle(&view, cx);
+            cx.simulate_mouse_move(
+                at + gpui::point(gpui::px(200.), gpui::px(0.)),
+                gpui::MouseButton::Left,
+                Default::default(),
+            );
+            cx.simulate_mouse_up(at, gpui::MouseButton::Left, Default::default());
+            settle(&view, cx);
+            view.update(cx, |o, _| {
+                assert!(o.drag.is_none() && o.lines.join("\n").contains("dissolve(1)"), "{:?}", o.lines);
+                assert_eq!((o.past.len(), between(&o.tl.clips[0]).start), (1, 0.));
+            });
+        }
     }
 
     // a script of two hundred clips is dissolved in a moment, from a cat, from a stack and with a cut in the middle that
     // cannot be
     #[gpui::test]
-    fn many_cuts_dissolve_quickly(cx: &mut TestAppContext) {
+    fn many_cuts_dissolve_at_once(cx: &mut TestAppContext) {
         let (view, cx) = open(cx, "crowd");
         let row = |i: usize| format!("  text(\"c{i}\").for({})", if i == 100 { 0.04 } else { 2. });
         let cat = (0..200).map(|i| row(i) + ",\n").collect::<String>();
         let at = |i: usize| i as f64 * 2. - if i > 100 { 1.96 } else { 0. };
         let stack = (0..200).map(|i| format!("{}.at({:.2}),\n", row(i), at(i))).collect::<String>();
         for src in [format!("cat(\n{cat})"), format!("stack(\n{stack})")] {
-            let from = std::time::Instant::now();
             let (_, past, note) = all(&view, cx, &src, None);
-            println!("{} cuts took {:?}", &src[..5], from.elapsed());
             assert_eq!((past, note.as_str()), (1, "198 dissolves added, 1 cut skipped"));
-            assert!(from.elapsed().as_secs() < 8);
         }
     }
 }

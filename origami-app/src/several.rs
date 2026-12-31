@@ -70,7 +70,7 @@ impl Origami {
 
     pub fn repick(&mut self) {
         self.strange |= self.stale.take().is_some() && self.behind();
-        self.laid = None;
+        (self.laid, self.lent) = (None, false);
     }
 
     pub fn single(&mut self, z: u32) {
