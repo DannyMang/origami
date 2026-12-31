@@ -378,6 +378,11 @@ mod tests {
                 format!("stack(\n  {},\n  {},\n  {T},\n  {music},\n)", c(2, ".at(0)"), c(3, ".at(4)")),
             ),
             (
+                format!("stack(\n  {a},\n  {b},\n  {},\n)", c(3, ".at(3.5)")),
+                1,
+                format!("stack(\n  {a},\n  {},\n)", c(3, ".at(3.5)")),
+            ),
+            (
                 format!("stack({a}, {b}, {d}, {T})"),
                 1,
                 format!("stack({a}, {}, {T})", c(3, ".at(4)")),
