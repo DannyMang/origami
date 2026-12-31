@@ -861,7 +861,7 @@ mod tests {
         let (view, cx) = crate::tests::window(cx, "clip-rift", "color(\"#000\").for(1)");
         view.update(cx, |o, cx| {
             (o.rifts, o.clash, o.copied) = (vec![(0, 1, 0)], true, vec![(0., "text(\"a\")".into())]);
-            let adds: [fn(&mut Origami, &mut Context<Origami>); 2] = [Origami::lay, |o, _| o.land(&["a.srt"], 0., &[])];
+            let adds: [fn(&mut Origami, &mut Context<Origami>); 2] = [Origami::lay, |o, _| o.land(&["a.srt"], None, 0., &[])];
             for add in adds {
                 o.note.clear();
                 add(o, cx);

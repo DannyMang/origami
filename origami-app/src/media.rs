@@ -577,7 +577,7 @@ impl Origami {
                 let path = self.shown().nth(at).map(|i| i.path.clone()).filter(|_| !again);
                 match path {
                     Some(path) if self.copied(&path).is_some() => self.note = "that file is still being copied".into(),
-                    Some(path) => self.act(Act::Put(path), cx),
+                    Some(path) => self.act(Act::Put(path, None), cx),
                     None => {}
                 }
                 return true;
@@ -652,7 +652,7 @@ impl Origami {
         let path = i.path.clone();
         let (near, shown) = (facts.clone(), i.path.file_name().unwrap_or_default().to_string_lossy().to_string());
         row.cursor_pointer()
-            .on_drag(Carry(i.path.clone()), move |_, at, _, cx| cx.new(|_| Chip(shown.clone(), at)))
+            .on_drag(Carry(i.path.clone(), None), move |_, at, _, cx| cx.new(|_| Chip(shown.clone(), at)))
             .on_hover(cx.listener(move |this, on: &bool, window, _| {
                 let top = f32::from(window.mouse_position().y) - 15.;
                 this.nears(Facts { top, ..near.clone() }, *on)

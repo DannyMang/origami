@@ -244,7 +244,7 @@ impl Origami {
             return cx.notify();
         }
         let bare = !(key.modifiers.platform || key.modifiers.alt || save);
-        if bare && !self.full && !self.field() && self.riffle(&k, e.is_held, cx) {
+        if bare && !self.full && !self.field() && (self.drive(&k, e.is_held, cx) || self.riffle(&k, e.is_held, cx)) {
             return cx.notify();
         }
         if k == "escape" && (self.media.open || self.adjust) && self.prefs.panel {

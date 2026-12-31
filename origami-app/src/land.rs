@@ -1,5 +1,6 @@
 use crate::{
     Origami,
+    clip::short,
     complete::DEFS,
     keys::stamp,
     mouse::down,
@@ -20,7 +21,9 @@ const RESERVED: &str = "await break case catch class const continue debugger def
 false finally for function if implements import in instanceof interface let new null package private protected public return \
 static super switch this throw true try typeof undefined var void while with yield arguments";
 
-pub struct Carry(pub PathBuf);
+pub type Part = Option<(f64, Option<f64>)>;
+
+pub struct Carry(pub PathBuf, pub Part);
 
 pub struct Chip(pub String, pub Point<Pixels>);
 
@@ -78,8 +81,24 @@ pub fn call(p: &Path, kind: &str, dir: &Path, secs: f64) -> String {
     if kind == "image" { format!("{call}.for({secs})") } else { call }
 }
 
+fn cut(call: String, part: Part) -> String {
+    match part {
+        Some((a, Some(b))) => format!("{call}.trim({}, {})", short(a), short(b)),
+        Some((a, None)) => format!("{call}.trim({})", short(a)),
+        None => call,
+    }
+}
+
 impl Origami {
-    pub fn hover(&mut self, paths: &[PathBuf], dock: Bounds<Pixels>, at: Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
+    pub fn hover(
+        &mut self,
+        paths: &[PathBuf],
+        part: Part,
+        dock: Bounds<Pixels>,
+        at: Point<Pixels>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         let over = dock.contains(&at) && !self.motion && !self.web && !self.posed();
         let empty = self.tl.clips.is_empty();
         let t = if empty { 0. } else { self.at(at.x, window).max(0.) };
@@ -89,7 +108,7 @@ impl Origami {
             .into_iter()
             .min_by(|a, b| (a - t).abs().total_cmp(&(b - t).abs()))
             .filter(|e| (e - t).abs() < reach && self.prefs.snap && !window.modifiers().platform);
-        self.approach(paths, over.then_some(near.unwrap_or(t)), cx);
+        self.approach(paths, part, over.then_some(near.unwrap_or(t)), cx);
     }
 
     pub fn tail(&self) -> f64 {
@@ -97,46 +116,46 @@ impl Origami {
         if ended { self.tl.duration } else { self.t }
     }
 
-    pub fn insert(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
+    pub fn insert(&mut self, paths: &[PathBuf], part: Part, cx: &mut Context<Self>) {
         if self.posed() {
             return;
         }
         self.landing = Some((self.tail(), true));
-        self.alight(paths, cx);
+        self.alight(paths, part, cx);
     }
 
     pub fn adding(&self) -> bool {
         self.media.adding && !self.falling.is_empty()
     }
 
-    pub fn put_down(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+    pub fn put_down(&mut self, path: PathBuf, part: Part, cx: &mut Context<Self>) {
         let t = self.tail();
         let ends = self.tl.clips.iter().map(|c| c.end);
         let near = ends.filter(|e| (0. ..1. / self.fps()).contains(&(t - e))).reduce(f64::max);
         (self.landing, self.arrivals, self.player) = (Some((near.unwrap_or(t), true)), Default::default(), None);
-        self.alight(&[path], cx);
+        self.alight(&[path], part, cx);
         self.media.adding = true;
     }
 
-    pub fn alight(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
+    pub fn alight(&mut self, paths: &[PathBuf], part: Part, cx: &mut Context<Self>) {
         let Some((t, ..)) = self.landing.take() else { return };
         self.media.adding = false;
         cx.notify();
         let (known, clips) = mem::take(&mut self.arrivals);
-        if known == paths && !clips.is_empty() {
-            return self.land(paths, t, &clips);
+        if known.0 == paths && known.1 == part && !clips.is_empty() {
+            return self.land(paths, part, t, &clips);
         }
         self.note = "reading what was dropped".into();
-        let (script, paths) = (self.script.clone(), paths.to_vec());
-        self.falling.push(paths.clone());
-        let work = cx.background_executor().spawn(self.lineup(&paths));
+        let (script, load) = (self.script.clone(), (paths.to_vec(), part));
+        self.falling.push(load.clone());
+        let work = cx.background_executor().spawn(self.lineup(paths, part));
         cx.spawn(async move |this, cx| {
             let (good, clips, bad) = work.await;
-            while this.read_with(cx, |this, _| !this.rifts.is_empty() && this.falling.contains(&paths))? {
+            while this.read_with(cx, |this, _| !this.rifts.is_empty() && this.falling.contains(&load))? {
                 cx.background_executor().timer(Duration::from_millis(100)).await;
             }
             this.update(cx, |this, cx| {
-                let Some(i) = this.falling.iter().position(|f| this.script == script && *f == paths) else {
+                let Some(i) = this.falling.iter().position(|f| this.script == script && *f == load) else {
                     return;
                 };
                 this.falling.remove(i);
@@ -144,7 +163,7 @@ impl Origami {
                 let old = this.lines.clone();
                 this.note.clear();
                 if !good.is_empty() {
-                    this.land(&good, t, &clips);
+                    this.land(&good, part, t, &clips);
                     this.follow(&old);
                     let long = clips.iter().map(|c| c.end).fold(0., f64::max);
                     let next = down(t, 1e3) + long;
@@ -162,9 +181,9 @@ impl Origami {
         .detach();
     }
 
-    fn lineup(&self, paths: &[PathBuf]) -> impl Future<Output = (Vec<PathBuf>, Vec<Clip>, Vec<String>)> + use<> {
+    fn lineup(&self, paths: &[PathBuf], part: Part) -> impl Future<Output = (Vec<PathBuf>, Vec<Clip>, Vec<String>)> + use<> {
         let (script, dir, secs) = (self.script.clone(), self.script.parent().unwrap_or(Path::new("")), self.prefs.text);
-        let line = |p: &PathBuf| kind(p).map(|k| call(&self.local(p, dir), k, dir, secs));
+        let line = |p: &PathBuf| kind(p).map(|k| cut(call(&self.local(p, dir), k, dir, secs), part));
         let files: Vec<_> = paths.iter().map(|p| (p.clone(), line(p))).collect();
         async move {
             let peek = |files: &[(PathBuf, Option<String>)]| {
@@ -191,18 +210,18 @@ impl Origami {
         }
     }
 
-    pub fn approach(&mut self, paths: &[PathBuf], t: Option<f64>, cx: &mut Context<Self>) {
+    pub fn approach(&mut self, paths: &[PathBuf], part: Part, t: Option<f64>, cx: &mut Context<Self>) {
         let landing = t.map(|t| (t, paths.iter().any(|p| kind(p).is_some())));
         if landing != self.landing {
             self.landing = landing;
             cx.notify();
         }
-        if self.arrivals.0 == paths {
+        if self.arrivals.0.0 == paths && self.arrivals.0.1 == part {
             return;
         }
-        self.arrivals = (paths.to_vec(), vec![]);
-        let want = paths.to_vec();
-        Self::job(cx, self.lineup(paths), move |this, (_, clips, bad), cx| {
+        let want = (paths.to_vec(), part);
+        self.arrivals = (want.clone(), vec![]);
+        Self::job(cx, self.lineup(paths, part), move |this, (_, clips, bad), cx| {
             if this.arrivals.0 == want && bad.is_empty() {
                 this.arrivals.1 = clips;
                 cx.notify();
@@ -233,7 +252,7 @@ impl Origami {
             .child(chip.child(name).child(div().text_color(rgb(MUTED)).child(stamp(c.end - c.start))))
     }
 
-    pub fn land(&mut self, paths: &[impl AsRef<Path>], t: f64, clips: &[Clip]) {
+    pub fn land(&mut self, paths: &[impl AsRef<Path>], part: Part, t: f64, clips: &[Clip]) {
         if self.locked() {
             return;
         }
@@ -253,7 +272,7 @@ impl Origami {
                         _ => runs[(*kind == "sound") as usize].next(),
                     };
                     let t = down(t + next.map_or(0., |c| c.start), 1e3);
-                    let (name, call) = (named(p, kind, &this.lines), call(p, kind, &dir, secs));
+                    let (name, call) = (named(p, kind, &this.lines), cut(call(p, kind, &dir, secs), part));
                     row = added(&mut this.lines, &name, &call, t);
                     made.push((name, call, t));
                 }
@@ -319,7 +338,7 @@ mod tests {
             crate::tests::settle(&view, cx);
             view.update(cx, |o, cx| {
                 o.t = t;
-                o.insert(&[dir.join("shot.mp4")], cx)
+                o.insert(&[dir.join("shot.mp4")], None, cx)
             });
             crate::tests::settle(&view, cx);
             view.update(cx, |o, _| assert!(o.lines.iter().any(|l| l == want), "{t}: {:?}", o.lines));
@@ -342,11 +361,11 @@ mod tests {
             );
             for (from, by, want) in [(0., 5., 0.), (20., -6., 20.), (60., -5., 60.), (40., 5., 40. + 5. * per)] {
                 let at = point(px(lead + (from / per) as f32 + by as f32), px(0.));
-                o.hover(&[PathBuf::from("a.mp4")], dock, at, window, cx);
+                o.hover(&[PathBuf::from("a.mp4")], None, dock, at, window, cx);
                 let t = o.landing.unwrap().0;
                 assert!((t - want).abs() < per / 10., "{from} {by}: {t}");
                 o.prefs.snap = false;
-                o.hover(&[PathBuf::from("a.mp4")], dock, at, window, cx);
+                o.hover(&[PathBuf::from("a.mp4")], None, dock, at, window, cx);
                 let t = o.landing.unwrap().0;
                 assert!((t - from - by * per).abs() < per / 10., "{from} {by}: {t}");
                 o.prefs.snap = true;
@@ -380,9 +399,9 @@ mod tests {
         ];
         view.update(cx, |o, cx| {
             (o.script, o.prefs.text) = (script.clone(), 1.5);
-            o.approach(&files[4..], Some(0.5), cx);
+            o.approach(&files[4..], None, Some(0.5), cx);
             assert_eq!(o.landing, Some((0.5, false)));
-            o.approach(&files, Some(1.25), cx);
+            o.approach(&files, None, Some(1.25), cx);
         });
         cx.run_until_parked();
         let held = view.update(cx, |o, _| {
@@ -391,7 +410,7 @@ mod tests {
         });
         let (two, one) = (Some((0., 2.)), Some((0., 1.)));
         assert_eq!(held, (Some((1.25, true)), two, two, Some((2., 1.5)), one));
-        view.update(cx, |o, cx| o.alight(&files, cx));
+        view.update(cx, |o, cx| o.alight(&files, None, cx));
         let lines = view.update(cx, |o, _| o.lines.clone());
         let logo = format!(
             "const logo = image({}).for(1.5)",
@@ -437,7 +456,7 @@ mod tests {
         let adds: [Add; 7] = [
             |o, file, cx| {
                 o.landing = Some((0.5, true));
-                o.alight(&[file.to_path_buf()], cx);
+                o.alight(&[file.to_path_buf()], None, cx);
             },
             |o, _, cx| {
                 o.copied = vec![(0., "text(\"new\").for(1)".into())];
@@ -500,7 +519,7 @@ mod tests {
         let files = ["b.mp4", "x.wav", "a.mp4", "y.wav", "c.mp4"].map(|n| dir.join(n));
         view.update(cx, |o, cx| {
             (o.script, o.landing) = (script.clone(), Some((1.254, true)));
-            o.alight(&files, cx);
+            o.alight(&files, None, cx);
         });
         cx.run_until_parked();
         let tl = origami_lang::eval(&script, false, origami_engine::footprint).unwrap();
@@ -543,7 +562,7 @@ mod tests {
         ] {
             view.update(cx, |o, cx| {
                 o.landing = Some((0., true));
-                o.alight(&[from.join("a.mp4")], cx);
+                o.alight(&[from.join("a.mp4")], None, cx);
             });
             cx.run_until_parked();
             view.update(cx, |o, _| assert!(o.lines.contains(&call), "{:?}", o.lines));
@@ -572,7 +591,7 @@ mod tests {
     fn drop(view: &gpui::Entity<Origami>, cx: &mut gpui::VisualTestContext, files: &[PathBuf]) {
         view.update(cx, |o, cx| {
             o.landing = Some((1., true));
-            o.alight(files, cx);
+            o.alight(files, None, cx);
         });
     }
 
@@ -744,9 +763,9 @@ mod tests {
         });
         drop(&view, cx, &[a]);
         let next = [b];
-        view.update(cx, |o, cx| o.approach(&next, Some(3.), cx));
+        view.update(cx, |o, cx| o.approach(&next, None, Some(3.), cx));
         cx.run_until_parked();
-        view.update(cx, |o, cx| o.alight(&next, cx));
+        view.update(cx, |o, cx| o.alight(&next, None, cx));
         cx.run_until_parked();
         view.update(cx, |o, _| {
             let all = o.lines.join("\n");

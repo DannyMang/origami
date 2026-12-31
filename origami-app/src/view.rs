@@ -853,14 +853,15 @@ impl Origami {
                     )
                     .on_drag_move(cx.listener(|this, e: &DragMoveEvent<ExternalPaths>, window, cx| {
                         let paths = e.drag(cx).paths().to_vec();
-                        this.hover(&paths, e.bounds, e.event.position, window, cx);
+                        this.hover(&paths, None, e.bounds, e.event.position, window, cx);
                     }))
                     .on_drag_move(cx.listener(|this, e: &DragMoveEvent<Carry>, window, cx| {
-                        let paths = [e.drag(cx).0.clone()];
-                        this.hover(&paths, e.bounds, e.event.position, window, cx);
+                        let Carry(path, part) = e.drag(cx);
+                        let (paths, part) = ([path.clone()], *part);
+                        this.hover(&paths, part, e.bounds, e.event.position, window, cx);
                     }))
-                    .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.alight(paths.paths(), cx)))
-                    .on_drop(cx.listener(|this, held: &Carry, _, cx| this.alight(std::slice::from_ref(&held.0), cx)))
+                    .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.alight(paths.paths(), None, cx)))
+                    .on_drop(cx.listener(|this, held: &Carry, _, cx| this.alight(std::slice::from_ref(&held.0), held.1, cx)))
                     .children(body),
             )
             .child(self.grip(false, cx))
@@ -1654,8 +1655,8 @@ impl Render for Origami {
                     }
                 }),
             )
-            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.insert(paths.paths(), cx)))
-            .on_drop(cx.listener(|this, held: &Carry, _, cx| this.insert(std::slice::from_ref(&held.0), cx)))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.insert(paths.paths(), None, cx)))
+            .on_drop(cx.listener(|this, held: &Carry, _, cx| this.insert(std::slice::from_ref(&held.0), held.1, cx)))
             .when((self.pen || self.trace.is_some() || self.oblong.is_some()) && !self.full, |d| {
                 d.cursor_crosshair()
             })
