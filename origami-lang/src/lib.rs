@@ -1195,7 +1195,11 @@ pub fn vet(font: &str, face: u32, text: String, lined: bool) -> bool {
         _ => {}
     }
     let mut cmd = Command::new(env::current_exe().unwrap_or_default());
-    let fine = tool::weighed(cmd.arg(FACE).arg(&clip), Some(1 << 29)).is_ok_and(|o| o.status.success());
+    let ran = tool::weighed(cmd.arg(FACE).arg(&clip), Some(1 << 29));
+    if ran.as_ref().is_err_and(|e| e.raw_os_error().is_some()) {
+        return false;
+    }
+    let fine = ran.is_ok_and(|o| o.status.success());
     let mut vetted = vetted();
     match vetted.entry(key).or_insert_with(|| Some(BTreeSet::new())) {
         Some(passed) if fine => {

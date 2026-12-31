@@ -118,8 +118,7 @@ fn mapped(cmap: Option<cmap::Table>, asked: &BTreeSet<char>, glyphs: u16) -> Opt
 fn few(mut data: Vec<u8>, at: u32, asked: &BTreeSet<char>, lined: bool) -> Option<Type> {
     let face = Face::parse(&data, at).ok()?;
     let map = mapped(face.tables().cmap, asked, face.number_of_glyphs())?;
-    let used: Vec<u16> = map.values().map(|g| *g as u16).chain([0]).collect();
-    let edges = lined.then(|| Arc::new(edges(&face, used.iter().copied())));
+    let edges = lined.then(|| Arc::new(edges(&face, map.values().map(|g| *g as u16).chain([0]))));
     let from = if data.starts_with(b"ttcf") {
         let row = 12 + 4 * at as usize;
         u32::from_be_bytes(data[row..row + 4].try_into().unwrap()) as usize
@@ -140,10 +139,7 @@ fn few(mut data: Vec<u8>, at: u32, asked: &BTreeSet<char>, lined: bool) -> Optio
         load_substitutions: false,
         ..Default::default()
     };
-    let font = Font::from_bytes(data, settings).ok()?;
-    let sizes = used.iter().map(|g| font.metrics_indexed(*g, 1.));
-    let fits = sizes.map(|m| m.width.max(m.height)).all(|n| n <= 64);
-    fits.then(|| (Arc::new(font), edges))
+    Some((Arc::new(Font::from_bytes(data, settings).ok()?), edges))
 }
 
 fn face(path: &str, at: u32, text: &str, lined: bool) -> Option<Type> {
@@ -181,9 +177,8 @@ fn found(path: &str, at: u32, text: &str, lined: bool, plain: &str) -> Option<Ty
     asked.extend(text.chars());
     let load = |p: &str, at| few(fs::read(p).ok()?, at, &asked, lined || had);
     let vetted = id.filter(|_| origami_lang::vet(path, at, asked.iter().collect(), lined || had));
-    let mut fonts = FONTS.lock().unwrap();
     let font = vetted.and_then(|_| load(path, at)).or_else(|| load(plain, 0))?;
-    fonts.put(id, (font.clone(), asked, HashMap::new()));
+    FONTS.lock().unwrap().put(id, (font.clone(), asked, HashMap::new()));
     Some(font)
 }
 
@@ -357,6 +352,9 @@ fn laid(
             from = cut;
         }
         layout.append(&fonts, &TextStyle::with_user_data(&c.src[from..b], size as f32, f, from));
+    }
+    if layout.glyphs().iter().map(|g| g.width as u64 * g.height as u64).sum::<u64>() > 1 << 28 {
+        return (vec![], 0, 0);
     }
     let rows: Vec<(usize, usize)> = layout.lines().into_iter().flatten().map(|l| (l.glyph_start, l.glyph_end)).collect();
     let (mut pen, mut xs) = (0f32, vec![]);

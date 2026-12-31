@@ -112,8 +112,7 @@ stack(cat(t, rect(300, 80, { radius: 9 }).for(1).loop(2)), tag, line(0, 0, 1, 1)
     let _ = fs::remove_dir_all(&dir);
 }
 
-// a font that would take endless memory to draw is replaced by the plain font, also when its path starts in the system folder,
-// and so is one with giant letters; a normal font is used, and origami stays small
+// fonts made to use up memory, by nesting or with giant letters, are not drawn, and a normal font is
 #[test]
 fn crafted_fonts_stay_out() {
     let dir = env::temp_dir().join(format!("origami-engine-font-{}", process::id()));
@@ -122,12 +121,16 @@ fn crafted_fonts_stay_out() {
     fs::write(dir.join("deep.ttf"), deep()).unwrap();
     fs::copy("/System/Library/Fonts/Supplemental/Arial.ttf", dir.join("good.ttf")).unwrap();
     let mut tall = fs::read(dir.join("good.ttf")).unwrap();
-    let row = (12..).step_by(16).find(|r| &tall[*r..*r + 4] == b"head").unwrap();
-    let head = u32::from_be_bytes(tall[row + 8..row + 12].try_into().unwrap()) as usize;
-    tall[head + 18..head + 20].copy_from_slice(&[0, 16]);
+    let mut patch = |tag: &[u8], at: usize, to: &[u8]| {
+        let row = (12..).step_by(16).find(|r| &tall[*r..*r + 4] == tag).unwrap();
+        let from = at + u32::from_be_bytes(tall[row + 8..row + 12].try_into().unwrap()) as usize;
+        tall[from..from + to.len()].copy_from_slice(to);
+    };
+    patch(b"head", 18, &[0, 16]);
+    patch(b"hhea", 4, &[0, 1, 0, 0, 0, 0]);
     fs::write(dir.join("tall.ttf"), tall).unwrap();
-    let frame = |font: &str, more: &str| {
-        let src = format!("settings({{ size: [64, 36] }})\ntext('Ag\\0', {{ font: '{font}', size: 30{more} }}).for(1)");
+    let frame = |text: &str, font: &str, more: &str| {
+        let src = format!("settings({{ size: [64, 36] }})\ntext('{text}', {{ font: '{font}'{more} }}).for(1)");
         fs::write(dir.join("edit.js"), src).unwrap();
         let out = Command::new("/usr/bin/time")
             .arg("-l")
@@ -146,10 +149,11 @@ fn crafted_fonts_stay_out() {
     };
     let round = format!("/System/Library/Fonts/../../..{}/deep.ttf", dir.canonicalize().unwrap().display());
     for more in ["", ", outline: '#f00', outlineWidth: 4"] {
-        let plain = frame("deep.ttf", more);
-        assert_ne!(plain, frame("good.ttf", more));
-        assert_eq!(plain, frame("tall.ttf", more));
-        assert_eq!(plain, frame(&round, more));
+        let small = |font| frame("Ag\\0", font, &format!(", size: 30{more}"));
+        let plain = small("deep.ttf");
+        assert_ne!(plain, small("good.ttf"));
+        assert_eq!(plain, small(&round));
+        frame("|", "tall.ttf", &format!(", size: 600{more}"));
     }
     let _ = fs::remove_dir_all(&dir);
 }
