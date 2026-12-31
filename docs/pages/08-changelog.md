@@ -6,6 +6,8 @@ What changed in each version of Origami. The launch screen shows the version you
 
 ### Dec 30
 
+- The player of a video or sound in Assets can mark a part of the file: press i and o, or drag the ends of the bar, and Enter, Add this part or dragging the picture puts only that part on the timeline. While the player is open, space, the arrows and Enter act on it. Before, they acted on the timeline, and a file could only be added whole. See [Assets](editor.html#assets).
+- An Export button at the top right of the window opens the Export dialog, as cmd+shift+e does. A long project name is cut short in a narrow window, so the buttons beside it stay in view.
 - A comment inside the options of a clip, such as `size: 40, // big`, no longer gets in the way of the Motion tab. Before, a value changed there could be written into the comment, where it did nothing, or written a second time.
 - Rectangles can be drawn in the picture: press r, or pick rectangle in the + menu, and drag from one corner to the other. See [Rectangle tool](editor.html#rectangle-tool). The + menu also shows the keys for text and rectangle.
 - A shape drawn with the ✎ keeps the points you click as straight corners. Before, it was rounded through them. Shapes already in a project look as they did, and `curve: true` still rounds one. See [Pen tool](editor.html#pen-tool).
