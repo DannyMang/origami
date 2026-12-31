@@ -324,7 +324,7 @@ mod tests {
 
     // a clicked clip is the one Delete, Duplicate and Adjust use after steps, jumps and playing, until Escape or a click on
     // an empty part lets it go, and then nothing is deleted before the playhead moves; without a click the clip under the
-    // playhead counts
+    // playhead counts; a click on another clip's line of code goes over to that clip
     #[gpui::test]
     fn the_clicked_clip_stays(cx: &mut gpui::TestAppContext) {
         use gpui::{Modifiers, MouseButton, point, px};
@@ -347,6 +347,10 @@ mod tests {
             cx.simulate_keystrokes(keys);
             assert_eq!(on(cx), (Some(0), Some(0)), "{keys}");
         }
+        let line = cx.debug_bounds("line-3").unwrap();
+        press(cx, line.center());
+        assert_eq!(on(cx), (None, Some(1)));
+        press(cx, first.center());
         view.update(cx, |o, _| (o.adjust, o.prefs.panel) = (true, true));
         assert!(!view.update(cx, |o, _| o.whole));
         cx.simulate_keystrokes("escape");
@@ -356,7 +360,7 @@ mod tests {
         cx.simulate_keystrokes("backspace");
         assert_eq!(view.update(cx, |o, _| o.lines.join("\n")), src);
         cx.simulate_keystrokes("left");
-        assert_eq!(on(cx), (None, Some(1)));
+        assert_eq!(on(cx), (None, Some(0)));
         press(cx, first.center());
         press(cx, point(first.center().x, first.bottom() + px(40.)));
         assert_eq!(on(cx), (None, None));

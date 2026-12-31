@@ -415,6 +415,12 @@ impl Origami {
         self.tl.clips.is_empty() && self.err.is_empty() && !self.reading
     }
 
+    fn move_on(&mut self, t: f64) {
+        self.seek(t);
+        let held = self.motion || self.web || self.banded() || self.opened().is_some_and(|c| self.within(c));
+        self.sel = self.sel.filter(|_| held);
+    }
+
     fn play(&mut self) {
         if self.bare() {
             if self.player.take().is_none() {
@@ -627,9 +633,7 @@ impl Origami {
                 match self.media.next.filter(|_| !self.behind()) {
                     Some(t) => {
                         self.media.next = None;
-                        self.seek(self.first(t));
-                        let held = self.motion || self.web || self.banded() || self.opened().is_some_and(|c| self.within(c));
-                        self.sel = self.sel.filter(|_| held);
+                        self.move_on(self.first(t));
                     }
                     None => {
                         self.seek(self.t);

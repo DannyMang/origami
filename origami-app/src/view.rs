@@ -976,7 +976,7 @@ impl Origami {
                             .filter(|c| c.line as usize == i + 1)
                             .map(|c| this.first(c.start));
                         if let Some(t) = hit.min_by(f64::total_cmp) {
-                            this.seek(t);
+                            this.move_on(t);
                         }
                         this.ghost = None;
                         if e.click_count > 1 {
