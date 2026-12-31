@@ -6,6 +6,7 @@ What changed in each version of Origami. The launch screen shows the version you
 
 ### Dec 30
 
+- Text and captions can have an outline: `outline` takes a colour and `outlineWidth` a width in pixels. Adjust sets both, as Outline and Outline width. See [text](video.html#text).
 - A comment inside the options of a clip, such as `size: 40, // big`, no longer gets in the way of the Motion tab. Before, a value changed there could be written into the comment, where it did nothing, or written a second time.
 - Rectangles can be drawn in the picture: press r, or pick rectangle in the + menu, and drag from one corner to the other. See [Rectangle tool](editor.html#rectangle-tool). The + menu also shows the keys for text and rectangle.
 - A shape drawn with the ✎ keeps the points you click as straight corners. Before, it was rounded through them. Shapes already in a project look as they did, and `curve: true` still rounds one. See [Pen tool](editor.html#pen-tool).
