@@ -43,8 +43,8 @@ impl Origami {
     }
 
     pub fn several(&self) -> Vec<Clip> {
-        let all = self.tl.clips.iter().filter(|c| self.banded() && self.many.contains(&c.z));
-        all.cloned().collect()
+        let picked: HashSet<&u32> = self.many.iter().filter(|_| self.banded()).collect();
+        self.tl.clips.iter().filter(|c| picked.contains(&c.z)).cloned().collect()
     }
 
     pub fn team(&self) -> Vec<Clip> {
@@ -76,6 +76,13 @@ impl Origami {
     pub fn single(&mut self, z: u32) {
         self.repick();
         (self.sel, self.unpicked, self.whole) = (Some(z), false, false);
+    }
+
+    pub fn unpick(&mut self) {
+        if self.sel.take().is_some() {
+            self.unpicked = true;
+            self.many.clear();
+        }
     }
 
     pub fn await_clip(&mut self, row: usize, at: usize) {

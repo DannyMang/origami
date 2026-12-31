@@ -380,13 +380,14 @@ impl Origami {
         self.tl.clips.iter().find(|c| Some(c.z) == self.sel)
     }
 
+    fn beneath(&self) -> Option<&Clip> {
+        let under = self.under();
+        under.get(self.layer.min(under.len().saturating_sub(1))).copied()
+    }
+
     fn focused(&self) -> Option<&Clip> {
-        let under = if self.unpicked || self.laid.is_some() {
-            vec![]
-        } else {
-            self.under()
-        };
-        self.opened().or(under.get(self.layer.min(under.len().saturating_sub(1))).copied())
+        let loose = !self.unpicked && self.laid.is_none();
+        self.opened().or_else(|| self.beneath().filter(|_| loose))
     }
 
     fn snapped(&self, t: f64) -> f64 {
@@ -401,9 +402,7 @@ impl Origami {
         let was = self.t;
         self.t = self.snapped(t);
         self.back = self.t < was;
-        let held = self.motion || self.web || self.banded() || self.opened().is_some_and(|c| self.within(c));
-        self.whole |= self.unpicked;
-        (self.sel, self.unpicked) = (self.sel.filter(|_| held), false);
+        self.whole |= mem::take(&mut self.unpicked);
         self.sought = (!self.scrubbing).then(|| (Instant::now(), self.t != was));
         match self.scrubbing {
             _ if self.player.is_none() => {}
@@ -624,15 +623,17 @@ impl Origami {
                     journal::log(&gone);
                     self.note = gone;
                 }
-                let kept = (self.sel, self.unpicked);
+                let kept = self.unpicked;
                 match self.media.next.filter(|_| !self.behind()) {
                     Some(t) => {
                         self.media.next = None;
                         self.seek(self.first(t));
+                        let held = self.motion || self.web || self.banded() || self.opened().is_some_and(|c| self.within(c));
+                        self.sel = self.sel.filter(|_| held);
                     }
                     None => {
                         self.seek(self.t);
-                        (self.sel, self.unpicked) = kept;
+                        self.unpicked = kept;
                     }
                 }
                 self.sel = follow.filter(|f| f.0 == self.sel).map(|f| self.like(&f.1)).or(self.sel);

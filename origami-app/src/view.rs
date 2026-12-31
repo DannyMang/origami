@@ -30,7 +30,7 @@ use origami_lang::{Clip, Kind, Timeline};
 use std::{
     borrow::Cow,
     cell::RefCell,
-    collections::hash_map::DefaultHasher,
+    collections::{HashSet, hash_map::DefaultHasher},
     hash::{Hash, Hasher},
     mem,
     ops::Range,
@@ -68,7 +68,7 @@ pub const RULER: f32 = 22.;
 const HELP: &str =
     "mouse: drag the ruler to move the playhead, click a clip to select, drag to move, drag edges to trim, delete removes it, shift+delete also closes the gap, cmd+z undo, cmd+shift+z redo, f full screen
 l  play, then double speed     k  stop     j  back one second     home end  start, end of the video     up down  previous, next cut
-right-click (two-finger click) a clip for a menu: s splits it at the playhead, cmd+x cut, cmd+c copy, cmd+v paste at the playhead, cmd+d duplicate, cmd+t dissolve into the next clip
+right-click (two-finger click) a clip for a menu: s splits it at the playhead, cmd+x cut, cmd+c copy, cmd+v paste at the playhead, cmd+d duplicate, cmd+t dissolve into the next clip     esc  let the selection go
 click the script to type in it, cmd+s saves and applies, esc leaves     tab  the Assets list: arrows pick a file, enter adds it at the playhead, tab or esc goes back     scroll zooms the timeline, or with cmd when its lanes scroll     drag pane edges to resize     cmd+ cmd-  code size     cmd+0  reset layout     cmd+f  search     cmd+i  import files
 the red dot records a voiceover from the playhead while it plays: space or the stop square keeps it, esc discards it; the microphone picks the input
 Motion tab: click a clip to open its properties, drag a number sideways to change it, click a diamond to add or remove a key at the playhead
@@ -681,7 +681,7 @@ impl Origami {
             clips.iter().filter(|c| !c.1).map(move |c| (c.0.z, top, bottom))
         });
         self.rungs = rungs.collect();
-        let many: Vec<u32> = self.several().iter().map(|c| c.z).collect();
+        let many: HashSet<u32> = self.several().iter().map(|c| c.z).collect();
         let rows = rows.into_iter().enumerate().map(|(i, (video, clips))| {
             let name = if video {
                 format!("V{}", videos - i)

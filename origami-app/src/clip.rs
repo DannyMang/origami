@@ -22,6 +22,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+const OUTSIDE: &str = "put the playhead inside the clip to split it";
+
 pub fn nest(src: &str) -> Option<bool> {
     let (code, mut open) = (blank(src), vec![]);
     for (i, c) in code.iter().enumerate() {
@@ -247,8 +249,12 @@ fn brief(item: &str) -> String {
 
 impl Origami {
     pub fn usage(&mut self, verb: &str) -> Option<(Clip, Spot, String)> {
+        self.usage_of(self.focused().map(between), verb)
+    }
+
+    fn usage_of(&mut self, c: Option<Clip>, verb: &str) -> Option<(Clip, Spot, String)> {
         self.note.clear();
-        let Some(c) = self.focused().map(between) else {
+        let Some(c) = c else {
             self.note = format!("click a clip to {verb} it");
             return None;
         };
@@ -448,15 +454,24 @@ impl Origami {
                 end: c.end + if verb == "split" { 0. } else { by },
                 ..c.clone()
             };
-            self.follow = Some((self.sel, half.clone()));
+            let picked = self.opened().filter(|o| o.z != c.z).map(between);
+            self.follow = Some((self.sel, picked.unwrap_or(half.clone())));
             self.cuts.push([(was, c.clone()), (self.lines.clone(), half)]);
         }
     }
 
+    fn struck(&self) -> Option<&Clip> {
+        let held = |c: &&Clip| self.within(c) && self.banded() && self.many.contains(&c.z);
+        let on = self.opened().filter(|c| self.within(c)).or(self.tl.clips.iter().find(held));
+        on.or(self.beneath().filter(|_| self.laid.is_none())).or(self.opened())
+    }
+
     pub fn split(&mut self) {
         self.unpicked = false;
-        let (lead, tail) = self.focused().map_or((0., 0.), takes);
-        let Some((c, spot, _)) = self.usage("split") else { return };
+        let (lead, tail) = self.struck().map_or((0., 0.), takes);
+        let Some((c, spot, _)) = self.usage_of(self.struck().map(between), "split") else {
+            return;
+        };
         let item = self.lift(&spot).join("\n");
         let seq = c.video && outer(&item, "at").is_none() && nest(&self.before(&spot)) == Some(true);
         let len = c.end - c.start;
@@ -475,7 +490,7 @@ impl Origami {
             let turned = c.reverse && c.start < self.t && self.t < c.end;
             return self.note = match turned {
                 true => "a reversed clip can't be split here, move the playhead a little and split again",
-                false => "put the playhead inside the clip to split it",
+                false => OUTSIDE,
             }
             .into();
         };
@@ -658,7 +673,13 @@ impl Origami {
         let whole = !within && self.part(c).is_none();
         let alone = self.pair(c).is_err();
         let items = vec![
-            row("Split at playhead", "S", whole.then_some(DIM), cx, |t, cx| t.act(Act::Split, cx)),
+            row("Split at playhead", "S", whole.then_some(DIM), cx, |t, cx| {
+                match t.focused().is_some_and(|c| t.within(c)) {
+                    true => t.act(Act::Split, cx),
+                    false => t.note = OUTSIDE.into(),
+                }
+            })
+            .debug_selector(|| "menu-split".into()),
             row("Cut", "\u{2318}X", None, cx, |t, cx| t.act(Act::Copy(true), cx)),
             row("Copy", "\u{2318}C", None, cx, |t, cx| t.act(Act::Copy(false), cx)),
             row("Paste at playhead", "\u{2318}V", None, cx, |t, cx| t.act(Act::Lay, cx)),
@@ -1257,7 +1278,7 @@ mod tests {
         let set = "const v = video(\"v.mp4\")\n  .at(2)\nstack(\n  v.trim(0, 4),\n)";
         same(run(cx, set, &[("split", 0, 3.)]), &set[set.find("stack").unwrap()..], plain);
         let inside = "put the playhead inside the clip to split it";
-        for (z, t) in [(3, 1.), (0, 5.), (0, 4.), (0, 0.)] {
+        for (z, t) in [(0, 4.), (0, 0.)] {
             same(run(cx, SRC, &[("split", z, t)]), SRC, inside);
         }
         let held = "stack(\n  v.for(3),\n)";

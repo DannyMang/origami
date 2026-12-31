@@ -277,8 +277,8 @@ mod tests {
         assert!(within(leaning, (45., 40.)) && !within(leaning, (80., 15.)) && !within(leaning, (5., 60.)));
     }
 
-    // the selected clip stays selected while the playhead moves inside it, so a split cuts that clip and not another one
-    // there, and it is let go when the playhead leaves it or j and k choose a track
+    // the selected clip stays selected while the playhead moves, also away from it, so a split cuts that clip and not another
+    // one there, and it is let go when j and k choose a track
     #[gpui::test]
     fn moving_the_playhead_keeps_the_clip(cx: &mut gpui::TestAppContext) {
         let src = "stack(\n  color(\"#ffffff\").for(9),\n  text(\"a\").at(1).for(3),\n)";
@@ -318,7 +318,153 @@ mod tests {
             assert_eq!(o.lines.join("\n"), src.replace(".for(3)", ".for(1)"));
             o.sel = Some(1);
             o.seek(5.);
-            assert_eq!(o.sel, None);
+            assert_eq!(o.sel, Some(1));
+        });
+    }
+
+    // a clicked clip is the one Delete, Duplicate and Adjust use after steps, jumps and playing, until Escape or a click on
+    // an empty part lets it go, and then nothing is deleted before the playhead moves; without a click the clip under the
+    // playhead counts
+    #[gpui::test]
+    fn the_clicked_clip_stays(cx: &mut gpui::TestAppContext) {
+        use gpui::{Modifiers, MouseButton, point, px};
+        let src = "cat(\n  text(\"a\").for(2),\n  text(\"b\").for(2),\n  text(\"c\").for(2),\n)";
+        let (view, cx) = crate::tests::window(cx, "stage-clicked", src);
+        cx.run_until_parked();
+        view.update_in(cx, |o, window, cx| {
+            window.focus(&o.focus);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let press = |cx: &mut gpui::VisualTestContext, at| {
+            cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+            cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+        };
+        let on = |cx: &mut gpui::VisualTestContext| view.update(cx, |o, _| (o.sel, o.focused().map(|c| c.z)));
+        let first = cx.debug_bounds("clip-0").unwrap();
+        press(cx, first.center());
+        for keys in ["right right", "down", "end", "home left", "l k", "down down"] {
+            cx.simulate_keystrokes(keys);
+            assert_eq!(on(cx), (Some(0), Some(0)), "{keys}");
+        }
+        view.update(cx, |o, _| (o.adjust, o.prefs.panel) = (true, true));
+        assert!(!view.update(cx, |o, _| o.whole));
+        cx.simulate_keystrokes("escape");
+        assert_eq!((on(cx), view.update(cx, |o, _| o.adjust)), ((Some(0), Some(0)), false));
+        cx.simulate_keystrokes("escape");
+        assert_eq!(on(cx), (None, None));
+        cx.simulate_keystrokes("backspace");
+        assert_eq!(view.update(cx, |o, _| o.lines.join("\n")), src);
+        cx.simulate_keystrokes("left");
+        assert_eq!(on(cx), (None, Some(1)));
+        press(cx, first.center());
+        press(cx, point(first.center().x, first.bottom() + px(40.)));
+        assert_eq!(on(cx), (None, None));
+        press(cx, first.center());
+        cx.simulate_keystrokes("end backspace");
+        crate::tests::settle(&view, cx);
+        assert_eq!(
+            view.update(cx, |o, _| o.lines.join("\n")),
+            src.replace("  text(\"a\").for(2),\n", "")
+        );
+    }
+
+    // adding a file from Assets lets go of a clip clicked elsewhere, so Delete right after it never takes that one
+    #[gpui::test]
+    fn an_added_file_lets_go(cx: &mut gpui::TestAppContext) {
+        let dir = crate::tests::scratch("stage-added");
+        crate::tests::film(&dir.join("v.mp4"), "color=red:s=64x36:r=30:d=2", &[]);
+        let path = dir.join("edit.js");
+        std::fs::write(&path, "stack(\n  text(\"a\").for(2),\n  text(\"b\").for(2).at(2),\n)").unwrap();
+        let (view, cx) = crate::tests::shown(cx, true, |o, cx| o.open(path, cx));
+        crate::tests::settle(&view, cx);
+        view.update(cx, |o, cx| {
+            o.single(0);
+            o.seek(3.);
+            assert_eq!(o.sel, Some(0));
+            o.put_down(dir.join("v.mp4"), cx);
+        });
+        for _ in 0..200 {
+            crate::tests::settle(&view, cx);
+            if view.update(cx, |o, _| o.tl.clips.len() == 3) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        view.update(cx, |o, _| {
+            assert_eq!((o.tl.clips.len(), o.sel), (3, None), "{}", o.note);
+            assert_eq!(o.focused().map(|c| c.name()), Some("v".into()));
+        });
+    }
+
+    // S cuts at the playhead: the selected clip when the playhead is in it, one of several selected when it is in that one,
+    // or else the clip under the playhead, and then the clicked clip stays selected, also when undo takes the cut back;
+    // the menu of a clip never cuts another one
+    #[gpui::test]
+    fn a_split_goes_to_the_playhead(cx: &mut gpui::TestAppContext) {
+        let row = |name: &str, len: &str| format!("  text(\"{name}\").for({len}),\n");
+        let whole = [row("a", "2"), row("b", "2"), row("c", "2")];
+        let half = |name: &str| [row(name, "1"), row(name, "1")].concat();
+        let inline = "cat(text(\"a\").for(2), text(\"b\").for(2), text(\"c\").for(2))";
+        let split = [&whole[0], &half("b"), &whole[2]].map(String::as_str).concat();
+        let src = format!("cat(\n{})", whole.concat());
+        for (src, sel, many, t, want, name, start) in [
+            (&src, Some(2), vec![], 3., format!("cat(\n{split})"), "c", 4.),
+            (&src, Some(0), vec![], 3., format!("cat(\n{split})"), "a", 0.),
+            (&src, Some(1), vec![], 3., format!("cat(\n{split})"), "b", 3.),
+            (&src, None, vec![], 3., format!("cat(\n{split})"), "b", 3.),
+            (
+                &inline.to_string(),
+                Some(2),
+                vec![],
+                3.,
+                inline.replace("text(\"b\").for(2)", "text(\"b\").for(1), text(\"b\").for(1)"),
+                "c",
+                4.,
+            ),
+        ] {
+            let (view, cx) = crate::tests::window(cx, "stage-cut", src);
+            cx.run_until_parked();
+            view.update(cx, |o, _| {
+                (o.sel, o.many) = (sel, many);
+                o.seek(t);
+                o.split();
+                assert_eq!((o.lines.join("\n"), o.note.as_str()), (want.clone(), ""), "{sel:?}");
+            });
+            let picked = |cx: &mut gpui::VisualTestContext| {
+                crate::tests::settle(&view, cx);
+                view.update(cx, |o, _| o.opened().map(|c| (c.name(), c.start)))
+            };
+            assert_eq!(picked(cx), Some((name.to_string(), start)), "{sel:?}");
+            view.update(cx, |o, _| o.undo());
+            if name != "b" {
+                assert_eq!(picked(cx), Some((name.to_string(), start)), "{sel:?}");
+            }
+        }
+        let (view, cx) = crate::tests::window(
+            cx,
+            "stage-cut-many",
+            "stack(\n  text(\"a\").for(4),\n  text(\"b\").for(4),\n  text(\"c\").for(1).at(5),\n)",
+        );
+        cx.run_until_parked();
+        view.update(cx, |o, _| {
+            (o.sel, o.many) = (Some(2), vec![1, 2]);
+            o.seek(2.);
+            o.split();
+            assert!(o.lines[2..4].iter().all(|l| l.contains("text(\"b\").")), "{:?}", o.lines);
+        });
+        crate::tests::settle(&view, cx);
+        view.update(cx, |o, cx| {
+            o.single(3);
+            (o.menu, o.pin) = ("clip", gpui::point(gpui::px(200.), gpui::px(700.)));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let was = view.update(cx, |o, _| o.lines.clone());
+        let at = cx.debug_bounds("menu-split").unwrap().center();
+        cx.simulate_click(at, gpui::Modifiers::default());
+        view.update(cx, |o, _| {
+            assert_eq!((&o.lines, o.note.as_str()), (&was, "put the playhead inside the clip to split it"))
         });
     }
 

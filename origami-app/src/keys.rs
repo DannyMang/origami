@@ -396,7 +396,8 @@ impl Origami {
                     "left" => self.seek(self.t - 1. / f),
                     "right" => self.seek(self.t + 1. / f),
                     ":" => self.mode = Mode::Command(String::new()),
-                    "escape" => (self.mouse, self.help) = (!self.prefs.vim, false),
+                    "escape" if self.help || self.prefs.vim => (self.mouse, self.help) = (!self.prefs.vim, false),
+                    "escape" => self.unpick(),
                     _ => {}
                 }
             }
@@ -463,7 +464,8 @@ impl Origami {
             "n" => self.find(true),
             "N" => self.find(false),
             "." => self.run(&self.last.clone(), window, cx),
-            "escape" => (self.mode, self.help) = (Mode::Normal, false),
+            "escape" if self.help || self.mode != Mode::Normal => (self.mode, self.help) = (Mode::Normal, false),
+            "escape" => self.unpick(),
             _ => {}
         }
     }
