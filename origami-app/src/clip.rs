@@ -5,9 +5,11 @@ use crate::{
     fold::depth,
     keys::{secs, stamp},
     later::Act,
+    look::Style,
     mouse::down,
     pen::onset,
     site::{amend, blank, kind, outer, word},
+    tracks::bars,
     tune,
     view::{BORDER, DIM, RED},
     voice::{defined, last, placed},
@@ -16,6 +18,7 @@ use gpui::{AnyElement, ClipboardItem, Context, Window, div, prelude::*, px, rgb}
 use origami_engine::{Preview, footprint, opens};
 pub use origami_engine::{between, cut};
 use origami_lang::{Clip, Kind};
+use serde::{Deserialize, Serialize};
 use std::{
     cmp::Reverse,
     ops::Range,
@@ -58,6 +61,9 @@ pub fn whole(item: &str) -> bool {
     }
     depth == 0 && item.starts_with(char::is_alphabetic) && !["cat(", "stack("].iter().any(|k| item.starts_with(k))
 }
+
+#[derive(Serialize, Deserialize)]
+pub struct Held(pub PathBuf, pub Result<Vec<(f64, String)>, String>, pub Result<Style, String>);
 
 pub type Spot = (Range<usize>, Option<Range<usize>>);
 
@@ -585,32 +591,44 @@ impl Origami {
 
     pub fn copy(&mut self, cut: bool, cx: &mut Context<Self>) {
         let verb = if cut { "cut" } else { "copy" };
+        let look = self.focused().filter(|_| !self.behind()).cloned().map(|c| self.look_of(&c));
         let Some(all) = self.usages(verb) else {
+            if let Some(Ok(style)) = &look {
+                let dir = self.script.parent().unwrap_or(Path::new(""));
+                let held = Held(self.script.clone(), Err(self.note.clone()), self.portable(Ok(style.clone()), dir));
+                cx.write_to_clipboard(ClipboardItem::new_string_with_json_metadata(self.note.clone(), held));
+            }
+            self.style = look;
             return self.copied.clear();
         };
         let (items, dir) = (apart(&all), self.script.parent().unwrap_or(Path::new("")));
         let packed: Result<Vec<_>, String> = items.iter().map(|(by, item)| Ok((*by, packed(&self.lines, item, dir)?))).collect();
         let text = items.iter().map(|i| i.1.as_str()).collect::<Vec<_>>().join("\n");
-        cx.write_to_clipboard(ClipboardItem::new_string_with_json_metadata(text, (&self.script, packed)));
+        let whole = look.clone().unwrap_or(Err(String::new()));
+        let held = Held(self.script.clone(), packed, self.portable(whole, dir));
+        cx.write_to_clipboard(ClipboardItem::new_string_with_json_metadata(text, held));
         self.note = match &items[..] {
             [one] => format!("copied {}", brief(&one.1)),
             all => format!("copied {} clips", all.len()),
         };
-        self.copied = items;
+        (self.copied, self.style) = (items, look);
         if cut {
             self.remove(all.into_iter().map(|(c, spot, _)| (c, spot)).collect(), cx);
         }
+    }
+
+    pub fn elsewhere(&self, cx: &Context<Self>) -> Option<Held> {
+        let held: Option<Held> = cx.read_from_clipboard().and_then(|i| serde_json::from_str(i.metadata()?).ok());
+        held.filter(|h| h.0 != self.script)
     }
 
     pub fn lay(&mut self, cx: &mut Context<Self>) {
         if self.locked() {
             return;
         }
-        let held = cx.read_from_clipboard().and_then(|i| serde_json::from_str(i.metadata()?).ok());
-        type Held = (PathBuf, Result<Vec<(f64, String)>, String>);
-        let copied = match held.filter(|(from, _): &Held| *from != self.script) {
-            Some((_, Err(why))) => return self.note = why,
-            Some((_, Ok(items))) => {
+        let copied = match self.elsewhere(cx) {
+            Some(Held(_, Err(why), _)) => return self.note = why,
+            Some(Held(_, Ok(items), _)) => {
                 let dir = self.script.parent().unwrap_or(Path::new("")).to_string_lossy();
                 let local = |(by, item): (f64, String)| (by, item.replace(&format!("\"{dir}/"), "\""));
                 items.into_iter().map(local).collect()
@@ -675,7 +693,10 @@ impl Origami {
         let within = c.start < self.t && self.t < c.end && matches!(c.kind, Kind::Video | Kind::Sound);
         let whole = !within && self.part(c).is_none();
         let alone = !self.mixes();
-        let items = vec![
+        let silent = (c.gain == 0.).then_some(DIM);
+        let detach = (c.video && bars(&self.tl.clips).contains(&(c.z as usize)))
+            .then(|| row("Detach sound", "", silent, cx, |t, cx| t.act(Act::Detach, cx)).debug_selector(|| "menu-detach".into()));
+        let mut items = vec![
             row("Split at playhead", "S", whole.then_some(DIM), cx, |t, cx| {
                 match t.focused().is_some_and(|c| t.within(c)) {
                     true => t.act(Act::Split, cx),
@@ -686,6 +707,7 @@ impl Origami {
             row("Cut", "\u{2318}X", None, cx, |t, cx| t.act(Act::Copy(true), cx)),
             row("Copy", "\u{2318}C", None, cx, |t, cx| t.act(Act::Copy(false), cx)),
             row("Paste at playhead", "\u{2318}V", None, cx, |t, cx| t.act(Act::Lay, cx)),
+            row("Paste look", "\u{2325}\u{2318}V", None, cx, |t, cx| t.act(Act::Dress, cx)).debug_selector(|| "menu-look".into()),
             row("Duplicate", "\u{2318}D", None, cx, |t, cx| t.act(Act::Twin, cx)),
             div().id("rule").h(px(1.)).my_1().bg(rgb(BORDER)),
             row("Dissolve into next", "\u{2318}T", alone.then_some(DIM), cx, |t, cx| {
@@ -698,6 +720,7 @@ impl Origami {
                 t.act(Act::Excise, cx)
             }),
         ];
+        items.splice(8..8, detach);
         let (w, h) = (f32::from(window.viewport_size().width), f32::from(window.viewport_size().height));
         let (x, y) = (f32::from(self.pin.x).min(w - 228.), f32::from(self.pin.y));
         let list = Self::list(items).w(px(220.)).left(px(x)).bottom(px(h - y));
@@ -1545,7 +1568,12 @@ mod tests {
 
         for (i, want) in wants.iter().enumerate() {
             twice(cx);
-            let y = if i < 5 { 26. * i as f32 - 244. } else { 26. * i as f32 - 174. };
+            let y = 26. * i as f32
+                - match i {
+                    0..4 => 270.,
+                    4 => 244.,
+                    _ => 174.,
+                };
             click(cx, point(first.x + px(30.), first.y + px(y)), 1);
             assert_eq!(state(cx), (want.0.clone(), want.1, ""), "item {i}");
             if i == 1 || i == 2 {

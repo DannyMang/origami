@@ -86,8 +86,10 @@ Right-click a clip (a two-finger click) for this menu, or use the [keys](shortcu
 | Cut | copies the clip's code and removes it |
 | Copy | copies the clip's code |
 | Paste at playhead | adds the clip last copied to the script's `stack`, starting at the playhead. With the playhead on the last frame, where End puts it, the clip starts exactly at the end, so End then cmd+v appends |
+| Paste look | gives the selected clips the colour, blur and effects of the clip last copied. See [Paste a look](#paste-a-look) |
 | Duplicate | adds a copy right after the clip and selects the copy, so pressing it again adds another after that |
 | Dissolve into next | mixes the clip into the one that follows it directly on its track. See [Dissolve two clips](#dissolve-two-clips) |
+| Detach sound | makes the sound of a video its own clip. Only a video with sound has this item. See [Detach the sound](#detach-the-sound) |
 | Adjust | opens the [Adjust tab](#adjust) for the clip |
 | Delete | removes the clip from the script. In a `stack` this leaves a hole |
 | Delete and close gap | removes the clip and moves the later clips on its track earlier. See [Close gaps](#close-gaps) |
@@ -107,6 +109,20 @@ When a change cannot be written safely, the script is left alone and the status 
 - The code has unsaved lines added or removed. Press cmd+s first.
 - A clip that is looped and then cut short, as in `.loop(3).for(2.5)`, cannot be trimmed by dragging.
 - A video or sound held with `.for` cannot be split.
+
+### Paste a look
+
+Copy a clip, select one or more others and press opt+cmd+v, or pick Paste look in the menu. Each of them then looks like the copied clip: the same colour methods, `look` and `inputLut` files, `blur` and other effects such as `lens`, `noise` or `roughen`. What they had of these before is replaced. Position, scale, opacity, length, speed, fades and sound stay as they are.
+
+- With several clips copied, the look is that of the last one you clicked.
+- An effect with keyframes keeps its keys, and their times count from the start of the clip it is pasted on.
+- When a colour or effect of a clip is set somewhere else in the script, such as on the group around it, and the look cannot be reached without changing other clips, nothing changes and the status bar says why.
+
+### Detach the sound
+
+Detach sound in the menu of a video writes its sound as a clip of its own, under the video's name with `_sound` after it: `falls.trim(0, 6)` becomes `falls.trim(0, 6).mute()` and `falls_sound.trim(0, 6)`.
+
+It has the same trim, speed, volume, fades and place, so the video sounds as before until you move or trim one of the two. The video is muted, and its empty sound bar is hidden while the sound plays any of the same footage. Drag the left end of the sound to let it start before the picture. One cmd+z joins the two again. Where the video dissolves into another clip, the sound gets a fade over the same time, a little different in shape from that of the dissolve.
 
 ## Dissolve two clips
 

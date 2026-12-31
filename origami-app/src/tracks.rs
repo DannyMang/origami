@@ -1,3 +1,4 @@
+use crate::detach::{base, owner};
 use origami_lang::{Clip, Kind, Val};
 use std::{
     collections::{HashMap, HashSet, hash_map::DefaultHasher},
@@ -21,6 +22,24 @@ pub struct Tracks {
 
 pub fn heard(c: &Clip) -> bool {
     c.kind == Kind::Video && c.audio
+}
+
+pub fn bars(clips: &[Clip]) -> Vec<usize> {
+    let quiet = |c: &Clip| c.video && heard(c) && c.gain == 0.;
+    let part = |c: &Clip| (c.src_in, c.src_in + (c.end - c.start) * c.speed);
+    let mut apart = HashMap::<(&str, &str), Vec<(f64, f64)>>::new();
+    for c in clips.iter().filter(|c| c.kind == Kind::Sound) {
+        if let Some(name) = owner(&c.label) {
+            apart.entry((&c.src, name)).or_default().push(part(c));
+        }
+    }
+    let detached = |c: &Clip| {
+        let ((from, to), name) = (part(c), base(&c.label));
+        let sounds = apart.get(&(c.src.as_str(), name.as_str()));
+        sounds.is_some_and(|all| all.iter().any(|s| to.min(s.1) - from.max(s.0) > 1e-3))
+    };
+    let shown = |c: &Clip| heard(c) && !(quiet(c) && !apart.is_empty() && detached(c));
+    (0..clips.len()).filter(|i| shown(&clips[*i])).collect()
 }
 
 pub fn pictured(c: &Clip) -> bool {
@@ -197,7 +216,7 @@ impl Tracks {
         let marks: Vec<Mark> = clips.iter().map(mark).collect();
         let aims: Vec<Option<usize>> = marks.iter().map(|m| self.aimed(m)).collect();
         let (mut wants, mut rows) = (self.wants(&marks), [vec![], vec![]]);
-        let linked = (0..clips.len()).filter(|i| heard(&clips[*i])).map(|i| (i, 1));
+        let linked = bars(clips).into_iter().map(|i| (i, 1));
         let mut order: Vec<(usize, usize)> = linked.chain((0..clips.len()).map(|i| (i, 0))).collect();
         let films = clips.iter().scan(0, |n, c| {
             *n += footage(c) as usize;
@@ -272,8 +291,8 @@ impl Tracks {
         let frame = 1. / fps - 1e-6;
         let (seats, mut rows) = self.seats(clips, frame);
         let mut lanes: [Lanes; 2] = [vec![vec![]; rows[0].len()], vec![vec![]; rows[1].len()]];
-        let sources = clips.iter().zip(&seats).filter(|(c, _)| heard(c));
-        for (c, (_, (_, (lane, _)))) in linked.iter().zip(sources) {
+        let sources = bars(clips).into_iter().map(|i| &seats[i]);
+        for (c, (_, (lane, _))) in linked.iter().zip(sources) {
             lanes[1][lane[1].unwrap()].push((c, false));
         }
         for (c, (_, (lane, _))) in clips.iter().zip(&seats) {
@@ -386,7 +405,7 @@ mod tests {
             view.update(cx, |o, _| halve(o));
             tests::settle(&view, cx);
             view.update(cx, |o, _| {
-                let linked: Vec<_> = o.tl.clips.iter().filter(|c| super::heard(c)).cloned().collect();
+                let linked: Vec<_> = super::bars(&o.tl.clips).into_iter().map(|i| o.tl.clips[i].clone()).collect();
                 let [_, audio] = o.tracks.lay(&o.tl.clips, &linked, [].iter(), 30.);
                 let on: Vec<Vec<u32>> = audio.iter().map(|l| l.iter().map(|c| c.0.z).collect()).collect();
                 assert_eq!(on, [vec![0, 1], vec![2]], "{}", o.lines.join("\n"));
@@ -422,7 +441,7 @@ mod tests {
         view.update(cx, |o, _| o.change(|o| o.lines.insert(2, "  video('a.mp4').at(1),".into())));
         tests::settle(&view, cx);
         view.update(cx, |o, _| {
-            let linked: Vec<_> = o.tl.clips.iter().filter(|c| super::heard(c)).cloned().collect();
+            let linked: Vec<_> = super::bars(&o.tl.clips).into_iter().map(|i| o.tl.clips[i].clone()).collect();
             let [_, audio] = o.tracks.lay(&o.tl.clips, &linked, [].iter(), 30.);
             let names: Vec<_> = audio.iter().map(|l| &*l[0].0.label).collect();
             assert_eq!(names, ["voice", "a"]);
@@ -481,7 +500,7 @@ mod tests {
             view.update(cx, |o, _| o.change(|o| o.lines = src.lines().map(String::from).collect()));
             tests::settle(&view, cx);
             view.update(cx, |o, _| {
-                let linked: Vec<_> = o.tl.clips.iter().filter(|c| super::heard(c)).cloned().collect();
+                let linked: Vec<_> = super::bars(&o.tl.clips).into_iter().map(|i| o.tl.clips[i].clone()).collect();
                 let [_, audio] = o.tracks.lay(&o.tl.clips, &linked, [].iter(), 30.);
                 assert_eq!(audio.iter().map(|l| &*l[0].0.label).collect::<Vec<_>>(), want);
             });
