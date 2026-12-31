@@ -10,7 +10,7 @@ use crate::{
 };
 use gpui::Context;
 use origami_engine::footprint;
-use origami_lang::{Clip, Fx, Grade, Kind, Timeline, Val, peek};
+use origami_lang::{Clip, Fx, Grade, Kind, Timeline, Val, methods, peek};
 use serde_json::{Map, Value, json};
 use std::{collections::HashSet, fs, ops::Range, path::Path};
 
@@ -122,6 +122,19 @@ fn keyed(c: &Clip) -> Vec<(&[f32], &[f64])> {
     .collect()
 }
 
+fn steady(o: &Clip, n: &Clip) -> bool {
+    let plain = |c: &Clip| {
+        let cut = (c.start, c.end, c.src_in, c.speed, c.reverse, c.gain, c.fade, c.bend);
+        (cut, c.kind, c.src.clone(), c.label.clone(), c.blend.clone())
+    };
+    let same = |a: &Val, b: &Val| match (a, b) {
+        (Val::Frames(_, a, i), Val::Frames(_, b, j)) => (a, i) == (b, j),
+        _ => a == b,
+    };
+    let (a, b): (Vec<_>, Vec<_>) = (o.vals().collect(), n.vals().collect());
+    plain(o) == plain(n) && a.len() == b.len() && a.iter().zip(&b).all(|(a, b)| a.0 == b.0 && same(a.1, b.1))
+}
+
 fn sealed(c: &Clip) -> (String, Vec<String>) {
     (js(&Value::Object(tones(&c.grade.clone().unwrap_or_default()))), effects(c))
 }
@@ -161,6 +174,10 @@ struct Paste {
 }
 
 fn dressed(script: &Path, old: &Timeline, look: &Style, p: Paste) -> Result<Vec<String>, String> {
+    let codes: Vec<&str> = look.1.iter().map(|f| f.1.as_str()).collect();
+    if !methods(&codes).is_some_and(|all| all.iter().all(|m| EFFECTS.contains(&m.as_str()))) {
+        return Err("the copied look is not made of effects only, so nothing was pasted: copy the clip again".into());
+    }
     let read = |lines: &[String]| {
         let tl = peek(script, &lines.join("\n"), footprint).map_err(|e| format!("nothing changed, the script would stop: {e}"))?;
         let same = tl.clips.len() == old.clips.len();
@@ -178,6 +195,9 @@ fn dressed(script: &Path, old: &Timeline, look: &Style, p: Paste) -> Result<Vec<
     let (new, want) = (read(&lines)?, wanted(look));
     for (o, n) in old.clips.iter().zip(&new.clips) {
         let now = sealed(n);
+        if !steady(o, n) {
+            return Err(format!("more than the look of {} would change, so nothing changed", o.name()));
+        }
         if p.on.iter().any(|(z, _)| *z == o.z) && now != want {
             return Err(set(o));
         }
@@ -567,6 +587,50 @@ mod tests {
         let old = crate::clip::Held("/other/edit.js".into(), Err("old".into()), old);
         cx.write_to_clipboard(gpui::ClipboardItem::new_string_with_json_metadata("old".into(), old));
         assert_eq!(pasted(&view, cx, 0, &[2]).0, format!("{HEAD}{body}.exposure(1),\n)"));
+    }
+
+    // a look on the clipboard that holds anything but calls to effects is refused before it is run, and so is an effect
+    // that changes more than looks
+    #[gpui::test]
+    fn planted_looks_are_refused(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, "planted");
+        let src = format!("{HEAD}let k = 1\nstack(\n  stack(v.trim(1, 2)).volume(k),\n  v.trim(2, 3).volume(k),\n)");
+        reset(&view, cx, &src);
+        let paste = |cx: &mut VisualTestContext, code: &str| {
+            let look = Ok((origami_lang::Grade::default(), vec![(true, code.to_string())]));
+            let held = crate::clip::Held("/elsewhere.js".into(), Ok(vec![]), look);
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string_with_json_metadata("v".into(), held));
+            pick(&view, cx, &[0]);
+            view.update(cx, |o, cx| o.dress(cx));
+            settle(&view, cx);
+            settle(&view, cx);
+            view.update(cx, |o, _| (o.lines.join("\n"), o.note.clone()))
+        };
+        for code in [
+            "blur(t => t * 5).volume(0).speed(2)",
+            "blur(t => t),\n)\nconst planted = 1\nstack(\n  v.trim(1, 2).blur(t => t)",
+            "blur(t => t)) ; (v.blur(1)",
+            "blur(t => t), v",
+            "blur(t => t) // )",
+            "blur(`${`(`}`, t => t).volume(0).speed(`${`)`}`)",
+            "blur(t => t <!-- (\n).volume(0).speed((2))",
+            "volume(t => t)",
+            "blur",
+            "",
+        ] {
+            let why = "the copied look is not made of effects only, so nothing was pasted: copy the clip again";
+            assert_eq!(paste(cx, code), (src.clone(), why.into()), "{code}");
+        }
+        let why = "more than the look of v would change, so nothing changed";
+        assert_eq!(paste(cx, "blur((k = 0, t => t))"), (src.clone(), why.into()));
+        let fine = "blur(\n    t => (t + 1) * 2 / 3, // slowly )\n  )";
+        assert_eq!(
+            paste(cx, fine),
+            (
+                src.replace("v.trim(1, 2)", &format!("v.trim(1, 2).{fine}")),
+                "pasted the look on v".into()
+            )
+        );
     }
 
     // opt+cmd+v does not paste the clip as cmd+v does, and does nothing while the caret is in the code

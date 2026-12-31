@@ -1,6 +1,6 @@
 use boa_engine::{
     ast::{
-        Expression, Position, Span, Spanned,
+        Expression, Position, Span, Spanned, Statement, StatementListItem,
         declaration::{Binding, Variable},
         expression::{
             Call, New,
@@ -112,12 +112,41 @@ fn walk(src: &str, name: Option<&str>) -> Option<Sites> {
     Some(sites)
 }
 
-pub fn reads(src: &str) -> bool {
+fn deep<T: Send>(work: impl FnOnce() -> Option<T> + Send) -> Option<T> {
     thread::scope(|s| {
-        let read = || walk(src, None).is_some();
-        let work = thread::Builder::new().stack_size(256 << 20).spawn_scoped(s, read);
-        work.is_ok_and(|w| w.join().unwrap_or(false))
+        let work = thread::Builder::new().stack_size(256 << 20).spawn_scoped(s, work);
+        work.ok()?.join().ok()?
     })
+}
+
+pub fn reads(src: &str) -> bool {
+    deep(|| walk(src, None).map(drop)).is_some()
+}
+
+fn method(call: &str) -> Option<String> {
+    let mut names = Interner::default();
+    let src = format!("(v.{call})");
+    let script = Parser::new(Source::from_bytes(&src))
+        .parse_script(&Scope::new_global(), &mut names)
+        .ok()?;
+    let [StatementListItem::Statement(only)] = script.statements().statements() else {
+        return None;
+    };
+    let Statement::Expression(Expression::Parenthesized(all)) = &**only else {
+        return None;
+    };
+    let Expression::Call(call) = all.expression() else { return None };
+    let Expression::PropertyAccess(PropertyAccess::Simple(access)) = call.function() else {
+        return None;
+    };
+    match (access.target(), access.field()) {
+        (Expression::Identifier(_), PropertyAccessField::Const(name)) => Some(names.resolve(name.sym())?.to_string()),
+        _ => None,
+    }
+}
+
+pub fn methods(calls: &[&str]) -> Option<Vec<String>> {
+    deep(|| calls.iter().map(|c| method(c)).collect())
 }
 
 pub fn used(src: &str, name: &str, at: Option<Position>) -> u32 {
