@@ -124,13 +124,14 @@ impl Origami {
             (self.slip, self.hand) = (None, None);
         }
         if key.key == "escape" && self.turning.take().is_some() {
-            self.hand = None;
+            let began = self.hand.take().is_none_or(|h| h.began());
             if let Some(p) = &mut self.paint {
                 p.wet = None;
             }
             match self.past.last() == Some(&self.lines) {
                 true => drop(self.past.pop()),
-                false => self.unwind(),
+                false if began => self.unwind(),
+                false => {}
             }
             return cx.notify();
         }

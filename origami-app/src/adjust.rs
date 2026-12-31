@@ -171,7 +171,7 @@ const RATES: [u32; 4] = [24, 25, 30, 60];
 
 pub type Sets = Vec<(usize, Option<f64>)>;
 pub type Seen = Vec<(usize, Vec<Result<f64, String>>, usize)>;
-pub type Dials = (((Vec<u32>, BTreeMap<String, bool>), u64, usize, bool), Rc<Seen>);
+pub type Dials = (((Vec<u32>, BTreeMap<String, bool>), u64, usize, bool), Rc<Seen>, Rc<Seen>);
 type Edit = (usize, usize, Option<String>);
 
 struct Code {
@@ -219,6 +219,12 @@ pub struct Hand {
     held: Hold,
     tl: Arc<Timeline>,
     all: Vec<Clip>,
+}
+
+impl Hand {
+    pub fn began(&self) -> bool {
+        self.from.is_some()
+    }
 }
 
 fn percent(ink: u32) -> f32 {
@@ -1111,6 +1117,10 @@ impl Origami {
             all,
         });
         self.base = self.lines.clone();
+        if self.turning.is_some() {
+            self.past.push(self.lines.clone());
+            self.future.clear();
+        }
         Some(from)
     }
 
@@ -1154,6 +1164,9 @@ impl Origami {
         );
         let mut kept = self.dials.borrow_mut();
         let late = self.reading || self.behind() || self.hand.is_some() || !self.later.is_empty();
+        if !self.err.is_empty() && !self.reading && self.later.is_empty() && kept.0.1 == 0 {
+            kept.1 = kept.2.clone();
+        }
         if kept.0 == key || late && kept.0.0 == key.0 {
             return kept.1.clone();
         }
@@ -1196,7 +1209,8 @@ impl Origami {
             first.filter(|n| found.all(|m| m == Some(*n))).unwrap_or(0)
         };
         let rows = rows.map(|(i, r)| (i, all.iter().zip(&codes).map(|c| value(c, r)).collect(), keys(r)));
-        *kept = (key, Rc::new(rows.collect()));
+        let rows = Rc::new(rows.collect());
+        *kept = (key, Rc::clone(&rows), rows);
         kept.1.clone()
     }
 
@@ -1414,8 +1428,9 @@ impl Origami {
         if sets.is_some_and(|sets| self.redraw(&sets)) {
             self.foresee(row, |inks| blend(row, inks, dye));
         }
+        let waits = !held && self.waits();
         if let Some(p) = &mut self.paint {
-            p.wet = Some(rgb).filter(|_| !held);
+            p.wet = Some(rgb).filter(|_| waits);
         }
     }
 
@@ -2695,7 +2710,6 @@ mod tests {
             let spot = at(cx, "palette").origin + point(px(247.), px(13.));
             view.update(cx, |o, _| {
                 o.dip();
-                o.past.push(o.lines.clone());
                 o.turning = Some(crate::knob::Turn::Shade);
                 o.brush(spot);
                 o.release();
@@ -2767,6 +2781,74 @@ mod tests {
             rest(&view, cx);
             assert_eq!(said(&view, cx), (want, past, String::new()), "{name}");
         }
+    }
+
+    // a colour still waiting when a drag in the picker starts keeps its own undo step, with the drag as one step on top, and
+    // escape goes back to that colour
+    #[gpui::test]
+    fn drags_leave_a_waiting_colour_alone(cx: &mut TestAppContext) {
+        let ink = |c: &str| format!("stack(\n  text(\"a\", {{ background: \"{c}\" }}).for(1),\n)");
+        let (src, red, blue) = (ink("#9e3e3e88"), ink("#ff000088"), ink("#30609088"));
+        let (view, cx) = open(cx, "colour-drag", &src);
+        for (moves, escape) in [(true, false), (true, true), (false, true)] {
+            picker(&view, cx, &src, &[0], "adjust-background");
+            quick(cx, "palette-code", "f 0 0 enter");
+            quick(cx, "palette-code", "3 0 6 0 9 0 enter");
+            let from = at(cx, "palette").origin + point(px(33.), px(33.));
+            view.update(cx, |o, _| assert_eq!((o.later.len(), o.lines.join("\n")), (1, red.clone())));
+            cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+            for by in [10., 20., 30.].into_iter().filter(|_| moves) {
+                rest(&view, cx);
+                cx.simulate_mouse_move(from + point(px(by), px(0.)), MouseButton::Left, Modifiers::default());
+            }
+            assert!(!moves || ![&red, &blue].contains(&&said(&view, cx).0));
+            if escape {
+                cx.simulate_keystrokes("escape");
+            }
+            cx.simulate_mouse_up(from, MouseButton::Left, Modifiers::default());
+            rest(&view, cx);
+            let (text, steps, _) = said(&view, cx);
+            assert_eq!((text == blue, steps), (escape, 3 - escape as usize), "{moves} {text}");
+            for want in [&blue, &red, &src].into_iter().skip(escape as usize) {
+                view.update(cx, |o, _| o.undo());
+                rest(&view, cx);
+                assert_eq!(said(&view, cx).0, *want, "{moves} {escape}");
+            }
+        }
+    }
+
+    // a colour refused because the script has an error does not stay on screen, typed, dragged or taken out
+    #[gpui::test]
+    fn refused_colours_are_not_shown(cx: &mut TestAppContext) {
+        let src = "stack(\n  text(\"a\", { background: \"#9e3e3e88\" }).for(1),\n)";
+        let (view, cx) = open(cx, "colour-refused", src);
+        picker(&view, cx, src, &[0], "adjust-background");
+        view.update(cx, |o, _| {
+            o.lines.push("nothing(".into());
+            o.store();
+        });
+        rest(&view, cx);
+        let broken = said(&view, cx).0;
+        let shown = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            view.update(cx, |o, _| {
+                o.seen(&o.subjects());
+                assert!(!o.err.is_empty() && o.note == o.err, "{} / {}", o.note, o.err);
+                o.inks(o.paint.as_ref().unwrap())
+            })
+        };
+        let real = vec![0x9e3e3e88_u32 as f64];
+        quick(cx, "palette-code", "f 0 0 enter");
+        assert_eq!(shown(cx), real, "typed");
+        quick(cx, "palette-none", "");
+        assert_eq!(shown(cx), real, "none");
+        let from = at(cx, "palette").origin + point(px(33.), px(33.));
+        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(from + point(px(60.), px(0.)), MouseButton::Left, Modifiers::default());
+        assert_eq!(shown(cx), real, "dragging");
+        cx.simulate_mouse_up(from, MouseButton::Left, Modifiers::default());
+        assert_eq!(shown(cx), real, "dragged");
+        assert_eq!(said(&view, cx).0, broken);
     }
 
     // a field of the picker offers what was just typed, and enter without typing does nothing, also with no background

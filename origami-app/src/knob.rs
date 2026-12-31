@@ -618,8 +618,10 @@ impl Origami {
             return;
         }
         self.dip();
-        self.past.push(self.lines.clone());
-        self.future.clear();
+        if self.paint.is_none() {
+            self.past.push(self.lines.clone());
+            self.future.clear();
+        }
         self.turning = Some(turn);
     }
 
