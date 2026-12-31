@@ -1,3 +1,4 @@
+use crate::nested;
 use boa_engine::{
     ast::{
         Expression, Position, Span, Spanned, Statement, StatementListItem,
@@ -112,15 +113,17 @@ fn walk(src: &str, name: Option<&str>) -> Option<Sites> {
     Some(sites)
 }
 
-fn deep<T: Send>(work: impl FnOnce() -> Option<T> + Send) -> Option<T> {
+const LONGEST: usize = 1 << 16;
+
+fn deep<T: Send>(long: usize, work: impl FnOnce() -> Option<T> + Send) -> Option<T> {
     thread::scope(|s| {
-        let work = thread::Builder::new().stack_size(256 << 20).spawn_scoped(s, work);
+        let work = thread::Builder::new().stack_size((long << 15).max(256 << 20)).spawn_scoped(s, work);
         work.ok()?.join().ok()?
     })
 }
 
 pub fn reads(src: &str) -> bool {
-    deep(|| walk(src, None).map(drop)).is_some()
+    nested(src, false).is_ok() && deep(src.len(), || walk(src, None).map(drop)).is_some()
 }
 
 fn method(call: &str) -> Option<String> {
@@ -146,7 +149,11 @@ fn method(call: &str) -> Option<String> {
 }
 
 pub fn methods(calls: &[&str]) -> Option<Vec<String>> {
-    deep(|| calls.iter().map(|c| method(c)).collect())
+    let long = calls.iter().map(|c| c.len()).sum();
+    if long > LONGEST || calls.iter().any(|c| nested(c, true).is_err()) {
+        return None;
+    }
+    deep(long, || calls.iter().map(|c| method(c)).collect())
 }
 
 pub fn used(src: &str, name: &str, at: Option<Position>) -> u32 {
@@ -194,4 +201,29 @@ pub fn mark(src: &str) -> Option<String> {
         at = *i;
     }
     (!edits.is_empty()).then(|| out + &src[at..])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LONGEST, methods, reads};
+
+    // code that nests as deep as the longest copied look can is read or refused without running out of stack
+    #[test]
+    fn deep_code_is_read_or_refused() {
+        for (open, mid, shut, fits) in [
+            ("a=>", "1", "", true),
+            ("!", "1", "", true),
+            ("x?", "1", ":1", true),
+            ("[\"]\",", "1", "]", true),
+            ("(", "1", ")", false),
+            ("[", "1", "]", false),
+        ] {
+            let n = (LONGEST - 7) / (open.len() + shut.len());
+            let call = |n: usize| format!("blur({}{mid}{})", open.repeat(n), shut.repeat(n));
+            assert_eq!(methods(&[&call(n)]).is_some(), fits, "{open}");
+            assert_eq!(methods(&[&call(n), &call(n)]), None, "{open}");
+        }
+        assert!(reads(&format!("{}1", "!".repeat(200_000))));
+        assert!(!reads(&format!("{}1{}", "[".repeat(20_000), "]".repeat(20_000))));
+    }
 }
