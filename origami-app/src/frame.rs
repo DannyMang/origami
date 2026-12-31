@@ -37,6 +37,7 @@ impl Origami {
     pub fn drop_drag(&mut self) {
         if (self.drag.is_some() || self.slip.is_some()) && !self.fresh && self.lines != self.base {
             self.past.push(mem::take(&mut self.base));
+            self.tracks.fork(self.past.len());
         }
         (self.drag, self.slip, self.turning, self.hand) = (None, None, None, None);
     }

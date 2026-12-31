@@ -492,8 +492,8 @@ impl Origami {
         if let Some(entry) = slip.and_then(|s| s.tapped()) {
             self.entry = Some(entry);
         } else if slip.is_some() && self.lines != self.base {
-            self.past.push(mem::take(&mut self.base));
-            self.future.clear();
+            let base = mem::take(&mut self.base);
+            self.log(base);
         }
         self.eyeing = false;
         match self.cord.take() {
@@ -524,8 +524,8 @@ impl Origami {
             self.single(rose.unwrap_or(c.z));
         }
         if self.lines != self.base {
-            self.past.push(mem::take(&mut self.base));
-            self.future.clear();
+            let base = mem::take(&mut self.base);
+            self.log(base);
         }
     }
 

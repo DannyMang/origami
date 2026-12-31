@@ -207,6 +207,10 @@ impl Tracks {
         }
     }
 
+    pub fn fork(&mut self, step: usize) {
+        self.steps.split_off(&step);
+    }
+
     pub fn aimed_at(&self) -> Option<usize> {
         self.aims.first().map(|a| a.1)
     }
@@ -300,9 +304,7 @@ impl Tracks {
             self.held.clear();
         }
         let now = hash(marks);
-        if self.own.take_if(|r| *r != rev).is_some() {
-            self.steps.split_off(&step.unwrap_or(0));
-        }
+        self.own = self.own.filter(|r| *r == rev);
         if let Some(step) = step {
             self.back = None;
             self.steps.insert(step, (now, seats.clone()));

@@ -547,8 +547,7 @@ impl Origami {
             if differs {
                 let old = std::mem::replace(&mut self.lines, disk);
                 if !self.fresh {
-                    self.past.push(old);
-                    self.future.clear();
+                    self.log(old);
                 }
             }
         }

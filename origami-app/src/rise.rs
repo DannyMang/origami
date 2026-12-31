@@ -330,7 +330,7 @@ impl Origami {
                 .push(([(lift.base.clone(), was), (new[0].clone(), Clip { z, ..held })], false));
         }
         if lift.base == lift.lines {
-            self.past.push(lift.base);
+            self.log(lift.base);
         }
         self.lines = new.pop().unwrap_or_default();
         new.into_iter().for_each(|l| self.past.push(l));
@@ -391,6 +391,11 @@ mod tests {
         tests::settle(view, cx);
         cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
         (0..3).for_each(|_| tests::settle(view, cx));
+    }
+
+    fn second(view: &Entity<Origami>, cx: &mut VisualTestContext) -> (f64, usize) {
+        (0..3).for_each(|_| tests::settle(view, cx));
+        view.update(cx, |o, _| (o.tl.clips[1].start, o.tracks.on(&o.tl.clips, 30.)[1]))
     }
 
     fn state(view: &Entity<Origami>, cx: &mut VisualTestContext) -> (String, Vec<(f64, usize)>, usize) {
@@ -489,6 +494,54 @@ mod tests {
                 assert_eq!(now(cx), want);
             }
         }
+    }
+
+    // code typed right after an edit, before the script is read again, leaves every undo step the track it had
+    #[gpui::test]
+    fn typing_after_an_edit_keeps_the_tracks(cx: &mut TestAppContext) {
+        let src = "stack(\n  video('a.mp4'),\n  video('a.mp4').at(1),\n  sound('voice.wav').at(5),\n)";
+        let (view, cx) = open(cx, "rise-typed", src);
+        drag(&view, cx, 1, 1., 0.);
+        drag(&view, cx, 1, 2., -1.);
+        view.update(cx, |o, cx| {
+            (o.sel, o.unpicked) = (None, true);
+            o.pick_gap(false, 0, 3.);
+            o.delete(cx);
+        });
+        assert_eq!(second(&view, cx), (2., 0));
+        view.update(cx, |o, _| {
+            o.change(|o| o.lines.insert(1, String::new()));
+            o.draft(|o| o.lines[1].push(' '));
+        });
+        assert_eq!(second(&view, cx), (2., 0));
+        view.update(cx, |o, _| o.store());
+        assert_eq!(second(&view, cx), (2., 0));
+        for want in [(2., 0), (2., 0), (4., 0), (2., 1)] {
+            view.update(cx, |o, _| o.undo());
+            assert_eq!(second(&view, cx), want);
+        }
+    }
+
+    // an edit made after an undo, with code typed right behind it, keeps its own track and not the one of the step it replaced
+    #[gpui::test]
+    fn a_replaced_step_is_forgotten(cx: &mut TestAppContext) {
+        let src = "stack(\n  video('a.mp4'),\n  video('a.mp4').at(1),\n  sound('voice.wav').at(5),\n)";
+        let (view, cx) = open(cx, "rise-replaced", src);
+        drag(&view, cx, 1, 3., 0.);
+        assert_eq!(second(&view, cx), (4., 1));
+        view.update(cx, |o, _| o.undo());
+        assert_eq!(second(&view, cx), (1., 1));
+        let [from, to] = ends(&view, cx, 1, 3., -1.);
+        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+        cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
+        tests::settle(&view, cx);
+        cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+        view.update(cx, |o, _| o.draft(|o| o.lines[0].push(' ')));
+        assert_eq!(second(&view, cx), (4., 0));
+        view.update(cx, |o, _| o.store());
+        assert_eq!(second(&view, cx), (4., 0));
+        view.update(cx, |o, _| o.undo());
+        assert_eq!(second(&view, cx), (4., 0));
     }
 
     // dragged by hand along the lower track to where it once lay on the upper one, a video stays on the lower track, while it is

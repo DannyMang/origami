@@ -519,8 +519,7 @@ impl Origami {
         }
         let Some((_, _, _, found)) = self.panel() else { return };
         if let Some(i) = found.iter().position(|k| k.label == "#" && k.value != rgb) {
-            self.past.push(self.lines.clone());
-            self.future.clear();
+            self.log(self.lines.clone());
             self.set(vec![(i, rgb)]);
         }
     }
@@ -619,8 +618,7 @@ impl Origami {
         }
         self.dip();
         if self.paint.is_none() {
-            self.past.push(self.lines.clone());
-            self.future.clear();
+            self.log(self.lines.clone());
         }
         self.turning = Some(turn);
     }

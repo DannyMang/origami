@@ -149,6 +149,12 @@ impl Origami {
         locked
     }
 
+    pub fn log(&mut self, old: Vec<String>) {
+        self.past.push(old);
+        self.future.clear();
+        self.tracks.fork(self.past.len());
+    }
+
     fn mutate(&mut self, f: impl FnOnce(&mut Self)) -> bool {
         if self.locked() {
             return false;
@@ -161,8 +167,7 @@ impl Origami {
         f(self);
         let changed = self.lines != old;
         if changed {
-            self.past.push(old);
-            self.future.clear();
+            self.log(old);
             self.tracks.own = Some(self.rev);
         }
         changed

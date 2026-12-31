@@ -1130,8 +1130,7 @@ impl Origami {
         });
         self.base = self.lines.clone();
         if self.turning.is_some() {
-            self.past.push(self.lines.clone());
-            self.future.clear();
+            self.log(self.lines.clone());
         }
         Some(from)
     }
