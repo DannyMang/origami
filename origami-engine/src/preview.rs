@@ -2027,7 +2027,7 @@ impl Preview {
                 c.src,
                 c.color,
                 c.outline,
-                c.outline_width,
+                text::half(c, k),
                 c.font,
                 c.face,
                 c.background,
@@ -2151,44 +2151,64 @@ impl Preview {
             );
             used = under(out, (pw, ph), &plate, (tw, th), q, turn, mid, a, mul, cut, &[], &[], small);
         }
-        let rims = if over > 0 { glyphs.len() / 2 } else { 0 };
-        for (nth, g) in glyphs.iter().enumerate().filter(|(_, g)| g.i < n && g.w > 0) {
-            let mut at = (g.x as f64 + g.w as f64 / 2., g.y as f64 + g.h as f64 / 2.);
-            let (mut ps, mut pr, mut pa, mut dx, mut dy, mut grows) = (1., 0., 1., 0., 0., sized);
-            for j in of(g.i) {
-                let (p, b) = (&c.parts[j], boxes[j]);
-                let pc = ((b.0 + b.2) as f64 / 2., (b.1 + b.3) as f64 / 2.);
-                let v = spin((at.0 - pc.0, at.1 - pc.1), p.scale.at(i), p.rotate.at(i));
-                at = (pc.0 + v.0, pc.1 + v.1);
-                (ps, pr, pa) = (ps * p.scale.at(i), pr + p.rotate.at(i), pa * p.opacity.at(i));
-                (dx, dy) = (dx + p.x.at(i) * w, dy + p.y.at(i) * h);
-                grows |= !matches!(p.scale, Val::Fixed(_));
+        let (rims, fills) = glyphs.split_at(if over > 0 { glyphs.len() / 2 } else { 0 });
+        let (ink, seen) = (rgba(&c.outline)[3] as f64 / 255., |g: &&Glyph| g.i < n && g.w > 0);
+        let fade = |g: &Glyph| (a * of(g.i).map(|j| c.parts[j].opacity.at(i)).product::<f64>()).min(1.);
+        let same = rims.iter().find(seen).map(fade).filter(|v| v * ink < 1.);
+        let same = same.filter(|v| rims.iter().filter(seen).all(|g| fade(g) == *v));
+        let (mut sheet, mut drawn) = (vec![0; if same.is_some() { out.len() } else { 0 }], [0; 4]);
+        for (low, half) in [(true, rims), (false, fills)] {
+            for (nth, g) in half.iter().enumerate().filter(|(_, g)| seen(g)) {
+                let mut at = (g.x as f64 + g.w as f64 / 2., g.y as f64 + g.h as f64 / 2.);
+                let (mut ps, mut pr, mut dx, mut dy, mut grows) = (1., 0., 0., 0., sized);
+                for j in of(g.i) {
+                    let (p, b) = (&c.parts[j], boxes[j]);
+                    let pc = ((b.0 + b.2) as f64 / 2., (b.1 + b.3) as f64 / 2.);
+                    let v = spin((at.0 - pc.0, at.1 - pc.1), p.scale.at(i), p.rotate.at(i));
+                    at = (pc.0 + v.0, pc.1 + v.1);
+                    (ps, pr) = (ps * p.scale.at(i), pr + p.rotate.at(i));
+                    (dx, dy) = (dx + p.x.at(i) * w, dy + p.y.at(i) * h);
+                    grows |= !matches!(p.scale, Val::Fixed(_));
+                }
+                let u = spin((at.0 - *tw as f64 / 2., at.1 - *th as f64 / 2.), q, turn);
+                let a = fade(g);
+                let px = match low && a < 1. && same.is_none() {
+                    true => Arc::new(text::behind(g, &fills[nth], a)),
+                    false => g.px.clone(),
+                };
+                let (to, a, mul) = match same {
+                    Some(_) => (&mut sheet[..], 1., false),
+                    None => (&mut *out, if low { a * ink } else { a }, mul),
+                };
+                let small = shrunk(&mut self.small, &px, (g.w, g.h), if grows { q * ps } else { 1. });
+                let spot = under(
+                    to,
+                    (pw, ph),
+                    &px,
+                    (g.w, g.h),
+                    q * ps,
+                    turn + pr,
+                    (mid.0 + u.0 + dx, mid.1 + u.1 + dy),
+                    a,
+                    mul,
+                    [0, 0, g.w, g.h],
+                    &[],
+                    &[],
+                    small,
+                );
+                drawn = join(drawn, spot);
             }
-            let u = spin((at.0 - *tw as f64 / 2., at.1 - *th as f64 / 2.), q, turn);
-            let a = (a * pa).min(1.);
-            let px = match nth < rims && a < 1. {
-                true => Arc::new(text::behind(g, &glyphs[nth + rims], a)),
-                false => g.px.clone(),
-            };
-            let small = shrunk(&mut self.small, &px, (g.w, g.h), if grows { q * ps } else { 1. });
-            let drawn = under(
-                out,
-                (pw, ph),
-                &px,
-                (g.w, g.h),
-                q * ps,
-                turn + pr,
-                (mid.0 + u.0 + dx, mid.1 + u.1 + dy),
-                a,
-                mul,
-                [0, 0, g.w, g.h],
-                &[],
-                &[],
-                small,
-            );
-            used = join(used, drawn);
+            if low && same.is_some() && ink < 1. {
+                let rows = &mut sheet[drawn[1] * pw * 4..drawn[3] * pw * 4];
+                rows.iter_mut().for_each(|v| *v = (*v as f64 * ink).round() as u8);
+            }
         }
-        used
+        let [x0, y0, x1, y1] = drawn;
+        if let Some(a) = same.filter(|_| x0 < x1 && y0 < y1) {
+            let (px, part) = (straight(lift(&sheet, [0, 0, pw, ph], drawn)), [x0, y0, x1 - x0, y1 - y0]);
+            blit(out, (pw, ph), &px, (pw, ph), 1., 0., (w / 2., h / 2.), a, mul, part);
+        }
+        join(used, drawn)
     }
 
     fn chart(&mut self, tl: &Timeline, (pw, ph): (usize, usize)) -> Option<Eye> {
@@ -5247,7 +5267,7 @@ mod tests {
         let tall = |more: &str| read(&format!("text('H', {{ size: 1000{more} }}).for(2)"));
         let out = dir.join("out.mp4").to_string_lossy().to_string();
         let opts = crate::export::Opts {
-            height: 1080,
+            height: 1440,
             ..Default::default()
         };
         let e = crate::export::render(&tall(", outline: '#000', outlineWidth: 1000"), &out, &opts, |_| {}).unwrap_err();
@@ -5257,18 +5277,60 @@ mod tests {
         assert_eq!(lined, (bare.0 + 100., bare.1 + 100.));
     }
 
-    // a letter fading in on its own does not show its outline through itself
+    // letters fading in on their own, each at its own strength, do not show their outlines through themselves
     #[test]
     fn fading_letters_hide_their_outline() {
         let dir = scratch("outline-fade");
         let draw = |how: &str| {
-            let text = format!("text('O', {{ size: 90, outline: '#000000', outlineWidth: 5 }}){how}");
-            let src = format!("settings({{ size: [160, 120] }})\nstack(color('#406080'), {text}).for(1)");
-            Preview::default().frame(&script(&dir, &src), 0., (160, 120))
+            let text = format!("text('O   O', {{ size: 90, outline: '#000000', outlineWidth: 5 }}){how}");
+            let src = format!("settings({{ size: [320, 120] }})\nstack(color('#406080'), {text}).for(1)");
+            Preview::default().frame(&script(&dir, &src), 0., (320, 120))
         };
-        let (whole, own) = (draw(".opacity(0.4)"), draw(".each('char', () => ({ opacity: 0.4 }))"));
-        assert!(whole.iter().zip(&own).all(|(a, b)| a.abs_diff(*b) <= 2));
-        assert!(whole != draw(".opacity(1)"));
+        let own = draw(".each('char', i => ({ opacity: i ? 0.7 : 0.4 }))");
+        let (faint, strong) = (draw(".opacity(0.4)"), draw(".opacity(0.7)"));
+        let halves = own.chunks(4).zip(faint.chunks(4).zip(strong.chunks(4))).enumerate();
+        let mut apart = halves.map(|(i, (o, (f, s)))| (o, if i % 320 < 160 { f } else { s }));
+        assert!(faint != strong && apart.all(|(a, b)| a.iter().zip(b).all(|(a, b)| a.abs_diff(*b) <= 2)));
+    }
+
+    // letters drawn one by one at one shared strength look like the whole text at that strength, also where their outlines
+    // meet, when the text fades, is typed or moves by letter, with a see-through outline and over a background
+    #[test]
+    fn typed_letters_share_one_outline() {
+        let dir = scratch("outline-shared");
+        let draw = |ink: &str, how: &str| {
+            let text = format!("text('Wavy', {{ font: 'Impact', size: 160, outline: '{ink}' }}){how}");
+            let src = format!("settings({{ size: [480, 270] }})\nstack(color('#406080'), {text}).for(2)");
+            Preview::default().frame(&script(&dir, &src), 0.5, (480, 270))
+        };
+        for (ink, whole, own) in [
+            ("#000", ".opacity(0.5)", ".opacity(0.5).shown(0.99)"),
+            ("#000", ".fade(1)", ".fade(1).shown(0.99)"),
+            ("#000", ".opacity(0.5)", ".each('char', () => ({ opacity: 0.5 }))"),
+            ("#00000080", "", ".shown(0.99)"),
+            ("#ff000080", ".opacity(0.6)", ".opacity(0.6).each('char', () => ({ y: 0 }))"),
+        ] {
+            let (a, b) = (draw(ink, whole), draw(ink, own));
+            let off = |n: u8| a.iter().zip(&b).filter(|(a, b)| a.abs_diff(**b) > n).count();
+            assert!(off(16) == 0 && off(2) < 200, "{ink} {own} {} {}", off(16), off(2));
+        }
+    }
+
+    // the same words at half the size and twice the scale have an outline twice as wide, also in one frame
+    #[test]
+    fn scaled_words_keep_their_own_outline() {
+        let dir = scratch("outline-scaled");
+        let (large, small) = (
+            "text('Way', { size: 80, outline: '#000', outlineWidth: 5 }).shown(0.9).pos(0.3, 0.3)",
+            "text('Way', { size: 40, outline: '#000', outlineWidth: 5 }).scale(2).shown(0.9).pos(0.3, 0.6)",
+        );
+        let draw = |text: &str| {
+            let src = format!("settings({{ size: [480, 400] }})\nstack(color('#ffffff'), {text}).for(1)");
+            Preview::default().frame(&script(&dir, &src), 0., (480, 400))
+        };
+        let (both, one, two) = (draw(&format!("{large}, {small}")), draw(large), draw(small));
+        let least = one.iter().zip(&two).map(|(a, b)| *a.min(b));
+        assert!(one != two && both.iter().copied().eq(least));
     }
 
     // an export sends a frame again only while nothing in it changes, whatever makes it change, also in a clip that

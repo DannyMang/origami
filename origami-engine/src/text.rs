@@ -19,7 +19,7 @@ const PLAIN: &str = "/System/Library/Fonts/HelveticaNeue.ttc";
 const TYPED: [char; 7] = ['\n', '\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}'];
 
 type Edges = HashMap<u16, Vec<Vec<(f64, f64)>>>;
-type Type = (Arc<Font>, Arc<Edges>);
+type Type = (Arc<Font>, Option<Arc<Edges>>);
 type Kept = (Type, BTreeSet<char>, HashMap<u64, (usize, usize)>);
 type Id = Option<(u64, u64, u32)>;
 
@@ -114,10 +114,10 @@ fn mapped(cmap: Option<cmap::Table>, asked: &BTreeSet<char>, glyphs: u16) -> Opt
     fits.then_some(map)
 }
 
-fn few(mut data: Vec<u8>, at: u32, asked: &BTreeSet<char>) -> Option<Type> {
+fn few(mut data: Vec<u8>, at: u32, asked: &BTreeSet<char>, lined: bool) -> Option<Type> {
     let face = Face::parse(&data, at).ok()?;
     let map = mapped(face.tables().cmap, asked, face.number_of_glyphs())?;
-    let edges = edges(&face, map.values().map(|g| *g as u16).chain([0]));
+    let edges = lined.then(|| Arc::new(edges(&face, map.values().map(|g| *g as u16).chain([0]))));
     let from = if data.starts_with(b"ttcf") {
         let row = 12 + 4 * at as usize;
         u32::from_be_bytes(data[row..row + 4].try_into().unwrap()) as usize
@@ -138,11 +138,11 @@ fn few(mut data: Vec<u8>, at: u32, asked: &BTreeSet<char>) -> Option<Type> {
         load_substitutions: false,
         ..Default::default()
     };
-    Some((Arc::new(Font::from_bytes(data, settings).ok()?), Arc::new(edges)))
+    Some((Arc::new(Font::from_bytes(data, settings).ok()?), edges))
 }
 
-fn face(path: &str, at: u32, text: &str) -> Option<Type> {
-    found(path, at, text, PLAIN)
+fn face(path: &str, at: u32, text: &str, lined: bool) -> Option<Type> {
+    found(path, at, text, lined, PLAIN)
 }
 
 fn id(path: &str, at: u32) -> Id {
@@ -160,17 +160,20 @@ pub fn recheck() {
     FILES.lock().unwrap().clear();
 }
 
-fn found(path: &str, at: u32, text: &str, plain: &str) -> Option<Type> {
+fn found(path: &str, at: u32, text: &str, lined: bool, plain: &str) -> Option<Type> {
     let seen = id(path, at);
     let mut fonts = FONTS.lock().unwrap();
-    if let Some(f) = fonts.get(&seen).filter(|f| text.chars().all(|c| f.1.contains(&c))) {
+    let holds = |f: &&Kept| (!lined || f.0.1.is_some()) && text.chars().all(|c| f.1.contains(&c));
+    if let Some(f) = fonts.get(&seen).filter(holds) {
         return Some(f.0.clone());
     }
     FILES.lock().unwrap().remove(path);
     let id = id(path, at);
-    let mut asked = fonts.pop(&id).map_or_else(|| (' '..='~').collect(), |f| f.1);
+    let (mut asked, had) = fonts
+        .pop(&id)
+        .map_or_else(|| ((' '..='~').collect(), false), |f| (f.1, f.0.1.is_some()));
     asked.extend(text.chars());
-    let load = |p: &str, at| few(fs::read(p).ok()?, at, &asked);
+    let load = |p: &str, at| few(fs::read(p).ok()?, at, &asked, lined || had);
     let font = id.and_then(|_| load(path, at)).or_else(|| load(plain, 0))?;
     fonts.put(id, (font.clone(), asked, HashMap::new()));
     Some(font)
@@ -178,7 +181,9 @@ fn found(path: &str, at: u32, text: &str, plain: &str) -> Option<Type> {
 
 pub fn fontless(all: &[Clip]) -> Option<String> {
     recheck();
-    let bare = all.iter().any(|c| c.kind == Kind::Text && face(&c.font, c.face, "").is_none());
+    let bare = all
+        .iter()
+        .any(|c| c.kind == Kind::Text && face(&c.font, c.face, "", false).is_none());
     bare.then(|| format!("text cannot be drawn: the system font {PLAIN} is missing or unreadable"))
 }
 
@@ -188,16 +193,18 @@ fn lacks(font: &Font, text: &str) -> String {
 
 pub fn learn(all: &[Clip]) {
     recheck();
-    let mut said: BTreeMap<(&str, u32), String> = BTreeMap::new();
+    let mut said: BTreeMap<(&str, u32), (String, bool)> = BTreeMap::new();
     for c in all.iter().filter(|c| c.kind == Kind::Text) {
-        *said.entry((&c.font, c.face)).or_default() += &c.src;
+        let (text, lined) = said.entry((&c.font, c.face)).or_default();
+        *text += &c.src;
+        *lined |= !c.outline.is_empty();
     }
     let odd: String = said
         .iter()
-        .filter_map(|((font, at), text)| Some(lacks(&face(font, *at, text)?.0, text)))
+        .filter_map(|((font, at), (text, lined))| Some(lacks(&face(font, *at, text, *lined)?.0, text)))
         .collect();
     if !odd.is_empty() {
-        face(SPARE, 0, &odd);
+        face(SPARE, 0, &odd, said.values().any(|s| s.1));
     }
 }
 
@@ -251,18 +258,19 @@ thread_local!(pub static LAID: std::cell::Cell<usize> = const { std::cell::Cell:
 fn laid(
     c: &Clip,
     k: f64,
-    mut make: impl FnMut(usize, (usize, usize), (&Font, &Edges), &GlyphPosition<usize>) -> Glyph,
+    mut make: impl FnMut(usize, (usize, usize), (&Font, Option<&Edges>), &GlyphPosition<usize>) -> Glyph,
 ) -> (Vec<Glyph>, usize, usize) {
     #[cfg(test)]
     LAID.set(LAID.get() + 1);
     let mut layout = Layout::new(CoordinateSystem::PositiveYDown);
-    let Some(main) = face(&c.font, c.face, &c.src) else {
+    let lined = !c.outline.is_empty();
+    let Some(main) = face(&c.font, c.face, &c.src, lined) else {
         return (vec![], 0, 0);
     };
     let (odd, size) = (lacks(&main.0, &c.src), c.size * c.scale.max().max(0.) * k);
-    let (fonts, edges): (Vec<Arc<Font>>, Vec<Arc<Edges>>) = [main]
+    let (fonts, edges): (Vec<Arc<Font>>, Vec<Option<Arc<Edges>>>) = [main]
         .into_iter()
-        .chain(Some(&odd).filter(|o| !o.is_empty()).and_then(|o| face(SPARE, 0, o)))
+        .chain(Some(&odd).filter(|o| !o.is_empty()).and_then(|o| face(SPARE, 0, o, lined)))
         .unzip();
     let pick = |ch| (fonts[0].lookup_glyph_index(ch) == 0 && fonts.get(1).is_some_and(|f| f.lookup_glyph_index(ch) != 0)) as usize;
     let mut runs: Vec<(usize, usize)> = vec![];
@@ -382,7 +390,12 @@ fn laid(
     let glyph = |(n, p): (usize, &GlyphPosition<usize>)| {
         let x = xs[n] as usize + pad.0 + widths.get(rows.partition_point(|r| r.1 < n)).map_or(0, |rw| (w - rw) * lean / 2);
         let i = starts.partition_point(|i| *i < p.user_data + p.byte_offset);
-        make(i, (x, p.y as usize + pad.1), (&fonts[p.font_index], &edges[p.font_index]), p)
+        make(
+            i,
+            (x, p.y as usize + pad.1),
+            (&fonts[p.font_index], edges[p.font_index].as_deref()),
+            p,
+        )
     };
     (
         layout
@@ -397,10 +410,10 @@ fn laid(
     )
 }
 
-fn half(c: &Clip, k: f64) -> f64 {
+pub fn half(c: &Clip, k: f64) -> f64 {
     match c.outline.is_empty() {
         true => 0.,
-        false => c.outline_width.min(c.size).max(0.) * c.scale.max().max(0.) * k,
+        false => c.outline_width.min(c.size / 2.).max(0.) * c.scale.max().max(0.) * k,
     }
 }
 
@@ -424,14 +437,35 @@ fn chord((a, b): ((f64, f64), (f64, f64)), r: f64, y: f64) -> Option<(f64, f64)>
     all.reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
 }
 
-fn rim((font, edges): (&Font, &Edges), (glyph, px): (u16, f32), half: f64, pad: usize) -> Vec<u8> {
+fn sides(lines: &[Vec<(f64, f64)>], em: f64) -> Vec<[(f64, f64); 2]> {
+    let mut near = 1. / 16. / em;
+    loop {
+        let mut all = vec![];
+        for line in lines {
+            let (mut a, from) = (line[0], all.len());
+            for (n, &b) in line.iter().enumerate().skip(1) {
+                let far = (b.0 - a.0).hypot(b.1 - a.1) >= near;
+                if far || n + 1 == line.len() && all.len() > from {
+                    all.push([a, b]);
+                    a = b;
+                }
+            }
+        }
+        if all.len() <= 4096 {
+            return all;
+        }
+        near *= 2.;
+    }
+}
+
+fn rim((font, edges): (&Font, Option<&Edges>), (glyph, px): (u16, f32), half: f64, pad: usize) -> Vec<u8> {
     let (m, em) = (font.metrics_indexed(glyph, px), px as f64);
     let (w, h, thin) = (m.width + 2 * pad, m.height + 2 * pad, (2. * half).min(1.));
     let (left, base) = (pad as f64 - m.xmin as f64, pad as f64 + (m.ymin + m.height as i32) as f64);
     let to = |p: &(f64, f64)| (left + p.0 * em, base - p.1 * em);
-    let mut cover = vec![0; w * h];
-    for s in edges.get(&glyph).into_iter().flatten().flat_map(|line| line.windows(2)) {
-        let (a, b) = (to(&s[0]), to(&s[1]));
+    let (mut cover, mut held) = (vec![0; w * h], vec![0..0; h]);
+    for s in sides(edges.and_then(|e| e.get(&glyph)).map_or(&[], |lines| lines), em) {
+        let [a, b] = s.map(|p| to(&p));
         let (top, low) = (a.1.min(b.1) - half - 0.5, a.1.max(b.1) + half + 0.5);
         for y in top.max(0.) as usize..(low.ceil().max(0.) as usize).min(h) {
             let at = y as f64 + 0.5;
@@ -444,14 +478,21 @@ fn rim((font, edges): (&Font, &Edges), (glyph, px): (u16, f32), half: f64, pad: 
             };
             let all = within(from, till);
             let full = chord((a, b), half - 0.5, at).map_or(all.end..all.end, |c| within(c.0, c.1));
-            let row = &mut cover[y * w..][..w];
-            for x in (all.start..full.start).chain(full.end..all.end) {
+            let (row, old) = (&mut cover[y * w..][..w], held[y].clone());
+            for x in (all.start..full.start).chain(full.end..all.end).filter(|x| !old.contains(x)) {
                 let (dx, dy, ex, ey) = (x as f64 + 0.5 - a.0, at - a.1, b.0 - a.0, b.1 - a.1);
                 let t = ((dx * ex + dy * ey) / (ex * ex + ey * ey).max(1e-9)).clamp(0., 1.);
                 let ink = (half + 0.5 - (dx - t * ex).hypot(dy - t * ey)).clamp(0., 1.) * thin;
                 row[x] = row[x].max((ink * 255.).round() as u8);
             }
-            row[full].fill(255);
+            if full.start <= old.end && old.start <= full.end {
+                row[full.start..old.start.max(full.start)].fill(255);
+                row[old.end.min(full.end)..full.end].fill(255);
+                held[y] = full.start.min(old.start)..full.end.max(old.end);
+            } else {
+                row[full.clone()].fill(255);
+                held[y] = if full.len() > old.len() { full } else { old };
+            }
         }
     }
     cover
@@ -479,10 +520,10 @@ pub fn letters(c: &Clip, k: f64) -> (Vec<Glyph>, usize, usize) {
     if pad == 0 {
         return glyphs(c, k, true);
     }
-    let (color, outline) = (rgba(&c.color), rgba(&c.outline));
+    let ([r, g, b, _], color) = (rgba(&c.outline), rgba(&c.color));
     let (fills, w, h) = laid(c, k, |i, (x, y), (font, edges), p| {
         let seen = p.width > 0;
-        let make = || inked(outline, rim((font, edges), (p.key.glyph_index, p.key.px), half, pad));
+        let make = || inked([r, g, b, 255], rim((font, edges), (p.key.glyph_index, p.key.px), half, pad));
         rims.push(Glyph {
             i,
             x,
@@ -674,7 +715,11 @@ fn slid(
 pub fn raster(c: &Clip, k: f64) -> (Vec<u8>, usize, usize) {
     let ((glyphs, w, h), pad) = (letters(c, k), spill(c, k));
     let (rims, fills) = glyphs.split_at(if pad > 0 { glyphs.len() / 2 } else { 0 });
-    let (mut px, mut low) = (vec![0; w * h * 4], vec![0; if pad > 0 { w * h * 4 } else { 0 }]);
+    let (ink, mut px, mut low) = (
+        rgba(&c.outline)[3] as u32,
+        vec![0; w * h * 4],
+        vec![0; if pad > 0 { w * h * 4 } else { 0 }],
+    );
     if !c.background.is_empty() {
         let line = flat(&c.background, w - 2 * pad);
         for row in px.chunks_exact_mut((w * 4).max(4)).skip(pad).take(h - 2 * pad) {
@@ -694,7 +739,7 @@ pub fn raster(c: &Clip, k: f64) -> (Vec<u8>, usize, usize) {
         }
     }
     for (d, s) in px.chunks_exact_mut(4).zip(low.chunks_exact(4)).filter(|(_, s)| s[3] > 0) {
-        over(d, s);
+        over(d, &[s[0], s[1], s[2], (s[3] as u32 * ink / 255) as u8]);
     }
     for g in fills.iter().filter(|g| g.w > 0) {
         for (i, s) in g.px.chunks_exact(4).enumerate() {
@@ -718,7 +763,7 @@ mod tests {
     use std::fs;
 
     fn face(path: &str, at: u32, text: &str) -> Arc<Font> {
-        super::face(path, at, text).unwrap().0
+        super::face(path, at, text, false).unwrap().0
     }
 
     // hex colours like #f80 or #ff880080 are understood, with or without transparency, and bad ones rejected
@@ -882,7 +927,48 @@ mod tests {
             outline_width: 1e300,
             ..said("a", 0.)
         };
-        assert_eq!(spill(&wide, 1.), 40);
+        assert_eq!(spill(&wide, 1.), 20);
+    }
+
+    // the points of the letters are read from a font only once a text with an outline uses it, and are then kept
+    #[test]
+    fn plain_text_reads_no_edges() {
+        let _tidy = crate::tests::TIDY.read();
+        let font = scratch("outline-lazy").join("a.ttf");
+        fs::copy("/System/Library/Fonts/Supplemental/Georgia.ttf", &font).unwrap();
+        let mut c = Clip {
+            font: font.to_string_lossy().into(),
+            ..said("Way", 0.)
+        };
+        let held = |c: &Clip, text: &str| super::face(&c.font, 0, text, false).unwrap().1.is_some();
+        raster(&c, 1.);
+        assert!(!held(&c, "Way"));
+        c.outline = "#000".into();
+        learn(std::slice::from_ref(&c));
+        assert!(held(&c, "Way") && held(&c, "Way\u{e9}"));
+    }
+
+    // a letter with far more points than it can show is outlined from few of them, in the same place, however small they are
+    #[test]
+    fn outlines_of_busy_letters_are_bounded() {
+        let ring = |n: usize, r: f64| -> Vec<(f64, f64)> {
+            let at = |i: usize| (i % n) as f64 / n as f64 * std::f64::consts::TAU;
+            (0..=n).map(|i| (0.5 + r * at(i).cos(), 0.5 + r * at(i).sin())).collect()
+        };
+        let long = |all: &[[(f64, f64); 2]]| all.iter().map(|[a, b]| (a.0 - b.0).hypot(a.1 - b.1)).sum::<f64>();
+        for (lines, em) in [
+            (vec![ring(60000, 0.4)], 2600.),
+            (vec![ring(60000, 0.4)], 20.),
+            (vec![ring(200, 0.4); 80], 300.),
+        ] {
+            let got = sides(&lines, em);
+            assert!(got.len() <= 4096 && got.len() > 50, "{}", got.len());
+            assert!((long(&got) / lines.len() as f64 - 0.8 * std::f64::consts::PI).abs() < 0.01);
+            assert!(got.windows(2).all(|s| lines.len() > 1 || s[0][1] == s[1][0]) && got[0][0] == got[got.len() - 1][1]);
+        }
+        let ring = vec![ring(100, 0.4)];
+        assert_eq!(sides(&ring, 300.).len(), 100);
+        assert!(sides(&vec![ring[0].clone(); 9000], 300.).len() <= 4096);
     }
 
     // a see-through outline has one strength where two letters overlap, and text drawn part of a pixel along looks the same
@@ -1284,8 +1370,8 @@ mod tests {
     #[test]
     fn a_missing_system_font_is_reported() {
         let _tidy = crate::tests::TIDY.write();
-        assert!(found("/nowhere.ttf", 0, "\u{f8fe}", "/nowhere.ttc").is_none());
-        assert!(found("/nowhere.ttf", 0, "a", PLAIN).is_some() && fontless(&[crate::tests::clip("text", "")]).is_none());
+        assert!(found("/nowhere.ttf", 0, "\u{f8fe}", false, "/nowhere.ttc").is_none());
+        assert!(found("/nowhere.ttf", 0, "a", false, PLAIN).is_some() && fontless(&[crate::tests::clip("text", "")]).is_none());
     }
 
     // only the letters actually used are loaded from a font, and they look exactly like the full font's letters
