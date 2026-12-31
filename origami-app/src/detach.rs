@@ -132,7 +132,9 @@ fn pieces(run: &[&Clip]) -> Result<Vec<(f64, String)>, String> {
     run.iter().map(|c| Ok((c.start + window(c).0, chain(c)?))).collect()
 }
 
-fn parted(script: &Path, was: &[String], old: &Timeline, mut lines: Vec<String>) -> Result<(Vec<String>, Vec<Clip>), String> {
+type Parted = (Vec<String>, Vec<Clip>, usize);
+
+fn parted(script: &Path, was: &[String], old: &Timeline, mut lines: Vec<String>) -> Result<Parted, String> {
     let read =
         |lines: &[String]| peek(script, &lines.join("\n"), footprint).map_err(|e| format!("nothing changed, the script would stop: {e}"));
     let stays = || "the sound cannot be detached without changing other clips, so nothing changed".to_string();
@@ -199,13 +201,16 @@ fn parted(script: &Path, was: &[String], old: &Timeline, mut lines: Vec<String>)
     };
     let steady = (old.size, sounds.len()) == (new.size, silenced.len()) && near(old.duration, new.duration);
     let fine = steady && old.clips.iter().zip(&muted.clips).zip(&new.clips).all(kept) && silenced.iter().zip(&sounds).all(heard);
-    if fine { Ok((lines, sounds)) } else { Err(stays()) }
+    if fine { Ok((lines, sounds, runs.len())) } else { Err(stays()) }
 }
 
 impl Origami {
     pub fn detach(&mut self, cx: &mut Context<Self>) {
         if self.locked() {
             return;
+        }
+        if self.behind() {
+            return self.note = self.unread("detach");
         }
         let mut all = self.outlined();
         all.retain(|c| c.video && heard(c));
@@ -228,7 +233,7 @@ impl Origami {
             Err(why) => return self.note = why,
         };
         let (script, was, old): (PathBuf, _, _) = (self.script.clone(), self.lines.clone(), self.tl.clone());
-        let kept = was.clone();
+        let (kept, many) = (was.clone(), all.len());
         let work = async move { parted(&script, &kept, &old, lines) };
         self.checks += 1;
         Self::job(cx, work, move |this, made, cx| {
@@ -236,15 +241,16 @@ impl Origami {
             match made {
                 _ if this.lines != was => this.note = "the script changed meanwhile, so nothing was detached".into(),
                 Err(why) => this.note = why,
-                Ok((lines, sounds)) => {
+                Ok((lines, sounds, n)) => {
                     this.change(|this| this.lines = lines);
                     if this.lines != was {
                         let first = this.tl.clips.len() as u32;
                         this.many = (first..first + sounds.len() as u32).collect();
                         (this.sel, this.unpicked) = (this.many.last().copied(), false);
-                        this.note = match &sounds[..] {
-                            [one, rest @ ..] if rest.iter().all(|c| c.id == one.id) => format!("detached {}", one.name()),
-                            all => format!("detached {} sounds", all.len()),
+                        this.note = match n {
+                            1 => format!("detached {}", sounds[0].name()),
+                            _ if n > many => format!("detached the sounds of {n} clips, because the script makes them together"),
+                            _ => format!("detached {n} sounds"),
                         };
                         if let [one] = &sounds[..] {
                             this.cuts.push([(was, main), (this.lines.clone(), one.clone())]);
@@ -305,7 +311,8 @@ mod tests {
 
     fn played(view: &Entity<Origami>, cx: &mut VisualTestContext) -> Vec<f32> {
         let (tl, out) = view.update(cx, |o, _| (o.tl.clone(), o.script.with_file_name("out.mp4")));
-        origami_engine::render(&tl, &out.to_string_lossy(), &Opts::default(), |_| {}).unwrap();
+        let render = || origami_engine::render(&tl, &out.to_string_lossy(), &Opts::default(), |_| {});
+        render().or_else(|_| render()).unwrap();
         samples(&out)
     }
 
@@ -319,7 +326,8 @@ mod tests {
     }
 
     // detach sound writes the sound of a video as its own clip that plays exactly as before, however the script is laid
-    // out, hides the quiet video's sound bar, selects the sound, and one undo takes it back
+    // out, hides the quiet video's sound bar, selects the sound, and one undo takes it back; an export that
+    // another test's quit stops is made again
     #[gpui::test]
     fn sounds_are_detached(cx: &mut TestAppContext) {
         let (view, cx) = open(cx, "all");
@@ -368,6 +376,18 @@ mod tests {
                 &[],
             ),
             (
+                "stack(\n  stack(v).volume(0.5),\n)",
+                &[0],
+                "stack(\n  stack(v.mute()).volume(0.5),\n  v_sound.volume(0.5),\n)",
+                &[],
+            ),
+            (
+                "const all = []\nall.push(v.trim(0, 1))\nall.push(v.trim(1, 3))\nstack(...all)",
+                &[1],
+                "const all = []\nall.push(v.trim(0, 1))\nall.push(v.trim(1, 3).mute())\nstack(...all, v_sound.trim(1, 3))",
+                &[0],
+            ),
+            (
                 "const w = video('w.mp4')\nstack(...[0, 1].map((i) => w.trim(i, i + 1).at(i)))",
                 &[1],
                 "const w = video('w.mp4').mute()\nstack(...[0, 1].map((i) => w.trim(i, i + 1).at(i)), w_sound.trim(0, 1), w_sound.trim(1, 2).at(1))",
@@ -398,6 +418,12 @@ mod tests {
             let (text, note) = detached(&view, cx);
             let rest: Vec<&str> = text.lines().filter(|l| !l.contains("_sound = sound(")).collect();
             assert_eq!(rest.join("\n"), format!("{HEAD}{want}"), "{note}");
+            let said = match (body.contains("map"), picked.len()) {
+                (true, _) => "detached the sounds of 2 clips, because the script makes them together".into(),
+                (_, 1) => format!("detached {}", view.update(cx, |o, _| o.opened().unwrap().name())),
+                (_, n) => format!("detached {n} sounds"),
+            };
+            assert_eq!(note, said);
             assert_eq!(played(&view, cx), before, "{text}");
             view.update(cx, |o, _| {
                 assert_eq!((crate::tracks::bars(&o.tl.clips), o.past.len()), (bars.to_vec(), 1), "{text}");
@@ -448,7 +474,8 @@ mod tests {
         }
     }
 
-    // a video muted by hand keeps its sound bar, and a video whose detached sound is deleted gets its bar back
+    // a video muted by hand keeps its sound bar, and each detached sound hides the bar of one video, the one
+    // whose part of the file it plays, wherever it is moved
     #[gpui::test]
     fn only_detached_bars_hide(cx: &mut TestAppContext) {
         let (view, cx) = open(cx, "bars");
@@ -457,10 +484,43 @@ mod tests {
             ("stack(v.mute(), v_sound)", &[]),
             ("stack(v, v_sound)", &[0]),
             ("stack(v.mute())", &[0]),
+            ("cat(v.trim(0, 2).mute(), v.trim(2, 4).mute(), v_sound.trim(0, 2))", &[1]),
+            ("cat(v.trim(0, 2).mute(), v.trim(2, 4).mute(), v_sound.trim(2, 4).at(9))", &[0]),
+            ("cat(v.trim(0, 2).mute(), v.trim(2, 4).mute(), v_sound.trim(1, 4).at(1))", &[0]),
+            (
+                "cat(v.trim(0, 2).mute(), v.trim(2, 4).mute(), v_sound.trim(2.5, 4).speed(2).at(1))",
+                &[0],
+            ),
+            (
+                "cat(v.trim(0, 2).mute(), v.trim(2, 4).mute(), v_sound.trim(2, 4), v_sound.trim(1, 2).at(7))",
+                &[],
+            ),
+            ("stack(v.trim(0, 1).loop(3).mute(), v_sound.trim(0, 0.8).loop(3).at(5))", &[]),
         ] {
             reset(&view, cx, &format!("{HEAD}const v_sound = sound('v.mp4')\n{body}"), &[0]);
             assert_eq!(view.update(cx, |o, _| crate::tracks::bars(&o.tl.clips)), bars, "{body}");
         }
+    }
+
+    // undoing a detach selects the video again, and nothing is detached while the script is still being read
+    #[gpui::test]
+    fn undo_selects_the_video(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, "undo");
+        let src = format!("{HEAD}stack(\n  text('x').for(4),\n  v,\n  text('y').for(4),\n)");
+        reset(&view, cx, &src, &[1]);
+        detached(&view, cx);
+        assert_eq!(view.update(cx, |o, _| o.opened().unwrap().label.clone()), "v_sound");
+        view.update(cx, |o, _| o.undo());
+        settle(&view, cx);
+        view.update(cx, |o, cx| {
+            assert_eq!((o.lines.join("\n"), o.sel, o.unpicked), (src, Some(1), false));
+            o.lines.push("// late".into());
+            assert!(o.behind());
+            o.detach(cx);
+            assert_eq!(o.note, "the script is still being read, detach again in a moment");
+            o.dress(cx);
+            assert_eq!(o.note, "the script is still being read, paste again in a moment");
+        });
     }
 
     // the left end of a detached sound can be dragged out so that it starts before the picture

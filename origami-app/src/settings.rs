@@ -1207,6 +1207,11 @@ mod tests {
         assert_eq!(keys(cx, ["type", "split"]), ["t", "s"]);
         hear(cx, "save", "cmd-q");
         cx.simulate_keystrokes("enter");
+        hear(cx, "save", "alt-cmd-v");
+        assert!(view.update(cx, |o, _| o.desk.as_ref().unwrap().clash
+            == Some(("save", "alt-cmd-v".into(), "Paste look"))));
+        cx.simulate_keystrokes("enter");
+        assert_eq!(keys(cx, ["save", "find"]), ["cmd-s", "cmd-f"]);
         hear(cx, "save", "e");
         assert!(view.update(cx, |o, _| o.desk.as_ref().unwrap().hearing == Some("save")));
         cx.simulate_keystrokes("cmd-e");

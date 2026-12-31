@@ -573,11 +573,11 @@ impl Origami {
 
     pub fn copy(&mut self, cut: bool, cx: &mut Context<Self>) {
         let verb = if cut { "cut" } else { "copy" };
+        let look = self.focused().filter(|_| !self.behind()).cloned().map(|c| self.look_of(&c));
         let Some(all) = self.usages(verb) else {
-            self.style = None;
+            self.style = look;
             return self.copied.clear();
         };
-        let look = self.focused().cloned().map(|c| self.look_of(&c));
         let (items, dir) = (apart(&all), self.script.parent().unwrap_or(Path::new("")));
         let packed: Result<Vec<_>, String> = items.iter().map(|(by, item)| Ok((*by, packed(&self.lines, item, dir)?))).collect();
         let text = items.iter().map(|i| i.1.as_str()).collect::<Vec<_>>().join("\n");

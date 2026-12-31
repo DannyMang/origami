@@ -1,7 +1,8 @@
 use crate::detach::{base, owner};
 use origami_lang::{Clip, Kind, Val};
 use std::{
-    collections::{HashMap, HashSet, hash_map::DefaultHasher},
+    cmp::Reverse,
+    collections::{BTreeMap, HashMap, HashSet, hash_map::DefaultHasher},
     hash::{Hash, Hasher},
 };
 
@@ -24,16 +25,50 @@ pub fn heard(c: &Clip) -> bool {
     c.kind == Kind::Video && c.audio
 }
 
+type Piece<'a> = (&'a str, String, [i64; 3]);
+
+fn agree(film: &Piece, sound: &Piece) -> Option<(usize, i64)> {
+    let ([a, b, _], [c, d, _]) = (film.2, sound.2);
+    let (same, shared) = (film.2.iter().zip(&sound.2).filter(|(a, b)| a == b).count(), b.min(d) - a.max(c));
+    ((film.0, &film.1) == (sound.0, &sound.1) && shared > 0).then_some((same, shared))
+}
+
 pub fn bars(clips: &[Clip]) -> Vec<usize> {
-    let quiet = |c: &Clip| c.video && heard(c) && c.gain == 0.;
-    let sounds = clips.iter().filter(|c| c.kind == Kind::Sound);
-    let apart: HashSet<(&str, &str)> = match clips.iter().any(quiet) {
-        true => sounds.filter_map(|c| Some((c.src.as_str(), owner(&c.label)?))).collect(),
-        false => HashSet::new(),
+    let ms = |t: f64| (t * 1e3).round() as i64;
+    let piece = |c: &Clip| [ms(c.src_in), ms(c.src_in + (c.end - c.start) * c.speed), ms(c.speed)];
+    let (mut films, mut sounds) = (BTreeMap::<Piece, Vec<usize>>::new(), BTreeMap::<Piece, usize>::new());
+    for (i, c) in clips.iter().enumerate().filter(|(_, c)| c.video && heard(c) && c.gain == 0.) {
+        films.entry((&c.src, base(&c.label), piece(c))).or_default().push(i);
+    }
+    for c in clips.iter().filter(|c| c.kind == Kind::Sound && !films.is_empty()) {
+        if let Some(name) = owner(&c.label) {
+            *sounds.entry((&c.src, name.into(), piece(c))).or_default() += 1;
+        }
+    }
+    let mut hidden = HashSet::new();
+    let mut hide = |all: &mut Vec<usize>, left: &mut usize| {
+        let n = all.len().min(*left);
+        hidden.extend(all.drain(..n));
+        *left -= n;
     };
-    let detached = |c: &Clip| quiet(c) && !apart.is_empty() && apart.contains(&(c.src.as_str(), base(&c.label).as_str()));
-    let shown = |i: &usize| heard(&clips[*i]) && !detached(&clips[*i]);
-    (0..clips.len()).filter(shown).collect()
+    for (key, left) in &mut sounds {
+        if let Some(all) = films.get_mut(key) {
+            hide(all, left);
+        }
+    }
+    films.retain(|_, all| !all.is_empty());
+    sounds.retain(|_, left| *left > 0);
+    let (mut films, mut sounds): (Vec<_>, Vec<_>) = (films.into_iter().collect(), sounds.into_iter().collect());
+    let pair = |(i, j): (usize, usize)| Some((agree(&films[i].0, &sounds[j].0)?, i, j));
+    let mut pairs: Vec<_> = (0..films.len())
+        .flat_map(|i| (0..sounds.len()).map(move |j| (i, j)))
+        .filter_map(pair)
+        .collect();
+    pairs.sort_by_key(|p| Reverse(p.0));
+    for (_, i, j) in pairs {
+        hide(&mut films[i].1, &mut sounds[j].1);
+    }
+    (0..clips.len()).filter(|i| heard(&clips[*i]) && !hidden.contains(i)).collect()
 }
 
 pub fn pictured(c: &Clip) -> bool {

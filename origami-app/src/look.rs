@@ -3,8 +3,8 @@ use crate::{
     adjust::{fold, last},
     carry::packed,
     clip::{Held, short},
-    motion::trail,
-    site::Page,
+    knob::close,
+    site::{Page, every},
     tune::blank,
     uses::{Step, end},
 };
@@ -106,6 +106,22 @@ fn effects(c: &Clip) -> Vec<String> {
     c.fx.iter().map(|f| effect(f).unwrap_or_else(moved)).collect()
 }
 
+fn keyed(c: &Clip) -> Vec<(&[f32], &[f64])> {
+    let vals = c.fx.iter().flat_map(|f| match f {
+        Fx::Levels(..) => vec![],
+        Fx::Lens(v) | Fx::Blur(v) | Fx::Noise(_, v) | Fx::Fractal { seed: v, .. } | Fx::Roughen { seed: v, .. } => vec![v],
+        Fx::Displace { amount, seed, .. } => vec![amount, seed],
+    });
+    vals.filter_map(|v| {
+        if let Val::Frames(_, run, jumps) = v {
+            Some((&run[..], &jumps[..]))
+        } else {
+            None
+        }
+    })
+    .collect()
+}
+
 fn sealed(c: &Clip) -> (String, Vec<String>) {
     (js(&Value::Object(tones(&c.grade.clone().unwrap_or_default()))), effects(c))
 }
@@ -129,7 +145,7 @@ fn added(c: &Clip, look: &Style, dir: &Path) -> Result<String, String> {
         out += &tone(name, v, &old[name], dir).ok_or_else(|| set(c))?;
     }
     let (had, fx) = (effects(c), wanted(look).1);
-    if !fx.starts_with(&had) {
+    if !fx.starts_with(&had) || !keyed(c).is_empty() {
         return Err(set(c));
     }
     look.1[had.len()..].iter().for_each(|(_, code)| out += &format!(".{code}"));
@@ -165,7 +181,7 @@ fn dressed(script: &Path, old: &Timeline, look: &Style, p: Paste) -> Result<Vec<
         if p.on.iter().any(|(z, _)| *z == o.z) && now != want {
             return Err(set(o));
         }
-        if !p.with.contains(&o.z) && now != sealed(o) {
+        if !p.with.contains(&o.z) && (now != sealed(o) || keyed(n) != keyed(o)) {
             return Err(p
                 .why
                 .unwrap_or_else(|| format!("{} would change too, so nothing changed", o.name())));
@@ -198,7 +214,11 @@ impl Origami {
                 return Ok((all.collect(), seats.err()));
             }
         }
-        seats.map(|(item, made)| ([item].into_iter().chain(made).collect(), None))
+        let pushed = |item: &Range<usize>| {
+            let open = item.start + page.code[item.clone()].find(".push(")? + 5;
+            Some(open + 1..close(page.code.as_bytes(), open)?)
+        };
+        seats.map(|(item, made)| ([pushed(&item).unwrap_or(item)].into_iter().chain(made).collect(), None))
     }
 
     pub fn look_of(&self, c: &Clip) -> Result<Style, String> {
@@ -252,6 +272,9 @@ impl Origami {
         if self.locked() {
             return;
         }
+        if self.behind() {
+            return self.note = self.unread("paste");
+        }
         let look = match self.elsewhere(cx) {
             Some(Held(_, _, look)) => Some(look),
             None => self.style.clone(),
@@ -282,9 +305,10 @@ impl Origami {
             };
             why = why.or(shared);
             on.push((c.z, last(&text, &homes[0])));
-            let calls = homes.iter().filter_map(|r| trail(&page.code, r.start)).flatten();
-            let old = calls.filter(|k| names.iter().any(|n| *n == text[k.0..k.1]));
-            gone.extend(old.map(|k| (k.0 - 1, k.2 + 1, None)));
+            for (r, name) in homes.iter().flat_map(|r| names.iter().map(move |n| (r, n))) {
+                let old = every(&text[r.clone()], name).into_iter();
+                gone.extend(old.map(|a| (r.start + a.start - name.len() - 2, r.start + a.end + 1, None)));
+            }
         }
         let with = all
             .iter()
@@ -413,6 +437,21 @@ mod tests {
                 &[1],
                 "stack(\n  v.trim(0, 1).exposure(1),\n  stack(v.trim(1, 2).exposure(1)).scale(2),\n)",
             ),
+            (
+                "const shadows = video('v.mp4')\ncat(v.trim(0, 1).exposure(1), shadows.trim(1, 2))",
+                &[1],
+                "const shadows = video('v.mp4')\ncat(v.trim(0, 1).exposure(1), shadows.trim(1, 2).exposure(1))",
+            ),
+            (
+                "const wrap = (...c) => cat(...c)\nwrap(\n  v.trim(0, 1).exposure(1),\n  v.trim(1, 2).contrast(3).blur(3),\n)",
+                &[1],
+                "const wrap = (...c) => cat(...c)\nwrap(\n  v.trim(0, 1).exposure(1),\n  v.trim(1, 2).exposure(1),\n)",
+            ),
+            (
+                "const all = []\nall.push(v.trim(0, 1).exposure(1))\nall.push(v.trim(1, 2).blur(3))\nstack(...all)",
+                &[1],
+                "const all = []\nall.push(v.trim(0, 1).exposure(1))\nall.push(v.trim(1, 2).exposure(1))\nstack(...all)",
+            ),
         ] {
             let src = format!("{HEAD}{body}");
             reset(&view, cx, &src);
@@ -480,6 +519,12 @@ mod tests {
                 "a sound has no picture to give a look",
             ),
             (
+                "const b = v.trim(1, 2).blur(keys([0, 0], [1, 5]))\ncat(\n  v.trim(0, 1).blur(keys([0, 0], [1, 60])),\n  b,\n  b,\n)",
+                0,
+                1,
+                around,
+            ),
+            (
                 "stack(\n  stack(v.trim(0, 1)).blur(keys([0, 0], [1, 9])),\n  v.trim(1, 2),\n)",
                 0,
                 1,
@@ -490,6 +535,28 @@ mod tests {
             reset(&view, cx, &src);
             assert_eq!(pasted(&view, cx, from, &[onto]), (src, why.into()));
         }
+    }
+
+    // a clip that starts the script and is named like an effect takes a look, and a clip made in a loop, whose code
+    // cannot be copied, still gives its look
+    #[gpui::test]
+    fn odd_clips_give_and_take(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, "odd");
+        let tail = "\nfunction noise() { return video('v.mp4') }";
+        view.update(cx, |o, _| {
+            o.style = Some(Ok((origami_lang::Grade::default(), vec![(false, "blur(2)".into())])))
+        });
+        reset(&view, cx, &format!("noise().trim(0, 1){tail}"));
+        pick(&view, cx, &[0]);
+        view.update(cx, |o, cx| o.dress(cx));
+        settle(&view, cx);
+        settle(&view, cx);
+        view.update(cx, |o, _| {
+            assert_eq!(o.lines.join("\n"), format!("noise().trim(0, 1).blur(2){tail}"), "{}", o.note)
+        });
+        let body = "stack(\n  ...[0, 1].map((i) => v.trim(i, i + 1).exposure(1)),\n  v.trim(2, 3)";
+        reset(&view, cx, &format!("{HEAD}{body},\n)"));
+        assert_eq!(pasted(&view, cx, 0, &[2]).0, format!("{HEAD}{body}.exposure(1),\n)"));
     }
 
     // opt+cmd+v does not paste the clip as cmd+v does, and does nothing while the caret is in the code
