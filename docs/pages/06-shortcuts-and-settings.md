@@ -67,6 +67,7 @@ These are the keys Origami starts with. Keys without cmd work while you are not 
 | cmd+d | duplicate the selected clips | yes |
 | cmd+t | dissolve the selected clip into the next one | yes |
 | cmd+x, cmd+c, cmd+v | cut, copy, paste: text while the caret is in the code, the selected clips otherwise | |
+| opt+cmd+v | [paste the look](editor.html#paste-a-look) of the copied clip on the selected clips | |
 | cmd+z, cmd+shift+z | undo, redo | |
 | cmd+s | save | yes |
 | cmd+f | search the code | yes |
