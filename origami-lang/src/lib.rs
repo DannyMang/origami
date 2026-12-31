@@ -4218,6 +4218,9 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
 )");
         let seen: Vec<_> = t.clips.iter().map(|c| (c.outline.as_str(), c.outline_width)).collect();
         assert_eq!(seen, [("#000", 10.), ("#ff000080", 3.), ("#000", 2.75), ("", 0.), ("#000", 0.)]);
+        let kept = serde_json::to_string(&t.clips).unwrap();
+        assert_eq!(kept.matches("outline_width").count(), 3);
+        assert!(serde_json::from_str::<Vec<Clip>>(&kept).unwrap() == t.clips);
         let dir = scratch("outline-options");
         for (src, why) in [
             ("{ outline: 'nope' }", "\"nope\" is not a colour"),
