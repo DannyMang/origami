@@ -89,7 +89,9 @@ stack(
 ```
 
 - Adding an outline or changing its width does not move the letters or the rows. The outline reaches past the text's box, which `pos` and `width` go by.
-- It is at most as wide as the text's `size`. `scale` grows it with the letters.
+- It is at most half as wide as the text's `size`. `scale` grows it with the letters.
+- A see-through text colour lets the outline show through the letters.
+- With `each`, letters that have different opacities are drawn one by one, so their outlines can show through each other where they meet. Letters that share one opacity, as in typed text that fades out, look like one piece.
 
 With a `width`, longer text wraps onto more rows. `0.8` is four fifths of the frame; a number above 4, such as a width in pixels, is an error on its line. Text that already fits is not changed.
 
