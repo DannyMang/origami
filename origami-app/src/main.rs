@@ -139,6 +139,7 @@ struct Origami {
     gap: Option<ripple::Gap>,
     follow: Option<(Option<u32>, Clip)>,
     carry: Option<(Vec<String>, Vec<usize>)>,
+    tried: HashSet<(u32, u32)>,
     laid: Option<(Vec<String>, (usize, usize))>,
     stiff: (usize, HashSet<u32>),
     cuts: Vec<([(Vec<String>, Clip); 2], bool)>,
@@ -425,9 +426,11 @@ impl Origami {
     }
 
     fn stray(&mut self) {
-        if self.lent {
+        if self.lent && !self.motion && !self.web {
             self.let_go();
-            self.follow = self.follow.take().filter(|_| self.sel.is_some());
+            if self.follow.take().is_some() {
+                self.sel = None;
+            }
         }
     }
 
@@ -1154,6 +1157,7 @@ fn fresh(focus: FocusHandle, recent: Vec<PathBuf>) -> Origami {
         gap: None,
         follow: None,
         carry: None,
+        tried: HashSet::new(),
         laid: None,
         stiff: (usize::MAX, HashSet::new()),
         cuts: vec![],

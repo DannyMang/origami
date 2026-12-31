@@ -979,6 +979,9 @@ impl Origami {
                             this.key = this.key.filter(|k| k.0 == z);
                             this.many.clear();
                             this.single(z);
+                            if this.motion && !this.open.contains(&z) {
+                                this.open.push(z);
+                            }
                             this.seek(t);
                         }
                         this.ghost = None;

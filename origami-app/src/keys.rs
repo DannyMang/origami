@@ -143,10 +143,10 @@ impl Origami {
             self.release();
         }
         if self.drag.is_some() || self.slip.is_some() {
-            let held = (self.sel, self.many.clone());
+            let held = (self.sel, self.lent, self.many.clone());
             self.release();
             if key.key == "escape" {
-                (self.sel, self.many) = held;
+                (self.sel, self.lent, self.many) = held;
             }
             if key.key == "escape" && self.past.len() > steps {
                 self.unwind();
