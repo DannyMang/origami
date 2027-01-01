@@ -370,7 +370,10 @@ impl Origami {
                 cx.listener(move |this, e: &MouseDownEvent, window, cx| {
                     match e.modifiers.shift {
                         true => this.also(&held),
-                        false => this.grab(&held, e.position.x, window),
+                        false => {
+                            this.grab(&held, e.position.x, window);
+                            this.vouch(cx);
+                        }
                     }
                     cx.stop_propagation();
                 }),

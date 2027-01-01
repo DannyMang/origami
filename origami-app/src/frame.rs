@@ -39,7 +39,7 @@ impl Origami {
             self.past.push(mem::take(&mut self.base));
             self.tracks.fork(self.past.len());
         }
-        (self.drag, self.slip, self.turning, self.hand) = (None, None, None, None);
+        (self.drag, self.slip, self.turning, self.hand, self.edging) = (None, None, None, None, None);
     }
 
     pub fn owe(&mut self, lines: Vec<String>) {

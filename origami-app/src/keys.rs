@@ -155,6 +155,7 @@ impl Origami {
             self.release();
             if key.key == "escape" {
                 (self.sel, self.lent, self.many) = held;
+                self.edging = None;
             }
             if key.key == "escape" && self.past.len() > steps {
                 self.unwind();
@@ -570,10 +571,11 @@ impl Origami {
                 let name = arg.split(' ').find(|a| !a.is_empty() && !a.starts_with("--")).unwrap_or("out.mp4");
                 let out = dir.join(name).to_string_lossy().to_string();
                 let opts = Opts::named(&out);
-                if opts.codec.sound() && silent(&self.tl) {
+                let dry = arg.contains("--dry-run");
+                if opts.codec.sound() && silent(&self.tl) && (dry || !self.tl.clips.is_empty()) {
                     return self.note = SILENT.into();
                 }
-                if arg.contains("--dry-run") {
+                if dry {
                     let line = shell(&self.tl, &out, &opts);
                     let sh = dir.join("export.sh");
                     return self.vet(sh.clone(), window, cx, move |this, both, _| {
@@ -1043,6 +1045,11 @@ mod tests {
             view.update_in(cx, |o, window, cx| o.run(cmd, window, cx));
             assert!(view.update(cx, |o, _| o.note == SILENT && o.export.is_none()), "{cmd}");
         }
+        view.update_in(cx, |o, window, cx| {
+            Arc::make_mut(&mut o.tl).clips.clear();
+            o.run("export new.wav", window, cx);
+            assert_eq!(o.note, "nothing to export yet: add a clip first");
+        });
     }
 
     // after single-key shortcuts are moved in settings, their old keys still type letters into the code

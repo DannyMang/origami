@@ -74,6 +74,12 @@ pub enum Grab {
     Volume(Pixels, f64),
 }
 
+pub enum Edge {
+    Waits,
+    LetGo(Grab, Clip, f64),
+    Barred(String),
+}
+
 impl Origami {
     pub fn span(&self) -> f64 {
         self.held.unwrap_or(self.tl.duration).max(1e-3) / self.zoom
@@ -201,6 +207,10 @@ impl Origami {
         if !self.mouse {
             return;
         }
+        if matches!(self.edging, Some(Edge::LetGo(..))) {
+            return self.note = self.unread("drag");
+        }
+        self.edging = None;
         let (t, edge) = (self.at(x, window), 8. * self.per_px(window));
         let grab = match () {
             _ if t - c.start < edge => Grab::Left,
@@ -391,9 +401,15 @@ impl Origami {
         });
         self.tracks.aim(aim.as_ref().map(|(c, to)| (c, *to)));
         if dt != was && !self.locked() {
-            self.lines = self.base.clone();
-            self.tow(&grab, &all, dt);
-            self.store();
+            match &self.edging {
+                Some(Edge::Barred(why)) => self.note.clone_from(why),
+                Some(_) => {}
+                None => {
+                    self.lines = self.base.clone();
+                    self.tow(&grab, &all, dt);
+                    self.store();
+                }
+            }
         }
         self.drag = Some((grab, c, t0, dt));
     }
@@ -514,10 +530,14 @@ impl Origami {
         {
             return self.volume(&c, now);
         }
+        let edging = self.edging.take_if(|e| !matches!(e, Edge::LetGo(..)));
         if dt == 0. && rose.is_none() {
             self.single(c.z);
             self.many.clear();
             return self.show(&c);
+        }
+        if let Some(Edge::Waits) = edging {
+            return self.edging = Some(Edge::LetGo(grab, c, dt));
         }
         if grab == Grab::Move && self.many.is_empty() {
             self.single(rose.unwrap_or(c.z));
@@ -550,7 +570,7 @@ impl Origami {
 mod tests {
     use super::*;
     use crate::tests::{film, window};
-    use gpui::TestAppContext;
+    use gpui::{MouseButton, TestAppContext};
     use std::{cell::RefCell, env, rc::Rc};
 
     // opening a project shows its own code at once and never the previous project's clips,
@@ -1231,6 +1251,147 @@ mod tests {
         let row = "stack(\n  cat(video('v.mp4').trim(0, 3), text('t').for(2)),\n  text('u').for(1).at(9),\n)";
         let (_, end, _) = pull(row, 0, Grab::Right, 5., 3.);
         assert!((end - 5.).abs() > 1e-3, "{end}");
+    }
+
+    // dragging an edge of a clip whose code was typed over and not saved changes nothing and says to save, however fast the
+    // drag; typing elsewhere gives what the same drag gives once saved, as one undo step, and a click still picks the clip
+    #[gpui::test]
+    fn dragged_edges_keep_unsaved_typing(cx: &mut gpui::TestAppContext) {
+        let dir = crate::tests::scratch("edge-typed");
+        film(&dir.join("v.mp4"), "color=red:s=64x36:r=30:d=8", &["-f", "lavfi", "-i", "sine=d=8"]);
+        let path = dir.join("edit.js");
+        let (view, cx) = crate::tests::shown(cx, true, |_, _| {});
+        let mut ran = |src: &str, (old, new): (&str, &str), saved: bool, z: usize, left: bool, steps: &str| {
+            let text = src.replacen(old, new, 1);
+            fs::write(&path, if saved { &text } else { src }).unwrap();
+            view.update(cx, |o, cx| {
+                o.dirty = false;
+                o.open(path.clone(), cx);
+            });
+            (0..2).for_each(|_| crate::tests::settle(&view, cx));
+            view.update(cx, |o, _| {
+                if !saved {
+                    o.draft(|o| o.lines = text.split('\n').map(String::from).collect());
+                }
+                (o.past, o.sel, o.edging) = (Default::default(), None, None);
+                o.prefs.snap = false;
+                o.note.clear();
+            });
+            let c = view.update(cx, |o, _| o.tl.clips[z].clone());
+            let edge = if left { c.start } else { c.end };
+            for part in steps.split("wait") {
+                view.update_in(cx, |o, window, cx| {
+                    for step in part.split_whitespace() {
+                        let x = |o: &Origami, by: f64| px(o.lead() + ((edge + by) / o.per_px(window)) as f32);
+                        match step {
+                            "press" => {
+                                o.grab(&c, x(o, 0.), window);
+                                o.vouch(cx);
+                            }
+                            "other" => {
+                                let other = o.tl.clips[1 - z].clone();
+                                o.grab(&other, x(o, 0.), window);
+                                assert!(o.drag.is_none() && o.note.contains("still being read"), "{}", o.note);
+                            }
+                            "fade" => o.drag = Some((Grab::Fade(false, px(0.), (0., 0.5)), c.clone(), 0., 0.)),
+                            "rift" => o.rifts = vec![(0, 1, 0)],
+                            "type" => o.draft(|o| o.lines.push("// more".into())),
+                            "up" => o.release(),
+                            by => o.drag_to(x(o, by.parse().unwrap()), window),
+                        }
+                    }
+                });
+                cx.run_until_parked();
+            }
+            view.update(cx, |o, _| {
+                assert!(o.edging.is_none() || steps.contains("fade"), "{steps}");
+                (o.drag, o.edging, o.rifts) = (None, None, vec![]);
+                let same = fs::read_to_string(&path).unwrap().trim_end() == o.lines.join("\n");
+                (o.lines.join("\n"), o.past.len(), o.note.clone(), o.sel, same, text)
+            })
+        };
+        let stack = "stack(\n  video('v.mp4').trim(1, 5).at(1),\n  text('b').for(4).at(1),\n  color('#111').for(9),\n)";
+        let cat = "cat(\n  video('v.mp4').trim(1, 5),\n  text('b').for(4),\n)";
+        let fast = [
+            "press 0.5 up",
+            "press wait 0.5 up",
+            "press 0.5 wait up",
+            "press 0.2 wait 0.9 0.5 up",
+        ];
+        for (src, left) in [(stack, false), (stack, true), (cat, false), (cat, true)] {
+            for steps in fast {
+                for typed in [
+                    ("trim(1, 5)", "trim(2, 6)"),
+                    ("trim(1, 5)", "trim(1, 4)"),
+                    ("'v.mp4')", "'v.mp4').speed(2)"),
+                ] {
+                    let (lines, past, note, _, same, text) = ran(src, typed, false, 0, left, steps);
+                    assert_eq!((lines, past, same), (text, 0, false), "{left} {steps} {typed:?}");
+                    assert_eq!(
+                        note, "save the script first: this clip has unsaved changes",
+                        "{left} {steps} {typed:?}"
+                    );
+                }
+                let typed = ("'b'", "'typed'");
+                let want = ran(src, typed, true, 0, left, "press 0.5 up");
+                assert!(want.0 != want.5 && want.0.contains("typed") && want.1 == 1, "{}", want.0);
+                assert_eq!(ran(src, typed, false, 0, left, steps), want, "{left} {steps}");
+            }
+            for steps in ["press up", "press wait up"] {
+                let (lines, past, note, sel, _, text) = ran(src, ("trim(1, 5)", "trim(2, 6)"), false, 0, left, steps);
+                assert_eq!((lines, past, note.as_str(), sel), (text, 0, "", Some(0)), "{left} {steps}");
+            }
+        }
+        let (lines, past, ..) = ran(stack, ("'b'", "'typed'"), false, 0, false, "press 0.5 up other wait");
+        assert!(lines.contains("trim(1.000, 5.500)") && past == 1, "{lines}");
+        let (lines, past, ..) = ran(stack, ("'b'", "'typed'"), false, 0, false, "press 0.5 up fade up wait");
+        assert!(lines.contains("trim(1.000, 5.500)") && past == 1, "{lines}");
+        let (lines, _, note, .., text) = ran(stack, ("trim(1, 5)", "trim(2, 6)"), false, 0, false, "rift press 0.5 up");
+        assert_eq!(lines, text);
+        assert!(note.starts_with("the file changed on disk"), "{note}");
+        for (steps, more) in [("press 0.5 up type", "\n// more"), ("press 0.5 up fade", "")] {
+            let (lines, _, note, .., text) = ran(stack, ("'b'", "'typed'"), false, 0, false, steps);
+            assert_eq!(lines, text + more, "{steps}");
+            assert_eq!(note, "the script changed meanwhile, so nothing was trimmed", "{steps}");
+        }
+        let lines = ran(stack, ("trim(1, 5)", "trim(2, 6)"), false, 0, false, "").0;
+        let edge = cx.debug_bounds("clip-0").unwrap();
+        let m = gpui::Modifiers::default();
+        let at = gpui::point(edge.right() - px(3.), edge.center().y);
+        cx.simulate_mouse_move(at, None, m);
+        cx.simulate_mouse_down(at, MouseButton::Left, m);
+        cx.simulate_mouse_move(at + gpui::point(px(40.), px(0.)), MouseButton::Left, m);
+        cx.simulate_mouse_up(at + gpui::point(px(40.), px(0.)), MouseButton::Left, m);
+        view.update(cx, |o, _| {
+            assert_eq!(o.lines.join("\n"), lines);
+            assert_eq!(o.note, "save the script first: this clip has unsaved changes");
+            o.lines[1] = "  video('v.mp4').trim(1, 5).at(1),".into();
+            (o.dirty, o.note) = (true, String::new());
+        });
+        cx.simulate_mouse_move(at, None, m);
+        cx.simulate_mouse_down(at, MouseButton::Left, m);
+        view.update_in(cx, |o, window, cx| {
+            o.release();
+            let c = o.tl.clips[0].clone();
+            let x = |t: f64| px(o.lead() + (t / o.per_px(window)) as f32);
+            let (from, to) = (x(c.end), x(c.end + 0.5));
+            o.grab(&c, from, window);
+            o.vouch(cx);
+            o.drag_to(to, window);
+            o.key(
+                &gpui::KeyDownEvent {
+                    keystroke: gpui::Keystroke::parse("escape").unwrap(),
+                    is_held: false,
+                },
+                window,
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            view.update(cx, |o, _| (o.lines[1].clone(), o.note.clone())),
+            ("  video('v.mp4').trim(1, 5).at(1),".into(), String::new())
+        );
     }
 
     // letting go of the mouse outside the window ends a clip drag or a playhead scrub right there,
