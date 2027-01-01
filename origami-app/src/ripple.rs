@@ -1,6 +1,6 @@
 use crate::{
     Origami,
-    clip::{Spot, between, short},
+    clip::{Spot, between, cut, short},
     keys::secs,
     site::{amend, args, blank, chain, lists, outer},
     tracks::{bars, pictured},
@@ -25,8 +25,9 @@ pub struct Gap {
     pub to: f64,
 }
 
-type Hole = (Vec<u32>, f64, f64);
+pub type Hole = (Vec<u32>, f64, f64);
 type Goals = HashMap<u32, (f64, f64)>;
+pub type Cut = (u32, f64, f64);
 
 pub fn kin(clips: &[Clip], z: u32) -> HashSet<u32> {
     let owns = |c: &Clip| {
@@ -84,7 +85,14 @@ fn tagged(text: &str, args: &[(usize, usize)]) -> String {
     out
 }
 
-fn shut(script: &Path, was: &str, mut text: String, clips: &[Clip], gone: &HashSet<u32>, goals: &Goals) -> Result<String, String> {
+fn shut(
+    script: &Path,
+    (was, mut text): (&str, String),
+    clips: &[Clip],
+    gone: &HashSet<u32>,
+    goals: &Goals,
+    trim: Option<Cut>,
+) -> Result<String, String> {
     let read = |src: &str| {
         let tl = peek(script, src, footprint).map_err(|e| format!("nothing changed, the script would stop: {e}"))?;
         Ok::<_, String>(tl.clips.iter().map(|c| (between(c).start, c.end - c.start)).collect::<Vec<_>>())
@@ -107,9 +115,24 @@ fn shut(script: &Path, was: &str, mut text: String, clips: &[Clip], gone: &HashS
         }
     };
     let goal = |i: usize| goals.get(&kept[i].z).copied();
-    let mut now = whole(read(&text)?)?;
+    let first = read(&text)?;
+    if let Some((one, (z, len, _))) = trim.and_then(|t| Some((clips.iter().find(|c| c.z == t.0)?, t))) {
+        let odd = |(c, n): (&&Clip, &(f64, f64))| {
+            let by = if c.z == z { cut(c).1 - len } else { 0. };
+            (one.home, one.col, one.kind) == (c.home, c.col, c.kind) && !near(n.1, c.end - c.start - by)
+        };
+        if first.len() == kept.len() && kept.iter().zip(&first).any(odd) {
+            return Err(format!(
+                "{} on line {} cannot be trimmed here, edit the script to trim it",
+                one.name(),
+                one.line
+            ));
+        }
+    }
+    let mut now = whole(first)?;
+    let back = goals.values().any(|g| g.0 < 0.);
     let mut want: Vec<f64> = (0..now.len())
-        .map(|i| goal(i).map_or(now[i], |g| now[i].min(starts[i] - g.0)))
+        .map(|i| goal(i).map_or(now[i], |g| if back { starts[i] - g.0 } else { now[i].min(starts[i] - g.0) }))
         .collect();
     let (order, mut idle) = (order(was, &text), 0);
     for n in order.iter().cycle().take(order.len() * 8) {
@@ -235,7 +258,7 @@ impl Origami {
         let row = row.unwrap_or_default().into_iter().map(|c| c.0);
         let after: Vec<u32> = row.skip_while(|z| *z != gap.next).collect();
         if !self.stuck(gap.sound, &after) {
-            self.draw_in(self.lines.clone(), HashSet::new(), &[(after, gap.from, gap.to)], cx);
+            self.draw_in(self.lines.clone(), HashSet::new(), &[(after, gap.from, gap.to)], None, cx);
         }
     }
 
@@ -249,13 +272,22 @@ impl Origami {
         let Some(all) = self.usages("remove") else { return };
         let all: Vec<(Clip, Spot)> = all.into_iter().map(|(c, spot, _)| (c, spot)).collect();
         let gone: HashSet<u32> = all.iter().flat_map(|(c, _)| kin(&self.tl.clips, c.z)).collect();
+        let spans: Vec<Clip> = all.iter().map(|a| a.0.clone()).collect();
+        let Some(holes) = self.holes(&spans, &gone) else { return };
+        if holes.is_empty() {
+            return self.remove(all, cx);
+        }
+        self.draw_in(self.pared(&all), gone, &holes, None, cx);
+    }
+
+    pub fn holes(&mut self, spans: &[Clip], gone: &HashSet<u32>) -> Option<Vec<Hole>> {
         let into: HashMap<u32, u32> = self.tl.clips.iter().map(|c| (c.z, c.into)).collect();
         let mut holes = vec![];
         for sound in [false, true] {
             for row in self.joined_up(sound) {
                 let mut end = f64::MIN;
                 for (i, (z, ..)) in row.iter().enumerate() {
-                    let Some((c, _)) = all.iter().find(|(c, _)| c.z == *z && pictured(c) != sound) else {
+                    let Some(c) = spans.iter().find(|c| c.z == *z && pictured(c) != sound) else {
                         continue;
                     };
                     let from = c.start.max(end);
@@ -263,7 +295,7 @@ impl Origami {
                     let mut after: Vec<u32> = row[i + 1..].iter().map(|o| o.0).collect();
                     after.retain(|o| !gone.contains(o) && [0, c.into].contains(&into[o]));
                     if self.stuck(sound, &after) {
-                        return;
+                        return None;
                     }
                     if !after.is_empty() && end > from {
                         holes.push((after, from, end));
@@ -271,36 +303,48 @@ impl Origami {
                 }
             }
         }
-        if holes.is_empty() {
-            return self.remove(all, cx);
-        }
-        self.draw_in(self.pared(&all), gone, &holes, cx);
+        Some(holes)
     }
 
-    fn draw_in(&mut self, lines: Vec<String>, gone: HashSet<u32>, holes: &[Hole], cx: &mut Context<Self>) {
+    pub fn draw_in(&mut self, lines: Vec<String>, gone: HashSet<u32>, holes: &[Hole], cut: Option<Cut>, cx: &mut Context<Self>) {
         let (mut goals, frame) = (Goals::new(), 1. / self.fps());
         for (after, from, to) in holes {
             let moving: Vec<&Clip> = self.tl.clips.iter().filter(|c| after.contains(&c.z)).collect();
             let left = |c: &&Clip| between(c).start - goals.get(&c.z).map_or(0., |g| g.0);
             let first = moving.iter().map(left).fold(f64::MAX, f64::min);
             for c in moving {
-                let goal = goals.entry(c.z).or_default();
+                let goal = goals.entry(c.z).or_insert((0., f64::MIN));
                 *goal = (goal.0 + (to - from).min(first), goal.1.max(to - frame));
             }
         }
         let (script, was, clips) = (self.script.clone(), self.lines.clone(), self.tl.clone());
         let (old, new) = (was.join("\n"), lines.join("\n"));
-        let held = self.banded().then(|| (self.sel, mem::take(&mut self.many)));
+        let held = (cut.is_none() && self.banded()).then(|| (self.sel, mem::take(&mut self.many)));
         if held.is_some() {
             (self.sel, self.unpicked) = (None, true);
         }
-        let (work, sel) = (async move { shut(&script, &old, new, &clips.clips, &gone, &goals) }, self.sel);
+        let (work, sel) = (
+            async move { shut(&script, (&old, new), &clips.clips, &gone, &goals, cut) },
+            self.sel,
+        );
         self.checks += 1;
         Self::job(cx, work, move |this, made, cx| {
             this.checks -= 1;
             match made {
-                _ if this.lines != was => this.note = "the script changed meanwhile, so nothing was closed".into(),
-                Ok(text) => this.drop_clips(text.split('\n').map(String::from).collect(), sel),
+                _ if this.lines != was => {
+                    let done = if cut.is_some() { "trimmed" } else { "closed" };
+                    this.note = format!("the script changed meanwhile, so nothing was {done}");
+                }
+                Ok(text) => {
+                    let lines = text.split('\n').map(String::from).collect();
+                    match cut {
+                        Some((.., home)) => {
+                            this.change(|this| this.lines = lines);
+                            this.home = Some(home);
+                        }
+                        None => this.drop_clips(lines, sel),
+                    }
+                }
                 Err(why) => {
                     this.note = why;
                     if let Some(held) = held.filter(|_| this.sel.is_none() && this.unpicked) {
@@ -747,5 +791,27 @@ mod tests {
         let under = spot(&view, cx, "clip-0", 2.5);
         cx.simulate_click(under, Modifiers::default());
         assert!(view.update(cx, |o, _| o.gap().is_none() && o.sel.is_none()));
+    }
+
+    // a trim that also shortens the other clips the same call makes, or does not reach the length it should, is refused;
+    // a clip beside it that fills the video follows
+    #[test]
+    fn trims_only_what_was_asked() {
+        let script = scratch("ripple-only").join("edit.js");
+        std::fs::write(&script, "").unwrap();
+        let check = |was: &str, new: &str, len: f64| {
+            let clips = origami_lang::peek(&script, was, origami_engine::footprint).unwrap().clips;
+            let cut = Some((clips[0].z, len, 0.));
+            super::shut(&script, (was, new.into()), &clips, &Default::default(), &Default::default(), cut)
+        };
+        let twice = "const a = text('a').for(2)\nstack(a, a.at(2))";
+        let odd = |got: Result<String, String>| got.unwrap_err().contains("cannot be trimmed here");
+        assert!(odd(check(twice, &twice.replace("for(2)", "for(1)"), 1.)));
+        assert!(odd(check(twice, &twice.replace("(a,", "(a.for(1.5),"), 1.)));
+        let alone = twice.replace("(a,", "(a.for(1),");
+        assert_eq!(check(twice, &alone, 1.), Ok(alone));
+        let beside = "stack(text('a').for(4), text('b'))";
+        let new = beside.replace("for(4)", "for(1)");
+        assert_eq!(check(beside, &new, 1.), Ok(new));
     }
 }

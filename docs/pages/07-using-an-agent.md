@@ -73,6 +73,8 @@ No tool exports. Export in the app with cmd+shift+e, or have the agent run the [
 /Applications/Origami.app/Contents/MacOS/origami render edit.js out.mp4
 ```
 
+A name ending in `.m4a` or `.wav` exports [only the sound](editor.html#export-only-the-sound).
+
 ## Comments
 
 Pin [comments](editor.html#comments) on the picture, then ask the agent to "do the comments". For each one it gets the frame with the spot ringed, the spot's x and y in the units of `.pos()`, and the script lines of the clips on screen. After making a change and looking at the frame, it answers the comment with a few words, shown beside it in Origami. The comment stays open until you verify it yourself.

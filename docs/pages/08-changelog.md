@@ -4,6 +4,13 @@ What changed in each version of Origami. The launch screen shows the version you
 
 ## Next (not yet released)
 
+### Dec 31
+
+- The sound can be exported without the picture: pick Sound under Format in the Export dialog, then M4A, WAV or, with an ffmpeg that can make it, MP3. `origami render` and `:export` do the same for a name ending in `.m4a`, `.wav` or `.mp3`. Before, every export was a video. See [Export only the sound](editor.html#export-only-the-sound).
+- After + › caption the words are typed on the picture, where they show as you type. Before, they were typed in the code. See [Edit text on the picture](editor.html#edit-text-on-the-picture).
+- After `t` you can type at once: the first letter starts a text in the middle of the picture at the playhead. Before, the letters were shortcuts until you clicked the picture, so an `s` split the clip. See [Type tool](editor.html#type-tool).
+- The length at the top of Adjust can be typed: click it, type the seconds and press Enter. See [Adjust](editor.html#adjust).
+
 ### Dec 30
 
 - A font file made to use up memory or time when it is drawn is replaced by the plain font. Before Origami draws with a font from outside the system folder, a separate process loads it, and is stopped at 512 MB or after 20 seconds.
@@ -59,7 +66,10 @@ What changed in each version of Origami. The launch screen shows the version you
 - The bar with keep mine and use disk says that your code differs from the file on disk. Before, it said that the file had changed while you were editing, also after a crash or force quit when nothing had touched it.
 - A caption or text stays selected when its words are changed in the code, whatever they are, also when a control in Adjust is dragged before the script is saved. Before, Adjust could jump to Project.
 - A clip keeps its track when the gap before it is closed or when it is dragged along that track. Before, it could jump back to a track it had been on earlier.
-- Muting music that goes on after the picture no longer makes the timeline shorter. The exported video still ends with the last clip that is seen or heard.
+- Muting music that goes on after the picture no longer makes the video shorter. The timeline and the exported video end where the music ends, black and silent after the picture.
+- Cmd+D, which dissolves in other editors, still duplicates, and the status bar then says which key dissolves here: `duplicated · dissolve is ⌘T`.
+- Two new commands remove a clip from its start to the playhead, or from the playhead to its end, and the later clips on its track close the gap. They have no key until you choose one in Settings › Keyboard. See [Trim to the playhead](editor.html#trim-to-the-playhead).
+- Splitting a clip, or trimming it to the playhead, no longer writes over changes you typed in that clip and have not saved. Nothing changes and the status bar says to save the script first.
 - While a menu is open, letters and other plain keys do nothing in the project. Before, they moved the playhead or cut a clip behind the menu. Esc closes the menu.
 
 ### Dec 29
@@ -68,7 +78,7 @@ What changed in each version of Origami. The launch screen shows the version you
 - The dot of a fade sits where the fade ends, or where a fade out begins, and dragging it by a second changes the fade by a second. Before, it sat halfway along the curve and the fade changed twice as fast as the drag.
 - A new Adjust tab beside Assets changes a clip with sliders and buttons: Fit or Fill, volume, mute, speed, backwards and five colour values. With several clips selected it changes all of them, and its Project side sets the project's shape, size and frames per second. See [Adjust](editor.html#adjust).
 - The controls in the Adjust tab can be chosen. "+ Add control" adds Blur, Vibrance, Highlights, Shadows, Whites, Blacks or Faded film, and a right-click on a control hides it or restores the first set. The choice is kept for all projects and never changes a script. See [Choose the controls](editor.html#choose-the-controls).
-- A muted sound stays on the timeline, so it can be selected and turned on again. Its waveform is flat, and it still does not make the exported video longer. Before, it disappeared from the timeline.
+- A muted sound stays on the timeline, so it can be selected and turned on again. Its waveform is flat. Before, it disappeared from the timeline.
 - A selected text, caption, image, video or shape can be resized by its corners in the picture. The opposite corner stays in place. Text changes its `size` and stays sharp, everything else changes its `scale`. See [Resize by a corner](motion.html#resize-by-a-corner).
 - A shape that grows from its middle still does after it is dragged in the picture. Before, the first drag made it grow from its top left corner.
 - Files can be added without a mouse: Tab goes to Assets, the arrows pick a file and Enter puts it at the playhead. Pressing Enter for several files lines them up. See [Assets](editor.html#assets).

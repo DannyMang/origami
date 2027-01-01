@@ -31,6 +31,15 @@ impl Origami {
         self.words.is_some() || self.writing.is_some() || !self.full && code
     }
 
+    pub fn poised(&self) -> bool {
+        let busy = self.desk.is_some() || self.posed() || self.entry.is_some() || self.modal();
+        self.pen && !(self.full || busy || self.field())
+    }
+
+    pub fn hears(&self) -> bool {
+        self.field() || self.poised()
+    }
+
     fn written(&self) -> String {
         if let Some(page) = &self.desk {
             return page.port.clone().unwrap_or(page.query.clone());
@@ -63,7 +72,7 @@ impl Origami {
     }
 
     fn feed(&mut self, range: Option<Range<usize>>, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.field() {
+        if !self.hears() {
             return;
         }
         let all: Vec<u16> = self.written().encode_utf16().collect();

@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, from_value, to_value};
 use std::{collections::BTreeMap, fs, path::PathBuf, sync::atomic::Ordering::Relaxed};
 
-pub const COMMANDS: [(&str, &str, &str, &str); 32] = [
+pub const COMMANDS: [(&str, &str, &str, &str); 34] = [
     ("play", "Playback", "Play or pause", "space"),
     ("rewind", "Playback", "Jump back one second", "j"),
     ("stop", "Playback", "Stop", "k"),
@@ -17,6 +17,8 @@ pub const COMMANDS: [(&str, &str, &str, &str); 32] = [
     ("next", "Playback", "Go to the next cut", "down"),
     ("full", "Playback", "Full-screen preview", "f"),
     ("split", "Timeline", "Split at playhead", "s"),
+    ("head", "Timeline", "Trim start to playhead", ""),
+    ("tail", "Timeline", "Trim end to playhead", ""),
     ("delete", "Timeline", "Delete clip", "backspace"),
     ("ripple", "Timeline", "Delete clip and close the gap", "shift-backspace"),
     ("type", "Timeline", "Type tool", "t"),
@@ -264,7 +266,8 @@ impl Prefs {
 
     pub fn plain<'a>(&self, k: &'a str) -> &'a str {
         let plain = || COMMANDS.iter().filter(|c| !chorded(c.3));
-        match plain().find(|c| self.key(c.0) == k) {
+        match plain().find(|c| !k.is_empty() && self.key(c.0) == k) {
+            Some(c) if c.3.is_empty() => c.0,
             Some(c) => c.3,
             None if plain().any(|c| c.3 == k && self.keys.contains_key(c.0)) => "",
             None => k,
@@ -283,9 +286,13 @@ impl Prefs {
     }
 
     pub fn assign(&mut self, id: &str, key: &str) {
-        let others: Vec<_> = COMMANDS.iter().filter(|c| c.0 != id && self.key(c.0) == key).collect();
+        let held = |c: &&(&str, &str, &str, &str)| c.0 != id && !key.is_empty() && self.key(c.0) == key;
+        let others: Vec<_> = COMMANDS.iter().filter(held).collect();
         for other in others {
-            self.keys.insert(other.0.into(), String::new());
+            match other.3.is_empty() {
+                true => drop(self.keys.remove(other.0)),
+                false => drop(self.keys.insert(other.0.into(), String::new())),
+            }
         }
         match COMMANDS.iter().any(|c| c.0 == id && c.3 == key) {
             true => drop(self.keys.remove(id)),
@@ -376,5 +383,41 @@ mod tests {
                 vec!["D".to_string()]
             )
         );
+    }
+
+    // the two trims start without a key and say so nowhere as a change; each takes any single key, also one swapped with the
+    // other or taken from split, and losing it or a reset leaves it empty again without touching other commands
+    #[test]
+    fn trims_start_without_a_key() {
+        let mut p = Prefs::default();
+        assert_eq!((p.key("head"), p.key("tail"), p.said("head").as_str()), ("", "", ""));
+        assert_eq!((p.plain("q"), p.plain("w"), p.plain("")), ("q", "w", ""));
+        assert_eq!((p.holder("split", "q"), p.holder("split", "w")), (None, None));
+        p.assign("head", "q");
+        p.assign("tail", "w");
+        assert_eq!((p.plain("q"), p.plain("w"), p.plain("s")), ("head", "tail", "s"));
+        assert_eq!(p.holder("split", "q"), Some("Trim start to playhead"));
+        p.assign("head", "w");
+        assert_eq!((p.plain("q"), p.plain("w"), p.key("tail")), ("q", "head", ""));
+        assert!(!p.keys.contains_key("tail"));
+        p.assign("tail", "q");
+        assert_eq!((p.plain("q"), p.plain("w")), ("tail", "head"));
+        p.assign("split", "w");
+        assert_eq!((p.plain("w"), p.plain("s"), p.key("head")), ("s", "", ""));
+        p.assign("head", "s");
+        assert_eq!((p.plain("w"), p.plain("s")), ("s", "head"));
+        p.assign("play", "s");
+        p.assign("split", "s");
+        p.assign("head", "x");
+        p.assign("head", "");
+        assert_eq!((p.key("play"), p.key("tail"), p.keys.contains_key("head")), ("", "q", false));
+        p.assign("tail", "");
+        p.assign("play", "space");
+        assert!(p.keys.is_empty() && p.moved().is_none());
+        let mut lent = Prefs::read(r#"{ "keys": { "play": "s" } }"#).unwrap();
+        lent.assign("head", "");
+        assert!(!lent.keys.contains_key("split"));
+        let old = Prefs::read(r#"{ "keys": { "split": "q" } }"#).unwrap();
+        assert_eq!((old.plain("q"), old.plain("s"), old.key("head"), old.keys.len()), ("s", "", "", 1));
     }
 }

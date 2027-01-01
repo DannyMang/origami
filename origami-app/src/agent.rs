@@ -797,7 +797,7 @@ mod tests {
         let kept = callers();
         assert!(kept.len() == 8 && kept.iter().all(|c| c.0.len() == 32));
         assert_eq!(connect(&view, cx), "copied");
-        view.update(cx, |o, _| (o.hushed, o.t) = (9., 8.));
+        view.update(cx, |o, _| o.t = 8.);
         let ask = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "get_frame", "arguments": {} } });
         let (frame, _) = post(&view, cx, ask, "X-None: 1");
         assert_eq!(frame["result"]["content"][0]["type"], "image", "{frame}");

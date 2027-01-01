@@ -73,6 +73,8 @@ The message stays at the bottom of the window until you press Escape or start an
 | `ffmpeg made no progress for 30 seconds` | Export again with other apps closed |
 | `reading the media took too long while the Mac was busy, so frames could be wrong: try again` | Close other apps and export again |
 | `nothing to export: the timeline is empty` | Add a clip to the script |
+| `nothing to export: the timeline has no sound` | Add a sound or a video with sound, or turn up one that is muted |
+| `this ffmpeg cannot make MP3: export M4A or WAV` | Use a name ending in `.m4a` or `.wav`, or an ffmpeg with an MP3 encoder |
 | `would be drawn over 16384 pixels on a side or 64 million in all at this export size` | Export smaller, or lower the clip's size or scale |
 
 If the script has an error, Origami asks "Export the last version that worked?". Click Cancel to fix the error first.

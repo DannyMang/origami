@@ -10,23 +10,27 @@ use crate::{
 use gpui::{
     AnyElement, App, Context, Div, MouseButton, MouseDownEvent, PromptLevel, SharedString, Stateful, Window, div, prelude::*, px, rgb, rgba,
 };
-use origami_engine::{Codec, Opts, cease, marks, render, sized};
+use origami_engine::{Codec, Opts, SILENT, cease, marks, mp3, render, silent, sized};
+use origami_lang::Clip;
 use std::{
     env, fs,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
+    thread,
     time::Instant,
 };
 
 pub struct Ship {
     path: PathBuf,
     opts: Opts,
+    sound: Codec,
     clip: bool,
     soft: bool,
 }
 
 pub const SIZES: [(u32, &str); 4] = [(0, "Timeline"), (2160, "4K"), (1080, "1080p"), (720, "720p")];
 pub const CODECS: [(Codec, &str); 3] = [(Codec::H264, "H.264"), (Codec::Hevc, "HEVC"), (Codec::ProRes, "ProRes 422")];
+const SOUNDS: [(Codec, &str); 3] = [(Codec::M4a, "M4A"), (Codec::Wav, "WAV"), (Codec::Mp3, "MP3")];
 pub const GRADES: [(u8, &str); 3] = [(80, "High"), (70, "Standard"), (50, "Small")];
 
 const VOID: &str = "nothing to export yet: add a clip first";
@@ -49,6 +53,26 @@ fn most(o: &Opts, (w, h): (usize, usize), fps: u32, secs: f64) -> f64 {
     (bits * (2e6 / area).max(1.).powf(small) * area * fps as f64 + sound) * secs / 8e6
 }
 
+fn about(codec: Codec, secs: f64) -> String {
+    let rate = if codec == Codec::Wav { 1536e3 } else { 256e3 };
+    format!("\u{2248} {:.1} MB", (rate * secs / 8e6).max(0.1))
+}
+
+fn kinds(mp3: bool) -> &'static [(Codec, &'static str)] {
+    &SOUNDS[..if mp3 { 3 } else { 2 }]
+}
+
+fn part(label: &str, (from, to): (f64, f64), room: usize) -> String {
+    let brief = |t: f64| format!("{}:{:02}", t as u64 / 60, t as u64 % 60);
+    let times = format!("{}\u{2013}{}", brief(from), brief(to));
+    let room = room.saturating_sub(times.chars().count() + 3);
+    match label.chars().count() {
+        n if n == 0 || n > room && room < 5 => times,
+        n if n > room => format!("{}\u{2026} \u{b7} {times}", label.chars().take(room - 1).collect::<String>()),
+        _ => format!("{label} \u{b7} {times}"),
+    }
+}
+
 fn upto(mb: f64) -> String {
     let step = if mb < 10. { 1. } else { 5. * 10f64.powf(mb.log10().floor() - 1.) };
     format!("up to {} MB", (mb / step).ceil() * step)
@@ -66,7 +90,13 @@ fn suffix(path: &Path, codec: Codec) -> PathBuf {
         path.to_path_buf()
     }
     .into_os_string();
-    name.push(if codec == Codec::ProRes { ".mov" } else { ".mp4" });
+    name.push(match codec {
+        Codec::ProRes => ".mov",
+        Codec::M4a => ".m4a",
+        Codec::Wav => ".wav",
+        Codec::Mp3 => ".mp3",
+        _ => ".mp4",
+    });
     name.into()
 }
 
@@ -230,19 +260,25 @@ impl Origami {
         let name = dir.file_name().map_or("out".into(), |n| n.to_string_lossy().to_string());
         let kept = origami_lang::load(&self.kept()).ok();
         let kept: Option<(PathBuf, PathBuf, u32, usize, u8, bool)> = kept.and_then(|s| serde_json::from_str(&s).ok());
+        thread::spawn(mp3);
         self.ship = Some(match kept {
-            Some((script, path, height, codec, quality, audio)) if script == self.script && path.is_absolute() => Ship {
-                path,
-                opts: Opts {
-                    height: if SIZES.iter().any(|s| s.0 == height) { height } else { 0 },
-                    codec: CODECS.get(codec).map_or(Codec::H264, |c| c.0),
-                    quality: if GRADES.iter().any(|g| g.0 == quality) { quality } else { 80 },
-                    audio,
-                    range: None,
-                },
-                clip: false,
-                soft: !self.keyed,
-            },
+            Some((script, path, height, codec, quality, audio)) if script == self.script && path.is_absolute() => {
+                let was = CODECS.iter().chain(&SOUNDS).nth(codec).map_or(Codec::H264, |c| c.0);
+                let codec = if was == Codec::Mp3 && !mp3() { Codec::M4a } else { was };
+                Ship {
+                    path: if codec == was { path } else { suffix(&path, codec) },
+                    opts: Opts {
+                        height: if SIZES.iter().any(|s| s.0 == height) { height } else { 0 },
+                        codec,
+                        quality: if GRADES.iter().any(|g| g.0 == quality) { quality } else { 80 },
+                        audio,
+                        range: None,
+                    },
+                    sound: if codec.sound() { codec } else { Codec::M4a },
+                    clip: false,
+                    soft: !self.keyed,
+                }
+            }
             _ => {
                 let codec = CODECS.get(self.prefs.codec).map_or(Codec::H264, |c| c.0);
                 Ship {
@@ -254,6 +290,7 @@ impl Origami {
                         audio: self.prefs.audio,
                         range: None,
                     },
+                    sound: Codec::M4a,
                     clip: false,
                     soft: !self.keyed,
                 }
@@ -262,9 +299,22 @@ impl Origami {
     }
 
     pub fn go(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(path) = self.ship.as_ref().map(|s| s.path.clone()) else {
+        let Some((path, codec)) = self.ship.as_ref().map(|s| (s.path.clone(), s.opts.codec)) else {
             return;
         };
+        if codec.sound() && silent(&self.tl) {
+            return self.note = SILENT.into();
+        }
+        let part = self.focused().filter(|_| self.ship.as_ref().is_some_and(|s| s.clip));
+        let heard = |c: &Clip| {
+            self.tl
+                .clips
+                .iter()
+                .any(|o| o.audio && o.gain > 0. && o.start < c.end && o.end > c.start)
+        };
+        if codec.sound() && part.is_some_and(|c| !heard(c)) {
+            return self.note = "nothing to export: the selected clip has no sound".into();
+        }
         self.vet(path, window, cx, |this, out, cx| this.ship_out(out, cx));
     }
 
@@ -316,7 +366,7 @@ impl Origami {
 
     fn ship_out(&mut self, out: Option<PathBuf>, cx: &mut Context<Self>) {
         let Some(mut s) = self.ship.take() else { return };
-        let codec = CODECS.iter().position(|c| c.0 == s.opts.codec).unwrap_or(0);
+        let codec = CODECS.iter().chain(&SOUNDS).position(|c| c.0 == s.opts.codec).unwrap_or(0);
         let kept = (&self.script, &s.path, s.opts.height, codec, s.opts.quality, s.opts.audio);
         let _ = self.kept().parent().map(fs::create_dir_all);
         let _ = origami_lang::save(&self.kept(), serde_json::to_string(&kept).unwrap_or_default());
@@ -423,7 +473,8 @@ impl Origami {
                     if let Some(s) = &mut this.ship {
                         s.path = suffix(&path, s.opts.codec);
                         if let Some(ext) = format(&path).filter(|e| Some(e) != format(&s.path).as_ref()) {
-                            this.note = format!("an export is a video, not .{ext}: it will be saved as {}", place(&s.path).0);
+                            let kind = SOUNDS.iter().find(|k| k.0 == s.opts.codec).map_or("a video", |k| k.1);
+                            this.note = format!("an export is {kind}, not .{ext}: it will be saved as {}", place(&s.path).0);
                         }
                     }
                     cx.notify();
@@ -442,7 +493,11 @@ impl Origami {
             (true, Some(c)) => (c.start, c.end),
             _ => (0., tl.duration),
         };
-        let size = upto(most(&o, (w, h), tl.fps, to - from));
+        let (sound, long) = (o.codec.sound(), stamp(to - from));
+        let size = match sound {
+            true => format!("{} \u{b7} {long}", about(o.codec, to - from)),
+            false => format!("{} \u{b7} {w}\u{d7}{h} \u{b7} {long}", upto(most(&o, (w, h), tl.fps, to - from))),
+        };
         let name = place(&self.script).1;
         let file = place(&s.path).0;
         let head = format!(
@@ -455,7 +510,7 @@ impl Origami {
         let slot = |label: &str, sub: Option<String>, live: bool, hit: Option<Hit>| (label.to_string(), sub, live, hit);
         let (zoned, coded) = (
             SIZES.iter().position(|z| z.0 == o.height),
-            CODECS.iter().position(|c| c.0 == o.codec),
+            CODECS.iter().position(|c| c.0 == o.codec).or(sound.then_some(CODECS.len())),
         );
         let sizes = SIZES.iter().map(|&(height, label)| {
             let sub = (height == 0).then(|| format!("{}\u{d7}{}", tl.size.0, tl.size.1));
@@ -469,6 +524,11 @@ impl Origami {
             });
             slot(label, None, true, Some(Box::new(pick)))
         });
+        let pick = hit(cx, coded.map(|at| ("format", at)), |s| {
+            s.opts.codec = s.sound;
+            s.path = suffix(&s.path, s.sound);
+        });
+        let codecs = codecs.chain([slot("Sound", None, true, Some(Box::new(pick)))]);
         let pro = o.codec == Codec::ProRes;
         let graded = GRADES.iter().position(|g| g.0 == o.quality).filter(|_| !pro);
         let grades = GRADES.iter().map(|&(q, label)| {
@@ -478,9 +538,12 @@ impl Origami {
         let ranged = (s.clip && clip.is_some()) as usize;
         let whole = hit(cx, Some(("range", ranged)), |s| s.clip = false);
         let picked = hit(cx, Some(("range", ranged)), |s| s.clip = true);
+        let all = sound.then(|| part("", (0., tl.duration), 0));
+        let mine = clip.filter(|_| sound).zip(all.as_ref());
+        let mine = mine.map(|(c, all)| part(&c.name(), (c.start, c.end), 24 - all.chars().count().min(24)));
         let range = vec![
-            slot("Whole timeline", None, true, Some(Box::new(whole))),
-            slot("Selected clip", None, clip.is_some(), clip.map(|_| Box::new(picked) as Hit)),
+            slot("Whole timeline", all, true, Some(Box::new(whole))),
+            slot("Selected clip", mine, clip.is_some(), clip.map(|_| Box::new(picked) as Hit)),
         ];
         let span = match (s.clip, clip) {
             (true, Some(c)) => format!("{} \u{b7} {}\u{2013}{}", c.label, stamp(c.start), stamp(c.end)),
@@ -523,20 +586,30 @@ impl Origami {
             Codec::H264 => "Plays everywhere.",
             Codec::Hevc => "Smaller files; plays on Apple devices and most recent players.",
             Codec::ProRes => "Large files for editing further in another app, saved as .mov.",
+            _ => "",
         };
-        let body = div()
-            .child(row("Save as", div().child(saving).child(hint(&home(&s.path)))))
-            .child(row(
+        let size_row = || {
+            row(
                 "Resolution",
                 div().child(group("size", sizes.collect(), zoned, self.moved)).child(hint(
                     "4K draws text and name tags sharp at full size; video is scaled up from the clips.",
                 )),
-            ))
-            .child(row(
-                "Format",
-                div().child(group("format", codecs.collect(), coded, self.moved)).child(hint(say)),
-            ))
-            .child(row(
+            )
+        };
+        let kind_row = || {
+            let kinds = kinds(mp3());
+            let on = kinds.iter().position(|k| k.0 == o.codec);
+            let all = kinds.iter().map(|&(codec, label)| {
+                let pick = hit(cx, on.map(|at| ("type", at)), move |s| {
+                    (s.sound, s.opts.codec) = (codec, codec);
+                    s.path = suffix(&s.path, codec);
+                });
+                slot(label, None, true, Some(Box::new(pick)))
+            });
+            row("File type", div().child(group("type", all.collect(), on, self.moved)))
+        };
+        let grade_row = || {
+            row(
                 "Quality",
                 div()
                     .child(group("quality", grades.collect(), graded, self.moved))
@@ -544,12 +617,10 @@ impl Origami {
                         true => "ProRes has one quality.",
                         false => "High for the final cut, Small for a quick draft.",
                     })),
-            ))
-            .child(row(
-                "Range",
-                div().child(group("range", range, Some(ranged), self.moved)).child(hint(&span)),
-            ))
-            .child(row(
+            )
+        };
+        let audio_row = || {
+            row(
                 "Audio",
                 div().child(
                     div()
@@ -560,7 +631,25 @@ impl Origami {
                         .child("Include audio")
                         .child(hint("AAC 256 kb/s")),
                 ),
-            ));
+            )
+        };
+        let body = div()
+            .child(row("Save as", div().child(saving).child(hint(&home(&s.path)))))
+            .children((!sound).then(size_row))
+            .child(row(
+                "Format",
+                div()
+                    .child(group("format", codecs.collect(), coded, self.moved))
+                    .children((!sound).then(|| hint(say))),
+            ))
+            .child(if sound { kind_row() } else { grade_row() })
+            .child(row(
+                "Range",
+                div()
+                    .child(group("range", range, Some(ranged), self.moved))
+                    .children((!sound).then(|| hint(&span))),
+            ))
+            .children((!sound).then(audio_row));
         let shut = |this: &mut Self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>| {
             this.ship = None;
             cx.notify();
@@ -572,7 +661,7 @@ impl Origami {
                     .flex()
                     .flex_col()
                     .gap(px(2.))
-                    .child(format!("{size} \u{b7} {w}\u{d7}{h} \u{b7} {}", stamp(to - from)))
+                    .child(size)
                     .child(hint("Remembered for this project")),
             )
             .child(
@@ -799,6 +888,10 @@ pub mod tests {
             ("cut.MOV", Codec::Hevc, "/a.b/cut.mp4"),
             ("cut", Codec::ProRes, "/a.b/cut.mov"),
             ("my podcast.mp3", Codec::H264, "/a.b/my podcast.mp4"),
+            ("cut v1.2.mp4", Codec::M4a, "/a.b/cut v1.2.m4a"),
+            ("cut.m4a", Codec::Wav, "/a.b/cut.wav"),
+            ("cut.wav", Codec::Mp3, "/a.b/cut.mp3"),
+            ("cut.mp3", Codec::ProRes, "/a.b/cut.mov"),
         ] {
             assert_eq!(named(name, codec), Path::new(want));
         }
@@ -832,6 +925,131 @@ pub mod tests {
         );
     }
 
+    // picking Sound in the export dialog names the file after the kind of sound, exports the sound alone and is remembered
+    // for the project, and picking a video format again brings back its quality, size and audio
+    #[gpui::test]
+    fn exports_only_the_sound(cx: &mut gpui::TestAppContext) {
+        let _one = ONE.lock();
+        let dir = crate::tests::scratch("ship-sound").join("trip");
+        fs::create_dir_all(&dir).unwrap();
+        let _ = fs::remove_file(crash::kept(&dir.join("edit.js"), "export"));
+        crate::tests::film(&dir.join("s.wav"), "sine=d=2", &[]);
+        let src = "settings({ size: [64, 36] })\nstack(color('#ff0000').for(3), sound('s.wav'))";
+        fs::write(dir.join("edit.js"), src).unwrap();
+        let tl = origami_lang::eval(&dir.join("edit.js"), false, origami_engine::footprint).unwrap();
+        let (view, cx) = crate::tests::shown(cx, true, |app, _| (app.script, app.tl) = (dir.join("edit.js"), Arc::new(tl)));
+        let press = |cx: &mut gpui::VisualTestContext, name: &'static str| {
+            let at = cx.debug_bounds(name).unwrap().center();
+            cx.simulate_click(at, Default::default());
+            cx.run_until_parked();
+        };
+        let now = |cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |o, _| {
+                let s = o.ship.as_ref().unwrap();
+                (place(&s.path).0, s.opts.codec, s.opts.height, s.opts.quality, s.opts.audio)
+            })
+        };
+        view.update(cx, |o, cx| {
+            (o.prefs.height, o.prefs.grade, o.prefs.audio) = (720, 50, false);
+            o.ask();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("quality-Small").is_some() && cx.debug_bounds("type-M4A").is_none());
+        let tall = cx.debug_bounds("export-go").unwrap().top() - px(80.);
+        press(cx, "format-Sound");
+        assert_eq!(now(cx), ("trip.m4a".into(), Codec::M4a, 720, 50, false));
+        assert!(cx.debug_bounds("type-M4A").is_some() && cx.debug_bounds("export-go").unwrap().top() < tall);
+        assert_eq!(cx.debug_bounds("type-MP3").is_some(), mp3());
+        press(cx, "type-WAV");
+        press(cx, "format-HEVC");
+        assert_eq!(now(cx), ("trip.mp4".into(), Codec::Hevc, 720, 50, false));
+        press(cx, "format-Sound");
+        assert_eq!(now(cx), ("trip.wav".into(), Codec::Wav, 720, 50, false));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let (note, done) = view.update(cx, |o, _| o.export.take().unwrap().lock().unwrap().clone());
+        assert!(done && note.ends_with("trip.wav"), "{note}");
+        let args = ["-v", "error", "-show_entries", "stream=codec_name,duration", "-of", "csv=p=0"];
+        let told = origami_lang::output(origami_lang::ffprobe().args(args).arg(dir.join("trip.wav")))
+            .unwrap()
+            .stdout;
+        assert_eq!(String::from_utf8_lossy(&told).trim(), "pcm_s16le,3.000000");
+        view.update(cx, |o, _| o.ask());
+        assert_eq!(now(cx), ("trip.wav".into(), Codec::Wav, 720, 50, false));
+    }
+
+    // exporting the sound of a project or a selected clip that has none says so and keeps the dialog open, and a clip that
+    // another clip's sound plays under is exported with it
+    #[gpui::test]
+    fn no_sound_to_export_is_said(cx: &mut gpui::TestAppContext) {
+        let _one = ONE.lock();
+        let (view, cx) = crate::tests::window(cx, "ship-silent", "settings({ size: [64, 36] })\ncolor('#ff0000').for(1)");
+        view.update_in(cx, |o, window, cx| {
+            o.ask();
+            let s = o.ship.as_mut().unwrap();
+            (s.opts.codec, s.path) = (Codec::Wav, env::temp_dir().join("origami-ship-silent-test.wav"));
+            o.go(window, cx);
+            assert!(o.note == SILENT && o.ship.is_some() && o.export.is_none());
+        });
+        let dir = crate::tests::scratch("ship-part");
+        crate::tests::film(&dir.join("s.wav"), "sine=d=2", &[]);
+        let src = "stack(\n  color('#ff0000').for(2),\n  text('over').for(1).at(3),\n  sound('s.wav').at(2),\n)";
+        fs::write(dir.join("edit.js"), src).unwrap();
+        let (view, cx) = crate::tests::shown(cx, true, |app, cx| app.open(dir.join("edit.js"), cx));
+        crate::tests::settle(&view, cx);
+        for (z, made) in [(0, false), (1, true)] {
+            view.update_in(cx, |o, window, cx| {
+                o.sel = Some(z);
+                o.ask();
+                let s = o.ship.as_mut().unwrap();
+                (s.opts.codec, s.clip, s.path) = (Codec::Wav, true, dir.join("out.wav"));
+                o.go(window, cx);
+                assert_eq!((o.ship.is_none(), o.export.take().is_some()), (made, made), "{z} {}", o.note);
+                assert!(made || o.note == "nothing to export: the selected clip has no sound", "{}", o.note);
+            });
+        }
+    }
+
+    // with Sound picked the range ends inside the dialog, level with the buttons below it, however long the clip's name or
+    // the project
+    #[gpui::test]
+    fn the_sound_range_stays_inside(cx: &mut gpui::TestAppContext) {
+        let _one = ONE.lock();
+        for (name, long, at) in [
+            ("So here is it", 11, 2),
+            ("cat", 11, 2),
+            ("a", 900, 700),
+            ("So here is it", 7200, 6000),
+        ] {
+            let src = format!("stack(\n  color('#203040').for({long}),\n  text('{name}').for(5).at({at}),\n)");
+            let (view, cx) = crate::tests::window(cx, "ship-range", &src);
+            view.update(cx, |o, cx| {
+                o.sel = Some(1);
+                o.ask();
+                o.ship.as_mut().unwrap().opts.codec = Codec::M4a;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let [range, end] = ["range-Selected clip", "export-go"].map(|n| cx.debug_bounds(n).unwrap().right());
+            assert!(range <= end, "{name} {long}: {range:?} {end:?}");
+        }
+    }
+
+    // the sound's size and range fit the export dialog: a long clip name is cut short, and MP3 is offered only when it
+    // can be made
+    #[test]
+    fn sound_choices_fit() {
+        assert_eq!(about(Codec::M4a, 17.34), "\u{2248} 0.6 MB");
+        assert_eq!(about(Codec::Wav, 60.), "\u{2248} 11.5 MB");
+        assert_eq!(part("", (0., 17.34), 0), "0:00\u{2013}0:17");
+        assert_eq!(part("funny", (4., 17.34), 17), "funny \u{b7} 0:04\u{2013}0:17");
+        assert_eq!(part("interview", (4., 17.34), 17), "inte\u{2026} \u{b7} 0:04\u{2013}0:17");
+        assert_eq!(part("interview", (4., 17.34), 16), "0:04\u{2013}0:17");
+        assert_eq!(part("cat", (4., 17.34), 15), "cat \u{b7} 0:04\u{2013}0:17");
+        assert_eq!([kinds(true), kinds(false)].map(|k| k.iter().any(|k| k.1 == "MP3")), [true, false]);
+    }
+
     // a name typed with the extension of a sound or another film format says what the export will be called instead
     #[gpui::test]
     fn other_formats_say_what_is_saved(cx: &mut gpui::TestAppContext) {
@@ -845,10 +1063,14 @@ pub mod tests {
             ),
             ("cut v1.2", "cut v1.2.mp4", ""),
             ("trip.MP4", "trip.mp4", ""),
+            ("trip.m4a", "trip.wav", "an export is WAV, not .m4a: it will be saved as trip.wav"),
         ] {
             view.update(cx, |o, cx| {
                 o.note.clear();
                 o.ask();
+                if saved.ends_with("wav") {
+                    o.ship.as_mut().unwrap().opts.codec = Codec::Wav;
+                }
                 o.locate(cx);
             });
             cx.simulate_new_path_selection(|dir| Some(dir.join(name)));

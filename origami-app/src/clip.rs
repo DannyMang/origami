@@ -239,6 +239,13 @@ pub fn block(code: &[String], row: usize) -> Range<usize> {
     rows
 }
 
+pub fn uneven(c: &Clip, verb: &str) -> String {
+    format!(
+        "the code has unsaved lines added or removed, cmd+s saves it so you can {verb} {}",
+        c.label
+    )
+}
+
 fn told(lines: &[String], code: &[String]) -> String {
     let clear = lines.iter().zip(code).all(|(l, c)| l.trim_end().len() == c.trim_end().len());
     let text = match clear && code[1..].iter().all(|l| l.trim_start().starts_with('.')) {
@@ -298,10 +305,7 @@ impl Origami {
 
     pub fn using(&mut self, c: Clip, verb: &str, code: &[String]) -> Option<(Clip, Spot, String)> {
         if c.line as usize > self.sure() {
-            self.note = format!(
-                "the code has unsaved lines added or removed, cmd+s saves it so you can {verb} {}",
-                c.label
-            );
+            self.note = uneven(&c, verb);
             return None;
         }
         let (line, label) = (c.line, c.name());
@@ -490,16 +494,20 @@ impl Origami {
         }
     }
 
-    fn struck(&self) -> Option<&Clip> {
+    pub fn struck(&self) -> Option<&Clip> {
         let held = |c: &&Clip| self.within(c) && self.banded() && self.many.contains(&c.z);
         let on = self.opened().filter(|c| self.within(c)).or(self.tl.clips.iter().find(held));
         on.or(self.beneath().filter(|_| self.laid.is_none())).or(self.opened())
     }
 
     pub fn split(&mut self) {
+        self.cleave(self.struck().cloned());
+    }
+
+    pub fn cleave(&mut self, c: Option<Clip>) {
         self.unpicked = false;
-        let (lead, tail) = self.struck().map_or((0., 0.), takes);
-        let Some((c, spot, _)) = self.usage_of(self.struck().map(between), "split") else {
+        let (lead, tail) = c.as_ref().map_or((0., 0.), takes);
+        let Some((c, spot, _)) = self.usage_of(c.as_ref().map(between), "split") else {
             return;
         };
         let item = self.lift(&spot).join("\n");
@@ -550,7 +558,8 @@ impl Origami {
                 return;
             };
             let end = all.iter().map(|a| a.0.end).fold(0., f64::max);
-            return self.strew(apart(&all), end, "duplicated");
+            self.strew(apart(&all), end, "duplicated");
+            return self.hint();
         }
         let unread = self.follow.as_ref().is_some_and(|f| self.like(&f.1) == f.1.z);
         if unread && self.cuts.last().is_some_and(|cut| cut.0[1].0 == self.lines) {
@@ -558,6 +567,17 @@ impl Origami {
         }
         if let Some((c, spot, _)) = self.usage("duplicate") {
             self.echo(&c, spot, c.end - c.start, "duplicate", |_, _| {});
+            if self.note.is_empty() {
+                self.note = "duplicated".into();
+            }
+            self.hint();
+        }
+    }
+
+    fn hint(&mut self) {
+        let key = self.prefs.said("dissolve");
+        if self.note.starts_with("duplicated") && !key.is_empty() {
+            self.note += &format!(" \u{b7} dissolve is {key}");
         }
     }
 
@@ -1136,7 +1156,7 @@ mod tests {
         assert_eq!((got.0.as_str(), got.3.as_str()), (want, ""));
         let got = run(cx, mixed, &[("twin", 0, 1.)]);
         let want = "cat(\n  v.trim(0, 4),\n  v.trim(0, 4),\n  dissolve(),\n  v.trim(4, 6),\n)";
-        assert_eq!((got.0.as_str(), got.3.as_str()), (want, ""));
+        assert_eq!((got.0.as_str(), got.3.as_str()), (want, "duplicated \u{b7} dissolve is \u{2318}T"));
         assert_eq!(got.1, [(0., 4.), (4., 8.5), (7.5, 10.)]);
         let got = run(cx, mixed, &[("delete", 0, 1.)]);
         assert_eq!((got.0.as_str(), got.3.as_str()), ("cat(\n  v.trim(4, 6),\n)", ""));
@@ -1449,9 +1469,10 @@ mod tests {
                 true => ("  // card\n".into(), line("shape, shape.at(5)")),
                 false => (String::new(), format!("{item}{}.at(5),\n", item.trim_end_matches(",\n"))),
             };
-            for (verb, want) in [("delete", with(gone)), ("twin", with(two))] {
+            let said = "duplicated \u{b7} dissolve is \u{2318}T";
+            for (verb, want, note) in [("delete", with(gone), ""), ("twin", with(two), said)] {
                 let got = run(cx, &src, &[(verb, 1, 0.)]);
-                assert_eq!((got.0, got.2.as_str()), (want, ""), "{verb}");
+                assert_eq!((got.0, got.2.as_str()), (want, note), "{verb}");
             }
             let got = run(cx, &src, &[("split", 1, 2.)]);
             assert_eq!((got.1, got.2.as_str()), (3, ""), "{}", got.0);

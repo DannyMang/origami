@@ -99,11 +99,13 @@ alias origami=/Applications/Origami.app/Contents/MacOS/origami
 
 ```sh
 origami render edit.js out.mp4
+origami render edit.js out.m4a
 origami frame edit.js 2.5 still.png
 origami ir edit.js
 ```
 
 - `render` exports the video at the timeline's size, as H.264 with sound. A frame wider or taller than 4096 pixels is saved as HEVC. If `out.mp4` exists, it is replaced without asking.
+- `render` to a name ending in `.m4a`, `.wav` or `.mp3` exports [only the sound](editor.html#export-only-the-sound). MP3 needs an ffmpeg that can make it.
 - `render --dry-run` exports nothing and prints the ffmpeg command instead.
 - `frame` saves one picture, at a time in seconds such as `2.5`, not `"0:02.5"`. A time between two frames saves the nearer one, as the playhead shows it. `--view=top`, `front`, `side` or `free` saves one of the [3D views](space.html#views) instead of the camera's.
 - `ir` prints the timeline the script makes, as JSON: every clip with its start, end and values.

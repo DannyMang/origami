@@ -75,7 +75,7 @@ Motion tab: click a clip to open its properties, drag a number sideways to chang
 click a key for its time, value and ease, drag it to move it, delete removes it     Graph Editor: drag keys and curve handles
 drag a property's dot onto another clip's property to make it follow, or click the dot to pick one; click the chip to break it     Graph tab: what follows what
 Program: click text, a shape or a placed clip to select it, drag it to move it; with keys on its position the drag sets a key at the playhead
-T beside the speed, or the t key, then a click in the picture adds text there at the playhead: type the words, cmd+s applies them
+T beside the speed, or the t key, then typing adds text in the middle of the picture at the playhead, or a click adds it there: enter keeps the words
 rectangle in the + menu, or the r key, then a drag in the picture draws a rectangle there at the playhead: esc cancels
 the speech bubble beside the pen, or the c key, then a click in the picture, pins a comment for a coding agent: type it, enter keeps it, esc drops it
 the speech bubble beside the gear lists the comments: click one to go to its frame, the circle checks it off and takes it off the picture until clicked here, the cross deletes it
@@ -511,7 +511,7 @@ impl Origami {
         };
         let add = vec![
             self.tool(row("text", self.opener("type", "T")), cx, |t, _, _| t.write("text")),
-            self.tool("caption", cx, |t, _, _| t.write("caption")),
+            self.tool("caption", cx, |t, _, cx| t.caption(cx)),
             self.tool(row("rectangle", self.opener("rectangle", "R")), cx, |t, _, _| t.oblong())
                 .debug_selector(|| "add-rectangle".into()),
         ];
@@ -574,7 +574,7 @@ impl Origami {
                 .child(self.menu("+", add, window, cx))
         });
         let clock = (wide >= 900.).then(|| {
-            self.tool(format!("{} / {}", self.timecode(), stamp(self.long())), cx, |t, _, cx| {
+            self.tool(format!("{} / {}", self.timecode(), stamp(self.tl.duration)), cx, |t, _, cx| {
                 let s = ((t.t * t.fps()).round() / t.fps() * 1000. + 1e-6).floor() / 1000.;
                 cx.write_to_clipboard(ClipboardItem::new_string(s.to_string()));
                 t.note = format!("copied {s}");
@@ -1564,7 +1564,7 @@ impl Render for Origami {
             window.set_window_title(if name.is_empty() { "origami" } else { &name });
         }
         self.veil(window);
-        self.heard = self.focus.is_focused(window) && self.field();
+        self.heard = self.focus.is_focused(window) && self.hears();
         if self.desk.is_some() {
             return self.settings(cx).children(self.doubter(cx));
         }

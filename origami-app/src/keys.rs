@@ -1,6 +1,6 @@
 use crate::{Mode, Origami, edit::pasted, input::text, later::Act, mouse::Grab};
 use gpui::{ClipboardItem, Context, KeyDownEvent, Keystroke, ScrollStrategy, Window};
-use origami_engine::{Opts, shell};
+use origami_engine::{Opts, SILENT, shell, silent};
 use origami_lang::{Clip, Kind};
 use std::{
     env, fs, mem,
@@ -84,7 +84,7 @@ impl Origami {
         self.rack.scroll_to_item(0, ScrollStrategy::Top);
     }
 
-    fn modal(&self) -> bool {
+    pub fn modal(&self) -> bool {
         !["", "comments"].contains(&self.menu) && !self.sifting() && self.take.is_none()
     }
 
@@ -93,7 +93,9 @@ impl Origami {
         let chord = held.platform || held.control || e.keystroke.key == "escape";
         if self.desk.is_none() && self.prefs.orphan(&e.keystroke) || self.modal() && !chord {
             cx.stop_propagation();
-        } else if self.heard && self.field() && text(&e.keystroke) {
+        } else if e.is_held && self.poised() && text(&e.keystroke) {
+            cx.stop_propagation();
+        } else if self.heard && self.hears() && text(&e.keystroke) {
             self.struck = Some(e.keystroke.clone());
         } else {
             self.key(e, window, cx);
@@ -194,6 +196,10 @@ impl Origami {
         }
         if self.writing.is_some() {
             self.jot(key, cx);
+            return cx.notify();
+        }
+        if self.poised() && text(key) {
+            self.letter(key, cx);
             return cx.notify();
         }
         if key.key != "escape" && self.cursor.is_none() && !self.field() {
@@ -392,9 +398,11 @@ impl Origami {
                     "backspace" | "delete" => self.act(Act::Delete, cx),
                     "shift-backspace" => self.act(Act::Excise, cx),
                     "s" | "S" => self.act(Act::Split, cx),
+                    "head" => self.act(Act::Trim(true), cx),
+                    "tail" => self.act(Act::Trim(false), cx),
                     "home" | "end" | "up" | "down" | "j" | "k" | "l" if self.take.is_some() || self.comparing() => {}
                     "home" => self.seek(0.),
-                    "end" => self.jump(self.long()),
+                    "end" => self.jump(self.tl.duration),
                     "j" => self.seek(self.t - 1.),
                     "k" if self.player.is_some() => (self.player, self.rate) = (None, self.rate.min(1.)),
                     "l" if self.player.is_none() => self.play(),
@@ -445,7 +453,7 @@ impl Origami {
             "L" => self.seek(t + n),
             "w" | "b" => self.leap(k == "w", n as usize),
             "0" => self.seek(0.),
-            "$" | "G" => self.jump(self.long()),
+            "$" | "G" => self.jump(self.tl.duration),
             "g" | "m" | "'" | "z" => self.pending = k.chars().next(),
             "j" | "k" => {
                 let top = self.under().len().saturating_sub(1);
@@ -561,8 +569,12 @@ impl Origami {
             "export" => {
                 let name = arg.split(' ').find(|a| !a.is_empty() && !a.starts_with("--")).unwrap_or("out.mp4");
                 let out = dir.join(name).to_string_lossy().to_string();
+                let opts = Opts::named(&out);
+                if opts.codec.sound() && silent(&self.tl) {
+                    return self.note = SILENT.into();
+                }
                 if arg.contains("--dry-run") {
-                    let line = shell(&self.tl, &out, &Opts::default());
+                    let line = shell(&self.tl, &out, &opts);
                     let sh = dir.join("export.sh");
                     return self.vet(sh.clone(), window, cx, move |this, both, _| {
                         let sh = both.unwrap_or(sh);
@@ -572,7 +584,7 @@ impl Origami {
                     });
                 }
                 self.vet(dir.join(name), window, cx, move |this, both, cx| {
-                    this.send(both.map_or(out, |b| b.to_string_lossy().to_string()), Opts::default(), cx)
+                    this.send(both.map_or(out, |b| b.to_string_lossy().to_string()), opts, cx)
                 });
             }
             t => match secs(t) {
@@ -639,6 +651,44 @@ mod tests {
         let unset = said(&|o| drop(o.prefs.keys.insert("split".into(), String::new())));
         assert_eq!(unset, ["split has no key: pick a single key in Settings, Keyboard"; 2]);
         assert_eq!(said(&|o| o.tl = Default::default()), [""; 2]);
+    }
+
+    // cmd+d duplicates as before and then names the key that dissolves, the one set in Settings; with several clips it follows
+    // the count, without a key for it nothing is added, and a refusal stays as it was
+    #[gpui::test]
+    fn duplicates_name_the_dissolve_key(cx: &mut gpui::TestAppContext) {
+        let src = "stack(\n  text('a').for(1),\n  text('b').for(1).at(2),\n)";
+        let path = crate::tests::scratch("twin-hint").join("edit.js");
+        fs::write(&path, src).unwrap();
+        let (view, cx) = crate::tests::shown(cx, true, |o, cx| o.open(path, cx));
+        let mut said = |many: Vec<u32>, src: &str, keys: &[(&str, &str)], press: &str| {
+            crate::tests::settle(&view, cx);
+            view.update(cx, |o, _| {
+                (o.lines, o.t) = (src.lines().map(String::from).collect(), 0.5);
+                o.store();
+            });
+            crate::tests::settle(&view, cx);
+            view.update(cx, |o, _| {
+                (o.sel, o.many, o.unpicked) = (many.last().copied(), many, false);
+                o.prefs.keys = keys.iter().map(|(id, key)| (id.to_string(), key.to_string())).collect();
+            });
+            cx.simulate_keystrokes(press);
+            view.update(cx, |o, _| (o.lines.len(), o.note.clone()))
+        };
+        let one = |note: &str| (5, note.to_string());
+        assert_eq!(said(vec![0], src, &[], "cmd-d"), one("duplicated \u{b7} dissolve is \u{2318}T"));
+        assert_eq!(
+            said(vec![0], src, &[("dissolve", "shift-cmd-x")], "cmd-d"),
+            one("duplicated \u{b7} dissolve is \u{21e7}\u{2318}X")
+        );
+        assert_eq!(said(vec![0], src, &[("dissolve", "")], "cmd-d"), one("duplicated"));
+        assert_eq!(
+            said(vec![0, 1], src, &[], "cmd-d"),
+            (6, "duplicated 2 clips \u{b7} dissolve is \u{2318}T".into())
+        );
+        let loops = "stack(...[0, 1].map((i) => text('a').for(1).at(i)))";
+        let (rows, note) = said(vec![0], loops, &[], "cmd-d");
+        assert!(rows == 1 && note.contains("holds more than"), "{note}");
     }
 
     // escape closes whichever popup menu is open
@@ -955,6 +1005,44 @@ mod tests {
             view.update(cx, |o, _| (o.note.clone(), dir.join("export.sh").exists())),
             ("could not write export.sh".into(), false)
         );
+    }
+
+    // the export command makes only the sound for a name that ends like a sound file, in the dry run too, and says so when there
+    // is none
+    #[gpui::test]
+    fn export_by_a_sound_name(cx: &mut gpui::TestAppContext) {
+        let dir = crate::tests::scratch("keys-sound");
+        crate::tests::film(&dir.join("s.wav"), "sine=d=1", &[]);
+        let write = |sound: &str| {
+            let src = format!("settings({{ size: [64, 36] }})\nstack(color('#203040').for(1){sound})");
+            fs::write(dir.join("edit.js"), src).unwrap();
+        };
+        write(", sound('s.wav')");
+        let (view, cx) = crate::tests::shown(cx, true, |app, cx| app.open(dir.join("edit.js"), cx));
+        crate::tests::settle(&view, cx);
+        for (name, kinds) in [("song.wav", "pcm_s16le"), ("song.M4A", "aac"), ("film.mov", "h264 aac")] {
+            view.update_in(cx, |o, window, cx| o.run(&format!("export {name}"), window, cx));
+            cx.run_until_parked();
+            let (note, done) = view.update(cx, |o, _| o.export.take().unwrap().lock().unwrap().clone());
+            assert!(done && note.ends_with(name), "{note}");
+            let args = ["-v", "error", "-show_entries", "stream=codec_name", "-of", "csv=p=0"];
+            let told = origami_lang::output(origami_lang::ffprobe().args(args).arg(dir.join(name))).unwrap();
+            let told = String::from_utf8_lossy(&told.stdout)
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            assert_eq!(told, kinds, "{name}");
+        }
+        view.update_in(cx, |o, window, cx| o.run("export dry.wav --dry-run", window, cx));
+        cx.run_until_parked();
+        assert!(fs::read_to_string(dir.join("export.sh")).unwrap().contains("pcm_s16le"));
+        write("");
+        view.update(cx, |o, cx| o.open(dir.join("edit.js"), cx));
+        crate::tests::settle(&view, cx);
+        for cmd in ["export new.wav", "export new.wav --dry-run"] {
+            view.update_in(cx, |o, window, cx| o.run(cmd, window, cx));
+            assert!(view.update(cx, |o, _| o.note == SILENT && o.export.is_none()), "{cmd}");
+        }
     }
 
     // after single-key shortcuts are moved in settings, their old keys still type letters into the code

@@ -119,8 +119,8 @@ impl Origami {
     }
 
     pub fn tail(&self) -> f64 {
-        let ended = (self.long() - self.t) * self.fps() < 1.5;
-        if ended { self.long() } else { self.t }
+        let ended = (self.tl.duration - self.t) * self.fps() < 1.5;
+        if ended { self.tl.duration } else { self.t }
     }
 
     pub fn insert(&mut self, paths: &[PathBuf], part: Part, cx: &mut Context<Self>) {
@@ -470,7 +470,7 @@ mod tests {
                 o.lay(cx);
             },
             |o, _, _| o.write("text"),
-            |o, _, _| o.write("caption"),
+            |o, _, cx| o.caption(cx),
             |o, _, cx| o.print(o.sheet().center(), cx),
             |o, _, _| {
                 o.trace = Some(vec![(0.2, 0.2), (0.8, 0.2), (0.5, 0.8)]);

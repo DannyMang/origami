@@ -1,9 +1,14 @@
 use crate::{
     Origami,
     adjust::{Dye, Hold, Sets},
+    clip::uneven,
+    edit::same,
+    keys::pressed,
     land::Part,
 };
 use gpui::{Context, KeyDownEvent, Window};
+use origami_engine::footprint;
+use origami_lang::{Clip, peek};
 use std::{mem, path::PathBuf};
 
 pub enum Act {
@@ -11,6 +16,8 @@ pub enum Act {
     Excise,
     Copy(bool),
     Split,
+    Trim(bool),
+    Cut(Option<bool>, Box<Clip>, f64),
     Twin,
     Mix,
     Every,
@@ -21,6 +28,7 @@ pub enum Act {
     Put(PathBuf, Part),
     Undo,
     Adjust(Hold, Sets),
+    Length(Hold, f64),
     Dye(Hold, usize, Dye),
     Face(Hold, String),
     Frame(&'static str, usize),
@@ -29,8 +37,31 @@ pub enum Act {
 
 impl Act {
     pub fn firm(&self) -> bool {
-        matches!(self, Act::Adjust(..) | Act::Dye(..) | Act::Face(..) | Act::Frame(..))
+        matches!(
+            self,
+            Act::Adjust(..) | Act::Length(..) | Act::Dye(..) | Act::Face(..) | Act::Frame(..)
+        )
     }
+}
+
+fn alike(c: &Clip, (was, old): (&[Clip], &[String]), (now, new): (&[Clip], &[String])) -> Option<Clip> {
+    let (head, tail) = same(old, new);
+    let row = |line: u32| match line as usize > head && line as usize > old.len() - tail {
+        true => line as usize + new.len() - old.len(),
+        false => line as usize,
+    };
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-6;
+    let like = |o: &&Clip| {
+        let times = near(o.start, c.start) && near(o.end, c.end) && near(o.src_in, c.src_in) && near(o.speed, c.speed);
+        times && (o.kind, o.reverse, &o.src, &o.label) == (c.kind, c.reverse, &c.src, &c.label)
+    };
+    let place = (row(c.home), row(c.line));
+    let before: Vec<&Clip> = was.iter().filter(|o| (o.home, o.line) == (c.home, c.line)).filter(like).collect();
+    let after = now.iter().filter(|o| (o.home as usize, o.line as usize) == place);
+    let after: Vec<&Clip> = after.filter(like).collect();
+    let nth = before.iter().position(|o| o.z == c.z).filter(|_| before.len() == after.len())?;
+    let made = |all: &[Clip], c: &Clip| all.iter().filter(|o| (o.home, o.line, o.col) == (c.home, c.line, c.col)).count();
+    (made(was, c) == made(now, after[nth])).then(|| after[nth].clone())
 }
 
 impl Origami {
@@ -50,7 +81,15 @@ impl Origami {
     }
 
     pub fn park(&mut self, act: Act) {
-        if self.later.len() < 16 {
+        let types = |a: &Act| match a {
+            Act::Key(e) if !e.keystroke.modifiers.platform => match pressed(&e.keystroke) {
+                k if self.mouse => self.prefs.plain(&k) == "t",
+                k => k == "t",
+            },
+            _ => false,
+        };
+        let room = if types(&act) || self.later.iter().any(types) { 512 } else { 16 };
+        if self.later.len() < room {
             self.later.push(act);
         }
     }
@@ -60,10 +99,14 @@ impl Origami {
             return self.park(act);
         }
         match act {
+            Act::Split | Act::Trim(_) if self.dirty => self.unless_typed(act, cx),
             Act::Delete => self.delete(cx),
             Act::Excise => self.excise(cx),
             Act::Copy(cut) => self.copy(cut, cx),
             Act::Split => self.split(),
+            Act::Trim(head) => self.trim(head, cx),
+            Act::Cut(head, ..) if self.dirty => self.uncut(head),
+            Act::Cut(head, c, t) => self.cut_at(head, &c, t, cx),
             Act::Twin => self.twin(),
             Act::Mix => self.mix(cx),
             Act::Every => self.every(),
@@ -74,6 +117,7 @@ impl Origami {
             Act::Put(path, part) => self.put_down(path, part, cx),
             Act::Undo => self.undo(),
             Act::Adjust(held, sets) => self.obey(held, sets),
+            Act::Length(held, secs) => self.lengthen(held, secs),
             Act::Dye(held, i, dye) => self.infuse(held, i, dye),
             Act::Face(held, name) => self.reface(held, name),
             Act::Frame(what, n) => self.reframe(what, n),
@@ -81,18 +125,69 @@ impl Origami {
         }
     }
 
+    fn unless_typed(&mut self, act: Act, cx: &mut Context<Self>) {
+        self.note.clear();
+        let (head, c) = match act {
+            Act::Trim(head) => (Some(head), self.holder().cloned()),
+            _ => (None, self.struck().cloned()),
+        };
+        let Some(c) = c else {
+            return self.slice(head, None, cx);
+        };
+        let (script, was, old, t) = (self.script.clone(), self.lines.clone(), self.agreed.clone(), self.t);
+        let (file, text, tl, new) = (script.clone(), was.join("\n"), self.tl.clone(), was.clone());
+        self.unpicked = false;
+        self.checks += 1;
+        let work = async move { peek(&file, &text, footprint).map(|now| (alike(&c, (&tl.clips, &old), (&now.clips, &new)), c)) };
+        Self::job(cx, work, move |this, found, cx| {
+            this.checks -= 1;
+            match found {
+                _ if this.script != script || this.lines != was => this.uncut(head),
+                Ok((Some(_), c)) if this.dirty => this.cut_at(head, &c, t, cx),
+                Ok((Some(c), _)) => this.later.insert(0, Act::Cut(head, c.into(), t)),
+                Ok((None, c)) if this.sure() < usize::MAX => this.note = uneven(&c, if head.is_some() { "trim" } else { "split" }),
+                Ok(_) => this.note = "save the script first: this clip has unsaved changes".into(),
+                Err(e) => this.note = format!("nothing changed, the script would stop: {e}"),
+            }
+            cx.notify();
+        });
+    }
+
+    fn uncut(&mut self, head: Option<bool>) {
+        let done = if head.is_some() { "trimmed" } else { "split" };
+        self.note = format!("the script changed meanwhile, so nothing was {done}");
+    }
+
+    fn slice(&mut self, head: Option<bool>, c: Option<Clip>, cx: &mut Context<Self>) {
+        match head {
+            Some(head) => self.crop(head, c, cx),
+            None => self.cleave(c),
+        }
+    }
+
+    fn cut_at(&mut self, head: Option<bool>, c: &Clip, t: f64, cx: &mut Context<Self>) {
+        let same =
+            |o: &&Clip| (o.z, o.home, o.line, o.start, o.end, &o.src, &o.label) == (c.z, c.home, c.line, c.start, c.end, &c.src, &c.label);
+        let Some(c) = self.tl.clips.iter().find(same).cloned() else {
+            return self.uncut(head);
+        };
+        let (now, loose) = (mem::replace(&mut self.t, t), self.unpicked);
+        self.slice(head, Some(c), cx);
+        (self.t, self.unpicked) = (now, loose);
+        self.follow = self.follow.take().filter(|_| !loose);
+    }
+
     pub fn resume(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.reading || self.checks > 0 {
             return;
         }
-        let mut rest = mem::take(&mut self.later).into_iter();
-        while !self.waits()
-            && let Some(act) = rest.next()
-        {
+        let mut rest = mem::take(&mut self.later).into_iter().peekable();
+        while let Some(act) = rest.next_if(|a| !self.waits() || self.words.is_some() && matches!(a, Act::Key(_))) {
             match act {
                 Act::Key(e) if !self.posed() => self.key(&e, window, cx),
                 Act::Undo => self.undo(),
                 Act::Adjust(held, sets) => self.obey(held, sets),
+                Act::Length(held, secs) => self.lengthen(held, secs),
                 Act::Dye(held, i, dye) => self.infuse(held, i, dye),
                 Act::Face(held, name) => self.reface(held, name),
                 Act::Frame(what, n) => self.reframe(what, n),
@@ -145,7 +240,7 @@ mod tests {
         cx.simulate_keystrokes("cmd-d cmd-d cmd-d");
         assert_eq!(
             view.update(cx, |o, _| (copies(&o.lines), o.later.len(), o.note.clone())),
-            (2, 2, String::new())
+            (2, 2, "duplicated \u{b7} dissolve is \u{2318}T".into())
         );
         let lines = done(&view, cx);
         assert_eq!(

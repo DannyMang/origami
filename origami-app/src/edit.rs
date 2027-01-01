@@ -299,13 +299,25 @@ impl Origami {
         (left > 0.).then_some((left, row, rows))
     }
 
-    pub fn write(&mut self, word: &str) {
+    fn added(&mut self, word: &str) -> Option<(usize, usize)> {
         let code = format!("{word}(\"{word}\").at({:.2}).for({})", onset(self.t), self.prefs.text);
         let mut row = 0;
-        if self.graft(|this| row = placed(&mut this.lines, &code, &["stack(", "cat("])) {
-            let col = self.lines[row]
-                .rfind(&code)
-                .map_or(0, |i| self.lines[row][..i].chars().count() + word.len() + 2);
+        self.graft(|this| row = placed(&mut this.lines, &code, &["stack(", "cat("]))
+            .then(|| (row, self.lines[row].rfind(&code).unwrap_or(0)))
+    }
+
+    pub fn caption(&mut self, cx: &mut Context<Self>) {
+        if let Some(at) = self.added("caption") {
+            self.compose(at, "caption", cx);
+            if let Some(w) = &mut self.words {
+                w.stays = true;
+            }
+        }
+    }
+
+    pub fn write(&mut self, word: &str) {
+        if let Some((row, from)) = self.added(word) {
+            let col = self.lines[row][..from].chars().count() + word.len() + 2;
             (self.anchor, self.cursor) = (Some((row, col)), Some((row, col + word.len())));
             self.reveal(row);
             self.flash(row, 1);
