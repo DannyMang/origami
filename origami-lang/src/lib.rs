@@ -3885,13 +3885,22 @@ text(names.filter(n => n.startsWith('__')).sort().concat(out).join(' '))";
         assert_eq!((song.video, song.audio, song.w, song.h), (false, true, 0, 0));
     }
 
-    // a silent sound stays in the timeline, so it can be heard again, but does not make the video longer; the sound of a
-    // matte is left out
+    // a silent sound stays in the timeline, so it can be heard again, and counts for its length however it is silenced; an
+    // empty clip does not, and the sound of a matte is left out
     #[test]
     fn silent_sounds_keep_their_place() {
         let dir = media("hushed");
-        let tl = run(&dir, "stack(image('i.png').for(1), sound('a.wav').mute())").unwrap();
-        assert_eq!((tl.clips.len(), tl.clips[1].gain, tl.duration), (2, 0., 1.));
+        for (sound, long) in [
+            ("sound('a.wav').mute()", 2.),
+            ("sound('a.wav').volume(0)", 2.),
+            ("sound('a.wav').mute().fade(0.2, 0.5)", 2.),
+            ("stack(sound('a.wav').at(1)).mute()", 3.),
+            ("sound('a.wav').trim(0, 0.5).mute()", 1.),
+        ] {
+            let tl = run(&dir, &format!("stack(image('i.png').for(1), {sound})")).unwrap();
+            assert_eq!((tl.clips.len(), tl.clips[1].gain, tl.duration), (2, 0., long), "{sound}");
+        }
+        assert_eq!(run(&dir, "stack(image('i.png').for(1), empty().for(3))").unwrap().duration, 1.);
         let tl = run(&dir, "stack(image('i.png').for(1).matte(stack(rect(9, 9).for(1), sound('a.wav'))))").unwrap();
         assert!(tl.clips.iter().all(|c| c.kind != Kind::Sound));
     }

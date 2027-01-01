@@ -75,8 +75,8 @@ The check runs once for each file and again when the file changes. It reads the 
 
 ## Exports
 
-Exports are H.264 or HEVC in an `.mp4` file, or ProRes 422 in a `.mov` file, with AAC sound. An H.264 export more than 4096 pixels wide or tall is written as HEVC.
+Exports are H.264 or HEVC in an `.mp4` file, or ProRes 422 in a `.mov` file, with AAC sound. An H.264 export more than 4096 pixels wide or tall is written as HEVC. [Only the sound](editor.html#export-only-the-sound) can be exported too, as M4A, WAV or, with an ffmpeg that can make it, MP3.
 
 `origami frame` writes stills such as PNG, JPEG, TIFF, BMP, OpenEXR and DPX.
 
-The ffmpeg inside the app reads every format ffmpeg can, but writes only MP4, MOV, MKV, a few older containers and stills. To run the command from `:export --dry-run` with other encoders, use your own ffmpeg.
+The ffmpeg inside the app reads every format ffmpeg can, but writes only MP4, MOV, MKV, M4A, WAV, a few older containers and stills. To run the command from `:export --dry-run` with other encoders, use your own ffmpeg.

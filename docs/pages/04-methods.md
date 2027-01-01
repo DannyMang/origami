@@ -146,7 +146,7 @@ stack(
 
 ## mute
 
-Silences the clip.
+Silences the clip. It keeps its place and its length: when a muted sound goes on after the picture, the video goes on with it, black and silent.
 
 ```origami
 video("clips/surf.mp4").trim(0, 3).mute()

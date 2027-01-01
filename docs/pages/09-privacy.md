@@ -24,7 +24,7 @@ After a yes, each event is one small request to PostHog at `us.i.posthog.com`. T
 | Event | When | What it adds |
 |---|---|---|
 | `app opened` | Each time Origami opens | Nothing |
-| `exported` | An export from the app ends | The codec (`h264`, `hevc` or `prores`), the frame width and height, the length in whole seconds, and whether it succeeded |
+| `exported` | An export from the app ends | The codec (`h264`, `hevc`, `prores`, `m4a`, `wav` or `mp3`), the frame width and height, the length in whole seconds, and whether it succeeded |
 | `type tool used` | The T tool places a text | Nothing |
 | `text edited on picture` | You retype a text on the preview and save it | Nothing |
 | `font picked` | You choose from the font list | Nothing. The font's name is not sent |

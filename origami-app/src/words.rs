@@ -20,8 +20,9 @@ pub struct Words {
     base: Vec<String>,
     pub now: Vec<char>,
     pub at: usize,
-    all: bool,
-    typed: bool,
+    pub all: bool,
+    pub typed: bool,
+    pub stays: bool,
     new: Option<[Vec<String>; 2]>,
     busy: bool,
     was: Arc<Timeline>,
@@ -49,8 +50,9 @@ impl Words {
 }
 
 fn quoted(line: &str, from: usize, said: &str) -> Option<(Range<usize>, char)> {
-    let code = blank(line);
-    let skip = |i: usize| code.as_bytes().get(i) == Some(&b' ') || line[..i].ends_with(|c: char| c.is_alphanumeric() || "_$.".contains(c));
+    let code = blank(&line[from..]);
+    let skip =
+        |i: usize| code.as_bytes().get(i - from) == Some(&b' ') || line[..i].ends_with(|c: char| c.is_alphanumeric() || "_$.".contains(c));
     let calls = line.match_indices("text(").chain(line.match_indices("caption("));
     calls.filter(|(i, _)| *i >= from && !skip(*i)).find_map(|(i, call)| {
         let rest = &line[i + call.len()..];
@@ -73,7 +75,7 @@ fn quoted(line: &str, from: usize, said: &str) -> Option<(Range<usize>, char)> {
     })
 }
 
-fn escaped(said: &str, quote: char) -> String {
+pub fn escaped(said: &str, quote: char) -> String {
     let safe = |c: char| match c {
         '\n' => "\\n".into(),
         '\\' => "\\\\".into(),
@@ -133,6 +135,7 @@ impl Origami {
             at: said.chars().count(),
             all: true,
             typed: false,
+            stays: false,
             new: new.then(|| [self.past.last().cloned().unwrap_or_default(), self.lines.clone()]),
             busy: false,
             was: self.tl.clone(),
@@ -299,7 +302,7 @@ impl Origami {
         let Some(w) = self.words.take() else { return };
         (self.tl, self.rev) = (w.was, self.rev + 1);
         self.note.clear();
-        if let Some([before, after]) = w.new {
+        if let Some([before, after]) = w.new.filter(|_| !w.stays) {
             self.sel = None;
             match merge(&after, &before, &self.lines) {
                 _ if self.lines == after => self.unwind(),
@@ -729,18 +732,16 @@ mod tests {
         }
     }
 
-    // + > text or caption selects its placeholder in the code, so typing replaces it; until that is saved, a double click on
-    // it in the picture says to save first, and once saved it opens the words
+    // + > text selects its placeholder in the code, so typing replaces it; until that is saved, a double click on it in the
+    // picture says to save first, and once saved it opens the words
     #[gpui::test]
-    fn an_added_caption_is_typed_over(cx: &mut TestAppContext) {
+    fn an_added_text_is_typed_over(cx: &mut TestAppContext) {
         let (view, cx) = window(cx, "added", "stack(\n  color(\"#203040\").for(4),\n)");
-        for word in ["text", "caption"] {
-            view.update(cx, |o, _| o.write(word));
-            crate::tests::settle(&view, cx);
-            cx.simulate_keystrokes("H i");
-            let line = view.update(cx, |o, _| o.lines[o.cursor.unwrap().0].clone());
-            assert!(line.starts_with(&format!("  {word}(\"Hi\").at(")), "{line}");
-        }
+        view.update(cx, |o, _| o.write("text"));
+        crate::tests::settle(&view, cx);
+        cx.simulate_keystrokes("H i");
+        let line = view.update(cx, |o, _| o.lines[o.cursor.unwrap().0].clone());
+        assert!(line.starts_with("  text(\"Hi\").at("), "{line}");
         let spot = |o: &mut Origami| {
             let c = o.tl.clips.iter().rfind(|c| c.kind == Kind::Text).unwrap().clone();
             let row = c.home as usize - 1;
@@ -752,6 +753,123 @@ mod tests {
         cx.simulate_keystrokes("cmd-s");
         crate::tests::settle(&view, cx);
         assert!(view.update(cx, |o, _| spot(o)).0);
+    }
+
+    // + > caption opens its words on the picture, all selected: letters show as typed, enter keeps them with the caption
+    // selected, escape or a click elsewhere leaves it as it is, and adding and typing are one undo step, whatever the script
+    // and wherever the playhead
+    #[gpui::test]
+    fn an_added_caption_is_typed_on_the_picture(cx: &mut TestAppContext) {
+        let stack = "stack(\n  color(\"#203040\").for(4),\n)";
+        let taken = "stack(\n  color(\"#203040\").for(4),\n  caption(\"one\").for(3),\n)";
+        let cat = "cat(\n  color(\"#203040\").for(2),\n  color(\"#403020\").for(2),\n)";
+        for (src, t, set) in [
+            (stack, 1., 0),
+            (cat, 1., 0),
+            (cat, 119. / 30., 0),
+            (stack, 119. / 30., 0),
+            (taken, 1., 0),
+            (stack, 1., 1),
+            (stack, 1., 2),
+            (stack, 1., 3),
+            (stack, 1., 4),
+            ("", 0., 0),
+        ] {
+            let path = crate::tests::scratch("words-caption").join("edit.js");
+            fs::write(&path, src).unwrap();
+            let (view, cx) = crate::tests::shown(cx, true, |app, cx| app.open(path.clone(), cx));
+            (0..2).for_each(|_| crate::tests::settle(&view, cx));
+            for (keys, want) in [
+                ("H i space s enter", "Hi s"),
+                ("a shift-enter b enter", "a\\nb"),
+                ("right ! escape", "caption!"),
+                ("escape", "caption"),
+                ("click", "caption"),
+                ("backspace escape", "caption"),
+                ("n o click", "no"),
+            ] {
+                view.update(cx, |o, cx| {
+                    (o.t, o.sel, o.lent, o.mouse) = (t, None, false, true);
+                    match set {
+                        1 => o.mouse = false,
+                        2 => o.play(),
+                        3 => o.cursor = Some((0, 2)),
+                        4 => o.menu = "+",
+                        _ => {}
+                    }
+                    if set != 4 {
+                        o.lull();
+                        o.caption(cx);
+                    }
+                    cx.notify();
+                });
+                if set == 4 {
+                    cx.run_until_parked();
+                    let item = cx.debug_bounds("add-rectangle").unwrap();
+                    cx.simulate_click(item.center() - point(px(0.), item.size.height), Modifiers::default());
+                }
+                (0..2).for_each(|_| crate::tests::settle(&view, cx));
+                view.update(cx, |o, _| {
+                    assert!(o.caret().unwrap().1 && o.player.is_none() && o.cursor.is_none(), "{src} {keys}");
+                    assert!(o.under().iter().any(|c| c.src == "caption"), "{src} {keys}: {} {:?}", o.t, o.lines);
+                });
+                for key in keys.split(' ') {
+                    match key {
+                        "click" => click(&view, cx, (0., 0.), 0),
+                        "enter" => {
+                            cx.run_until_parked();
+                            let shown = want.replace("\\n", "\n");
+                            assert!(view.update(cx, |o, _| o.opened().unwrap().src == shown), "{src} {keys}");
+                            cx.simulate_keystrokes(key);
+                        }
+                        key => cx.simulate_keystrokes(key),
+                    }
+                }
+                (0..2).for_each(|_| crate::tests::settle(&view, cx));
+                view.update(cx, |o, _| {
+                    assert!(o.words.is_none() && o.past.len() == 1, "{src} {keys} {}", o.past.len());
+                    assert!(o.text().contains(&format!("caption(\"{want}\").at(")), "{keys}: {}", o.text());
+                    let said = want.replace("\\n", "\n");
+                    assert!(
+                        keys.contains("click") || o.opened().is_some_and(|c| c.src == said),
+                        "{src} {keys} {:?}",
+                        o.sel
+                    );
+                });
+                cx.simulate_keystrokes("cmd-z");
+                (0..2).for_each(|_| crate::tests::settle(&view, cx));
+                assert_eq!(
+                    view.update(cx, |o, _| (o.lines.join("\n"), o.past.len())),
+                    (src.into(), 0),
+                    "{keys}"
+                );
+            }
+        }
+    }
+
+    // a text or caption added on a line that begins inside a text written over several lines opens its words too, so the
+    // letters typed next go into it and none of them cuts or plays
+    #[gpui::test]
+    fn adding_after_a_long_text_opens_the_words(cx: &mut TestAppContext) {
+        let src = "stack(color(\"#203040\").for(4), text(`one\ntwo`).for(4))";
+        for (way, word) in [("letter", "text"), ("click", "text"), ("caption", "caption")] {
+            let (view, cx) = window(cx, "after-long", src);
+            view.update(cx, |o, cx| match way {
+                "letter" => o.pen = true,
+                "click" => o.print(o.sheet().center(), cx),
+                _ => o.caption(cx),
+            });
+            cx.simulate_keystrokes("s space f enter");
+            crate::tests::settle(&view, cx);
+            view.update(cx, |o, _| {
+                assert!(o.text().contains(&format!("{word}(\"s f\"")), "{way}: {}", o.text());
+                assert_eq!(
+                    (o.lines.len(), o.full, o.player.is_some(), o.words.is_some()),
+                    (2, false, false, false),
+                    "{way}"
+                );
+            });
+        }
     }
 
     // when another program adds a line above the text being typed, the words follow the text to its new line, on the picture

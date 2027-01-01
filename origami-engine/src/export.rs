@@ -28,7 +28,7 @@ use std::{
     path::{Path, PathBuf},
     process::{self, Child, Command, Output, Stdio},
     sync::{
-        Arc, Mutex,
+        Arc, LazyLock, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
         mpsc::{self, RecvTimeoutError},
     },
@@ -41,6 +41,15 @@ pub enum Codec {
     H264,
     Hevc,
     ProRes,
+    M4a,
+    Wav,
+    Mp3,
+}
+
+impl Codec {
+    pub fn sound(self) -> bool {
+        matches!(self, Codec::M4a | Codec::Wav | Codec::Mp3)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -62,6 +71,38 @@ impl Default for Opts {
             range: None,
         }
     }
+}
+
+impl Opts {
+    pub fn named(out: &str) -> Self {
+        let ext = Path::new(out).extension().unwrap_or_default().to_ascii_lowercase();
+        let codec = match ext.to_str() {
+            Some("m4a") => Codec::M4a,
+            Some("wav") => Codec::Wav,
+            Some("mp3") => Codec::Mp3,
+            _ => Codec::H264,
+        };
+        Self { codec, ..Self::default() }
+    }
+}
+
+static MP3: LazyLock<bool> = LazyLock::new(|| {
+    let told = origami_lang::output(ffmpeg().args(["-v", "error", "-encoders"]));
+    told.is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains(" libmp3lame "))
+});
+
+pub fn mp3() -> bool {
+    *MP3
+}
+
+pub const SILENT: &str = "nothing to export: the timeline has no sound";
+
+pub fn silent(tl: &Timeline) -> bool {
+    !tl.clips.iter().any(sounds)
+}
+
+fn sounds(c: &Clip) -> bool {
+    c.audio && c.gain > 0.
 }
 
 pub fn sized(tl: &Timeline, o: &Opts) -> (f64, (usize, usize)) {
@@ -195,7 +236,7 @@ fn sound(c: &Clip) -> Vec<String> {
 fn piped(tl: &Timeline, o: &Opts) -> bool {
     let many = tl.clips.iter().filter(|c| c.video).count() > 64;
     let plain = |c: &Clip| plain(c) && c.opacity == Val::Fixed(1.) && !backward(c);
-    many || span(tl, o) != (0., tl.duration) || !tl.clips.iter().all(plain)
+    !o.codec.sound() && (many || span(tl, o) != (0., tl.duration) || !tl.clips.iter().all(plain))
 }
 
 pub(crate) fn hold(tl: &Timeline, (w, h): (usize, usize), k: f64) -> usize {
@@ -684,6 +725,9 @@ fn piece(tl: &Timeline, o: &Opts, dir: &Path, part: (i64, i64)) -> Vec<String> {
 }
 
 fn args(tl: &Timeline, out: &str, o: &Opts, dir: &Path, (cut, soft): (bool, bool)) -> Vec<String> {
+    if o.codec.sound() {
+        return sound_args(tl, out, o, dir);
+    }
     let ((k, (w, h)), (from, to), pipe) = (sized(tl, o), span(tl, o), piped(tl, o));
     let (codec, tag, fmt) = coding(o, (w, h));
     let (mut a, mut f) = graph(tl, !pipe && !cut, None, from, dir, (k, (w, h)));
@@ -735,6 +779,21 @@ fn args(tl: &Timeline, out: &str, o: &Opts, dir: &Path, (cut, soft): (bool, bool
             .chain(&["-t", &end, "-y", out])
             .map(|s| s.to_string()),
     );
+    a
+}
+
+fn sound_args(tl: &Timeline, out: &str, o: &Opts, dir: &Path) -> Vec<String> {
+    let (from, to) = span(tl, o);
+    let (mut a, f) = graph(tl, false, None, from, dir, sized(tl, o));
+    let coded: &[&str] = match o.codec {
+        Codec::Wav => &["-c:a", "pcm_s16le"],
+        Codec::Mp3 => &["-c:a", "libmp3lame", "-b:a", "256k"],
+        _ => &["-c:a", "aac", "-b:a", "256k"],
+    };
+    let end = (to - from).to_string();
+    a.extend(own(
+        &[&["-filter_complex", &f, "-map", "[a]"], coded, &["-t", &end, "-y", out]].concat()
+    ));
     a
 }
 
@@ -809,6 +868,20 @@ fn stops(used: Used) -> Vec<String> {
 }
 
 pub fn render(tl: &Timeline, out: &str, o: &Opts, mut progress: impl FnMut(f64)) -> Result<Vec<String>> {
+    if o.codec.sound() {
+        if silent(tl) {
+            bail!(SILENT);
+        }
+        if o.codec == Codec::Mp3 && !mp3() {
+            bail!("this ffmpeg cannot make MP3: export M4A or WAV");
+        }
+        let mut heard = tl.clone();
+        heard.clips.retain(sounds);
+        for c in &mut heard.clips {
+            (c.kind, c.video, c.grade) = (Kind::Sound, false, None);
+        }
+        return encode(&heard, out, &Opts { audio: true, ..*o }, false, progress);
+    }
     let made = encode(tl, out, o, false, &mut progress);
     let hard = coding(o, sized(tl, o).1).0 == "h264_videotoolbox";
     let gone = [
@@ -840,7 +913,8 @@ fn encode(tl: &Timeline, out: &str, o: &Opts, soft: bool, mut progress: impl FnM
         bail!(lost);
     }
     let (k, size) = sized(tl, o);
-    if let Some(c) = tl.clips.iter().filter(|c| !c.projected() && c.kind != Kind::Group).find(|c| {
+    let drawn = |c: &&Clip| !o.codec.sound() && !c.projected() && c.kind != Kind::Group;
+    if let Some(c) = tl.clips.iter().filter(drawn).find(|c| {
         let ((w, h, ..), over) = (place(c, (size.0 as f64, size.1 as f64), k), 2. * text::spill(c, k) as f64);
         let (w, h) = (w + over, h + over);
         w.max(h) > 16384. || w * h > 64e6_f64.max((size.0 * size.1) as f64) || (w + 128.) * (h + 128.) >= (1 << 28) as f64
@@ -3093,6 +3167,80 @@ file tone.mov
         }
     }
 
+    // an export of the sound alone holds the same sound as the video's, sample for sample, for the whole timeline and for a
+    // part of it, with speed, fades, a reversed clip and a muted tail, and is not stopped by a picture too large to draw
+    #[test]
+    fn sound_alone_matches_the_video() {
+        let _tidy = TIDY.write();
+        let dir = scratch("sound-alone");
+        let tone = ["-f", "lavfi", "-i", "sine=r=44100:d=4", "-c:a", "aac"];
+        film(&dir.join("v.mp4"), "testsrc=s=64x36:r=30:d=4", &tone);
+        film(&dir.join("m.wav"), "sine=f=700:d=3", &["-ac", "1"]);
+        let path = |name: &str| dir.join(name).to_string_lossy().to_string();
+        let heard = |name: &str| {
+            let args = own(&["-v", "error", "-i", &path(name), "-map", "0:a", "-f", "f32le", "-"]);
+            origami_lang::output(ffmpeg().args(args)).unwrap().stdout
+        };
+        let (fast, back) = ("video('v.mp4').trim(0.5, 3.5).speed(1.5)", "video('v.mp4').trim(1, 3).reverse()");
+        for (clip, range, drawn) in [(fast, None, false), (back, None, true), (fast, Some((0.5, 1.7)), true)] {
+            let tl = |more: &str| {
+                let sounds = "sound('m.wav').trim(0, 1).at(1.1).volume(0.5).fade(0.3, 0.4), sound('m.wav').mute().at(1)";
+                script(&dir, &format!("settings({{ size: [64, 36] }})\nstack({clip}{more}, {sounds})"))
+            };
+            let opts = |codec, height| Opts {
+                codec,
+                height,
+                range,
+                ..Opts::default()
+            };
+            let (plain, large) = (tl(""), tl(".scale(140)"));
+            assert_eq!(piped(&plain, &opts(Codec::H264, 0)), drawn, "{clip}");
+            render(&plain, &path("out.mp4"), &opts(Codec::H264, 0), |_| {}).unwrap();
+            assert!(render(&large, &path("big.mp4"), &opts(Codec::H264, 72), |_| {}).is_err());
+            render(&large, &path("out.m4a"), &opts(Codec::M4a, 72), |_| {}).unwrap();
+            render(&plain, &path("out.wav"), &opts(Codec::Wav, 0), |_| {}).unwrap();
+            let (film, sound, wave) = (heard("out.mp4"), heard("out.m4a"), heard("out.wav"));
+            assert!(film == sound, "{clip} {range:?}: {} {}", film.len(), sound.len());
+            let long = range.map_or(4., |(a, b)| b - a);
+            assert_eq!(wave.len(), (long * 48000_f64).round() as usize * 8, "{clip} {range:?}");
+            let level = |b: &[u8]| f32::from_le_bytes(b.try_into().unwrap());
+            let off = wave
+                .chunks_exact(4)
+                .zip(sound.chunks_exact(4))
+                .map(|(a, b)| (level(a) - level(b)).abs());
+            let off = off.fold(0., f32::max);
+            assert!(
+                off < 0.03 && wave.chunks_exact(4).any(|b| level(b) > 0.05),
+                "{clip} {range:?}: {off}"
+            );
+            assert_eq!([told(&path("out.m4a"), "index"), told(&path("out.wav"), "index")], ["", ""]);
+        }
+    }
+
+    // a file name ending in .m4a, .wav or .mp3 asks for the sound alone, in capitals too, and any other ending for a video;
+    // a timeline with nothing to hear has no sound to export, and an ffmpeg without an MP3 encoder says so
+    #[test]
+    fn names_ask_for_sound() {
+        let dir = scratch("sound-names");
+        film(&dir.join("s.wav"), "sine=d=1", &[]);
+        let named = ["a.m4a", "a.WAV", "my.mix.mp3", "a.mp4", "mp3"].map(|out| Opts::named(out).codec);
+        assert_eq!(named, [Codec::M4a, Codec::Wav, Codec::Mp3, Codec::H264, Codec::H264]);
+        let tl = script(&dir, "stack(color('#fff').for(1), sound('s.wav'))");
+        let line = command(&tl, "out.mp3", &Opts::named("out.mp3")).join(" ");
+        assert!(
+            line.ends_with("-map [a] -c:a libmp3lame -b:a 256k -t 1 -y out.mp3") && !line.contains("color="),
+            "{line}"
+        );
+        let fails = |tl: &Timeline, name: &str| {
+            let out = dir.join(name).to_string_lossy().to_string();
+            render(tl, &out, &Opts::named(name), |_| {}).err().map(|e| e.to_string())
+        };
+        let quiet = script(&dir, "stack(color('#fff').for(1), sound('s.wav').mute())");
+        assert_eq!(fails(&quiet, "q.wav").as_deref(), Some(SILENT));
+        let want = (!mp3()).then_some("this ffmpeg cannot make MP3: export M4A or WAV");
+        assert_eq!(fails(&tl, "out.mp3").as_deref(), want);
+    }
+
     // a looped sound cut short by a later .for(), and a trimmed sound given a longer .for(), stop at the same
     // moment in the export and in playback
     #[test]
@@ -3348,6 +3496,35 @@ file tone.mov
         let (mut plain, back) = (offset(".at(0.016333)"), offset(".reverse().at(0.017)"));
         plain[1..61].reverse();
         assert_eq!(plain, back);
+    }
+
+    // a muted sound that goes on after the picture makes the export as long as the timeline, black and silent to the end; an
+    // export of one clip keeps that clip's length, and a muted sound shorter than the picture changes nothing
+    #[test]
+    fn muted_sounds_keep_the_length() {
+        let _tidy = TIDY.read();
+        let dir = scratch("hushed-end");
+        film(&dir.join("s.wav"), "sine=d=3", &[]);
+        let cut = |more: &str| script(&dir, &format!("settings({{ size: [64, 36] }})\nstack(color('#fff').for(1){more})"));
+        let out = dir.join("out.mp4").to_string_lossy().to_string();
+        for sound in [", sound('s.wav').mute()", ", sound('s.wav').volume(0).fade(0.5, 1)"] {
+            for (range, shown) in [(None, 90), (Some((0., 1.)), 30)] {
+                render(&cut(sound), &out, &Opts { range, ..Opts::default() }, |_| {}).unwrap();
+                let seen: Vec<bool> = grays(&out).chunks(64 * 36).map(|f| f[18 * 64 + 32] > 128).collect();
+                assert_eq!(seen, (0..shown).map(|i| i < 30).collect::<Vec<_>>(), "{sound}");
+                let heard = ffmpeg()
+                    .args(["-v", "error", "-i", &out, "-f", "s16le", "-ar", "48000", "-ac", "1", "-"])
+                    .output();
+                let heard = heard.unwrap().stdout;
+                assert!(
+                    heard.iter().all(|b| *b == 0) && heard.len().abs_diff(shown * 3200) < 9600,
+                    "{sound} {}",
+                    heard.len()
+                );
+            }
+        }
+        let line = |more: &str| shell(&cut(more), &out, &Opts::default());
+        assert_eq!(line(", sound('s.wav').trim(0, 0.5).mute()"), line(""));
     }
 
     // a reversed sound, and the sound of a reversed video, is heard backwards in the export and in playback, also

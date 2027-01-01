@@ -59,12 +59,14 @@ These are the keys Origami starts with. Keys without cmd work while you are not 
 | ↑ ↓ | previous, next cut: the nearest place where a clip starts or ends. While you type in the code: one line up, down | yes |
 | f | full-screen preview | yes |
 | s | split at the playhead: the selected clip, or the one under the playhead when it is not in the selected one. cmd+k and cmd+b, which do it in other editors, only say so in the status bar | yes |
+| none until you choose one | Trim start to playhead: remove the clip from its start to the [playhead](editor.html#trim-to-the-playhead) and close the gap. It takes the same clip as s | yes |
+| none until you choose one | Trim end to playhead: remove the clip from the playhead to its end and close the gap | yes |
 | delete | delete the selected clips, or the selected key in the Motion tab. With a gap selected: close it | yes |
 | shift+delete | delete the selected clips and [close the gaps](editor.html#close-gaps) they leave | yes |
 | t | type tool | yes |
 | r | [rectangle tool](editor.html#rectangle-tool) | yes |
 | c | comment tool | yes |
-| cmd+d | duplicate the selected clips | yes |
+| cmd+d | duplicate the selected clips. The status bar then names the key that dissolves, which is cmd+d in other editors | yes |
 | cmd+t | dissolve the selected clip into the next one, or every cut between the selected clips | yes |
 | cmd+x, cmd+c, cmd+v | cut, copy, paste: text while the caret is in the code, the selected clips otherwise | |
 | opt+cmd+v | [paste the look](editor.html#paste-a-look) of the copied clip on the selected clips | |

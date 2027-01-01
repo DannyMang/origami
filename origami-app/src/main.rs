@@ -55,6 +55,7 @@ mod ship;
 mod site;
 mod stage;
 mod tracks;
+mod trim;
 mod tune;
 mod uses;
 mod view;
@@ -115,7 +116,6 @@ struct Origami {
     lines: Vec<String>,
     mtime: Option<SystemTime>,
     tl: Arc<Timeline>,
-    hushed: f64,
     rev: usize,
     scans: RefCell<(u64, Rc<view::Scans>)>,
     linted: RefCell<Vec<(String, f64, Vec<lint::Issue>)>>,
@@ -258,6 +258,7 @@ struct Origami {
     ours: Option<bool>,
     strange: bool,
     stale: Option<u32>,
+    home: Option<f64>,
     known: usize,
     asked: u64,
     spent: bool,
@@ -361,12 +362,8 @@ impl Origami {
         self.tl.fps.max(1) as f64
     }
 
-    fn long(&self) -> f64 {
-        self.tl.duration.max(self.hushed)
-    }
-
     fn end(&self) -> f64 {
-        (self.long() - 1. / self.fps()).max(0.)
+        (self.tl.duration - 1. / self.fps()).max(0.)
     }
 
     fn under(&self) -> Vec<&Clip> {
@@ -412,6 +409,7 @@ impl Origami {
 
     fn seek(&mut self, t: f64) {
         let was = self.t;
+        self.home = None;
         self.t = self.snapped(t);
         self.back = self.t < was;
         self.whole |= mem::take(&mut self.unpicked);
@@ -474,19 +472,11 @@ impl Origami {
         .detach();
     }
 
-    fn score(&self) -> Arc<Timeline> {
-        let mut tl = self.tl.clone();
-        if self.long() > tl.duration {
-            Arc::make_mut(&mut tl).duration = self.long();
-        }
-        tl
-    }
-
     fn cue(&mut self, cx: &mut Context<Self>) {
         let Some(&(_, t, _)) = self.player.as_ref().filter(|_| self.cued && !self.planning && !self.scrubbing) else {
             return;
         };
-        let (tl, job, rate) = (self.tl.clone(), self.score(), self.rate);
+        let (tl, job, rate) = (self.tl.clone(), self.tl.clone(), self.rate);
         self.planning = true;
         #[cfg(test)]
         let mute = tests::MUTE.get();
@@ -650,8 +640,6 @@ impl Origami {
                     false if strange || moved.is_some() || now.len() == was.len() && self.many.iter().all(same) => {}
                     false => self.many.clear(),
                 }
-                let sounds = tl.clips.iter().filter(|c| c.kind == Kind::Sound);
-                self.hushed = sounds.map(|c| c.end).fold(0., f64::max);
                 (self.tl, self.rev, self.before) = (Arc::new(tl), self.rev + 1, None);
                 self.read = Some((Arc::as_ptr(&self.tl) as usize, self.asked));
                 self.pages[0] = self.pages[1].clone();
@@ -678,7 +666,8 @@ impl Origami {
                         self.let_go();
                     }
                     None => {
-                        self.seek(self.t);
+                        let home = self.home.filter(|_| !self.behind()).map(|t| self.first(t));
+                        self.seek(home.unwrap_or(self.t));
                         self.unpicked = kept;
                     }
                 }
@@ -701,7 +690,7 @@ impl Origami {
             }
             Err(e) => {
                 self.later.clear();
-                self.media.next = None;
+                (self.media.next, self.home) = (None, None);
                 self.boot = None;
                 let text = e.to_string();
                 let text = text.lines().next().unwrap_or_default();
@@ -1057,7 +1046,10 @@ impl Origami {
         if let Some((since, t0, player)) = self.player.as_ref().filter(|_| !self.scrubbing && !self.cued) {
             let t = player.as_ref().map_or(t0 + since.elapsed().as_secs_f64() * self.rate, Player::time);
             let mark = |m| self.marks.get(&m).copied();
-            let (a, b) = mark('a').zip(mark('b')).filter(|_| self.prefs.looping).unwrap_or((0., self.long()));
+            let (a, b) = mark('a')
+                .zip(mark('b'))
+                .filter(|_| self.prefs.looping)
+                .unwrap_or((0., self.tl.duration));
             let done = player.as_ref().is_some_and(Player::done);
             if t < b && !done {
                 self.t = (t * self.fps()).round() / self.fps();
@@ -1147,7 +1139,6 @@ fn fresh(focus: FocusHandle, recent: Vec<PathBuf>) -> Origami {
         lines: vec![],
         mtime: None,
         tl: Arc::default(),
-        hushed: 0.,
         rev: 0,
         scans: RefCell::default(),
         linted: RefCell::default(),
@@ -1290,6 +1281,7 @@ fn fresh(focus: FocusHandle, recent: Vec<PathBuf>) -> Origami {
         ours: None,
         strange: false,
         stale: None,
+        home: None,
         known: 0,
         asked: 0,
         spent: false,

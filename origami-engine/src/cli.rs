@@ -1,4 +1,4 @@
-use crate::{Look, Preview, footprint, guard, marks, memo::store, notes, render, shell, wait};
+use crate::{Look, Opts, Preview, footprint, guard, marks, memo::store, notes, render, shell, wait};
 use anyhow::{Result, anyhow, bail};
 use std::{env, fs, io::Write, path::Path, process::Stdio};
 
@@ -20,16 +20,16 @@ pub fn cli() -> Result<()> {
             serde_json::to_string_pretty(&origami_lang::eval(script.as_ref(), true, footprint)?)?
         ),
         ["render", script, out] => {
-            let tl = read(script)?;
+            let (tl, opts) = (read(script)?, Opts::named(out));
             if flag("--dry-run") {
-                println!("{}", shell(&tl, out, &Default::default()));
+                println!("{}", shell(&tl, out, &opts));
             } else {
-                let said = render(&tl, out, &Default::default(), |p| eprint!("\r{:3.0}%", p * 100.))?;
+                let said = render(&tl, out, &opts, |p| eprint!("\r{:3.0}%", p * 100.))?;
                 eprintln!();
                 said.iter().for_each(|n| eprintln!("{n}"));
                 let (text, script) = (origami_lang::load(script.as_ref())?, fs::canonicalize(script)?);
                 let round = notes::rounds(&notes::kept(&script, "rounds")).into_iter().rfind(|r| r.text == text);
-                marks::stamp(out, &text, round.map(|r| r.n), &tl, &Default::default())?;
+                marks::stamp(out, &text, round.map(|r| r.n), &tl, &opts)?;
             }
         }
         ["mcp", script] => crate::mcp::mcp(script)?,
@@ -114,7 +114,7 @@ pub fn cli() -> Result<()> {
             print!("{}", marks::write(&all, &tl, format.unwrap_or("csv"))?);
         }
         _ => bail!(
-            "usage: origami render <script> <out.mp4> [--dry-run] [--relock] | origami frame <script> <seconds> <out.png> [--view=free|top|front|side] | origami ir <script> | origami mcp <script> | origami notes import <file> [script] [--export=<video>] [--fps=<rate>] | origami notes export <script> [--format csv|edl|fcpxml]"
+            "usage: origami render <script> <out.mp4|.m4a|.wav|.mp3> [--dry-run] [--relock] | origami frame <script> <seconds> <out.png> [--view=free|top|front|side] | origami ir <script> | origami mcp <script> | origami notes import <file> [script] [--export=<video>] [--fps=<rate>] | origami notes export <script> [--format csv|edl|fcpxml]"
         ),
     }
     store();

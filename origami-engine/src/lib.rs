@@ -26,7 +26,7 @@ mod timing;
 pub use audio::{Player, output, outputs};
 pub use cli::cli;
 pub use diff::diff;
-pub use export::{Codec, Opts, cease, guard, halt, render, shell, sized};
+pub use export::{Codec, Opts, SILENT, cease, guard, halt, mp3, render, shell, silent, sized};
 pub use guide::{DEFS, GUIDES, guide};
 pub use mcp::still;
 pub use memo::{forget, remembered};

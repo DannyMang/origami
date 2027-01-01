@@ -1,6 +1,6 @@
 use crate::{
     Origami,
-    clip::{cut, short, takes},
+    clip::{between, cut, short, takes},
     complete::{called, family},
     feel::{ENTER, enter, group, press},
     knob::{SMALL, ink},
@@ -166,11 +166,13 @@ const ROWS: [Row; 32] = [
 ];
 const UNSAVED: &str = "the code has unsaved changes, cmd+s saves them so you can use Adjust";
 pub const CODE: &str = "code";
+const LENGTH: &str = "length";
 const FONT: usize = 0;
 const VOLUME: usize = 16;
 const FACES: usize = 8;
 const SHAPES: [(&str, u32, u32); 4] = [("16:9", 16, 9), ("9:16", 9, 16), ("1:1", 1, 1), ("4:5", 4, 5)];
 const SIZES: [(&str, u32); 3] = [("720p", 720), ("1080p", 1080), ("4K", 2160)];
+const DAY: f64 = 86400.;
 const RATES: [u32; 4] = [24, 25, 30, 60];
 
 pub type Sets = Vec<(usize, Option<f64>)>;
@@ -309,6 +311,7 @@ pub fn units(call: &str) -> &'static [&'static str] {
         "size" | "width" | "height" | "radius" | "outlineWidth" | "blur" => &["px"],
         "scale" | "speed" => &["x"],
         "volume" => &["%"],
+        LENGTH => &["s"],
         _ => &[],
     }
 }
@@ -1037,7 +1040,69 @@ impl Origami {
         }
     }
 
+    fn span_box(&self, c: &Clip, cx: &Context<Self>) -> Div {
+        let entry = self.entry.as_ref().filter(|e| e.name == LENGTH);
+        let (now, grip) = (format!("{:.2}", cut(c).1), self.holding());
+        boxed(entry.is_some())
+            .debug_selector(|| "adjust-length".into())
+            .min_w(px(64.))
+            .h(px(22.))
+            .px(px(6.))
+            .justify_center()
+            .child(entry.map_or_else(|| div().child(format!("{now} s")), typing))
+            .on_mouse_down(
+                MouseButton::Left,
+                Self::touch(cx, move |this, _, _, _| {
+                    this.latch();
+                    this.entry = Some(Entry {
+                        name: LENGTH,
+                        text: now.clone(),
+                        all: true,
+                        was: now.clone(),
+                        held: grip.clone().filter(|_| !this.unsettled()),
+                        dial: None,
+                    });
+                }),
+            )
+    }
+
+    pub fn lengthen(&mut self, held: Hold, secs: f64) {
+        if self.waits() {
+            return self.park(Act::Length(held, secs));
+        }
+        let Some(c) = self.grasped(held).and_then(|all| all.into_iter().next()) else {
+            return;
+        };
+        let own = between(&c);
+        let (room, end) = match own.reverse {
+            true => (own.src_in + (own.end - own.start) * own.speed, "start"),
+            false => (own.total - own.src_in, "end"),
+        };
+        let filed = matches!(c.kind, Kind::Video | Kind::Sound) && c.total > 0.;
+        let more = if filed { secs.min(room / c.speed) } else { secs } - cut(&c).1;
+        let times = self.copies(&c).len().max(1) as f64;
+        let pushed = if self.rides(&c) { self.tl.duration } else { c.end };
+        if more > 0. && pushed + more * times > DAY + 1e-6 {
+            return self.note = "a project can be up to 24 hours long, so the length stays as it was".into();
+        }
+        self.note.clear();
+        self.change(|this| this.reshape(&Grab::Right, &c, secs - cut(&c).1));
+        if filed && self.note.is_empty() && secs > room / c.speed + 0.005 {
+            self.note = format!("{} stops at the {end} of its file, {:.2} s long", c.name(), room / c.speed);
+        }
+    }
+
     pub fn entered(&mut self, e: &Entry, v: f64) -> bool {
+        if e.name == LENGTH {
+            match v > 0. {
+                true => {
+                    self.latch();
+                    self.lengthen(e.held.clone().filter(|_| !self.unsettled()), v);
+                }
+                false => self.note = format!("length has to be above 0, so it stays {}", e.was),
+            }
+            return true;
+        }
         let Some(i) = e.dial else { return false };
         if ROWS[i].look == Look::Ink {
             self.stain(e.held.clone(), i, (None, Some((v.clamp(0., 100.) * 255. / 100.).round() as u32)));
@@ -1947,12 +2012,15 @@ impl Origami {
             (name.to_string(), None, live, live.then(|| Box::new(turn) as _))
         });
         let side = group("side", side.collect(), Some(whole as usize), self.moved).debug_selector(|| "adjust-side".into());
-        let secs = self.long().round() as u64;
+        let secs = self.tl.duration.round() as u64;
         let (name, long) = match &all[..] {
             [] if !whole => Default::default(),
-            [] => (label(&self.script).0, format!("{}:{:02}", secs / 60, secs % 60)),
-            [c] => (c.name(), format!("{:.2} s", cut(c).1)),
-            all => (format!("{} clips", all.len()), String::new()),
+            [] => {
+                let long = div().text_color(rgb(DIM)).child(format!("{}:{:02}", secs / 60, secs % 60));
+                (label(&self.script).0, Some(long))
+            }
+            [c] => (c.name(), Some(self.span_box(c, cx))),
+            all => (format!("{} clips", all.len()), None),
         };
         let head = div().h(px(42.)).mb(px(-2.)).flex().flex_none().items_center().gap_3();
         let head = head
@@ -1960,7 +2028,7 @@ impl Origami {
             .border_color(rgb(BORDER))
             .child(side)
             .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(name))
-            .child(div().flex_none().text_color(rgb(DIM)).child(long));
+            .children(long.map(|d| d.flex_none()));
         let body = match &all[..] {
             [] if whole => self.framing(cx),
             [] if !seeking => vec![],
@@ -2553,6 +2621,173 @@ mod tests {
         cx.simulate_keystrokes(keys);
         rest(view, cx);
         said(view, cx)
+    }
+
+    // the length at the top of Adjust takes a typed number of seconds: the start stays, clips after it move only in a cat, a
+    // video or sound stops where its file does and says so, and a wrong value, or one that makes the project longer than a day,
+    // changes nothing; each is one undo step
+    #[gpui::test]
+    fn lengths_can_be_typed(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, "length", "stack(color('#203040').for(4))");
+        let mut ran = |src: &str, pick: usize, keys: &str| {
+            reset(&view, cx, src, &[pick]);
+            let was: Vec<(f64, f64)> = view.update(cx, |o, _| o.tl.clips.iter().map(|c| (c.start, c.end)).collect());
+            let (code, steps, note) = typed(&view, cx, "adjust-length", keys);
+            let now: Vec<(f64, f64)> = view.update(cx, |o, _| {
+                assert_eq!((o.err.as_str(), o.entry.is_some()), ("", false), "{src} {keys}");
+                assert_eq!(o.sel, Some(o.tl.clips[pick].z), "{src} {keys}");
+                o.tl.clips.iter().map(|c| (c.start, c.end)).collect()
+            });
+            assert_eq!(steps, (code != src) as usize, "{src} {keys}");
+            let near = |v: f64| (v * 100.).round() / 100.;
+            let moved = was.iter().zip(&now).map(|(a, b)| (near(b.0 - a.0), near(b.1 - a.1)));
+            (code, moved.collect::<Vec<_>>(), note)
+        };
+        let two = "stack(\n  text('a').for(3.4).at(1).fade(0.5),\n  text('b').for(2).at(6),\n)";
+        for keys in ["5 enter", "5 s enter", "5 space s enter", "5 , 0 enter", "5 cmd-s", "5 tab"] {
+            let (code, moved, note) = ran(two, 0, keys);
+            assert_eq!((code, note.as_str()), (two.replace("3.4", "5.00"), ""), "{keys}");
+            assert_eq!(moved, [(0., 1.6), (0., 0.)], "{keys}");
+        }
+        for (keys, want) in [
+            ("escape", ""),
+            ("enter", ""),
+            ("5 escape", ""),
+            ("3 . 4 enter", ""),
+            ("0 enter", "length has to be above 0, so it stays 3.40"),
+            ("- 2 enter", "length has to be above 0, so it stays 3.40"),
+            ("a enter", "length needs a number, so it stays 3.40"),
+            ("5 m enter", "length needs a number, so it stays 3.40"),
+        ] {
+            let (code, _, note) = ran(two, 0, keys);
+            assert_eq!((code.as_str(), note.as_str()), (two, want), "{keys}");
+        }
+        let cat = "cat(\n  text('a').for(2),\n  text('b').for(1),\n)";
+        let (code, moved, _) = ran(cat, 0, "3 enter");
+        assert_eq!((code, moved), (cat.replace("for(2)", "for(3.00)"), vec![(0., 1.), (1., 1.)]));
+        for (src, keys) in [
+            (cat, "8 6 4 0 0 enter"),
+            (two, "9 0 0 0 0 enter"),
+            (two, "8 6 4 0 0 enter"),
+            ("cat(\n  text('a').for(2).loop(3),\n)", "4 0 0 0 0 enter"),
+        ] {
+            let (code, _, note) = ran(src, 0, keys);
+            assert_eq!(
+                (code.as_str(), note.as_str()),
+                (src, "a project can be up to 24 hours long, so the length stays as it was"),
+                "{keys}"
+            );
+        }
+        for (clip, keys, want, by, note) in [
+            (
+                "video('v.mp4').trim(1, 2)",
+                "2 . 5 enter",
+                "video('v.mp4').trim(1.000, 3.500)",
+                1.5,
+                "",
+            ),
+            (
+                "video('v.mp4').trim(1, 2)",
+                "9 enter",
+                "video('v.mp4').trim(1.000, 4.000)",
+                2.,
+                "v stops at the end of its file, 3.00 s long",
+            ),
+            ("video('v.mp4').trim(1, 2)", "3 enter", "video('v.mp4').trim(1.000, 4.000)", 2., ""),
+            ("sound('a.wav').trim(0, 2)", "1 enter", "sound('a.wav').trim(0.000, 1.000)", -1., ""),
+            (
+                "sound('a.wav').trim(0, 2)",
+                "5 enter",
+                "sound('a.wav').trim(0.000, 4.000)",
+                2.,
+                "a stops at the end of its file, 4.00 s long",
+            ),
+            (
+                "video('v.mp4').trim(0, 2).speed(2)",
+                "1 . 5 enter",
+                "video('v.mp4').trim(0.000, 3.000).speed(2)",
+                0.5,
+                "",
+            ),
+            (
+                "video('v.mp4').trim(0, 2).speed(2)",
+                "3 enter",
+                "video('v.mp4').trim(0.000, 4.000).speed(2)",
+                1.,
+                "v stops at the end of its file, 2.00 s long",
+            ),
+            (
+                "video('v.mp4').trim(2, 3).reverse()",
+                "2 enter",
+                "video('v.mp4').trim(1.000, 3.000).reverse()",
+                1.,
+                "",
+            ),
+            (
+                "video('v.mp4').trim(2, 3).reverse()",
+                "5 enter",
+                "video('v.mp4').trim(0.000, 3.000).reverse()",
+                2.,
+                "v stops at the start of its file, 3.00 s long",
+            ),
+        ] {
+            let src = format!("stack(\n  {clip},\n  text('b').for(1).at(5),\n)");
+            let (code, moved, said) = ran(&src, 0, keys);
+            assert_eq!((code, said.as_str()), (src.replace(clip, want), note), "{clip} {keys}");
+            assert_eq!(moved, [(0., by), (0., 0.)], "{clip} {keys}");
+        }
+    }
+
+    // a typed length changes a loop, a clip beside a dissolve and a merged group as dragging the right edge does, a clip that
+    // cannot be changed alone says why, and several selected clips show no length
+    #[gpui::test]
+    fn typed_lengths_follow_the_drag(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, "length-drag", "stack(color('#203040').for(4))");
+        for (src, pick, secs) in [
+            ("stack(\n  text('a').for(1).loop(3),\n  text('b').for(1),\n)", 0, "2"),
+            ("stack(\n  text('a').for(1).loop(3),\n  text('b').for(1),\n)", 1, "2"),
+            ("cat(\n  text('a').for(2),\n  dissolve(1),\n  text('b').for(2),\n)", 0, "3"),
+            ("cat(\n  text('a').for(2),\n  dissolve(1),\n  text('b').for(2),\n)", 0, "0.1"),
+            (
+                "cat(\n  video('v.mp4').trim(1, 2),\n  dissolve(0.5),\n  video('v.mp4').trim(1, 2),\n)",
+                0,
+                "9",
+            ),
+            (
+                "stack(\n  stack(text('a').for(2), text('b').for(1)).merge(),\n  text('c').for(1),\n)",
+                0,
+                "1",
+            ),
+            (
+                "stack(\n  stack(text('a').for(2), text('b').for(1)).merge(),\n  text('c').for(1),\n)",
+                0,
+                "3",
+            ),
+            ("stack([0, 1].map(k => text('a').for(2).at(k)))", 0, "1"),
+            (
+                "stack(\n  video('v.mp4').trim(0, 2).mute(),\n  sound('v.mp4').trim(0, 2),\n)",
+                0,
+                "1",
+            ),
+            ("stack(\n  video('v.mp4').for(6),\n  text('c').for(1),\n)", 0, "7"),
+        ] {
+            reset(&view, cx, src, &[pick]);
+            let want = view.update(cx, |o, _| {
+                let (was, c) = (o.lines.clone(), o.tl.clips[pick].clone());
+                o.reshape(&Grab::Right, &c, secs.parse::<f64>().unwrap() - cut(&c).1);
+                (std::mem::replace(&mut o.lines, was).join("\n"), std::mem::take(&mut o.note))
+            });
+            let keys: Vec<String> = secs.chars().map(String::from).chain(["enter".into()]).collect();
+            let (code, steps, note) = typed(&view, cx, "adjust-length", &keys.join(" "));
+            assert_eq!(code, want.0, "{src} {secs}");
+            assert!(want.1.is_empty() || note == want.1, "{src} {secs}: {note}");
+            assert_eq!(steps, (code != src) as usize, "{src} {secs}");
+            assert!(code != src || !note.is_empty(), "{src} {secs}");
+            assert!(view.update(cx, |o, _| o.err.is_empty()), "{src} {secs}");
+        }
+        let two = "stack(\n  text('a').for(1),\n  text('b').for(1),\n)";
+        reset(&view, cx, two, &[0, 1]);
+        assert_eq!(typed(&view, cx, "adjust-length", "9 enter"), (two.into(), 0, String::new()));
     }
 
     // a colour code or an opacity typed in the picker is one undo step, enter applies it, escape and a wrong value keep the
@@ -3563,7 +3798,7 @@ mod tests {
     }
 
     // muting music that goes on after the picture leaves the timeline as long as it was, and playback, the end key and the
-    // clock go there too; the length of the video that is exported still ends with the last thing seen or heard
+    // clock go there too
     #[gpui::test]
     fn muting_keeps_the_length(cx: &mut TestAppContext) {
         let src = "stack(\n  color(\"#111\").for(1),\n  sound(\"a.wav\"),\n)";
@@ -3579,7 +3814,6 @@ mod tests {
         rest(&view, cx);
         assert_eq!((seen(cx), said(&view, cx).0.contains(".mute()")), (was, true));
         view.update_in(cx, |o, window, cx| {
-            assert_eq!((o.tl.duration, o.score().duration), (1., 4.));
             o.t = 2.;
             o.play();
             o.tick(window, cx);

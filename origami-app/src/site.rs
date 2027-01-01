@@ -50,6 +50,7 @@ fn faded(old: &str, new: &str) -> String {
     }
 }
 
+pub type Repeat = (Range<usize>, Range<usize>, usize, usize, Vec<(String, String)>);
 pub type Place = Result<(Range<usize>, Option<Range<usize>>), String>;
 
 pub struct Page<'a> {
@@ -283,6 +284,44 @@ impl Origami {
         };
         let n = twins.iter().position(|o| o.z == c.z)?;
         (args.len() == twins.len() && twins.iter().zip(&args).all(fits)).then(|| args[n])
+    }
+
+    pub fn repeat(&self, c: &Clip, text: &str, code: &[u8]) -> Option<Repeat> {
+        let mut all = items(text, code, &span(code, c.line));
+        if all.is_empty() {
+            let rows = text.match_indices('\n').map(|(i, _)| i + 1);
+            let rows = [0].into_iter().chain(rows).take(c.line as usize);
+            let from = rows.filter(|i| !text[*i..].trim_start().starts_with('.')).last()?;
+            let line = text[from..].split('\n').next()?;
+            let named = defined(line.trim_start()).and(line.find('=')).map_or(from, |i| from + i + 1);
+            let start = named + code[named..].iter().take_while(|c| c.is_ascii_whitespace()).count();
+            all.push((start, root(code, start)));
+        }
+        let read = |(start, root): (usize, usize)| {
+            let (links, end) = links(code, root);
+            let mut loops = links.iter().filter(|l| &code[l.0 + 1..l.1] == b"loop");
+            let Some(at) = loops.next() else {
+                return Some((start..end, 0..0, 1, vec![]));
+            };
+            let shut = close(code, at.1).filter(|_| loops.next().is_none())?;
+            let after = links.iter().filter(|l| l.0 > shut);
+            let after = after.map(|l| Some((text[l.0 + 1..l.1].into(), text[l.1 + 1..close(code, l.1)?].into())));
+            let after = after.collect::<Option<_>>()?;
+            Some((start..end, at.0..shut + 1, text[at.1 + 1..shut].trim().parse().ok()?, after))
+        };
+        let all: Vec<_> = all.into_iter().map(read).collect::<Option<_>>()?;
+        let twins: Vec<u32> = self.tl.clips.iter().filter(|o| o.line == c.line).map(|o| o.z).collect();
+        let mut nth = twins.iter().position(|z| *z == c.z)?;
+        if all.iter().try_fold(0usize, |n, a| n.checked_add(a.2)) != Some(twins.len()) {
+            return None;
+        }
+        for (item, call, count, after) in all {
+            if nth < count {
+                return (count > 1).then_some((item, call, count, nth, after));
+            }
+            nth -= count;
+        }
+        None
     }
 
     pub fn among(&self, c: &Clip) -> Option<(usize, Range<usize>)> {

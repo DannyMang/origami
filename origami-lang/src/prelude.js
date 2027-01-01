@@ -1093,12 +1093,11 @@
     M.clear()
     joints.clear()
     P = P.filter(c => c.video || c.audio || c.gain > 0)
-    const shows = P.filter(c => c.video || c.gain > 0)
     const late = P.find(c => !(c.start >= -DAY && c.end <= DAY))
     if (late) throw new Error(`line ${late.line}: ${late.label} would end more than 24 hours in`)
     const first = P.find(c => c.kind === 'video' && c.w)
     W = (S.size ?? (first ? [first.w, first.h] : [1920, 1080])).map(even)
-    D = Math.max(0, ...(shows.length ? shows : P).map(c => c.end))
+    D = Math.max(0, ...P.map(c => c.end))
     pileUp()
     const clips = P.map(ir)
     if (kid) return ''

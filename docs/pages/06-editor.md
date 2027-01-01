@@ -72,7 +72,7 @@ The Timeline tab shows every clip as a bar: pictures in the lanes above, sound b
 - Every selected clip is outlined. Shift+click a selected clip to take it out, click one clip to select only it, and click an empty part to select none. The box selects each clip it touches. Dragging the ruler still moves the playhead.
 - Selecting a clip scrolls the code to it, sideways too when its line is long, and outlines the clip's own code, such as `song.at(3.6)` inside a longer `stack(...)` line. Clicking a line of code moves the playhead to the clip on that line and selects it.
 - A thin bar in the clip's colour marks the code of every clip under the playhead, where it is made and where it is used.
-- For text and captions, the + menu selects the new words in the code. Type yours over them and press cmd+s.
+- For text, the + menu selects the new word in the code. Type yours over it and press cmd+s. For a caption, type the words [on the picture](#edit-text-on-the-picture).
 
 The ↩, ↪ and ✕ buttons in the timeline bar undo, redo and delete.
 
@@ -107,6 +107,7 @@ When a change cannot be written safely, the script is left alone and the status 
 - One call makes several clips, such as one in a loop. The message names the line and how many clips it makes. Write the clip out on its own to change it alone.
 - The clip sits inside another clip's call, as a matte does. The menu items then say the line holds more than the clip.
 - The code has unsaved lines added or removed. Press cmd+s first.
+- You press `s`, or trim to the playhead, and unsaved code changes the clip itself, such as another `trim` or text, moves it in time, or adds or removes lines above it. Press cmd+s first. Unsaved code that does not run, such as a half-typed line anywhere in the script, stops it too. Other unsaved changes do not.
 - A clip that is looped and then cut short, as in `.loop(3).for(2.5)`, cannot be trimmed by dragging.
 - A video or sound held with `.for` cannot be split.
 
@@ -150,6 +151,17 @@ Drag a video, picture, title or shape up or down to change its track. While you 
 - The new order is written a moment after the drop. Whatever you click or drag in that moment is kept, and the drop is its own undo step before it. A second drag to another track in that moment keeps its track, and so does the clip when the `stack` is changed from outside Origami in that moment; the status bar says so. Escape in that moment takes back the whole drag, the move in time too.
 
 When a clip cannot go to the track you drag it to, it keeps its own and the status bar says why. The same happens when the order cannot be written safely: the clip is inside a `cat`, shares a `dissolve` with the clip beside it, comes from a loop or a list together with other clips, would cross a `dissolve`, or is not in a `stack` at all.
+
+## Trim to the playhead
+
+Trim start to playhead removes a clip from its start to the playhead, and Trim end to playhead removes it from the playhead to its end. Neither has a key until you choose one, under Timeline in [Settings › Keyboard](shortcuts-and-settings.html#settings). The later clips on the same track move up to close the gap, as [Delete and close gap](#close-gaps) does. The clip is the selected one when the playhead is in it, or else the lowest clip under the playhead, as for `s`.
+
+- The playhead ends at the cut: on the new start of the clip, or where the clip now ends.
+- With the playhead on the first frame of the clip or at its end, nothing happens. On the last frame of the project, where playback stops, it counts as being at the end.
+- A video or sound gets a new `trim`, anything else a new `for`. Fades, dissolves and keyframes stay on the clip and count from its new start or end, as after dragging an edge.
+- One repeat of a looped clip is trimmed alone: `v.trim(0, 1).loop(3)` becomes a `cat` of the repeats before it, the trimmed one and the repeats after it. After `loop`, the clip may have `at`, `shift`, `volume`, `mute`, and `scale`, `pos`, `opacity` or colour settings written as plain numbers; anything else there is left alone.
+- A clip that starts before the video does, like `.at(-2)`, starts at 0 after its start is trimmed, with the frame that was under the playhead.
+- It is one undo step. What is left must be at least 0.04 seconds and longer than the dissolves on the clip. When the clip or one after it cannot be changed, such as one made in a `map`, nothing changes and the status bar says why.
 
 ## Close gaps
 
@@ -213,7 +225,7 @@ The Adjust tab beside Assets changes the outlined clip: the one you clicked, or 
 | Opacity | `opacity`, from 0 to 100 % |
 | In the frame: Fit, Fill | Fill makes a video or image cover the frame, with `scale`. Shown when its shape is not the project's |
 | Volume | `volume`, from 0 to 200 %. The line on the clip in the timeline sets the same value, and changing either one turns a muted clip on again |
-| Mute | `mute`. The clip keeps its place on the timeline. The exported video ends with the last clip that is seen or heard |
+| Mute | `mute`. The clip keeps its place on the timeline, and the project and its exported video keep their length |
 | Speed | `speed`, from 0.25x to 4x with 1x in the middle |
 | Backwards | `reverse` |
 | Exposure, Contrast, Saturation, Temperature, Tint | the [colour](color.html) method of that name |
@@ -221,7 +233,7 @@ The Adjust tab beside Assets changes the outlined clip: the one you clicked, or 
 - Click a number to type one, then press Enter. A typed volume, speed, position, scale, rotation, width, height or corner may go past the ends of the slider, but a speed has to be above 0. What is not a plain number, such as `-12 dB`, is not taken. Double-click a slider to put it back to its default, which takes the method out of the script. Width and height have no default, so a double-click leaves them as they are.
 - The two fields below the colours take a code, such as `#ff8800`, and an opacity in percent. The code has 3, 6 or 8 digits, with or without `#`, and the last two of 8 are the opacity. Enter applies, Esc keeps the old value.
 - One drag is one undo step, and Esc while you drag puts the value back.
-- The length at the top is the clip's own, from cut to cut. Beside a [dissolve](#dissolve-two-clips) the timeline draws the clip longer, as it plays on for half the dissolve.
+- The length at the top is the clip's own, from cut to cut. Click it, type the seconds, such as `5` or `4 s`, and press Enter. The start stays, and the rest goes as when you drag the clip's right edge: later clips move only in a `cat`, and a video or sound stops at the end of its file, which the status bar says. A length has to be above 0. Beside a [dissolve](#dissolve-two-clips) the timeline draws the clip longer, as it plays on for half the dissolve.
 - Making a clip faster or slower moves no other clip in a `stack`, so a faster clip leaves a hole after it. See [Close gaps](#close-gaps).
 - Hold to see before shows the picture without the clip's colour changes for as long as you press it. Reset colour takes away the five colour values above and the colour controls you [added](#choose-the-controls), and leaves curves, looks and other colour methods. Neither one touches Blur, which is an effect.
 - Font, Size, the colours and the shape of a rectangle are kept once, where the text, rectangle or drawn shape is made. One the script uses several times, those of a loop and the captions of one `.srt` file therefore change together.
@@ -386,13 +398,15 @@ You cannot yet pick a colour from the preview, or scrub frames to set a time.
 
 ## Type tool
 
-Click the T beside the speed button, or press `t`, then click anywhere in the picture and type. Enter, Esc or a click elsewhere saves the words. Esc before you type removes the new text.
+Click the T beside the speed button, or press `t`, then click anywhere in the picture and type. Or type at once, without a click: the first letter starts the text in the middle of the picture. Enter, Esc or a click elsewhere saves the words. Esc before you type removes the new text.
 
-Origami adds `text("text").at(<playhead>).for(3).pos(x, y)` to your script, with the top-left corner at the spot you clicked. On the last frame, where the playhead rests after playing, the text ends with the video instead. The text is as large as 72 pixels in a 1080p picture: in a smaller or larger project its `size` is written to match. It is white, or black on a part of the picture that is nearly white. The 3 seconds is the New text clip length in [Settings](shortcuts-and-settings.html#settings). To change the text later, click its call for the size slider and colour, or drag it in the preview.
+While the tool waits, every letter, digit and sign starts a text, so a second `t` does too. Esc or a click on the T puts the tool away. Space still plays, and the arrows and cmd keys do what they always do.
+
+Origami adds `text("text").at(<playhead>).for(3).pos(x, y)` to your script, with the top-left corner at the spot you clicked. A text started by typing gets `.pos(0.5, 0.5).centered()`, so it stays in the middle as it grows. On the last frame, where the playhead rests after playing, the text ends with the video instead. The text is as large as 72 pixels in a 1080p picture: in a smaller or larger project its `size` is written to match. It is white, or black on a part of the picture that is nearly white. The 3 seconds is the New text clip length in [Settings](shortcuts-and-settings.html#settings). To change the text later, click its call for the size slider and colour, or drag it in the preview.
 
 ## Edit text on the picture
 
-Double-click any text or caption in the preview to change its words. All of them are selected, so typing replaces them; press an arrow key first to add to them. Enter, Esc or a click elsewhere saves them into the script, and shift+Enter starts a new line. cmd+z takes the change back. If another program changes the script while you type, the words follow their line. If it changes that same line, both versions stay above the code for you to choose from.
+After + › caption the new caption is open on the picture with its words selected, so you can type at once. Double-click any text or caption in the preview to change its words. All of them are selected, so typing replaces them; press an arrow key first to add to them. Enter, Esc or a click elsewhere saves them into the script, and shift+Enter starts a new line. cmd+z takes the change back. If another program changes the script while you type, the words follow their line. If it changes that same line, both versions stay above the code for you to choose from.
 
 This works when the words are a quoted string in the `text("...")` call. For words that come from a variable, a template or a captions file, or a call that makes several texts, edit the script instead.
 
@@ -522,7 +536,7 @@ Press **Export** at the top right of the window or cmd+shift+e, or pick File ›
 |---|---|---|
 | Save as | any name and folder | `<folder name>.mp4` beside the script |
 | Resolution | the timeline's size, 4K, 1080p, 720p: 2160, 1080 or 720 pixels on the shorter side | Timeline |
-| Format | H.264, HEVC, or ProRes 422 saved as `.mov` | H.264 |
+| Format | H.264, HEVC, ProRes 422 saved as `.mov`, or Sound: [only the sound](#export-only-the-sound) | H.264 |
 | Quality | High, Standard, Small. ProRes has one quality | High |
 | Range | the whole timeline or the selected clip: the one you clicked, or else the one under the playhead | Whole timeline |
 | Audio | on or off | on |
@@ -541,8 +555,22 @@ The dialog shows the most space the file is likely to take. Quality is what stay
 
 A size that would draw any clip over 16384 pixels on a side, or over 64 million pixels in all when that is more than the whole frame, is refused with the clip's line. Pick a smaller size or make the clip smaller. A `rect`, `line`, `path`, `star`, `image` or `color` in 3D that casts no shadow is not refused: it is drawn at the size it shows, softer where that is over the limit.
 
+### Export only the sound
+
+Pick Sound under Format. File type then takes the place of Resolution and Quality:
+
+| File type | What it makes |
+|---|---|
+| M4A | AAC at 256 kb/s, the same sound as in an exported video. Sound starts with this |
+| WAV | uncompressed 16-bit sound at 48 kHz, about 11.5 MB a minute |
+| MP3 | 256 kb/s. Shown only when ffmpeg can make it. The ffmpeg inside the app cannot: pick another one in [Settings](shortcuts-and-settings.html#settings) |
+
+The sound is the mix a video export has, and as long as the timeline, silence at the end included. No picture is drawn, so it takes much less time. Picking a video format again brings back its resolution, quality and audio.
+
+A timeline where every sound is muted, or with none, has no sound to export. The status bar says so and the dialog stays open.
+
 ### Export without the dialog
 
-`:export name.mp4` exports straight away beside the script, at the timeline's size, as H.264 in Standard quality with sound. With no name it writes `out.mp4`. It asks the same questions about an existing file or a script error.
+`:export name.mp4` exports straight away beside the script, at the timeline's size, as H.264 in Standard quality with sound. With no name it writes `out.mp4`. A name ending in `.m4a`, `.wav` or `.mp3` exports only the sound. It asks the same questions about an existing file or a script error.
 
 `:export --dry-run` writes the ffmpeg command to `export.sh` instead, and asks before replacing one. That command, like the one `origami render --dry-run` prints, reads the pictures of plain text and shapes from a folder named `origami-` and two numbers in the Mac's temporary folder (`$TMPDIR`). Origami leaves that folder there so the command works later; delete it once you have run the command. A timeline with no such pictures leaves no folder.
