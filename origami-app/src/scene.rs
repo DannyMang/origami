@@ -57,7 +57,7 @@ pub fn lozenge(window: &mut Window, p: Point<Pixels>, r: f32, ink: u32, solid: b
     }
 }
 
-fn gem(solid: bool, ink: u32) -> Div {
+pub fn gem(solid: bool, ink: u32) -> Div {
     let draw = move |b: Bounds<Pixels>, _, window: &mut Window, _: &mut App| lozenge(window, b.center(), 4.5, ink, solid);
     div().size(px(12.)).flex_none().child(canvas(|_, _, _| (), draw).size_full())
 }
@@ -387,10 +387,16 @@ impl Origami {
                     .cursor_col_resize()
                     .on_mouse_down(MouseButton::Left, Self::tap(cx, move |this, e, _| this.tug(name, e.position)))
                     .children((a.4 == 1.).then(|| slider(row.now as f32, 64., BLUE)))
-                    .child(match self.entry.as_ref().filter(|e| e.name == name && self.sel == Some(z)) {
-                        Some(e) => field(String::new()).border_color(rgb(BLUE)).child(typing(e).h(px(11.))),
-                        None => field(text),
-                    }),
+                    .child(
+                        match self
+                            .entry
+                            .as_ref()
+                            .filter(|e| e.dial.is_none() && e.name == name && self.sel == Some(z))
+                        {
+                            Some(e) => field(String::new()).border_color(rgb(BLUE)).child(typing(e).h(px(11.))),
+                            None => field(text),
+                        },
+                    ),
             };
             let key = match row.form.free() && !STILL.contains(&name) {
                 false => gem(false, BORDER).on_mouse_down(MouseButton::Left, Self::tap(cx, move |this, _, _| this.refuse(name))),

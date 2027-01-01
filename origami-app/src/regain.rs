@@ -78,6 +78,16 @@ pub fn steady(old: &Page, new: &Page, rows: &[Option<usize>]) -> bool {
     whole && old.clips.len() == new.clips.len() && old.clips.iter().zip(new.clips).all(home)
 }
 
+pub fn carried(old: &[String], new: &[String], (row, at): (usize, usize)) -> Option<(usize, usize)> {
+    let (to, (head, item)) = (rows(old, new)[row]?, old[row].split_at(at));
+    let (now, call) = (&new[to], &item[..=item.find('(')?]);
+    let at = match now.starts_with(head) {
+        true => at,
+        false => now.strip_suffix(item)?.len(),
+    };
+    now[at..].starts_with(call).then_some((to, at))
+}
+
 fn alike(a: &Clip, b: &Clip) -> bool {
     let bare = |c: &Clip| Clip {
         start: 0.,

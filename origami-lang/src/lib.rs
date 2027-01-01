@@ -20,7 +20,7 @@ use boa_engine::{
 use disk::slurp;
 pub use disk::{load, save};
 pub use error::Error;
-pub use fonts::fonts;
+pub use fonts::{face, fonts, lineage};
 pub use grade::{Curves, Grade, Secondary, Vignette, Wheels};
 pub use ir::{Bend, Clip, Dissolve, Fx, Joint, Kind, Part, Timeline, Val, Veil};
 pub use picture::picture;

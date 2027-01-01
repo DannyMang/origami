@@ -1,7 +1,8 @@
-use crate::{Origami, tune::tuned};
+use crate::{Origami, tune::tuned, voice::placed};
 use gpui::Context;
+use origami_engine::footprint;
 use origami_lang::Timeline;
-use std::mem;
+use std::{mem, sync::Arc};
 
 impl Origami {
     pub fn heard(&mut self, tl: anyhow::Result<Timeline>, ours: Option<(bool, Vec<String>)>, step: usize, cx: &mut Context<Self>) {
@@ -18,6 +19,19 @@ impl Origami {
             self.known = step;
         }
         self.took(tl, cx);
+    }
+
+    pub fn frame_empty(&mut self, cx: &mut Context<Self>) {
+        let (script, mut lines) = (self.script.clone(), self.pages[1].clone());
+        placed(&mut lines, "stack()", &[]);
+        let path = script.clone();
+        let read = async move { origami_lang::peek(&path, &lines.join("\n"), footprint) };
+        Self::job(cx, read, move |this, tl, cx| {
+            if let (true, Ok(tl)) = (this.script == script && this.tl.size.0 == 0, tl) {
+                this.tl = Arc::new(tl);
+                cx.notify();
+            }
+        });
     }
 
     pub fn drop_drag(&mut self) {

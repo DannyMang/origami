@@ -100,7 +100,7 @@ impl Origami {
     }
 
     pub fn comment(&mut self) {
-        (self.commenting, self.pen, self.menu) = (!self.commenting, false, "");
+        (self.commenting, self.pen, self.oblong, self.menu) = (!self.commenting, false, None, "");
         if self.commenting {
             self.note = "click the picture where the change goes \u{b7} esc cancels".into();
         }

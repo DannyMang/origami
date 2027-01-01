@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, from_value, to_value};
 use std::{collections::BTreeMap, fs, path::PathBuf, sync::atomic::Ordering::Relaxed};
 
-pub const COMMANDS: [(&str, &str, &str, &str); 31] = [
+pub const COMMANDS: [(&str, &str, &str, &str); 32] = [
     ("play", "Playback", "Play or pause", "space"),
     ("rewind", "Playback", "Jump back one second", "j"),
     ("stop", "Playback", "Stop", "k"),
@@ -20,6 +20,7 @@ pub const COMMANDS: [(&str, &str, &str, &str); 31] = [
     ("delete", "Timeline", "Delete clip", "backspace"),
     ("ripple", "Timeline", "Delete clip and close the gap", "shift-backspace"),
     ("type", "Timeline", "Type tool", "t"),
+    ("rectangle", "Timeline", "Rectangle tool", "r"),
     ("comment", "Timeline", "Comment tool", "c"),
     ("duplicate", "Timeline", "Duplicate clip", "cmd-d"),
     ("dissolve", "Timeline", "Dissolve into next clip", "cmd-t"),

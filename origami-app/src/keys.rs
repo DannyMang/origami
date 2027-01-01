@@ -1,5 +1,5 @@
 use crate::{Mode, Origami, edit::pasted, input::text, later::Act, mouse::Grab};
-use gpui::{ClipboardItem, Context, KeyDownEvent, Keystroke, Window};
+use gpui::{ClipboardItem, Context, KeyDownEvent, Keystroke, ScrollStrategy, Window};
 use origami_engine::{Opts, shell};
 use origami_lang::{Clip, Kind};
 use std::{
@@ -81,6 +81,7 @@ impl Origami {
         type_into(&mut self.sift.0, k);
         self.sift.1 = 0.;
         self.reel.scroll_to_item(0);
+        self.rack.scroll_to_item(0, ScrollStrategy::Top);
     }
 
     pub fn typed(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -98,7 +99,7 @@ impl Origami {
         (self.keyed, self.hover) = (true, None);
         let key = &e.keystroke;
         if key.key == "escape" || self.cursor.is_some() {
-            self.later.clear();
+            self.later.retain(Act::firm);
         }
         if key.key == "escape" {
             self.tracks.aim(None);
@@ -121,6 +122,25 @@ impl Origami {
         }
         if self.slip.is_some_and(|s| s.still) {
             (self.slip, self.hand) = (None, None);
+        }
+        if key.key == "escape" && self.turning.take().is_some() {
+            let began = self.hand.take().is_none_or(|h| h.began());
+            if let Some(p) = &mut self.paint {
+                p.wet = None;
+            }
+            match self.past.last() == Some(&self.lines) {
+                true => drop(self.past.pop()),
+                false if began => self.unwind(),
+                false => {}
+            }
+            return cx.notify();
+        }
+        if self.spanning() {
+            if key.key == "escape" || !key.modifiers.platform && self.prefs.plain(&named(key)) == "r" {
+                self.oblong = None;
+                return cx.notify();
+            }
+            self.release();
         }
         if self.drag.is_some() || self.slip.is_some() {
             let held = (self.sel, self.many.clone());
@@ -203,8 +223,15 @@ impl Origami {
         if self.sifted(key, cx) || self.narrow(&k, window) || self.sought(&k) {
             return cx.notify();
         }
+        if self.paint.take().is_some() && k == "escape" {
+            return cx.notify();
+        }
         if k == "escape"
-            && (mem::take(&mut self.pen) | mem::take(&mut self.commenting) | self.trace.take().is_some() | self.ghost.take().is_some())
+            && (mem::take(&mut self.pen)
+                | mem::take(&mut self.commenting)
+                | self.trace.take().is_some()
+                | self.oblong.take().is_some()
+                | self.ghost.take().is_some())
         {
             return cx.notify();
         }
@@ -364,6 +391,7 @@ impl Origami {
                     "f" => self.fullscreen(),
                     "space" => self.toggle(),
                     "t" => self.pen(),
+                    "r" => self.oblong(),
                     "c" => self.comment(),
                     "left" => self.seek(self.t - 1. / f),
                     "right" => self.seek(self.t + 1. / f),
@@ -415,6 +443,7 @@ impl Origami {
             "space" => self.toggle(),
             "x" => self.act(Act::Delete, cx),
             "t" => self.pen(),
+            "r" => self.oblong(),
             "c" => self.comment(),
             "i" => (self.mouse, self.mode) = (true, Mode::Normal),
             "v" => self.mode = if self.mode == Mode::Normal { Mode::Visual(t) } else { Mode::Normal },

@@ -1,6 +1,6 @@
 use crate::{
     Origami,
-    adjust::{Hold, Sets},
+    adjust::{Dye, Hold, Sets},
 };
 use gpui::{Context, KeyDownEvent, Window};
 use std::{mem, path::PathBuf};
@@ -17,8 +17,16 @@ pub enum Act {
     Put(PathBuf),
     Undo,
     Adjust(Hold, Sets),
+    Dye(Hold, usize, Dye),
+    Face(Hold, String),
     Frame(&'static str, usize),
     Key(KeyDownEvent),
+}
+
+impl Act {
+    pub fn firm(&self) -> bool {
+        matches!(self, Act::Adjust(..) | Act::Dye(..) | Act::Face(..) | Act::Frame(..))
+    }
 }
 
 impl Origami {
@@ -59,6 +67,8 @@ impl Origami {
             Act::Put(path) => self.put_down(path, cx),
             Act::Undo => self.undo(),
             Act::Adjust(held, sets) => self.obey(held, sets),
+            Act::Dye(held, i, dye) => self.infuse(held, i, dye),
+            Act::Face(held, name) => self.reface(held, name),
             Act::Frame(what, n) => self.reframe(what, n),
             Act::Key(_) => {}
         }
@@ -76,6 +86,8 @@ impl Origami {
                 Act::Key(e) if !self.posed() => self.key(&e, window, cx),
                 Act::Undo => self.undo(),
                 Act::Adjust(held, sets) => self.obey(held, sets),
+                Act::Dye(held, i, dye) => self.infuse(held, i, dye),
+                Act::Face(held, name) => self.reface(held, name),
                 Act::Frame(what, n) => self.reframe(what, n),
                 act if !self.full && !self.field() && !self.posed() => self.act(act, cx),
                 _ => {}

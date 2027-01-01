@@ -57,6 +57,7 @@ The Timeline tab shows every clip as a bar: pictures in the lanes above, sound b
 | Change a fade | drag the dot where it ends, at the top of its curve, or where a fade out begins: sideways for the length, up or down to bend it | `.fade(...)` |
 | Change a sound's volume | drag the line across its bar up or down, from silent to twice as loud | `.volume(...)` |
 | Add text or a caption | + menu | `text("text")` or `caption("caption")` at the playhead, for 3 seconds |
+| Draw a rectangle | + menu, or press r, then drag in the picture | `rect(...)` at the playhead, for 3 seconds. See [Rectangle tool](#rectangle-tool) |
 | Add files | drag them from Finder | see [Add files](#add-files) |
 | Zoom | scroll, or cmd+scroll when there are more lanes than fit | |
 | Move along | scroll sideways, up to a fifth of the view past the end | |
@@ -70,7 +71,7 @@ The Timeline tab shows every clip as a bar: pictures in the lanes above, sound b
 - Every selected clip is outlined. Shift+click a selected clip to take it out, click one clip to select only it, and click an empty part to select none. The box selects each clip it touches. Dragging the ruler still moves the playhead.
 - Selecting a clip scrolls the code to it, sideways too when its line is long, and outlines the clip's own code, such as `song.at(3.6)` inside a longer `stack(...)` line. Clicking a line of code moves the playhead to the clip on that line.
 - A thin bar in the clip's colour marks the code of every clip under the playhead, where it is made and where it is used.
-- The + menu selects the new words in the code. Type yours over them and press cmd+s.
+- For text and captions, the + menu selects the new words in the code. Type yours over them and press cmd+s.
 
 The ↩, ↪ and ✕ buttons in the timeline bar undo, redo and delete.
 
@@ -179,6 +180,16 @@ The Adjust tab beside Assets changes the outlined clip: the one you clicked, or 
 
 | Control | What it writes in the script |
 |---|---|
+| Font | `font` of a text or caption. The list shows each name in its own font and has a search field: type a part of the name, then press Enter or click one. "default" takes the font out of the script |
+| Size | `size` of a text or caption. A typed size may go up to 1000 |
+| Text colour, Background | `color` and `background` of a text or caption. Click the square to pick a colour. A background says "none" until one is picked, and the crossed-out square in the picker takes it out again |
+| Fill | `color` of a rectangle or a drawn shape. For an open line it is the colour of the line |
+| Width, Height | the first two numbers of `rect`, up to the size of the project |
+| Corners | `radius` of a rectangle, up to half its shorter side |
+| Position x, Position y | `pos`, the top left corner as a share of the frame: 0 is the left or top edge, 1 the right or bottom edge |
+| Scale | `scale`, from 0 to 4 |
+| Rotation | `rotate`, from -180° to 180° |
+| Opacity | `opacity`, from 0 to 100 % |
 | In the frame: Fit, Fill | Fill makes a video or image cover the frame, with `scale`. Shown when its shape is not the project's |
 | Volume | `volume`, from 0 to 200 %. The line on the clip in the timeline sets the same value, and changing either one turns a muted clip on again |
 | Mute | `mute` |
@@ -186,13 +197,16 @@ The Adjust tab beside Assets changes the outlined clip: the one you clicked, or 
 | Backwards | `reverse` |
 | Exposure, Contrast, Saturation, Temperature, Tint | the [colour](color.html) method of that name |
 
-- Click a number to type one, then press Enter. A typed volume or speed may go past the ends of the slider, but a speed has to be above 0. What is not a plain number, such as `-12 dB`, is not taken. Double-click a slider to put it back to its default, which takes the method out of the script.
-- One drag is one undo step.
+- Click a number to type one, then press Enter. A typed volume, speed, position, scale, rotation, width, height or corner may go past the ends of the slider, but a speed has to be above 0. What is not a plain number, such as `-12 dB`, is not taken. Double-click a slider to put it back to its default, which takes the method out of the script. Width and height have no default, so a double-click leaves them as they are.
+- The two fields below the colours take a code, such as `#ff8800`, and an opacity in percent. The code has 3, 6 or 8 digits, with or without `#`, and the last two of 8 are the opacity. Enter applies, Esc keeps the old value.
+- One drag is one undo step, and Esc while you drag puts the value back.
 - The length at the top is the clip's own, from cut to cut. Beside a [dissolve](#dissolve-two-clips) the timeline draws the clip longer, as it plays on for half the dissolve.
 - Making a clip faster or slower moves no other clip in a `stack`, so a faster clip leaves a hole after it. See [Close gaps](#close-gaps).
 - Hold to see before shows the picture without the clip's colour changes for as long as you press it. Reset colour takes away the five colour values above and the colour controls you [added](#choose-the-controls), and leaves curves, looks and other colour methods. Neither one touches Blur, which is an effect.
+- Font, Size, the colours and the shape of a rectangle are kept once, where the text, rectangle or drawn shape is made. One the script uses several times, those of a loop and the captions of one `.srt` file therefore change together.
 - With several clips selected, a change goes to all of them in one undo step. If one cannot take it, none changes. A dash means the clips have different values.
-- A control is grey when its value is not a plain number in the script, such as `.volume(level)` or keyframes, or when it is set on a group around the clip. Click it and the status bar says why.
+- A position, scale, rotation or opacity with [keyframes](motion.html#keys) shows a diamond and how many keys it has. Adjust leaves it as it is, and Show in Motion opens the clip in the Motion tab.
+- A control is grey when its value is not a plain number in the script, such as `.volume(level)`, or when it is set on a group around the clip. Click it and the status bar says why.
 
 The switch at the top goes between Clip and Project. The tab opens on Clip when a clip is outlined, and on Project when none is. Project stays there while you move the playhead, until you pick a clip. A click on an empty part of the timeline goes to Project too. For a phone video, pick 9:16 there. That side sets the shape (16:9, 9:16, 1:1 or 4:5), the size (720p, 1080p or 4K) and the frames per second (24, 25, 30 or 60), all written in `settings(...)`. When the project has another size or speed, that is shown too. In an empty project, a size chosen here stays when you add the first video.
 
@@ -367,6 +381,18 @@ Click a `text(` or `caption(` call in the code, or open the clip in the [Motion 
 
 Type to narrow the list, click a font or press Enter for the first match, Esc to close. Picking writes `font: "Name"` into that call's options, adding the options if there are none and replacing a variable in that call only. "default" removes it.
 
+## Rectangle tool
+
+Press r, or pick rectangle in the + menu, then drag in the picture from one corner to the other. Esc, or r again, cancels.
+
+Origami adds a [rect](video.html#rect) at the playhead and selects it, as one undo step:
+
+```js
+rect(960, 270).at(1.5).for(3).pos(0.25, 0.5)
+```
+
+A drag past the edge of the picture stops at the edge. The rectangle is white, or black where the picture is nearly white.
+
 ## Pen tool
 
 Click the ✎ beside the T, then click points around a shape in the picture. Click the first point again, after at least three, to close it. Esc, or the ✎ again, cancels.
@@ -378,13 +404,15 @@ Origami writes the shape above the script's last statement as a [path](video.htm
 ```js
 const shape = path([
   [0.25, 0.25], [0.75, 0.25], [0.5, 0.75],
-], { curve: true })
+])
 
 stack(
   video("beach.mp4"),
   shape.at(1.5).for(3),
 )
 ```
+
+The points of a shape are straight corners. To round the shape through them, add `curve: true` to its options at the end: `], { curve: true })`, or `], { color: "#000000", curve: true })` for one with a colour. A line always curves through its points.
 
 To use the shape as a [matte](arranging.html#matte), delete it from the timeline, which keeps `const shape`, and write `clip.matte(shape)`.
 

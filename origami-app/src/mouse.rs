@@ -130,6 +130,8 @@ impl Origami {
         (self.past, self.future, self.cursor, self.top, self.left) = (Default::default(), Default::default(), None, 0., 0.);
         (self.folded, self.fresh, self.saves, self.ship) = (vec![], true, None, None);
         (self.finding, self.seeker, self.away, self.hit) = (None, None, false, 0);
+        (self.pen, self.trace, self.oblong, self.laid) = (false, None, None, None);
+        (self.menu, self.paint, self.wiped, self.entry) = ("", None, None, None);
         (self.comments, self.commenting, self.writing, self.recalled) = (comment::read(&self.script), false, None, None);
         self.marks.clear();
         self.tracks = Default::default();
@@ -476,6 +478,7 @@ impl Origami {
         } else if matches!(self.turning, Some(crate::knob::Turn::Shade | crate::knob::Turn::Hue)) {
             self.stash();
         }
+        self.dried();
         (self.scrubbing, self.pull, self.picking, self.turning, self.held, self.push) = (false, None, None, None, None, None);
         (self.orbit, self.lasso, self.hand) = (None, None, None);
         if self.before.take().is_some() {
@@ -497,6 +500,7 @@ impl Origami {
             Some(c) => drop(c.over.map(|from| self.bind(c.to, from))),
             None => {}
         }
+        self.lay_oblong();
         let rose = self.rise();
         (self.hop, self.down) = (None, false);
         let Some((grab, c, _, dt)) = self.drag.take() else {

@@ -256,7 +256,7 @@ impl Origami {
     }
 
     pub fn redo(&mut self) {
-        self.later.clear();
+        self.later.retain(Act::firm);
         let late = self.behind();
         if self.rifts.is_empty()
             && let Some(lines) = self.future.pop()

@@ -1,10 +1,11 @@
 use crate::{
     Origami,
     clip::{Spot, between, clean},
+    regain::carried,
     view::{BLUE, RULER},
 };
 use gpui::{Div, Pixels, Point, Window, div, point, prelude::*, px, rgb, rgba};
-use origami_lang::{Clip, Kind};
+use origami_lang::{Clip, Kind, Timeline};
 use std::{
     cmp::Reverse,
     collections::{HashSet, hash_map::DefaultHasher},
@@ -69,11 +70,25 @@ impl Origami {
 
     pub fn repick(&mut self) {
         self.strange |= self.stale.take().is_some() && self.behind();
+        self.laid = None;
     }
 
     pub fn single(&mut self, z: u32) {
         self.repick();
         (self.sel, self.unpicked, self.whole) = (Some(z), false, false);
+    }
+
+    pub fn await_clip(&mut self, row: usize, at: usize) {
+        (self.sel, self.unpicked, self.follow) = (None, true, None);
+        self.many.clear();
+        self.laid = Some((self.lines.clone(), (row, at)));
+    }
+
+    pub fn landed(&self, lines: &[String], tl: &Timeline) -> Option<u32> {
+        let (was, spot) = self.laid.as_ref()?;
+        let (row, at) = carried(was, lines, *spot)?;
+        let home = (row as u32 + 1, lines[row][..at].chars().count() as u32 + 1);
+        tl.clips.iter().find(|c| (c.home, c.col) == home).map(|c| c.z)
     }
 
     pub fn also(&mut self, c: &Clip) {

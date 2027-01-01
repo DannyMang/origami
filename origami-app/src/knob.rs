@@ -5,8 +5,8 @@ use crate::{
     view::{BLUE, BORDER, DIM, GREEN, INK, RED, TEXT, card},
 };
 use gpui::{
-    Context, Div, MouseButton, MouseDownEvent, Pixels, Point, RenderImage, Rgba, Window, div, img, linear_color_stop, linear_gradient,
-    prelude::*, px, rgb, rgba,
+    Context, Div, MouseButton, MouseDownEvent, Pixels, Point, RenderImage, Rgba, Stateful, Window, div, img, linear_color_stop,
+    linear_gradient, prelude::*, px, rgb, rgba,
 };
 use origami_engine::tone;
 use origami_lang::Clip;
@@ -38,6 +38,7 @@ static STRIPS: LazyLock<[Arc<RenderImage>; 3]> = LazyLock::new(|| [0, 1, 2].map(
 const PAD: f32 = 200.;
 const WIDE: f32 = 314.;
 const TALL: f32 = 170.;
+pub const SMALL: (f32, f32) = (234., 132.);
 pub const TRACK: f32 = 160.;
 const TYPED: [&str; 2] = ["text", "caption"];
 const CURVES: [&str; 6] = ["curve", "hueVsSat", "hueVsHue", "hueVsLuma", "lumaVsSat", "satVsSat"];
@@ -164,7 +165,7 @@ pub fn close(s: &[u8], open: usize) -> Option<usize> {
     None
 }
 
-fn ink(rgb: f64, strength: f64) -> String {
+pub fn ink(rgb: f64, strength: f64) -> String {
     match strength < 1. {
         true => format!("\"#{:06x}{:02x}\"", rgb as u32, (strength.max(0.) * 255.).round() as u32),
         false => format!("\"#{:06x}\"", rgb as u32),
@@ -455,6 +456,9 @@ impl Origami {
     }
 
     pub fn turn(&mut self, at: Point<Pixels>, window: &Window) {
+        if self.paint.is_some() {
+            return self.brush(at);
+        }
         let (Some(turn), Some((x, y, _, _)), Some((_, _, _, found))) = (self.turning, self.origin(window), self.panel()) else {
             return;
         };
@@ -468,13 +472,8 @@ impl Origami {
                     ((f32::from(at.x) - x - 11.) / WIDE).clamp(0., 1.),
                     ((f32::from(at.y) - y - 11.) / TALL).clamp(0., 1.),
                 );
-                let (hue, vivid, light) = self.tinted(found[i].value);
-                let to = match turn {
-                    Turn::Hue => (fx * 360., vivid, light),
-                    _ => (hue, fx, 1. - fy),
-                };
-                self.tint = (pack(to.0, to.1, to.2), to);
-                self.set(vec![(i, self.tint.0)]);
+                let rgb = self.mixed(turn, found[i].value, (fx, fy));
+                self.set(vec![(i, rgb)]);
             }
             Turn::Wheel => {
                 let (Some(hue), Some(amount)) = (spot("hue"), spot("amount")) else {
@@ -500,10 +499,23 @@ impl Origami {
         if self.tint.0 == rgb { self.tint.1 } else { hsv(rgb) }
     }
 
+    pub fn mixed(&mut self, turn: Turn, was: f64, (fx, fy): (f32, f32)) -> f64 {
+        let (hue, vivid, light) = self.tinted(was);
+        let to = match turn {
+            Turn::Hue => (fx * 360., vivid, light),
+            _ => (hue, fx, 1. - fy),
+        };
+        self.tint = (pack(to.0, to.1, to.2), to);
+        self.tint.0
+    }
+
     fn dab(&mut self, rgb: f64) {
-        self.knobbed = self.kept;
+        (self.knobbed, self.paint) = (self.kept, self.wiped.take());
         if self.locked() {
             return;
+        }
+        if self.paint.is_some() {
+            return self.speck(rgb as u32);
         }
         let Some((_, _, _, found)) = self.panel() else { return };
         if let Some(i) = found.iter().position(|k| k.label == "#" && k.value != rgb) {
@@ -514,9 +526,8 @@ impl Origami {
     }
 
     pub fn stash(&mut self) {
-        let dye = self
-            .panel()
-            .and_then(|p| p.3.iter().find(|k| k.label == "#").map(|k| k.value as u32));
+        let dye = self.panel().and_then(|p| p.3.iter().find(|k| k.label == "#").map(|k| k.value));
+        let dye = self.paint.as_ref().map(|p| self.tone(p)).or(dye).map(|v| v as u32);
         if let Some(rgb) = dye.filter(|c| ![0, 0xffffff].contains(c)) {
             self.prefs.swatches.retain(|c| *c != rgb);
             self.prefs.swatches.insert(0, rgb);
@@ -525,8 +536,9 @@ impl Origami {
         }
     }
 
-    fn shade(&self, k: &Knob, cx: &mut Context<Self>) -> Div {
-        let (hue, vivid, light) = self.tinted(k.value);
+    pub fn shade(&self, value: Option<f64>, (wide, tall): (f32, f32), lead: Option<Stateful<Div>>, cx: &Context<Self>) -> Div {
+        let (hue, vivid, light) = self.tinted(value.unwrap_or(0.));
+        let (chip, many) = if wide < WIDE { (22., 8) } else { (18., 10) };
         let pure = |hue: f32| rgb(pack(hue, 1., 1.) as u32);
         let grab = |turn: Turn| {
             Self::touch(cx, move |this, e: &MouseDownEvent, window, _| {
@@ -547,29 +559,30 @@ impl Origami {
         };
         let fade = |angle: f32, from: Rgba, to: Rgba| linear_gradient(angle, linear_color_stop(from, 0.), linear_color_stop(to, 1.));
         let square = div()
-            .w(px(WIDE))
-            .h(px(TALL))
+            .w(px(wide))
+            .h(px(tall))
             .rounded(px(3.))
             .bg(fade(90., rgb(0xffffff), pure(hue)))
             .cursor_pointer()
             .on_mouse_down(MouseButton::Left, grab(Turn::Shade))
             .child(div().absolute().inset_0().rounded(px(3.)).bg(fade(180., rgba(0), rgb(0))))
-            .child(ring(vivid * WIDE, (1. - light) * TALL, rgb(k.value as u32)));
+            .children(value.map(|v| ring(vivid * wide, (1. - light) * tall, rgb(v as u32))));
         let band = (0..6).map(|n| div().flex_1().bg(fade(90., pure(n as f32 * 60.), pure(n as f32 * 60. + 60.))));
         let slider = div()
-            .w(px(WIDE))
+            .w(px(wide))
             .h(px(12.))
             .cursor_pointer()
             .on_mouse_down(MouseButton::Left, grab(Turn::Hue))
             .child(div().size_full().flex().rounded(px(6.)).overflow_hidden().children(band))
-            .child(ring(hue / 360. * WIDE, 6., pure(hue)));
+            .children(value.map(|_| ring(hue / 360. * wide, 6., pure(hue))));
         let chips = [0xffffff, 0]
             .into_iter()
             .chain(self.prefs.swatches.iter().copied())
+            .take(many - lead.is_some() as usize)
             .enumerate()
             .map(|(n, c)| {
                 let chip = div()
-                    .size(px(18.))
+                    .size(px(chip))
                     .rounded(px(4.))
                     .border_1()
                     .border_color(rgb(BORDER))
@@ -583,7 +596,12 @@ impl Origami {
                     }),
                 )
             });
-        let tray = div().h(px(18.)).flex().gap(px((WIDE - 180.) / 9.)).children(chips);
+        let tray = div()
+            .h(px(chip))
+            .flex()
+            .gap(px((wide - chip * many as f32) / (many - 1) as f32))
+            .children(lead)
+            .children(chips);
         div()
             .mb(px(10.))
             .flex()
@@ -595,12 +613,15 @@ impl Origami {
     }
 
     fn hold(&mut self, turn: Turn) {
-        self.knobbed = self.kept;
+        (self.knobbed, self.paint) = (self.kept, self.wiped.take());
         if self.locked() {
             return;
         }
-        self.past.push(self.lines.clone());
-        self.future.clear();
+        self.dip();
+        if self.paint.is_none() {
+            self.past.push(self.lines.clone());
+            self.future.clear();
+        }
         self.turning = Some(turn);
     }
 
@@ -707,7 +728,10 @@ impl Origami {
                 }),
             )
             .children(marks);
-        let dye = found.iter().find(|k| k.label == "#").map(|k| self.shade(k, cx));
+        let dye = found
+            .iter()
+            .find(|k| k.label == "#")
+            .map(|k| self.shade(Some(k.value), (WIDE, TALL), None, cx));
         let tinted = dye.is_some();
         let both = !found.iter().any(|k| k.label == "1");
         let rows = found.iter().enumerate().map(|(i, k)| {

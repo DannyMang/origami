@@ -21,7 +21,7 @@ Press cmd+, or click the gear at the top right of the window. The settings page 
 | | Loop playback | off |
 | | Scroll wheel: zooms or pans. With pans, cmd+scroll zooms | zooms |
 | | Thumbnails on video clips, Waveforms on audio clips | on |
-| | New text clip length, 0.5 to 60 seconds: new text and dropped pictures | 3 seconds |
+| | New text clip length, 0.5 to 60 seconds: new text, drawn shapes and dropped pictures | 3 seconds |
 | Preview | Default quality: Auto, Full, Half or Quarter | Auto |
 | | Use proxy files while scrubbing: a camera's small `.LRF` copy beside the clip | on |
 | | Frame cache memory. Auto is an eighth of the Mac's memory, up to 1 GB | Auto |
@@ -62,6 +62,7 @@ These are the keys Origami starts with. Keys without cmd work while you are not 
 | delete | delete the selected clips, or the selected key in the Motion tab. With a gap selected: close it | yes |
 | shift+delete | delete the selected clips and [close the gaps](editor.html#close-gaps) they leave | yes |
 | t | type tool | yes |
+| r | [rectangle tool](editor.html#rectangle-tool) | yes |
 | c | comment tool | yes |
 | cmd+d | duplicate the selected clips | yes |
 | cmd+t | dissolve the selected clip into the next one | yes |
@@ -119,6 +120,7 @@ The left end of the status bar shows the mode. Origami starts in `-- MOUSE --`, 
 | `/` | search clip names. Enter jumps to the next clip whose name holds the text, then `n` and `N` go to the next and previous |
 | `za` `zM` `zR` | fold at the clip's line, fold all, unfold all |
 | `t` | the [type tool](editor.html#type-tool) |
+| `r` | the [rectangle tool](editor.html#rectangle-tool) |
 | `c` | a [comment](editor.html#comments) |
 | `.` | run the last command again |
 | `:` | type a [command](#commands) |

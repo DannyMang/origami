@@ -24,11 +24,11 @@ fn drawn(lines: &mut Vec<String>, points: &[(f64, f64)], (open, black): (bool, b
         .chunks(3)
         .map(|c| format!("  {},", c.iter().map(pair).collect::<Vec<_>>().join(", ")));
     let head = format!("const {name} = path([");
-    let (width, color) = (
-        if open { ", width: 4" } else { "" },
-        if black { ", color: \"#000000\"" } else { "" },
-    );
-    let tail = format!("], {{ curve: true{width}{color} }})");
+    let look = [open.then_some("curve: true, width: 4"), black.then_some("color: \"#000000\"")];
+    let tail = match look.into_iter().flatten().collect::<Vec<_>>().join(", ") {
+        none if none.is_empty() => "])".into(),
+        some => format!("], {{ {some} }})"),
+    };
     let made = [head].into_iter().chain(rows).chain([tail, String::new()]);
     lines.splice(at..at, made);
     placed(lines, &format!("{name}{when}"), &["stack("]);
@@ -82,7 +82,7 @@ pub fn trail(points: &[(f64, f64)], sheet: Bounds<Pixels>, window: &mut Window, 
 
 impl Origami {
     pub fn quill(&mut self) {
-        (self.pen, self.trace) = (false, self.trace.take().xor(Some(vec![])));
+        (self.pen, self.oblong, self.trace) = (false, None, self.trace.take().xor(Some(vec![])));
         if self.trace.is_some() {
             self.note = "click around the shape \u{b7} click the first point to close, or press enter for a line \u{b7} esc cancels".into();
         }
@@ -103,7 +103,7 @@ impl Origami {
             return;
         }
         let (row, name) = made;
-        self.sel = Some(self.tl.clips.len() as u32);
+        self.await_clip(row, self.lines[row].find("path(").unwrap_or(0));
         self.reveal(row);
         self.flash(row, points.len().div_ceil(3) + 2);
         self.note = match open {
@@ -229,17 +229,12 @@ mod tests {
             (Some(1), Some(2), Some(3))
         );
         assert_eq!(spot(cx, 0.25, 0.25), None);
-        let want = "const shape = path([\n  [0.25, 0.25], [0.75, 0.25], [0.5, 0.75],\n], { curve: true })\n\nstack(\n  color(\"#203040\").for(4),\n  shape.at(1.23).for(3),\n)";
+        let want = "const shape = path([\n  [0.25, 0.25], [0.75, 0.25], [0.5, 0.75],\n])\n\nstack(\n  color(\"#203040\").for(4),\n  shape.at(1.23).for(3),\n)";
         assert_eq!(view.update(cx, |o, _| (o.lines.join("\n"), o.past.len())), (want.to_string(), 1));
+        crate::tests::settle(&view, cx);
         let clip = view.update(cx, |o, cx| {
-            let tl = origami_lang::eval(&path, false, origami_engine::footprint).unwrap();
-            assert_eq!(tl.clips.len(), 2);
-            let clip = tl
-                .clips
-                .iter()
-                .find(|c| Some(c.z) == o.sel)
-                .map(|c| (c.label.clone(), c.start, c.end));
-            o.tl = Arc::new(tl);
+            assert_eq!(o.tl.clips.len(), 2);
+            let clip = o.opened().map(|c| (c.label.clone(), c.start, c.end));
             o.delete(cx);
             clip
         });
@@ -359,9 +354,9 @@ mod tests {
     #[gpui::test]
     fn drawings_show_where_they_are_drawn(cx: &mut TestAppContext) {
         for (fill, open, look) in [
-            ("ffffff", false, "], { curve: true, color: \"#000000\" })"),
+            ("ffffff", false, "], { color: \"#000000\" })"),
             ("ffffff", true, "], { curve: true, width: 4, color: \"#000000\" })"),
-            ("203040", false, "], { curve: true })"),
+            ("203040", false, "])"),
         ] {
             let path = crate::tests::scratch("quill-shows").join("edit.js");
             std::fs::write(&path, crate::tests::WHITE.replace("ffffff", fill)).unwrap();
@@ -378,6 +373,29 @@ mod tests {
         }
     }
 
+    // the corners clicked for a closed shape stay straight, so the picture outside its edges is untouched, while a shape
+    // drawn before this and a line drawn with the pencil still curve through their points
+    #[gpui::test]
+    fn corners_stay_straight(cx: &mut TestAppContext) {
+        let square = [(0.3, 0.3), (0.7, 0.3), (0.7, 0.7), (0.3, 0.7)];
+        let (view, cx) = crate::tests::window(cx, "quill-corners", "stack(\n  color(\"#203040\").for(4),\n)");
+        cx.run_until_parked();
+        view.update(cx, |o, _| {
+            o.trace = Some(square.to_vec());
+            o.ink(false);
+            let drawn = o.lines.join("\n");
+            let rounded = drawn.replace("\n])\n", "\n], { curve: true })\n");
+            assert_ne!(drawn, rounded);
+            for (src, (long, high)) in [(&drawn, (0.4, 0.4)), (&rounded, (0.5, 0.5))] {
+                let tl = origami_lang::peek(&o.script, src, origami_engine::footprint).unwrap();
+                let shape = tl.clips.iter().find(|c| c.kind == origami_lang::Kind::Path).unwrap();
+                let (_, (w, h), _) = o.quad(shape);
+                let seen = (w / tl.size.0 as f64, h / tl.size.1 as f64);
+                assert!((seen.0 - long).abs() < 5e-3 && (seen.1 - high).abs() < 5e-3, "{seen:?} {src}");
+            }
+        });
+    }
+
     // a drawn shape is written into the script under its own name above the last line and placed in it, and a second shape
     // gets another name; an empty script and one without a stack get it too
     #[test]
@@ -388,7 +406,7 @@ mod tests {
         assert_eq!(made(&mut lines, 4, false), (2, "shape".into()));
         assert_eq!(
             lines.join("\n"),
-            "const a = color(\"#000\")\n\nconst shape = path([\n  [0.1, 0.2], [0.5, 0.123], [0.9, 0.2],\n  [0.5, 1],\n], { curve: true })\n\nstack(\n  a,\n  shape.at(1).for(3),\n)"
+            "const a = color(\"#000\")\n\nconst shape = path([\n  [0.1, 0.2], [0.5, 0.123], [0.9, 0.2],\n  [0.5, 1],\n])\n\nstack(\n  a,\n  shape.at(1).for(3),\n)"
         );
         assert_eq!(made(&mut lines, 3, false), (7, "shape2".into()));
         assert_eq!(lines[7], "const shape2 = path([");

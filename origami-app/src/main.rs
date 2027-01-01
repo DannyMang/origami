@@ -32,6 +32,7 @@ mod merge;
 mod mix;
 mod motion;
 mod mouse;
+mod oblong;
 mod peek;
 mod pen;
 mod plug;
@@ -61,12 +62,15 @@ mod web;
 mod windows;
 mod words;
 
-use gpui::{App, Application, Bounds, Context, FocusHandle, Keystroke, Pixels, Point, RenderImage, ScrollHandle, Window, point, px, size};
+use gpui::{
+    App, Application, Bounds, Context, FocusHandle, Keystroke, Pixels, Point, RenderImage, ScrollHandle, UniformListScrollHandle, Window,
+    point, px, size,
+};
 use image::{Frame, RgbaImage};
 use mouse::Grab;
 use origami_engine::{Film, Look, Player, Preview, film, fontless, footprint, halt, near, peaks, thumb, warm};
 use origami_lang::{Clip, Fx, Kind, Timeline};
-use regain::Page;
+use regain::{Page, carried};
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
@@ -133,6 +137,7 @@ struct Origami {
     unpicked: bool,
     gap: Option<ripple::Gap>,
     follow: Option<(Option<u32>, Clip)>,
+    laid: Option<(Vec<String>, (usize, usize))>,
     stiff: (usize, HashSet<u32>),
     cuts: Vec<[(Vec<String>, Clip); 2]>,
     held: Option<f64>,
@@ -153,6 +158,8 @@ struct Origami {
     since: Instant,
     tipped: bool,
     knobbed: Option<(usize, usize)>,
+    paint: Option<adjust::Paint>,
+    wiped: Option<adjust::Paint>,
     kept: Option<(usize, usize)>,
     caret: Option<(usize, usize)>,
     turning: Option<knob::Turn>,
@@ -208,6 +215,7 @@ struct Origami {
     menu: &'static str,
     sift: (String, f32, bool),
     reel: ScrollHandle,
+    rack: UniformListScrollHandle,
     pin: Point<Pixels>,
     about: usize,
     copied: Vec<(f64, String)>,
@@ -287,6 +295,7 @@ struct Origami {
     veiled: bool,
     outside: bool,
     trace: Option<Vec<(f64, f64)>>,
+    oblong: Option<Vec<(f64, f64)>>,
     look: Option<Look>,
     orbit: Option<(Point<Pixels>, f64, f64)>,
     glow: Option<(Instant, usize, usize)>,
@@ -372,7 +381,11 @@ impl Origami {
     }
 
     fn focused(&self) -> Option<&Clip> {
-        let under = if self.unpicked { vec![] } else { self.under() };
+        let under = if self.unpicked || self.laid.is_some() {
+            vec![]
+        } else {
+            self.under()
+        };
         self.opened().or(under.get(self.layer.min(under.len().saturating_sub(1))).copied())
     }
 
@@ -623,9 +636,20 @@ impl Origami {
                     }
                 }
                 self.sel = follow.filter(|f| f.0 == self.sel).map(|f| self.like(&f.1)).or(self.sel);
+                let landed = self.landed(&self.pages[1], &self.tl);
+                match landed {
+                    Some(z) => {
+                        self.many.clear();
+                        self.single(z);
+                    }
+                    None => {
+                        let on = |(was, spot): &(Vec<String>, _), lines: &[String]| carried(was, lines, *spot).is_some();
+                        self.laid = self.laid.take().filter(|l| on(l, &self.lines) && !on(l, &self.pages[1]));
+                    }
+                }
                 self.regrasp();
                 self.trail();
-                self.redraft(cx);
+                self.redraft(landed, cx);
                 self.refresh(cx);
             }
             Err(e) => {
@@ -643,6 +667,9 @@ impl Origami {
                     .unwrap_or(0);
                 let said = text.split(" (").next().unwrap_or_default().trim_start_matches("Error: ");
                 self.err = said.chars().take(1000).collect();
+                if self.tl.size.0 == 0 && self.err.ends_with("must end with a clip") {
+                    self.frame_empty(cx);
+                }
                 let cut = !self.dirty && self.err.ends_with("abrupt end");
                 if let Some((line, said)) = lint::unclosed(&self.lines).filter(|_| cut) {
                     (self.bad, self.err) = (line as _, said);
@@ -1096,6 +1123,7 @@ fn fresh(focus: FocusHandle, recent: Vec<PathBuf>) -> Origami {
         unpicked: false,
         gap: None,
         follow: None,
+        laid: None,
         stiff: (usize::MAX, HashSet::new()),
         cuts: vec![],
         held: None,
@@ -1116,6 +1144,8 @@ fn fresh(focus: FocusHandle, recent: Vec<PathBuf>) -> Origami {
         since: Instant::now(),
         tipped: false,
         knobbed: None,
+        paint: None,
+        wiped: None,
         kept: None,
         caret: None,
         turning: None,
@@ -1171,6 +1201,7 @@ fn fresh(focus: FocusHandle, recent: Vec<PathBuf>) -> Origami {
         menu: "",
         sift: Default::default(),
         reel: ScrollHandle::new(),
+        rack: UniformListScrollHandle::new(),
         pin: Point::default(),
         about: 0,
         copied: vec![],
@@ -1250,6 +1281,7 @@ fn fresh(focus: FocusHandle, recent: Vec<PathBuf>) -> Origami {
         veiled: false,
         outside: false,
         trace: None,
+        oblong: None,
         look: None,
         orbit: None,
         glow: None,

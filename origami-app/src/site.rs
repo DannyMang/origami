@@ -54,7 +54,7 @@ pub type Place = Result<(Range<usize>, Option<Range<usize>>), String>;
 
 pub struct Page<'a> {
     pub text: &'a str,
-    code: Vec<u8>,
+    pub code: String,
     rows: Vec<String>,
     made: HashMap<&'a str, usize>,
 }
@@ -72,12 +72,7 @@ impl<'a> Page<'a> {
             }
         }
         let rows = split(&code);
-        Page {
-            text,
-            code: code.into_bytes(),
-            rows,
-            made,
-        }
+        Page { text, code, rows, made }
     }
 }
 
@@ -207,12 +202,12 @@ pub fn bred(page: &Page, item: &Range<usize>, op: &str) -> bool {
         at += held(&text[at..]);
     }
     for _ in 0..16 {
-        let name = &text[at..at + named(&page.code[at..])];
+        let name = &text[at..at + named(&page.code.as_bytes()[at..])];
         let Some(from) = page.made.get(name).filter(|_| !name.is_empty()) else {
             return false;
         };
         at = from + held(&text[*from..]);
-        if outer(&text[at..chain(&page.code, at)], op).is_some() {
+        if outer(&text[at..chain(page.code.as_bytes(), at)], op).is_some() {
             return true;
         }
     }
@@ -325,7 +320,7 @@ impl Origami {
     }
 
     pub fn seats(&self, c: &Clip, page: &Page) -> Place {
-        let (text, code) = (page.text, &page.code[..]);
+        let (text, code) = (page.text, page.code.as_bytes());
         if c.line.max(c.home) as usize > self.sure() {
             return Err(format!(
                 "the code has unsaved lines added or removed, cmd+s saves it so you can change {}",

@@ -9,6 +9,7 @@ use crate::{
     land::Carry,
     later::Act,
     lint::Issue,
+    oblong::rim,
     quill::trail,
     release::{VERSION, back},
     settings::gear,
@@ -75,6 +76,7 @@ click a key for its time, value and ease, drag it to move it, delete removes it 
 drag a property's dot onto another clip's property to make it follow, or click the dot to pick one; click the chip to break it     Graph tab: what follows what
 Program: click text, a shape or a placed clip to select it, drag it to move it; with keys on its position the drag sets a key at the playhead
 T beside the speed, or the t key, then a click in the picture adds text there at the playhead: type the words, cmd+s applies them
+rectangle in the + menu, or the r key, then a drag in the picture draws a rectangle there at the playhead: esc cancels
 the speech bubble beside the pen, or the c key, then a click in the picture, pins a comment for a coding agent: type it, enter keeps it, esc drops it
 the speech bubble beside the gear lists the comments: click one to go to its frame, the circle checks it off and takes it off the picture until clicked here, the cross deletes it
 fold code with the gutter arrows, cmd+opt+[ and cmd+opt+], or za zM zR in vim keys     cmd+,  settings
@@ -413,6 +415,7 @@ impl Origami {
         self.caret = self.anchor.or(self.cursor);
         (self.cursor, self.anchor) = (None, None);
         self.kept = self.knobbed.take();
+        self.wiped = self.paint.take();
         self.offers.1.clear();
         self.shut = mem::take(&mut self.menu);
         self.note.clear();
@@ -497,9 +500,15 @@ impl Origami {
             2. => "2x",
             _ => "1x",
         };
+        let row = |label: &'static str, key: String| {
+            let line = div().flex_1().flex().justify_between().gap_4().child(label);
+            line.child(div().text_color(rgb(DIM)).child(key))
+        };
         let add = vec![
-            self.tool("text", cx, |t, _, _| t.write("text")),
+            self.tool(row("text", self.opener("type", "T")), cx, |t, _, _| t.write("text")),
             self.tool("caption", cx, |t, _, _| t.write("caption")),
+            self.tool(row("rectangle", self.opener("rectangle", "R")), cx, |t, _, _| t.oblong())
+                .debug_selector(|| "add-rectangle".into()),
         ];
         let more = vec![
             self.tool("zoom in", cx, |t, _, _| t.magnify(2.)),
@@ -832,7 +841,8 @@ impl Origami {
                             }
                             match e.click_count {
                                 1 => {
-                                    (this.sel, this.unpicked, this.lasso) = (None, true, Some((e.position, e.position)));
+                                    (this.sel, this.unpicked, this.laid) = (None, true, None);
+                                    this.lasso = Some((e.position, e.position));
                                     this.many.clear();
                                 }
                                 2 => this.seek(this.at(e.position.x, window)),
@@ -1366,12 +1376,16 @@ impl Origami {
         self.image.is_none() && self.boot.is_none() && self.tl.size.0 > 0
     }
 
+    pub fn opener(&self, id: &str, vim: &str) -> String {
+        if self.mouse { self.prefs.said(id) } else { vim.into() }
+    }
+
     pub fn invite(&self) -> Option<String> {
-        let busy = self.full || self.laden || self.words.is_some() || self.trace.is_some();
+        let busy = self.full || self.laden || self.words.is_some() || self.trace.is_some() || self.oblong.is_some();
         if busy || !self.hollow() || !self.tl.clips.is_empty() || !self.err.is_empty() {
             return None;
         }
-        let key = if self.mouse { self.prefs.said("type") } else { "T".into() };
+        let key = self.opener("type", "T");
         Some(match key.is_empty() {
             true => "Drop a video here".into(),
             false => format!("Drop a video here, or press {key} to add a title"),
@@ -1570,6 +1584,7 @@ impl Render for Origami {
         let (me, image, flat) = (cx.weak_entity(), self.image.clone(), self.look.is_none());
         let (marks, caret) = (self.marks().filter(|_| flat), self.caret().filter(|_| flat));
         let (trace, ghost) = (self.trace.clone().filter(|_| flat), self.ghost.clone().filter(|_| flat));
+        let oblong = self.oblong.clone().filter(|_| flat);
         let (pad, size) = (if self.full { 0. } else { 12. }, (tl.size.0 as usize, tl.size.1 as usize));
         let seen = move |b: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
             let _ = me.update(cx, |this, cx| {
@@ -1598,6 +1613,9 @@ impl Render for Origami {
             if let Some(points) = &trace {
                 trail(points, sheet, window, false);
             }
+            if let Some(points) = &oblong {
+                rim(points, sheet, window);
+            }
             if let Some(points) = &ghost {
                 trail(points, sheet, window, true);
             }
@@ -1615,6 +1633,8 @@ impl Render for Origami {
                         };
                     } else if this.trace.is_some() && !this.full {
                         this.dot(e.position, e.click_count);
+                    } else if this.oblong.is_some() && !this.full {
+                        this.spread(e.position);
                     } else if this.commenting && !this.full {
                         this.post(e.position);
                     } else if this.pen && !this.full {
@@ -1636,7 +1656,9 @@ impl Render for Origami {
             )
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.insert(paths.paths(), cx)))
             .on_drop(cx.listener(|this, held: &Carry, _, cx| this.insert(std::slice::from_ref(&held.0), cx)))
-            .when((self.pen || self.trace.is_some()) && !self.full, |d| d.cursor_crosshair())
+            .when((self.pen || self.trace.is_some() || self.oblong.is_some()) && !self.full, |d| {
+                d.cursor_crosshair()
+            })
             .overflow_hidden()
             .child(canvas(seen, show).size_full())
             .children(self.cuffs())
@@ -1658,7 +1680,10 @@ impl Render for Origami {
                 let note = div().absolute().inset_0().flex().items_center().justify_center();
                 note.text_color(rgb(DIM)).child(said)
             }));
-        let up = |this: &mut Self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>| {
+        let up = |this: &mut Self, e: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>| {
+            if this.spanning() {
+                this.spread(e.position);
+            }
             this.release();
             this.reseat(cx);
             this.retrack(cx);
@@ -1672,7 +1697,7 @@ impl Render for Origami {
                 this.down = e.button == MouseButton::Left;
                 this.pinned();
                 this.lull();
-                this.later.retain(|act| matches!(act, Act::Adjust(..) | Act::Frame(..)));
+                this.later.retain(Act::firm);
                 (this.press, this.media.held, this.spent) = (None, false, false);
                 this.stir = Instant::now();
                 cx.notify();
@@ -1694,7 +1719,10 @@ impl Render for Origami {
                     this.hover = None;
                     cx.notify();
                 }
-                if this.orbit.is_some() {
+                if this.spanning() {
+                    this.spread(e.position);
+                    cx.notify();
+                } else if this.orbit.is_some() {
                     this.orbit(e.position);
                     this.watch(cx);
                     cx.notify();

@@ -97,6 +97,7 @@ The later crates depend on the earlier ones by relative path.
 | `stage.rs` | The picture in the preview: where it sits, which clip is under the pointer, dragging a clip to move it, the selection box and motion path |
 | `full.rs` | Full-screen preview and its bar |
 | `pen.rs` | Type tool: a click on the picture adds a `text` |
+| `oblong.rs` | Rectangle tool: a drag in the picture adds a `rect` |
 | `quill.rs` | Pen tool: clicks on the picture write a `path`; outlining a named shape |
 | `words.rs` | Editing the words of a text or caption on the picture |
 | `motion.rs` | Reading and rewriting keys, eases and connections in the script, and the property rows built from them |
