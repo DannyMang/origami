@@ -8,15 +8,35 @@ use gpui::{Div, Pixels, Point, Window, div, point, prelude::*, px, rgb, rgba};
 use origami_lang::{Clip, Kind, Timeline};
 use std::{
     cmp::Reverse,
-    collections::{HashSet, hash_map::DefaultHasher},
+    collections::{HashMap, HashSet, hash_map::DefaultHasher},
+    fs,
     hash::{Hash, Hasher},
+    os::unix::fs::MetadataExt,
+    path::{Path, PathBuf},
     sync::Arc,
 };
+
+pub type Stamps = HashMap<PathBuf, [u64; 7]>;
 
 pub fn mark(lines: &[String]) -> u64 {
     let mut hash = DefaultHasher::new();
     lines.hash(&mut hash);
     hash.finish()
+}
+
+fn stamp(path: &Path) -> Option<[u64; 7]> {
+    let m = fs::metadata(path).ok()?;
+    let dates = [m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec()].map(|n| n as u64);
+    Some([m.dev(), m.ino(), m.len(), dates[0], dates[1], dates[2], dates[3]])
+}
+
+pub fn stamps(tl: &Timeline) -> Stamps {
+    let files: HashSet<&PathBuf> = tl.files.iter().map(|f| &f.1).collect();
+    files.into_iter().filter_map(|f| Some((f.clone(), stamp(f)?))).collect()
+}
+
+pub fn same(tl: &Timeline, seen: &Stamps) -> bool {
+    tl.files.iter().all(|(_, f)| seen.get(f).is_some_and(|s| stamp(f) == Some(*s)))
 }
 
 fn held(clips: &[Clip], picked: &HashSet<u32>) -> HashSet<u32> {
@@ -56,7 +76,7 @@ impl Origami {
     }
 
     pub fn behind(&self) -> bool {
-        let read = self.read.filter(|r| r.0 == Arc::as_ptr(&self.tl) as usize);
+        let read = self.read.as_ref().filter(|r| r.0 == Arc::as_ptr(&self.tl) as usize);
         !self.dirty && read.is_some_and(|r| r.1 != mark(&self.lines))
     }
 

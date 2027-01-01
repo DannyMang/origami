@@ -89,7 +89,9 @@ impl Origami {
         self.change(|this| done = this.voiced(&all));
         if done {
             let old = Arc::as_ptr(&self.tl) as usize;
-            self.read = self.read.map(|r| if r.0 == old { (Arc::as_ptr(&tl) as usize, r.1) } else { r });
+            if let Some(read) = self.read.as_mut().filter(|r| r.0 == old) {
+                read.0 = Arc::as_ptr(&tl) as usize;
+            }
             self.tl = tl;
         }
     }

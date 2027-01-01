@@ -261,12 +261,12 @@ struct Origami {
     stale: Option<u32>,
     home: Option<f64>,
     known: usize,
-    asked: u64,
+    asked: (u64, several::Stamps),
     spent: bool,
     pages: [Vec<String>; 2],
     later: Vec<later::Act>,
     checks: usize,
-    read: Option<(usize, u64)>,
+    read: Option<(usize, u64, Arc<several::Stamps>)>,
     loose: Vec<((u32, u32), Vec<String>)>,
     origin: Vec<String>,
     rifts: Vec<merge::Rift>,
@@ -503,7 +503,8 @@ impl Origami {
         let gone = read.is_err() && !self.fresh;
         let disk: Vec<String> = read.as_deref().unwrap_or_default().lines().map(String::from).collect();
         let mine: Vec<String> = self.mine().cloned().collect();
-        self.asked = several::mark(&disk);
+        let seen = (!self.reading).then(|| several::stamps(&self.tl)).unwrap_or_default();
+        self.asked = (several::mark(&disk), seen);
         self.pages[1].clone_from(&disk);
         let (differs, read) = (disk != mine, read.ok());
         self.dirty &= !(self.fresh && mine.is_empty());
@@ -642,7 +643,8 @@ impl Origami {
                     false => self.many.clear(),
                 }
                 (self.tl, self.rev, self.before) = (Arc::new(tl), self.rev + 1, None);
-                self.read = Some((Arc::as_ptr(&self.tl) as usize, self.asked));
+                let (mark, seen) = (self.asked.0, mem::take(&mut self.asked.1));
+                self.read = Some((Arc::as_ptr(&self.tl) as usize, mark, Arc::new(seen)));
                 self.pages[0] = self.pages[1].clone();
                 if added {
                     self.sel = self.many.last().copied();
@@ -1285,7 +1287,7 @@ fn fresh(focus: FocusHandle, recent: Vec<PathBuf>) -> Origami {
         stale: None,
         home: None,
         known: 0,
-        asked: 0,
+        asked: Default::default(),
         spent: false,
         pages: Default::default(),
         later: vec![],
