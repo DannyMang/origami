@@ -5,6 +5,7 @@ use crate::{
     edit::same,
     keys::pressed,
     land::Part,
+    mouse::{Edge, Grab},
 };
 use gpui::{Context, KeyDownEvent, Window};
 use origami_engine::footprint;
@@ -145,9 +146,70 @@ impl Origami {
                 _ if this.script != script || this.lines != was => this.uncut(head),
                 Ok((Some(_), c)) if this.dirty => this.cut_at(head, &c, t, cx),
                 Ok((Some(c), _)) => this.later.insert(0, Act::Cut(head, c.into(), t)),
-                Ok((None, c)) if this.sure() < usize::MAX => this.note = uneven(&c, if head.is_some() { "trim" } else { "split" }),
-                Ok(_) => this.note = "save the script first: this clip has unsaved changes".into(),
+                Ok((None, c)) => this.note = this.typed_over(&c, if head.is_some() { "trim" } else { "split" }),
                 Err(e) => this.note = format!("nothing changed, the script would stop: {e}"),
+            }
+            cx.notify();
+        });
+    }
+
+    fn typed_over(&self, c: &Clip, verb: &str) -> String {
+        match self.sure() < usize::MAX {
+            true => uneven(c, verb),
+            false => "save the script first: this clip has unsaved changes".into(),
+        }
+    }
+
+    pub fn vouch(&mut self, cx: &mut Context<Self>) {
+        if !self.dirty || !self.rifts.is_empty() || !matches!(self.drag, Some((Grab::Left | Grab::Right, ..))) {
+            return;
+        }
+        self.edging = Some(Edge::Waits);
+        let (script, was, old, tl) = (self.script.clone(), self.lines.clone(), self.agreed.clone(), self.tl.clone());
+        let (file, text) = (script.clone(), was.join("\n"));
+        self.checks += 1;
+        Self::job(cx, async move { peek(&file, &text, footprint) }, move |this, now, cx| {
+            this.checks -= 1;
+            let held = matches!(this.edging, Some(Edge::Waits));
+            let (free, (grab, c, t0, dt)) = match (this.edging.take(), this.drag.take()) {
+                (Some(Edge::Waits), Some(drag)) => (true, drag),
+                (Some(Edge::LetGo(grab, c, dt)), None) => (this.slip.is_none(), (grab, c, 0., dt)),
+                (Some(Edge::LetGo(grab, c, dt)), other) => {
+                    this.drag = other;
+                    (false, (grab, c, 0., dt))
+                }
+                kept => return (this.edging, this.drag) = kept,
+            };
+            let own = tl.clips.iter().find(|o| o.z == c.z);
+            let why = match now {
+                _ if !free || this.script != script || this.lines != was => {
+                    Some("the script changed meanwhile, so nothing was trimmed".into())
+                }
+                Err(e) => Some(format!("nothing changed, the script would stop: {e}")),
+                Ok(now) => match own.and_then(|c| alike(c, (&tl.clips, &old), (&now.clips, &was))) {
+                    Some(_) => None,
+                    None => Some(this.typed_over(&c, "trim")),
+                },
+            };
+            match why {
+                Some(why) => {
+                    if dt != 0. {
+                        this.note.clone_from(&why);
+                    }
+                    this.edging = Some(Edge::Barred(why)).filter(|_| held);
+                }
+                None if dt != 0. && !this.locked() => {
+                    this.base.clone_from(&was);
+                    this.reshape(&grab, &c, dt);
+                    this.store();
+                    if !held && this.lines != was {
+                        this.log(was);
+                    }
+                }
+                None => {}
+            }
+            if held {
+                this.drag = Some((grab, c, t0, dt));
             }
             cx.notify();
         });
