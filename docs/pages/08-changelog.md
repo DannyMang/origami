@@ -69,7 +69,7 @@ What changed in each version of Origami. The launch screen shows the version you
 - Muting music that goes on after the picture no longer makes the video shorter. The timeline and the exported video end where the music ends, black and silent after the picture.
 - Cmd+D, which dissolves in other editors, still duplicates, and the status bar then says which key dissolves here: `duplicated · dissolve is ⌘T`.
 - Two new commands remove a clip from its start to the playhead, or from the playhead to its end, and the later clips on its track close the gap. They have no key until you choose one in Settings › Keyboard. See [Trim to the playhead](editor.html#trim-to-the-playhead).
-- Splitting a clip, or trimming it to the playhead, no longer writes over changes you typed in that clip and have not saved. Nothing changes and the status bar says to save the script first. The same goes for dragging the left or right edge of a clip.
+- Splitting a clip, or trimming it to the playhead, no longer writes over changes you typed in that clip and have not saved. Nothing changes and the status bar says to save the script first. The same goes for dragging the left or right edge of a clip and for typing its length in Adjust.
 - While a menu is open, letters and other plain keys do nothing in the project. Before, they moved the playhead or cut a clip behind the menu. Esc closes the menu.
 
 ### Dec 29

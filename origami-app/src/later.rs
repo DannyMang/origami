@@ -1,6 +1,6 @@
 use crate::{
     Origami,
-    adjust::{Dye, Hold, Sets},
+    adjust::{Dye, Held, Hold, Sets},
     clip::uneven,
     edit::same,
     keys::pressed,
@@ -10,7 +10,7 @@ use crate::{
 use gpui::{Context, KeyDownEvent, Window};
 use origami_engine::footprint;
 use origami_lang::{Clip, peek};
-use std::{mem, path::PathBuf};
+use std::{mem, path::PathBuf, rc::Rc};
 
 pub enum Act {
     Delete,
@@ -118,7 +118,7 @@ impl Origami {
             Act::Put(path, part) => self.put_down(path, part, cx),
             Act::Undo => self.undo(),
             Act::Adjust(held, sets) => self.obey(held, sets),
-            Act::Length(held, secs) => self.lengthen(held, secs),
+            Act::Length(held, secs) => self.measured(held, secs, cx),
             Act::Dye(held, i, dye) => self.infuse(held, i, dye),
             Act::Face(held, name) => self.reface(held, name),
             Act::Frame(what, n) => self.reframe(what, n),
@@ -215,6 +215,43 @@ impl Origami {
         });
     }
 
+    fn measured(&mut self, held: Hold, secs: f64, cx: &mut Context<Self>) {
+        if !self.dirty {
+            return self.relength(held, secs);
+        }
+        let Some(c) = self.grasped(held).and_then(|all| all.into_iter().next()) else {
+            return;
+        };
+        let (script, was, old, held) = (
+            self.script.clone(),
+            self.lines.clone(),
+            self.agreed.clone(),
+            Rc::new(Held {
+                tl: self.tl.clone(),
+                all: vec![c.clone()],
+            }),
+        );
+        let (file, text, tl, new) = (script.clone(), was.join("\n"), self.tl.clone(), was.clone());
+        self.checks += 1;
+        let work = async move { peek(&file, &text, footprint).map(|now| (alike(&c, (&tl.clips, &old), (&now.clips, &new)), c)) };
+        Self::job(cx, work, move |this, found, cx| {
+            this.checks -= 1;
+            match found {
+                _ if this.script != script || this.lines != was => {
+                    this.note = "the script changed meanwhile, so the length stays as it was".into();
+                }
+                Ok((Some(now), c)) if this.dirty && !this.parting => {
+                    this.strange &= now.z != c.z;
+                    this.relength(Some(held), secs);
+                }
+                Ok((Some(_), _)) => this.later.insert(0, Act::Length(Some(held), secs)),
+                Ok((None, c)) => this.note = this.typed_over(&c, "trim"),
+                Err(e) => this.note = format!("nothing changed, the script would stop: {e}"),
+            }
+            cx.notify();
+        });
+    }
+
     fn uncut(&mut self, head: Option<bool>) {
         let done = if head.is_some() { "trimmed" } else { "split" };
         self.note = format!("the script changed meanwhile, so nothing was {done}");
@@ -240,7 +277,7 @@ impl Origami {
     }
 
     pub fn resume(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.reading || self.checks > 0 {
+        if self.reading || self.checks > 0 || self.parting {
             return;
         }
         let mut rest = mem::take(&mut self.later).into_iter().peekable();
@@ -249,7 +286,7 @@ impl Origami {
                 Act::Key(e) if !self.posed() => self.key(&e, window, cx),
                 Act::Undo => self.undo(),
                 Act::Adjust(held, sets) => self.obey(held, sets),
-                Act::Length(held, secs) => self.lengthen(held, secs),
+                Act::Length(held, secs) => self.measured(held, secs, cx),
                 Act::Dye(held, i, dye) => self.infuse(held, i, dye),
                 Act::Face(held, name) => self.reface(held, name),
                 Act::Frame(what, n) => self.reframe(what, n),
