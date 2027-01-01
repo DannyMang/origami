@@ -5,7 +5,7 @@ The Origami window shows the picture at the top left, the timeline under it and 
 1. Press cmd+n, type a name and press Enter. A new project opens with an empty timeline and a black frame where the picture will be. The line in the frame, which says how to begin, is never part of the video.
 2. Drag a video from Finder onto the timeline.
 3. Press Space to play.
-4. Press cmd+shift+e, then Enter, to export.
+4. Press Export at the top right, or cmd+shift+e, then Enter, to export.
 
 All keys, commands, menus and settings are on [Shortcuts and settings](shortcuts-and-settings.html).
 
@@ -51,6 +51,7 @@ The Timeline tab shows every clip as a bar: pictures in the lanes above, sound b
 | Move the playhead | drag the ruler, or double-click empty space | |
 | Select a clip | click it | |
 | Select several clips | shift+click each one, or drag a box from an empty part of the timeline | |
+| Select every clip | cmd+a, while you are not typing in the code or a field | |
 | Move a clip | drag it. With several selected, drag any one of them | `.shift(...)` |
 | Trim a clip | drag an edge | `.trim(...)` on a video or sound, `.for(...)` on anything else, and `.shift(...)` when the left edge moves a clip in a `stack` |
 | Fade a clip in or out | point at it and drag the dot in its bottom corner inwards | `.fade(...)` |
@@ -69,7 +70,7 @@ The Timeline tab shows every clip as a bar: pictures in the lanes above, sound b
 - The line on a sound's bar is its volume, and the waveform is drawn as loud as the clip plays. Full volume is a little above the middle, and the line catches there; hold cmd to pass it freely. The bar of a video's sound changes that video. With several clips selected, the others change by the same ratio. A muted clip has a flat waveform and its line at the bottom: drag it up to hear the clip again. Esc while you drag puts the line back. A grey line is a volume written as a name or a sum, such as `.volume(quiet)`: change it in the code. On low or narrow bars the line only shows the volume: make the timeline taller or zoom in to drag it.
 - A clip is never shorter than 0.04 seconds. Trimming a video or sound removes its `.for(...)`, so the clip is exactly as long as you dragged it.
 - Every selected clip is outlined. Shift+click a selected clip to take it out, click one clip to select only it, and click an empty part to select none. The box selects each clip it touches. Dragging the ruler still moves the playhead.
-- Selecting a clip scrolls the code to it, sideways too when its line is long, and outlines the clip's own code, such as `song.at(3.6)` inside a longer `stack(...)` line. Clicking a line of code moves the playhead to the clip on that line.
+- Selecting a clip scrolls the code to it, sideways too when its line is long, and outlines the clip's own code, such as `song.at(3.6)` inside a longer `stack(...)` line. Clicking a line of code moves the playhead to the clip on that line and selects it.
 - A thin bar in the clip's colour marks the code of every clip under the playhead, where it is made and where it is used.
 - For text and captions, the + menu selects the new words in the code. Type yours over them and press cmd+s.
 
@@ -91,9 +92,9 @@ Right-click a clip (a two-finger click) for this menu, or use the [keys](shortcu
 | Delete | removes the clip from the script. In a `stack` this leaves a hole |
 | Delete and close gap | removes the clip and moves the later clips on its track earlier. See [Close gaps](#close-gaps) |
 
-With several clips selected, Cut, Copy, Duplicate, Delete, Delete and close gap and a drag change all of them in one step, so one cmd+z takes it back. Paste puts the copied clips at the playhead with the same time between them, and Duplicate puts the copies right after the last selected clip, both in the script's `stack`. The pasted or duplicated clips are then the selection. When one of the clips cannot be changed, none is, and the status bar names it. Each piece of code changes once: the repeats of a looped clip move together even when only some are selected, and a matte or the clips inside a merged group go with the clip that holds them. The selection ends when you open the Motion or Graph tab. A `dissolve()` between two clips is not copied with them: pasted and duplicated clips come without it. Right after an edit the timeline takes a moment to read the script again. An edit key pressed in that moment is kept and done as soon as the script has been read, in the order you pressed, so cmd+d three times makes three copies and a held nudge key skips nothing. Up to 16 presses are kept; a click or Escape drops them. Any key pressed while some wait, cmd+z included, takes its turn after them, so quick keys end where slow ones would. When the script has an error nothing is kept and the status bar shows the error. Trimming, Split, the Motion tab and the outline in the code use one clip, the last one you clicked.
+With several clips selected, Cut, Copy, Duplicate, Delete, Delete and close gap and a drag change all of them in one step, so one cmd+z takes it back. Paste puts the copied clips at the playhead with the same time between them, and Duplicate puts the copies right after the last selected clip, both in the script's `stack`. The pasted or duplicated clips are then the selection. When one of the clips cannot be changed, none is, and the status bar names it. Each piece of code changes once: the repeats of a looped clip move together even when only some are selected, and a matte or the clips inside a merged group go with the clip that holds them. The selection ends when you open the Motion or Graph tab. A `dissolve()` between two clips is not copied with them: pasted and duplicated clips come without it. Right after an edit the timeline takes a moment to read the script again. An edit key pressed in that moment is kept and done as soon as the script has been read, in the order you pressed, so cmd+d three times makes three copies and a held nudge key skips nothing. Up to 16 presses are kept; a click or Escape drops them. Any key pressed while some wait, cmd+z included, takes its turn after them, so quick keys end where slow ones would. When the script has an error nothing is kept and the status bar shows the error. [Dissolve](#dissolve-two-clips) mixes every cut between the selected clips. Trimming, Split, the Motion tab and the outline in the code use one clip: the last one you clicked, or after cmd+a the one that was selected or lies under the playhead.
 
-The keys act on the clip you clicked. A click on an empty part of the timeline clears the selection, and Delete then removes no clip. Removing the last clip leaves an empty timeline, and the next video you add sets the project's size unless the script has `settings({ size })`. Moving the playhead drops that selection, unless several clips are selected, and the keys then act on the lowest clip under the playhead, the one that comes first in the script. To split a clip that lies over others, move the playhead first, click the clip, then press `s`. When the script is changed in another program, or you type in it and save, the same clip stays selected, wherever its code went. If it is gone, nothing is selected.
+The keys act on the clip you clicked. It stays selected while you step through frames, play or move the playhead, until you click another one. Esc or a click on an empty part of the timeline lets it go, and Delete then removes no clip until the playhead moves. With Vim mode on, the first Esc goes to `-- NORMAL --` and the next one lets the clip go. Removing the last clip leaves an empty timeline, and the next video you add sets the project's size unless the script has `settings({ size })`. With nothing selected, the keys act on the lowest clip under the playhead, the one that comes first in the script. `s` always cuts at the playhead: the selected clip when the playhead is in it, or else that lowest clip, and the clip you clicked stays selected. To split a clip that lies over others, click it with the playhead in it, then press `s`. When the script is changed in another program, or you type in it and save, the same clip stays selected, wherever its code went. If it is gone, nothing is selected.
 
 A clip copied in one window can be pasted in another. The paste holds the clip's files and values written out, such as `video("/Users/me/trip/surf.mp4").trim(0, 4)`, because names defined in one script are not known in the other. When a value cannot be written out that way, nothing is pasted and the status bar names it.
 
@@ -113,8 +114,9 @@ Select a clip and press cmd+t, or pick Dissolve into next in its right-click men
 
 - In a `cat`, a `dissolve(1)` is written between the two.
 - In a `stack`, the two clips are put into a `cat` of their own with the dissolve between them, because a dissolve only works in a `cat`. The `cat` takes the start of the first clip. Pressing cmd+t on the second clip adds the next one to the same `cat`.
+- With several clips selected, every cut between two of them is dissolved in one step, so one cmd+z takes them all back. cmd+a then cmd+t does the whole timeline. A cut that cannot be dissolved is skipped, and the status bar says how many: `2 dissolves added, 1 cut skipped`. Nothing is selected afterwards.
 - To change the length, edit the number in the script. To take the dissolve away, press cmd+z or delete its line.
-- Nothing changes, and the status bar says why, when no clip follows directly, when the two already dissolve, when the clip is only a sound, or when another clip would move or end up in front of a different one.
+- With one clip selected, nothing changes, and the status bar says why, when no clip follows directly, when the two already dissolve, when the clip is only a sound, or when another clip would move or end up in front of a different one.
 
 ## Tracks
 
@@ -165,7 +167,9 @@ The Assets tab beside the script lists the project's media: every video, sound, 
 
 - **Use one.** Drag it onto the timeline and let go where it should start, as with a file from Finder.
 - **Without a mouse.** Tab goes to the list, and opens it if the script is showing. The up and down arrows pick a file, and in Gallery left and right do too. Enter puts it on the timeline at the playhead and moves the playhead to its end, so pressing Enter for one file after another lines them up. Tab or Esc gives the arrows back to the playhead. Clicking a file picks it too, and a click anywhere else lets go of the list.
-- **Preview.** Rest the pointer on a row for a card with the picture, which plays, and the file's length, picture size and file size. Double-click to keep the card open, and again, or Esc, to close it.
+- **Preview.** Rest the pointer on a row for a card with the picture, which plays, and the file's length, picture size and file size. Double-click to keep the card open as a player, and again, or Esc, to close it.
+- **Add only a part.** In the player of a video or sound, press i where the part should start and o where it should end, or drag the two ends of the bar. The frame you see when you press o is the last one of the part. The player shows both times and the length of the part. Enter or **Add this part** puts the part on the timeline at the playhead, and dragging the picture, or the waveform of a sound, puts it where you let go. The script gets the file with a `trim`. Without marks the whole file is added. An i after the end, or an o before the start, takes the other mark away.
+- **Keys in the player.** While it is open, space plays the file, ← and → step one frame of the project, and ↑ and ↓ go to the previous and next mark or end of the file. Close it to give these keys back to the timeline and the list.
 - **Views.** Right-click for Compact, with one line for each file, Detailed, with a picture, or Gallery, with only the videos and pictures. In Gallery the video under the pointer plays without sound.
 - **Drop files in.** Drag files from Finder onto the list and let go anywhere in the dashed box. If the script is showing, hold them over the Assets tab and it opens.
 - **Import…**, cmd+i or File › Import… picks files in a dialog instead, and Assets then opens if it was closed. Either way they are copied into the project's folder and the originals stay where they are. Importing a file the project already has does nothing. A different file whose name is already taken in the folder is not imported, and neither is a folder.
@@ -495,7 +499,7 @@ Each script keeps at most about 50 MB, dropping the oldest first. History size p
 
 ## Export
 
-Press cmd+shift+e, or pick File › Export… or ⋯ › export. Enter exports, Esc cancels.
+Press **Export** at the top right of the window or cmd+shift+e, or pick File › Export… or ⋯ › export. Enter exports, Esc cancels.
 
 | Choice | Options | Starts as |
 |---|---|---|

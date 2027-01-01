@@ -43,8 +43,8 @@ impl Origami {
     }
 
     pub fn several(&self) -> Vec<Clip> {
-        let all = self.tl.clips.iter().filter(|c| self.banded() && self.many.contains(&c.z));
-        all.cloned().collect()
+        let picked: HashSet<&u32> = self.many.iter().filter(|_| self.banded()).collect();
+        self.tl.clips.iter().filter(|c| picked.contains(&c.z)).cloned().collect()
     }
 
     pub fn team(&self) -> Vec<Clip> {
@@ -70,12 +70,19 @@ impl Origami {
 
     pub fn repick(&mut self) {
         self.strange |= self.stale.take().is_some() && self.behind();
-        self.laid = None;
+        (self.laid, self.lent) = (None, false);
     }
 
     pub fn single(&mut self, z: u32) {
         self.repick();
         (self.sel, self.unpicked, self.whole) = (Some(z), false, false);
+    }
+
+    pub fn unpick(&mut self) {
+        if self.sel.take().is_some() {
+            self.unpicked = true;
+            self.many.clear();
+        }
     }
 
     pub fn await_clip(&mut self, row: usize, at: usize) {
@@ -163,10 +170,26 @@ impl Origami {
         let mut many: Vec<u32> = self.rungs.iter().filter_map(hit).collect();
         many.sort();
         many.dedup();
+        self.gather(many);
+    }
+
+    fn gather(&mut self, many: Vec<u32>) {
         self.repick();
         (self.sel, self.unpicked) = (many.last().copied(), many.is_empty());
         self.whole = many.is_empty();
         self.many = many;
+    }
+
+    pub fn every(&mut self) {
+        self.note.clear();
+        if self.motion || self.web {
+            return self.note = "every clip can be selected at once in the Timeline tab".into();
+        }
+        let main = self.opened().or(self.beneath()).map(|c| c.z);
+        let mut many: Vec<u32> = self.tl.clips.iter().map(|c| c.z).collect();
+        many.sort_by_key(|z| Some(*z) == main);
+        self.gap = None;
+        self.gather(many);
     }
 
     pub fn band(&self) -> Option<Div> {
@@ -779,6 +802,64 @@ stack(
                 assert!(o.note.contains("holds more than"), "{verb}: {}", o.note);
             }
             assert_eq!((&o.lines, o.past.len()), (&lines, 0));
+        });
+    }
+
+    // cmd+a selects every clip and keeps the clicked one, or the one under the playhead, as the main one; one delete then
+    // takes them all in one step, in the order the keys were pressed; in the code, the search line and the command line it
+    // is not for the clips, and the Motion tab keeps its clip
+    #[gpui::test]
+    fn select_all_takes_every_clip(cx: &mut TestAppContext) {
+        let (view, cx) = window(cx, "several-all", SRC);
+        settle(&view, cx);
+        view.update_in(cx, |o, window, _| window.focus(&o.focus));
+        let picked = |cx: &mut VisualTestContext| {
+            view.update(cx, |o, _| {
+                let mut all = o.many.clone();
+                all.sort();
+                (o.sel, all.len(), o.several().len(), o.unpicked)
+            })
+        };
+        let count = view.update(cx, |o, _| o.tl.clips.len());
+        view.update(cx, |o, _| (o.t, o.sel) = (2.5, Some(0)));
+        cx.simulate_keystrokes("cmd-a");
+        assert_eq!(picked(cx), (Some(0), count, count, false));
+        cx.simulate_keystrokes("right");
+        assert_eq!(picked(cx), (Some(0), count, count, false));
+        cx.simulate_keystrokes("escape");
+        assert_eq!(picked(cx), (None, 0, 0, true));
+        cx.simulate_keystrokes("cmd-a");
+        assert_eq!(picked(cx).0, Some(1));
+        for field in ["code", "search", "command", "motion"] {
+            view.update(cx, |o, _| {
+                (o.sel, o.many) = (Some(0), vec![]);
+                match field {
+                    "code" => o.cursor = Some((0, 3)),
+                    "search" => (o.finding, o.away) = (Some("t".into()), false),
+                    "command" => o.mode = crate::Mode::Command("2".into()),
+                    _ => o.motion = true,
+                }
+            });
+            cx.simulate_keystrokes("cmd-a");
+            assert_eq!(picked(cx), (Some(0), 0, 0, false), "{field}");
+            view.update(cx, |o, _| {
+                assert_eq!(o.anchor.is_some(), field == "code");
+                (o.cursor, o.anchor, o.finding, o.mode, o.motion) = (None, None, None, crate::Mode::Normal, false);
+            });
+        }
+        let src = "stack(\n  cat(text(\"a\").for(2), text(\"b\").for(2)),\n  text(\"c\").for(1).at(6),\n)";
+        view.update(cx, |o, _| {
+            (o.lines, o.past, o.sel) = (src.lines().map(String::from).collect(), Default::default(), None);
+            o.store();
+        });
+        settle(&view, cx);
+        view.update(cx, |o, _| o.sel = Some(2));
+        cx.simulate_keystrokes("cmd-d cmd-a backspace");
+        for _ in 0..8 {
+            settle(&view, cx);
+        }
+        view.update(cx, |o, _| {
+            assert!(o.tl.clips.is_empty() && o.past.len() == 2, "{:?} {}", o.lines, o.note);
         });
     }
 }

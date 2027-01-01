@@ -301,7 +301,7 @@ mod tests {
         view.update(cx, |o, cx| {
             let film = o.script.with_file_name("small.mp4");
             o.landing = Some((0., true));
-            o.alight(&[film], cx);
+            o.alight(&[film], None, cx);
         });
         cx.run_until_parked();
     }

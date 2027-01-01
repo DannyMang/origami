@@ -1,6 +1,7 @@
 use crate::{
     Origami,
     adjust::{Dye, Hold, Sets},
+    land::Part,
 };
 use gpui::{Context, KeyDownEvent, Window};
 use std::{mem, path::PathBuf};
@@ -12,9 +13,10 @@ pub enum Act {
     Split,
     Twin,
     Mix,
+    Every,
     Lay,
     Shift(f64),
-    Put(PathBuf),
+    Put(PathBuf, Part),
     Undo,
     Adjust(Hold, Sets),
     Dye(Hold, usize, Dye),
@@ -62,9 +64,10 @@ impl Origami {
             Act::Split => self.split(),
             Act::Twin => self.twin(),
             Act::Mix => self.mix(cx),
+            Act::Every => self.every(),
             Act::Lay => self.lay(cx),
             Act::Shift(dt) => self.shift(dt),
-            Act::Put(path) => self.put_down(path, cx),
+            Act::Put(path, part) => self.put_down(path, part, cx),
             Act::Undo => self.undo(),
             Act::Adjust(held, sets) => self.obey(held, sets),
             Act::Dye(held, i, dye) => self.infuse(held, i, dye),

@@ -231,12 +231,13 @@ impl Origami {
         }
         (self.stale, self.strange) = (None, true);
         let was = if back { self.future.last() } else { self.past.last() };
-        let over = |cut: &&[(Vec<String>, Clip); 2]| Some(&cut[back as usize].0) == was && cut[!back as usize].0 == self.lines;
-        let ours = |cut: &&[(Vec<String>, Clip); 2]| {
+        let over = |(cut, _): &&([(Vec<String>, Clip); 2], bool)| Some(&cut[back as usize].0) == was && cut[!back as usize].0 == self.lines;
+        let ours = |(cut, _): &&([(Vec<String>, Clip); 2], bool)| {
             let was = &cut[(back != late) as usize].1;
             self.opened().is_some_and(|c| self.like(was) == c.z && self.akin(c, was))
         };
-        if let Some(cut) = self.cuts.iter().rev().find(over).filter(ours) {
+        if let Some((cut, freed)) = self.cuts.iter().rev().find(over).filter(ours) {
+            self.lent = if *freed { back } else { self.lent };
             self.follow = Some((self.sel, cut[!back as usize].1.clone()));
         }
     }

@@ -58,20 +58,21 @@ These are the keys Origami starts with. Keys without cmd work while you are not 
 | home, end | start, end of the video. While you type in the code: start, end of the line | yes |
 | ↑ ↓ | previous, next cut: the nearest place where a clip starts or ends. While you type in the code: one line up, down | yes |
 | f | full-screen preview | yes |
-| s | split the clip at the playhead. cmd+k and cmd+b, which do it in other editors, only say so in the status bar | yes |
+| s | split at the playhead: the selected clip, or the one under the playhead when it is not in the selected one. cmd+k and cmd+b, which do it in other editors, only say so in the status bar | yes |
 | delete | delete the selected clips, or the selected key in the Motion tab. With a gap selected: close it | yes |
 | shift+delete | delete the selected clips and [close the gaps](editor.html#close-gaps) they leave | yes |
 | t | type tool | yes |
 | r | [rectangle tool](editor.html#rectangle-tool) | yes |
 | c | comment tool | yes |
 | cmd+d | duplicate the selected clips | yes |
-| cmd+t | dissolve the selected clip into the next one | yes |
+| cmd+t | dissolve the selected clip into the next one, or every cut between the selected clips | yes |
 | cmd+x, cmd+c, cmd+v | cut, copy, paste: text while the caret is in the code, the selected clips otherwise | |
 | cmd+z, cmd+shift+z | undo, redo | |
 | cmd+s | save | yes |
 | cmd+f | search the code | yes |
 | cmd+g, cmd+shift+g | next, previous match | |
-| cmd+a | select all the code | |
+| cmd+a | select every clip, or all the code while the caret is in it | |
+| Esc | let the selected clips go, when nothing else is open | |
 | cmd+← cmd+→ | start, end of the line. With shift, selects | |
 | cmd+↑ cmd+↓ | start, end of the script. With shift, selects | |
 | cmd+opt+[, cmd+opt+] | fold, unfold at the caret | yes |
@@ -80,6 +81,7 @@ These are the keys Origami starts with. Keys without cmd work while you are not 
 | cmd+n | new project | yes |
 | cmd+o | open a script | yes |
 | tab | go to the [Assets](editor.html#assets) list and back. There the arrows pick a file and enter adds it at the playhead | |
+| i, o | in the player of a file in [Assets](editor.html#assets): mark where the part to add starts and ends. There space, the arrows and enter act on the player too | |
 | cmd+i | import files into the project, as Import… in [Assets](editor.html#assets) does | yes |
 | cmd+shift+e | export | yes |
 | cmd+y | history | yes |
@@ -109,7 +111,7 @@ The left end of the status bar shows the mode. Origami starts in `-- MOUSE --`, 
 | `H` `L` | one second back, forward |
 | `w` `b` | next, previous clip edge |
 | `0` or `gg`, `$` or `G` | start, end |
-| `j` `k` | pick which of the clips under the playhead is selected |
+| `j` `k` | let the selected clip go and pick which of the clips under the playhead the keys act on |
 | `<` `>` | move the selected clips one frame earlier, later |
 | `x` | delete the selected clip |
 | space | play, pause |

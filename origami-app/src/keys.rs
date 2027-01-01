@@ -143,10 +143,10 @@ impl Origami {
             self.release();
         }
         if self.drag.is_some() || self.slip.is_some() {
-            let held = (self.sel, self.many.clone());
+            let held = (self.sel, self.lent, self.many.clone());
             self.release();
             if key.key == "escape" {
-                (self.sel, self.many) = held;
+                (self.sel, self.lent, self.many) = held;
             }
             if key.key == "escape" && self.past.len() > steps {
                 self.unwind();
@@ -244,7 +244,7 @@ impl Origami {
             return cx.notify();
         }
         let bare = !(key.modifiers.platform || key.modifiers.alt || save);
-        if bare && !self.full && !self.field() && self.riffle(&k, e.is_held, cx) {
+        if bare && !self.full && !self.field() && (self.drive(&k, e.is_held, cx) || self.riffle(&k, e.is_held, cx)) {
             return cx.notify();
         }
         if k == "escape" && (self.media.open || self.adjust) && self.prefs.panel {
@@ -309,6 +309,7 @@ impl Origami {
             (true, "c" | "x") if free => self.act(Act::Copy(key.key == "x"), cx),
             (true, "v") if free => self.act(Act::Lay, cx),
             (true, "d") if free && self.mouse => self.act(Act::Twin, cx),
+            (true, "a") if self.mouse && !self.field() => self.act(Act::Every, cx),
             (true, "t") if free && self.mouse && !self.pen => self.act(Act::Mix, cx),
             (true, arrow @ ("left" | "right" | "up" | "down")) if self.cursor.is_some() => {
                 let to = ["home", "end", "top", "bottom"][["left", "right", "up", "down"].iter().position(|a| *a == arrow).unwrap_or(0)];
@@ -396,7 +397,8 @@ impl Origami {
                     "left" => self.seek(self.t - 1. / f),
                     "right" => self.seek(self.t + 1. / f),
                     ":" => self.mode = Mode::Command(String::new()),
-                    "escape" => (self.mouse, self.help) = (!self.prefs.vim, false),
+                    "escape" if self.help || self.prefs.vim => (self.mouse, self.help) = (!self.prefs.vim, false),
+                    "escape" => self.unpick(),
                     _ => {}
                 }
             }
@@ -463,7 +465,8 @@ impl Origami {
             "n" => self.find(true),
             "N" => self.find(false),
             "." => self.run(&self.last.clone(), window, cx),
-            "escape" => (self.mode, self.help) = (Mode::Normal, false),
+            "escape" if self.help || self.mode != Mode::Normal => (self.mode, self.help) = (Mode::Normal, false),
+            "escape" => self.unpick(),
             _ => {}
         }
     }

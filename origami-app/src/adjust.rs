@@ -552,7 +552,9 @@ impl Origami {
     }
 
     fn unsettled(&self) -> bool {
-        self.follow.as_ref().is_some_and(|f| f.0 == self.sel) || self.many.iter().any(|z| *z as usize >= self.tl.clips.len())
+        self.carry.is_some()
+            || self.follow.as_ref().is_some_and(|f| f.0 == self.sel)
+            || self.many.iter().any(|z| *z as usize >= self.tl.clips.len())
     }
 
     fn holding(&self) -> Hold {
@@ -985,6 +987,7 @@ impl Origami {
 
     fn latch(&mut self) {
         if !self.unsettled() {
+            self.borrow();
             self.sel = self.sel.or(self.focused().map(|c| c.z));
         }
     }
@@ -1220,6 +1223,7 @@ impl Origami {
         if !whole && self.focused().is_none() {
             let far = |c: &&Clip| (c.start - self.t).max(self.t - c.end).max(0.);
             let near = self.tl.clips.iter().min_by(|a, b| far(a).total_cmp(&far(b))).map(|c| c.z);
+            self.borrow();
             self.sel = near;
         }
     }
@@ -2053,6 +2057,50 @@ mod tests {
 
     fn n(call: &str) -> usize {
         ROWS.iter().position(|r| r.key() == call).unwrap()
+    }
+
+    // a value changed while nothing is clicked leaves nothing selected once the playhead goes on, and one drag of a slider
+    // changes one clip from start to end while the video plays into the next; no clip is held while dissolves being read
+    // still change which one it is
+    #[gpui::test]
+    fn adjusting_selects_nothing_for_good(cx: &mut TestAppContext) {
+        let src = "cat(\n  color(\"#111\").for(2),\n  color(\"#222\").for(2),\n)";
+        let (view, cx) = open(cx, "loose", src);
+        reset(&view, cx, src, &[]);
+        view.update(cx, |o, _| o.dictate(None, vec![(n("opacity"), Some(0.5))]));
+        rest(&view, cx);
+        view.update(cx, |o, _| {
+            assert_eq!(o.sel, Some(0));
+            o.moved = Some(("side", 0, Instant::now()));
+            assert!(o.holding().is_some());
+            o.carry = Some(Default::default());
+            assert!(o.holding().is_none());
+            o.carry = None;
+            o.seek(3.);
+            assert_eq!((o.sel, o.focused().map(|c| c.z)), (None, Some(1)));
+            o.seek(1.);
+        });
+        rest(&view, cx);
+        let track = at(cx, "adjust-opacity");
+        cx.simulate_mouse_down(track.center(), MouseButton::Left, Modifiers::default());
+        for (part, t) in [(0.1, 1.), (0.2, 3.), (-0.3, 3.5)] {
+            view.update_in(cx, |o, window, cx| {
+                (o.player, o.cued) = (Some((std::time::Instant::now(), t, None)), false);
+                o.tick(window, cx);
+                assert!(o.t >= t);
+            });
+            let to = track.center() + point(track.size.width * part, px(0.));
+            cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
+            settle(&view, cx);
+        }
+        cx.simulate_mouse_up(track.center(), MouseButton::Left, Modifiers::default());
+        rest(&view, cx);
+        view.update(cx, |o, _| {
+            o.player = None;
+            assert!(o.lines[1].contains(".opacity(0.") && !o.lines[1].contains("(0.5)"), "{:?}", o.lines);
+            assert_eq!(o.lines[2], "  color(\"#222\").for(2),");
+            assert_eq!((o.sel, o.focused().map(|c| c.z)), (None, Some(1)));
+        });
     }
 
     // every control reaches the value asked for in each way of laying a script out, in one undo step and without touching
@@ -3497,7 +3545,7 @@ mod tests {
         let set = "settings({ size: [720, 900], fps: 25 })\nstack(\n)";
         assert_eq!((said(&view, cx).0.as_str(), said(&view, cx).1), (set, 4));
         let film = view.update(cx, |o, _| o.script.with_file_name("v.mp4"));
-        view.update(cx, |o, cx| o.insert(&[film], cx));
+        view.update(cx, |o, cx| o.insert(&[film], None, cx));
         rest(&view, cx);
         view.update(cx, |o, _| {
             assert!(o.tl.size == (720, 900) && o.tl.fps == 25 && !o.tl.clips.is_empty())

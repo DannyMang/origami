@@ -103,8 +103,8 @@ impl Origami {
     pub fn copies(&self, c: &Clip) -> Vec<&Clip> {
         let mut chain = self.lines.iter().take(c.line as usize).skip((c.home as usize).saturating_sub(1));
         let looped = chain.any(|l| l.contains(".loop("));
-        let twins = self.tl.clips.iter().filter(|o| looped && o.id == c.id && o.line == c.line);
-        twins.collect()
+        let all = if looped { &self.tl.clips[..] } else { &[] };
+        all.iter().filter(|o| o.id == c.id && o.line == c.line).collect()
     }
 
     pub fn bend(&self, c: &Clip, out: bool, dt: f64, up: f32, window: &Window) -> (f64, f64) {
