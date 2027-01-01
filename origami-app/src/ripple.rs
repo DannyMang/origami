@@ -12,6 +12,7 @@ use origami_lang::{Clip, Kind, peek};
 use std::{
     cmp::Reverse,
     collections::{BTreeMap, HashMap, HashSet},
+    ffi::OsStr,
     mem,
     path::Path,
     sync::Arc,
@@ -329,7 +330,10 @@ impl Origami {
             (self.sel, self.unpicked) = (None, true);
         }
         let told = (Arc::as_ptr(&self.tl) as usize, mark(&self.lines));
-        let unsure = ["model", "random", "Date"].iter().any(|w| old.contains(w));
+        let named: HashSet<&str> = old.split(['\'', '"', '`']).filter_map(|s| s.rsplit('/').next()).collect();
+        let written = |n: Option<&OsStr>| n.and_then(OsStr::to_str).is_some_and(|n| named.contains(n));
+        let short = self.tl.files.iter().any(|(_, f)| !written(f.file_name()) || written(f.file_stem()));
+        let unsure = short || ["model", "random", "Date"].iter().any(|w| old.contains(w));
         let seen = self.read.as_ref().filter(|r| (r.0, r.1) == told && !unsure);
         let seen = seen.map(|r| r.2.clone());
         let (work, sel) = (
@@ -888,6 +892,30 @@ mod tests {
             let (text, note) = view.update(cx, |o, _| (o.lines.join("\n"), o.note.clone()));
             assert_eq!(text, src, "{typed}");
             assert!(note.contains("still behind the code"), "{typed}: {note}");
+        }
+    }
+
+    // a film named without its extension may turn into another file, so the script is read again before a gap is closed
+    #[gpui::test]
+    fn short_names_are_read_again(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, "short-names");
+        let dir = view.update(cx, |o, _| o.script.parent().unwrap().to_path_buf());
+        film(&dir.join("long.mp4"), "color=red:s=64x36:r=30:d=7", &[]);
+        for films in ["video('v')", "video('v.mp4').for(1), video('v')"] {
+            let src = format!("cat({films}, text('b').for(1), text('c').for(1))");
+            write(&view, cx, &format!("{src} "));
+            write(&view, cx, &src);
+            std::fs::copy(dir.join("long.mp4"), dir.join("v")).unwrap();
+            view.update(cx, |o, cx| {
+                let b = o.tl.clips.iter().find(|c| c.src == "b").unwrap().z;
+                (o.sel, o.many) = (Some(b), vec![b]);
+                o.excise(cx);
+            });
+            cx.run_until_parked();
+            let (text, note) = view.update(cx, |o, _| (o.lines.join("\n"), o.note.clone()));
+            assert_eq!(text, src);
+            assert!(note.contains("still behind the code"), "{films}: {note}");
+            std::fs::remove_file(dir.join("v")).unwrap();
         }
     }
 
