@@ -22,7 +22,7 @@ pub use disk::{load, save};
 pub use error::Error;
 pub use fonts::{face, fonts, lineage};
 pub use grade::{Curves, Grade, Secondary, Vignette, Wheels};
-pub use ir::{Bend, Clip, Dissolve, Fx, Joint, Kind, Part, Timeline, Val, Veil};
+pub use ir::{Bend, Clip, Dissolve, Fx, Joint, Kind, Part, Timeline, Used, Val, Veil};
 pub use picture::picture;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -76,7 +76,7 @@ pub type Measure = fn(&[Clip], (f64, f64)) -> Vec<(f64, f64)>;
 thread_local! {
     static ST: RefCell<(PathBuf, Lock, Lock, bool, Option<Measure>)> = RefCell::default();
     static FAIL: RefCell<Option<Error>> = RefCell::default();
-    static READ: RefCell<Vec<(u32, PathBuf)>> = RefCell::default();
+    static READ: RefCell<Vec<Used>> = RefCell::default();
     static COLD: RefCell<(bool, Vec<(String, PathBuf)>, Lock)> = RefCell::default();
     static KEPT: RefCell<Vec<Vec<f32>>> = RefCell::default();
     static LINE: RefCell<u32> = RefCell::default();
@@ -119,6 +119,25 @@ fn cube(dir: &Path, name: &str) -> Option<PathBuf> {
         .chain(luts)
         .map(|p| p.join(&file))
         .find(|p| p.is_file())
+}
+
+fn again(dir: &Path, name: &str, file: &Path) -> bool {
+    let now = match file.extension() {
+        Some(e) if e.eq_ignore_ascii_case("cube") => cube(dir, name),
+        _ if fonts::kind(file).is_some() => face(dir, name).map(|f| f.0),
+        _ => find(dir, name),
+    };
+    now.as_deref() == Some(file)
+}
+
+impl Timeline {
+    pub fn found(&self, script: &Path) -> bool {
+        let names: BTreeSet<_> = self.files.iter().map(|(_, file, name)| (name, file)).collect();
+        let script = script.canonicalize().unwrap_or_default();
+        script
+            .parent()
+            .is_some_and(|dir| names.iter().all(|(name, file)| again(dir, name, file)))
+    }
 }
 
 pub const LIGHTS: usize = 8;
@@ -311,7 +330,7 @@ fn host(
     }
     let out = match ST.with_borrow(|st| find(&st.0, &path)) {
         Some(file) => {
-            READ.with_borrow_mut(|r| r.push((line, file.clone())));
+            READ.with_borrow_mut(|r| r.push((line, file.clone(), path.clone())));
             reading(&file, || f(&path, &file)).map_err(|e| anyhow!("line {line}: {call}(\"{path}\"): {e}"))
         }
         None => {
@@ -506,7 +525,7 @@ fn extent(_: &JsValue, args: &[JsValue], cx: &mut Context) -> JsResult<JsValue> 
             _ => "__measure takes a clip written by Origami".into(),
         })
     })?;
-    let read = |f: &str| READ.with_borrow(|r| r.iter().any(|(_, p)| p.as_os_str() == f));
+    let read = |f: &str| READ.with_borrow(|r| r.iter().any(|(_, p, _)| p.as_os_str() == f));
     if let Some(e) = stray(&clip, read).or_else(|| long(&clip)) {
         return Err(JsNativeError::error().with_message(e).into());
     }
@@ -1151,7 +1170,7 @@ fn gone() -> ! {
     }
 }
 
-type Head = (Result<(usize, Vec<usize>, Vec<(u32, PathBuf)>, String), Vec<String>>, Option<Error>);
+type Head = (Result<(usize, Vec<usize>, Vec<Used>, String), Vec<String>>, Option<Error>);
 
 fn answer(cx: &mut Context, job: &[u8], measure: Measure) -> Vec<u8> {
     let (script, relock, src): (PathBuf, bool, Option<String>) = serde_json::from_slice(job).unwrap_or_default();
@@ -1428,7 +1447,7 @@ pub fn peek(script: &Path, src: &str, measure: Measure) -> Result<Timeline> {
 
 static SOLO: Mutex<Option<PathBuf>> = Mutex::new(None);
 
-type Half = (String, Vec<Vec<f32>>, Vec<(u32, PathBuf)>, String);
+type Half = (String, Vec<Vec<f32>>, Vec<Used>, String);
 
 const NOTHING: [&str; 2] = [
     "TypeError: cannot convert 'null' or 'undefined' to object",
@@ -1612,7 +1631,7 @@ fn pass(cx: &mut Context, script: &Path, relock: bool, text: &str, keep: bool, m
     Ok((out, KEPT.take(), READ.take(), note))
 }
 
-fn finish(out: &str, kept: Vec<Vec<f32>>, files: Vec<(u32, PathBuf)>, note: String, measure: Measure) -> Result<Timeline> {
+fn finish(out: &str, kept: Vec<Vec<f32>>, files: Vec<Used>, note: String, measure: Measure) -> Result<Timeline> {
     KEPT.set(kept);
     LINE.take();
     let tl = serde_json::from_str(out).map_err(|e| {
@@ -1665,7 +1684,7 @@ fn finish(out: &str, kept: Vec<Vec<f32>>, files: Vec<(u32, PathBuf)>, note: Stri
             );
         }
     }
-    let opened: BTreeSet<&Path> = files.iter().map(|(_, f)| f.as_path()).collect();
+    let opened: BTreeSet<&Path> = files.iter().map(|(_, f, _)| f.as_path()).collect();
     let seen = |f: &str| opened.contains(Path::new(f));
     if let Some(e) = tl.clips.iter().find_map(|c| stray(c, seen).or_else(|| long(c))) {
         bail!("{e}");
@@ -5586,6 +5605,26 @@ stack(caption('a'), caption('b', { width: null }), text('c'), text('d', { width:
         assert!(all.windows(2).all(|w| w[0].0 != w[1].0));
         for (name, path, at) in all {
             assert_eq!(fonts::face(Path::new("/nowhere"), &name), Some((path, at)), "{name}");
+        }
+    }
+
+    // a file named without its extension is found again until another file takes its name
+    #[test]
+    fn names_are_looked_up_again() {
+        let dir = scratch("names");
+        fs::write(dir.join("c.srt"), "1\n00:00:00,000 --> 00:00:01,000\nhi\n").unwrap();
+        let t = run(
+            &dir,
+            "stack(captions('c'), text('t', { font: 'Helvetica' }), text('u', { font: 'Avenir Next' }))",
+        )
+        .unwrap();
+        let found = || t.found(&dir.join("edit.js"));
+        assert!(t.files.len() == 3 && found());
+        for name in ["c", "Helvetica.ttf", "Avenir Next.otf"] {
+            fs::write(dir.join(name), "").unwrap();
+            assert!(!found(), "{name}");
+            fs::remove_file(dir.join(name)).unwrap();
+            assert!(found(), "{name} gone");
         }
     }
 

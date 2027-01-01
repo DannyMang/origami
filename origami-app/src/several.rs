@@ -36,7 +36,7 @@ pub fn stamps(tl: &Timeline) -> Stamps {
 }
 
 pub fn same(tl: &Timeline, seen: &Stamps) -> bool {
-    tl.files.iter().all(|(_, f)| seen.get(f).is_some_and(|s| stamp(f) == Some(*s)))
+    tl.files.iter().all(|(_, f, _)| seen.get(f).is_some_and(|s| stamp(f) == Some(*s)))
 }
 
 fn held(clips: &[Clip], picked: &HashSet<u32>) -> HashSet<u32> {

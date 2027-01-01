@@ -16,7 +16,7 @@ use gpui::{
     MouseDownEvent, ObjectFit, PathPromptOptions, Pixels, Point, Rgba, ScrollStrategy, SharedString, Stateful, StyledImage,
     UniformListScrollHandle, Window, canvas, div, ease_in_out, img, point, prelude::*, px, relative, rgb, rgba, uniform_list,
 };
-use origami_lang::{ffprobe, literal, output};
+use origami_lang::{Used, ffprobe, literal, output};
 use std::{
     collections::{BTreeMap, VecDeque},
     fs::{self, File},
@@ -129,7 +129,7 @@ fn item(path: PathBuf, name: String, away: bool) -> Option<Item> {
     })
 }
 
-fn gather(dir: &Path, used: &[(u32, PathBuf)]) -> Vec<Item> {
+fn gather(dir: &Path, used: &[Used]) -> Vec<Item> {
     let root = fs::canonicalize(dir).unwrap_or(dir.into());
     let (mut found, mut left) = (BTreeMap::new(), MOST);
     let mut dirs = VecDeque::from([(root.clone(), 0)]);
@@ -156,7 +156,7 @@ fn gather(dir: &Path, used: &[(u32, PathBuf)]) -> Vec<Item> {
             }
         }
     }
-    for (_, path) in used {
+    for (_, path, _) in used {
         let whole = fs::canonicalize(path).unwrap_or(path.clone());
         if found.contains_key(&whole) {
             continue;
@@ -953,7 +953,8 @@ mod tests {
         fs::write(dir.join("code.ts"), "export const a = 1").unwrap();
         fs::write(dir.join("real.ts"), [0x47; 188]).unwrap();
         fs::write(away.join("drone.mov"), "x").unwrap();
-        let used = [(1, dir.join("b.mov")), (2, away.join("drone.mov")), (3, away.join("gone.mov"))];
+        let used = [(1, dir.join("b.mov")), (2, away.join("drone.mov")), (3, away.join("gone.mov"))]
+            .map(|(line, file)| (line, file, String::new()));
         let items = gather(&dir, &used);
         assert_eq!(names(&items), ["A.wav", "b.mov", "drone.mov", "media/c.png", "real.ts"]);
         assert!(items[2].place.contains('/') && !items[1].place.contains('/'), "{}", items[2].place);

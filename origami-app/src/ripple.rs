@@ -12,7 +12,6 @@ use origami_lang::{Clip, Kind, peek};
 use std::{
     cmp::Reverse,
     collections::{BTreeMap, HashMap, HashSet},
-    ffi::OsStr,
     mem,
     path::Path,
     sync::Arc,
@@ -330,15 +329,12 @@ impl Origami {
             (self.sel, self.unpicked) = (None, true);
         }
         let told = (Arc::as_ptr(&self.tl) as usize, mark(&self.lines));
-        let named: HashSet<&str> = old.split(['\'', '"', '`']).filter_map(|s| s.rsplit('/').next()).collect();
-        let written = |n: Option<&OsStr>| n.and_then(OsStr::to_str).is_some_and(|n| named.contains(n));
-        let short = self.tl.files.iter().any(|(_, f)| !written(f.file_name()) || written(f.file_stem()));
-        let unsure = short || ["model", "random", "Date"].iter().any(|w| old.contains(w));
+        let unsure = ["model", "random", "Date"].iter().any(|w| old.contains(w));
         let seen = self.read.as_ref().filter(|r| (r.0, r.1) == told && !unsure);
         let seen = seen.map(|r| r.2.clone());
         let (work, sel) = (
             async move {
-                let current = seen.is_some_and(|s| same(&clips, &s));
+                let current = seen.is_some_and(|s| same(&clips, &s)) && clips.found(&script);
                 shut(&script, (&old, new), &clips.clips, &gone, &goals, cut, current)
             },
             self.sel,
@@ -916,6 +912,26 @@ mod tests {
             assert_eq!(text, src);
             assert!(note.contains("still behind the code"), "{films}: {note}");
             std::fs::remove_file(dir.join("v")).unwrap();
+        }
+    }
+
+    // a font named without its extension still leaves the script read only once: this one hides a clock from the check above, and a
+    // second read of the old code would see another time and refuse
+    #[gpui::test]
+    fn named_fonts_are_read_once(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, "named-fonts");
+        for font in ["Helvetica", "Helvetica Neue"] {
+            let late = "2 + globalThis['Da' + 'te'].now() % 1000 / 1000";
+            let src = format!("stack(text('a', {{ font: '{font}' }}).for(1), text('b').for(1).at({late}), text('c').for(1).at(6))");
+            write(&view, cx, &format!("{src} "));
+            write(&view, cx, &src);
+            view.update(cx, |o, cx| {
+                (o.sel, o.many) = (Some(1), vec![1]);
+                o.excise(cx);
+            });
+            cx.run_until_parked();
+            let (text, note) = view.update(cx, |o, _| (o.lines.join("\n"), o.note.clone()));
+            assert!(!text.contains("text('b')"), "{font}: {note}");
         }
     }
 
