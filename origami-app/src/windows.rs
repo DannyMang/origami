@@ -854,6 +854,36 @@ mod tests {
         assert!(text.contains("color('#111').for(1),") && text.contains("for(3).at(1)"), "{text}");
     }
 
+    // an edit refused right after the close was pressed keeps the window open with its reason, and no reason is kept once a close
+    // has ended, was pressed again at the question, or was cancelled there
+    #[gpui::test]
+    fn closing_tells_of_an_edit_refused_at_once(cx: &mut TestAppContext) {
+        use crate::later::Act;
+        let (view, _) = staged(cx, "close-at-once", ROWS);
+        view.update(cx, |o, window, cx| {
+            o.t = 0.;
+            o.later.push(Act::Split);
+            o.leave(window, cx);
+            o.resume(window, cx);
+            assert!(!o.queued() && !o.note.is_empty());
+        })
+        .unwrap();
+        wait(cx);
+        let kept = view.update(cx, |o, _, _| (o.note.clone(), o.refused.clone()));
+        assert!(kept.as_ref().is_ok_and(|k| k.0.contains("split") && k.1.is_none()), "{kept:?}");
+        view.update(cx, |o, window, cx| {
+            o.draft(|o| o.lines.push("// more".into()));
+            o.later.push(Act::Split);
+            o.leave(window, cx);
+            o.leave(window, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Cancel");
+        wait(cx);
+        assert!(view.update(cx, |o, _, _| o.refused.is_none() && o.dirty).unwrap());
+    }
+
     // text typed just after a close that waits for a trim is not saved without asking
     #[gpui::test]
     fn typing_after_a_close_is_asked_about(cx: &mut TestAppContext) {

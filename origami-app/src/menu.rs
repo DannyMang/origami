@@ -510,6 +510,9 @@ impl Origami {
             return;
         }
         self.parting = self.dirty;
+        if !self.dirty {
+            self.refused.get_or_insert_default();
+        }
         let answer = self.dirty.then(|| {
             window.prompt(
                 PromptLevel::Warning,
@@ -526,13 +529,15 @@ impl Origami {
                 None => 0,
             };
             let waited = this.update(cx, |this, cx| {
-                let waited = pick == 0 && this.queued();
+                let waited = pick == 0 && (!asked || this.queued());
                 if waited {
                     this.note.clear();
-                    this.refused.get_or_insert_default();
                 }
-                if waited && asked && this.dirty {
-                    this.store();
+                if waited && asked {
+                    this.refused.get_or_insert_default();
+                    if this.dirty {
+                        this.store();
+                    }
                 }
                 this.answered(pick != 1, cx);
                 waited
