@@ -2,6 +2,7 @@ use crate::{
     Origami,
     clip::{Spot, between, cut, short},
     keys::secs,
+    several::mark,
     site::{amend, args, blank, chain, lists, outer},
     tracks::{bars, pictured},
 };
@@ -13,6 +14,7 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     mem,
     path::Path,
+    sync::Arc,
 };
 
 const NEAR: f64 = 1e-4;
@@ -92,6 +94,7 @@ fn shut(
     gone: &HashSet<u32>,
     goals: &Goals,
     trim: Option<Cut>,
+    current: bool,
 ) -> Result<String, String> {
     let read = |src: &str| {
         let tl = peek(script, src, footprint).map_err(|e| format!("nothing changed, the script would stop: {e}"))?;
@@ -99,9 +102,11 @@ fn shut(
     };
     let near = |a: f64, b: f64| (a - b).abs() < NEAR;
     let old: Vec<f64> = clips.iter().map(|c| between(c).start).collect();
-    let seen = read(was)?;
-    if seen.len() != old.len() || !seen.iter().zip(&old).all(|(a, b)| near(a.0, *b)) {
-        return Err("the timeline is still behind the code, nothing changed: save it and try again".into());
+    if !current {
+        let seen = read(was)?;
+        if seen.len() != old.len() || !seen.iter().zip(&old).all(|(a, b)| near(a.0, *b)) {
+            return Err("the timeline is still behind the code, nothing changed: save it and try again".into());
+        }
     }
     let (kept, starts): (Vec<&Clip>, Vec<f64>) = clips.iter().zip(old).filter(|(c, _)| !gone.contains(&c.z)).unzip();
     let says = |c: &Clip, why: &str| format!("{} on line {} {why}, so nothing changed", c.name(), c.line);
@@ -323,8 +328,9 @@ impl Origami {
         if held.is_some() {
             (self.sel, self.unpicked) = (None, true);
         }
+        let current = self.read == Some((Arc::as_ptr(&self.tl) as usize, mark(&self.lines)));
         let (work, sel) = (
-            async move { shut(&script, (&old, new), &clips.clips, &gone, &goals, cut) },
+            async move { shut(&script, (&old, new), &clips.clips, &gone, &goals, cut, current) },
             self.sel,
         );
         self.checks += 1;
@@ -802,7 +808,15 @@ mod tests {
         let check = |was: &str, new: &str, len: f64| {
             let clips = origami_lang::peek(&script, was, origami_engine::footprint).unwrap().clips;
             let cut = Some((clips[0].z, len, 0.));
-            super::shut(&script, (was, new.into()), &clips, &Default::default(), &Default::default(), cut)
+            super::shut(
+                &script,
+                (was, new.into()),
+                &clips,
+                &Default::default(),
+                &Default::default(),
+                cut,
+                false,
+            )
         };
         let twice = "const a = text('a').for(2)\nstack(a, a.at(2))";
         let odd = |got: Result<String, String>| got.unwrap_err().contains("cannot be trimmed here");
@@ -813,5 +827,25 @@ mod tests {
         let beside = "stack(text('a').for(4), text('b'))";
         let new = beside.replace("for(4)", "for(1)");
         assert_eq!(check(beside, &new, 1.), Ok(new));
+    }
+
+    // the old code is read again only when the timeline may not come from it
+    #[test]
+    fn reads_the_old_code_only_in_doubt() {
+        let script = scratch("ripple-doubt").join("edit.js");
+        std::fs::write(&script, "").unwrap();
+        let new = "stack(text('a').for(1))";
+        let clips = origami_lang::peek(&script, new, origami_engine::footprint).unwrap().clips;
+        let close = |was: &str, current| {
+            let none = (&Default::default(), &Default::default());
+            super::shut(&script, (was, new.into()), &clips, none.0, none.1, None, current)
+        };
+        assert!(
+            close("stack(text('a').for(1).at(3))", false)
+                .unwrap_err()
+                .contains("still behind the code")
+        );
+        assert!(close("stop(", false).is_err());
+        assert_eq!(close("stop(", true), Ok(new.into()));
     }
 }
