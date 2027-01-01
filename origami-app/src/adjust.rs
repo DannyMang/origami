@@ -2826,17 +2826,14 @@ mod tests {
                     "save" => o.store(),
                     "type" => o.draft(|o| o.lines.push("// more".into())),
                     "open" => o.open(path.with_file_name("other.js"), cx),
-                    "ask" => o.parting = true,
+                    "ask" => o.leave(window, cx),
                     _ => {}
                 }
             });
             rest(&view, cx);
             if way == "ask" {
                 assert_eq!(said(&view, cx).0, text);
-                view.update(cx, |o, cx| {
-                    o.parting = false;
-                    cx.notify();
-                });
+                cx.simulate_prompt_answer("Cancel");
                 rest(&view, cx);
             }
             let (now, steps, note) = said(&view, cx);

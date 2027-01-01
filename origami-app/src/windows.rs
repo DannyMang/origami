@@ -19,7 +19,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const PACE: Duration = Duration::from_millis(16);
+pub const PACE: Duration = Duration::from_millis(16);
 const NAP: Duration = Duration::from_millis(50);
 const REST: Duration = Duration::from_secs(3);
 
@@ -491,5 +491,80 @@ mod tests {
         let mut window = gpui::VisualTestContext::from_window(view.into(), cx);
         assert!(!window.simulate_close());
         assert!(cx.has_pending_prompt());
+    }
+
+    // a length still in its box when the window closes is not lost: with nothing unsaved it is written and the window closes, with
+    // unsaved typing elsewhere save writes both, and when it cannot be written the window stays and says why; discard writes
+    // neither and cancel keeps the window with the length written
+    #[gpui::test]
+    fn closing_keeps_a_typed_length(cx: &mut TestAppContext) {
+        let src = "stack(\n  color('#111').for(4),\n  text('b').for(1),\n)";
+        let refused = "save the script first: this clip has unsaved changes";
+        let stop = "nothing changed, the script would stop";
+        let both = src.replace("for(4)", "for(2.00)").replace("'b'", "'typed'");
+        let typed = ("'b'", "'typed'");
+        for (i, (old, new), pick, disk, open) in [
+            (0, ("", ""), "", src.replace("for(4)", "for(2.00)"), None),
+            (1, typed, "Save", both.clone(), None),
+            (2, typed, "Discard", src.into(), None),
+            (3, typed, "Cancel", both, Some("")),
+            (4, ("for(4)", "for(3)"), "Save", src.into(), Some(refused)),
+            (5, ("'b')", "'b'"), "Save", src.into(), Some(stop)),
+        ] {
+            for late in [false, true] {
+                let path = fs::canonicalize(crate::tests::scratch(&format!("close-length-{i}-{late}"))).unwrap();
+                let path = path.join("edit.js");
+                fs::write(&path, src).unwrap();
+                let frame = Bounds::new(point(px(0.), px(0.)), size(px(1200.), px(800.)));
+                cx.update(|cx| raise(cx, Prefs::default(), frame, path.clone(), false)).unwrap();
+                cx.run_until_parked();
+                let view = cx.update(|cx| cx.windows()[0].downcast::<Origami>().unwrap());
+                let wait = |cx: &mut TestAppContext| {
+                    for _ in 0..20 {
+                        cx.executor().advance_clock(Duration::from_millis(20));
+                        cx.run_until_parked();
+                    }
+                };
+                wait(cx);
+                view.update(cx, |o, _, cx| {
+                    (o.adjust, o.prefs.panel) = (true, true);
+                    o.pick(0);
+                    if !old.is_empty() {
+                        o.draft(|o| o.lines = src.replacen(old, new, 1).lines().map(String::from).collect());
+                    }
+                    cx.notify();
+                })
+                .unwrap();
+                wait(cx);
+                let mut window = gpui::VisualTestContext::from_window(view.into(), cx);
+                let at = window.debug_bounds("adjust-length").unwrap().center();
+                window.simulate_click(at, gpui::Modifiers::default());
+                window.simulate_keystrokes("2");
+                assert_eq!(window.simulate_close(), pick.is_empty(), "{new} {pick}");
+                if late {
+                    wait(cx);
+                }
+                if !pick.is_empty() {
+                    cx.simulate_prompt_answer(pick);
+                }
+                wait(cx);
+                let left = fs::read_to_string(&path).unwrap();
+                assert_eq!(left.trim_end(), disk, "{new} {pick} {late}");
+                if pick.is_empty() {
+                    cx.update_window(view.into(), |_, window, _| window.remove_window()).unwrap();
+                    cx.run_until_parked();
+                }
+                let note = view.update(cx, |o, window, _| {
+                    window.remove_window();
+                    o.dirty = false;
+                    o.note.clone()
+                });
+                match open {
+                    Some(why) => assert!(note.as_ref().is_ok_and(|n| n.starts_with(why)), "{new} {pick} {late}"),
+                    None => assert!(note.is_err(), "{new} {pick} {late} {note:?}"),
+                }
+                cx.run_until_parked();
+            }
+        }
     }
 }

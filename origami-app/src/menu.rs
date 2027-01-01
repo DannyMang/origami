@@ -8,7 +8,7 @@ use crate::{
     pulse,
     release::{Update, VERSION, back, latest},
     view::{BG, DOCS, FONT, TEXT},
-    windows::{front, label, lift},
+    windows::{PACE, front, label, lift},
 };
 use gpui::{
     Action, App, Bounds, ClipboardItem, Context, Div, ElementInputHandler, KeyBinding, KeyDownEvent, Keystroke, Menu, MenuItem,
@@ -519,8 +519,25 @@ impl Origami {
         );
         cx.spawn_in(window, async move |this, cx| {
             let pick = answer.await.unwrap_or(2);
+            let waited = this.update(cx, |this, cx| {
+                let waited = pick == 0 && this.queued();
+                if waited {
+                    this.note.clear();
+                }
+                this.answered(pick != 1, cx);
+                waited
+            })?;
+            let busy = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                this.resume(window, cx);
+                this.queued() && !this.adding() && !this.parting
+            };
+            while waited && this.update_in(cx, busy)? {
+                cx.background_executor().timer(PACE).await;
+            }
             this.update_in(cx, |this, window, cx| {
-                this.parting = false;
+                if waited && (this.parting || this.dirty && !this.note.is_empty()) {
+                    return cx.notify();
+                }
                 if pick == 0 {
                     this.stay();
                     this.store();
@@ -557,7 +574,7 @@ impl Origami {
         cx.spawn_in(window, async move |this, cx| {
             let pick = answer.await;
             let _ = this.update_in(cx, |this, window, cx| {
-                this.parting = false;
+                this.answered(pick != Ok(0), cx);
                 if pick == Ok(0) {
                     this.depart(window, cx);
                 }

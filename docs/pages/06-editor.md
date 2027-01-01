@@ -349,7 +349,7 @@ Click a gutter arrow to hide a block or a run of definitions. cmd+opt+[ folds at
 cmd+s saves the code you type. Everything done with the mouse saves by itself: sliders, timeline drags, the tools and the Motion tab. That writes the whole script, including code you typed and had not saved.
 
 - When a save cannot be written, such as onto a full disk or a read-only file, the status bar says why and the code stays on screen as unsaved.
-- Opening another script in the window, closing it or quitting with unsaved changes asks first: Save, Discard or Cancel. Quitting asks in each window that has unsaved changes.
+- Opening another script in the window, closing it or quitting with unsaved changes asks first: Save, Discard or Cancel. Quitting asks in each window that has unsaved changes. Save also writes a length still in its box in [Adjust](#adjust). If that length cannot be written, the window stays open, nothing is saved and the status bar says why.
 - Unsaved code survives a crash, a force quit and a power cut. The next time you open the script, it comes back with a bar that asks: keep mine saves it, use disk drops it.
 
 ## Edit in another program

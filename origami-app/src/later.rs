@@ -10,7 +10,9 @@ use crate::{
 use gpui::{Context, KeyDownEvent, Window};
 use origami_engine::footprint;
 use origami_lang::{Clip, peek};
-use std::{mem, path::PathBuf, rc::Rc};
+use std::{future::Future, mem, path::PathBuf, rc::Rc};
+
+pub type Verdict = Box<dyn FnOnce(&mut Origami, &mut Context<Origami>)>;
 
 pub enum Act {
     Delete,
@@ -66,6 +68,35 @@ fn alike(c: &Clip, (was, old): (&[Clip], &[String]), (now, new): (&[Clip], &[Str
 }
 
 impl Origami {
+    fn weigh<T: Send + 'static>(
+        &mut self,
+        cx: &mut Context<Self>,
+        work: impl Future<Output = T> + Send + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
+    ) {
+        self.checks += 1;
+        Self::job(cx, work, move |this, found, cx| {
+            this.verdicts.push(Box::new(move |this, cx| done(this, found, cx)));
+            if !this.parting {
+                this.answered(true, cx);
+            }
+        });
+    }
+
+    pub fn answered(&mut self, stays: bool, cx: &mut Context<Self>) {
+        self.parting = false;
+        if !stays {
+            self.later.clear();
+        }
+        for verdict in mem::take(&mut self.verdicts) {
+            self.checks -= 1;
+            if stays {
+                verdict(self, cx);
+            }
+        }
+        cx.notify();
+    }
+
     pub fn queued(&self) -> bool {
         !self.later.is_empty() || self.checks > 0
     }
@@ -138,10 +169,8 @@ impl Origami {
         let (script, was, old, t) = (self.script.clone(), self.lines.clone(), self.agreed.clone(), self.t);
         let (file, text, tl, new) = (script.clone(), was.join("\n"), self.tl.clone(), was.clone());
         self.unpicked = false;
-        self.checks += 1;
         let work = async move { peek(&file, &text, footprint).map(|now| (alike(&c, (&tl.clips, &old), (&now.clips, &new)), c)) };
-        Self::job(cx, work, move |this, found, cx| {
-            this.checks -= 1;
+        self.weigh(cx, work, move |this, found, cx| {
             match found {
                 _ if this.script != script || this.lines != was => this.uncut(head),
                 Ok((Some(_), c)) if this.dirty => this.cut_at(head, &c, t, cx),
@@ -167,9 +196,7 @@ impl Origami {
         self.edging = Some(Edge::Waits);
         let (script, was, old, tl) = (self.script.clone(), self.lines.clone(), self.agreed.clone(), self.tl.clone());
         let (file, text) = (script.clone(), was.join("\n"));
-        self.checks += 1;
-        Self::job(cx, async move { peek(&file, &text, footprint) }, move |this, now, cx| {
-            this.checks -= 1;
+        self.weigh(cx, async move { peek(&file, &text, footprint) }, move |this, now, cx| {
             let held = matches!(this.edging, Some(Edge::Waits));
             let (free, (grab, c, t0, dt)) = match (this.edging.take(), this.drag.take()) {
                 (Some(Edge::Waits), Some(drag)) => (true, drag),
@@ -232,15 +259,13 @@ impl Origami {
             }),
         );
         let (file, text, tl, new) = (script.clone(), was.join("\n"), self.tl.clone(), was.clone());
-        self.checks += 1;
         let work = async move { peek(&file, &text, footprint).map(|now| (alike(&c, (&tl.clips, &old), (&now.clips, &new)), c)) };
-        Self::job(cx, work, move |this, found, cx| {
-            this.checks -= 1;
+        self.weigh(cx, work, move |this, found, cx| {
             match found {
                 _ if this.script != script || this.lines != was => {
                     this.note = "the script changed meanwhile, so the length stays as it was".into();
                 }
-                Ok((Some(now), c)) if this.dirty && !this.parting => {
+                Ok((Some(now), c)) if this.dirty => {
                     this.strange &= now.z != c.z;
                     this.relength(Some(held), secs);
                 }
