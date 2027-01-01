@@ -286,6 +286,8 @@ struct Origami {
     crashed: bool,
     parting: bool,
     verdicts: Vec<later::Verdict>,
+    spurned: usize,
+    refused: bool,
     ship: Option<ship::Ship>,
     doubt: Option<doubt::Doubt>,
     begin: Option<begin::Begin>,
@@ -691,6 +693,7 @@ impl Origami {
                 self.refresh(cx);
             }
             Err(e) => {
+                self.refused |= !self.later.is_empty();
                 self.later.clear();
                 (self.media.next, self.home) = (None, None);
                 self.boot = None;
@@ -1311,6 +1314,8 @@ fn fresh(focus: FocusHandle, recent: Vec<PathBuf>) -> Origami {
         crashed: false,
         parting: false,
         verdicts: vec![],
+        spurned: 0,
+        refused: false,
         ship: None,
         doubt: None,
         begin: None,

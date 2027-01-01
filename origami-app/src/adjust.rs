@@ -2794,6 +2794,36 @@ mod tests {
         assert_eq!(typed(&view, cx, "adjust-length", "9 enter"), (two.into(), 0, String::new()));
     }
 
+    // cmd+s in any box of adjust saves the script first and then sets what was typed on what was saved, also when that same value
+    // was typed over in the code; a value the box refuses still saves
+    #[gpui::test]
+    fn saving_from_a_box_saves(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, "box-save", "stack(color('#203040').for(4))");
+        let path = view.update(cx, |o, _| o.script.clone());
+        let v = "stack(\n  video('v.mp4').volume(0.5).speed(2).exposure(1).rotate(10),\n)";
+        let t = "stack(\n  text('hi', { size: 20 }).for(3),\n)";
+        for (src, old, new, field, keys, want) in [
+            (v, "volume(0.5)", "volume(0.8)", "adjust-volume-value", "2 5", "volume(0.25)"),
+            (v, "speed(2)", "speed(3)", "adjust-speed-value", "4", "speed(4)"),
+            (v, "exposure(1)", "exposure(2)", "adjust-exposure-value", "3", "exposure(3)"),
+            (v, "rotate(10)", "rotate(20)", "adjust-rotate-value", "4 5", "rotate(45)"),
+            (v, "rotate(10)", "rotate(20)", "adjust-volume-value", "z z", "volume(0.5)"),
+            (t, "size: 20", "size: 30", "adjust-size-value", "5 0", "size: 50"),
+        ] {
+            view.update(cx, |o, _| o.dirty = false);
+            reset(&view, cx, src, &[0]);
+            view.update(cx, |o, _| {
+                o.draft(|o| o.lines = src.replace(old, new).lines().map(String::from).collect())
+            });
+            cx.run_until_parked();
+            let (now, ..) = typed(&view, cx, field, &format!("{keys} cmd-s"));
+            let disk = fs::read_to_string(&path).unwrap();
+            assert!(now.contains(want) && disk.trim_end() == now, "{field} {keys}: {now} {disk}");
+            assert!(keys != "z z" || now.contains(new), "{now}");
+            assert!(view.update(cx, |o, _| !o.dirty), "{field} {keys}");
+        }
+    }
+
     // a length typed for a clip whose code was typed over and not saved changes nothing and says to save. Typing elsewhere gives
     // what the same length gives once saved, for the clip its box was opened on whatever is clicked or saved meanwhile, and
     // nothing when the code changed or another project was opened; while closing asks to save, it waits for the answer

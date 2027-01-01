@@ -503,42 +503,52 @@ impl Origami {
         then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) {
         self.seal(false);
-        if !self.dirty {
+        if !self.dirty && !self.pending() {
             return then(self, window, cx);
         }
         if self.parting {
             return;
         }
-        self.parting = true;
-        let answer = window.prompt(
-            PromptLevel::Warning,
-            "You have unsaved changes",
-            Some(detail),
-            &["Save", "Discard", "Cancel"],
-            cx,
-        );
+        self.parting = self.dirty;
+        let answer = self.dirty.then(|| {
+            window.prompt(
+                PromptLevel::Warning,
+                "You have unsaved changes",
+                Some(detail),
+                &["Save", "Discard", "Cancel"],
+                cx,
+            )
+        });
+        let (asked, detail, script) = (self.dirty, detail.to_string(), self.script.clone());
         cx.spawn_in(window, async move |this, cx| {
-            let pick = answer.await.unwrap_or(2);
+            let pick = match answer {
+                Some(answer) => answer.await.unwrap_or(2),
+                None => 0,
+            };
             let waited = this.update(cx, |this, cx| {
                 let waited = pick == 0 && this.queued();
                 if waited {
                     this.note.clear();
+                    this.refused = false;
                 }
                 this.answered(pick != 1, cx);
                 waited
             })?;
             let busy = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
                 this.resume(window, cx);
-                this.queued() && !this.adding() && !this.parting
+                this.pending() && !this.parting
             };
             while waited && this.update_in(cx, busy)? {
                 cx.background_executor().timer(PACE).await;
             }
             this.update_in(cx, |this, window, cx| {
-                if waited && (this.parting || this.dirty && !this.note.is_empty()) {
+                if waited && (this.parting || this.refused || this.script != script) {
                     return cx.notify();
                 }
-                if pick == 0 {
+                if !asked && this.dirty {
+                    return this.unsaved(&detail, window, cx, then);
+                }
+                if pick == 0 && this.dirty {
                     this.stay();
                     this.store();
                 }

@@ -75,8 +75,14 @@ impl Origami {
         done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
     ) {
         self.checks += 1;
+        let spurned = self.spurned;
         Self::job(cx, work, move |this, found, cx| {
-            this.verdicts.push(Box::new(move |this, cx| done(this, found, cx)));
+            let verdict = move |this: &mut Self, cx: &mut Context<Self>| {
+                if this.spurned == spurned {
+                    done(this, found, cx);
+                }
+            };
+            this.verdicts.push(Box::new(verdict));
             if !this.parting {
                 this.answered(true, cx);
             }
@@ -86,19 +92,29 @@ impl Origami {
     pub fn answered(&mut self, stays: bool, cx: &mut Context<Self>) {
         self.parting = false;
         if !stays {
+            self.spurned += 1;
             self.later.clear();
+            (self.drag, self.edging) = (None, None);
         }
         for verdict in mem::take(&mut self.verdicts) {
             self.checks -= 1;
-            if stays {
-                verdict(self, cx);
-            }
+            self.tried(|this| verdict(this, cx));
         }
         cx.notify();
     }
 
+    fn tried(&mut self, act: impl FnOnce(&mut Self)) {
+        let (lines, note) = (self.lines.clone(), self.note.clone());
+        act(self);
+        self.refused |= self.lines == lines && self.note != note && !self.note.is_empty();
+    }
+
     pub fn queued(&self) -> bool {
         !self.later.is_empty() || self.checks > 0
+    }
+
+    pub fn pending(&self) -> bool {
+        self.queued() && !self.adding()
     }
 
     pub fn waits(&self) -> bool {
@@ -265,11 +281,11 @@ impl Origami {
                 _ if this.script != script || this.lines != was => {
                     this.note = "the script changed meanwhile, so the length stays as it was".into();
                 }
-                Ok((Some(now), c)) if this.dirty => {
+                _ if !this.dirty => this.later.insert(0, Act::Length(Some(held), secs)),
+                Ok((Some(now), c)) => {
                     this.strange &= now.z != c.z;
                     this.relength(Some(held), secs);
                 }
-                Ok((Some(_), _)) => this.later.insert(0, Act::Length(Some(held), secs)),
                 Ok((None, c)) => this.note = this.typed_over(&c, "trim"),
                 Err(e) => this.note = format!("nothing changed, the script would stop: {e}"),
             }
@@ -307,17 +323,18 @@ impl Origami {
         }
         let mut rest = mem::take(&mut self.later).into_iter().peekable();
         while let Some(act) = rest.next_if(|a| !self.waits() || self.words.is_some() && matches!(a, Act::Key(_))) {
-            match act {
-                Act::Key(e) if !self.posed() => self.key(&e, window, cx),
-                Act::Undo => self.undo(),
-                Act::Adjust(held, sets) => self.obey(held, sets),
-                Act::Length(held, secs) => self.measured(held, secs, cx),
-                Act::Dye(held, i, dye) => self.infuse(held, i, dye),
-                Act::Face(held, name) => self.reface(held, name),
-                Act::Frame(what, n) => self.reframe(what, n),
-                act if !self.full && !self.field() && !self.posed() => self.act(act, cx),
+            self.tried(|this| match act {
+                Act::Key(e) if !this.posed() => this.key(&e, window, cx),
+                Act::Cut(..) => this.act(act, cx),
+                Act::Undo => this.undo(),
+                Act::Adjust(held, sets) => this.obey(held, sets),
+                Act::Length(held, secs) => this.measured(held, secs, cx),
+                Act::Dye(held, i, dye) => this.infuse(held, i, dye),
+                Act::Face(held, name) => this.reface(held, name),
+                Act::Frame(what, n) => this.reframe(what, n),
+                act if !this.full && !this.field() && !this.posed() => this.act(act, cx),
                 _ => {}
-            }
+            });
         }
         self.later.extend(rest);
     }

@@ -14,7 +14,7 @@ use std::{
 
 pub struct Begin {
     pub name: String,
-    dir: PathBuf,
+    pub dir: PathBuf,
     folders: Vec<String>,
     note: String,
     soft: bool,
@@ -85,7 +85,7 @@ impl Origami {
         cx.notify();
     }
 
-    fn found(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn found(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(b) = &mut self.begin else { return };
         let name = b.name.trim().to_string();
         let path = b.dir.join(&name).join("edit.js");
