@@ -292,7 +292,7 @@ pub fn output(cmd: &mut Command) -> io::Result<Output> {
     weighed(cmd, None)
 }
 
-fn weighed(cmd: &mut Command, most: Option<u64>) -> io::Result<Output> {
+pub(crate) fn weighed(cmd: &mut Command, most: Option<u64>) -> io::Result<Output> {
     let mut child = start(cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()))?;
     let (seen, out, err) = (watch(child.id()), child.stdout.take(), child.stderr.take());
     let over = most.map(|most| heavy(child.id(), most));
