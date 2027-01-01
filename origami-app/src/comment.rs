@@ -1,7 +1,7 @@
 use crate::{
     Origami, crash,
     edit::pasted,
-    feel::{ENTER, enter, lit, press},
+    feel::{lit, press},
     keys::stamp,
     menu::place,
     scene::stroke,
@@ -407,7 +407,7 @@ impl Origami {
     }
 
     pub fn inbox(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let list = (self.menu == "comments").then(|| deferred(enter(self.thread(cx), "comments", ENTER, true)));
+        let list = (self.menu == "comments").then(|| deferred(self.unroll(self.thread(cx), "comments")));
         let open = self.comments.iter().filter(|c| c.state != State::Verified).count();
         let label = div()
             .flex()

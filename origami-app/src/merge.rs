@@ -77,8 +77,7 @@ impl Origami {
         let (lines, rifts) = merge(&base, &mine, &theirs);
         (self.clash, self.dirty, self.rifted) = (!rifts.is_empty(), lines != theirs || !rifts.is_empty(), rifts.len());
         if self.rifts.is_empty() && lines != mine {
-            self.past.push(mine.clone());
-            self.future.clear();
+            self.log(mine.clone());
         }
         (self.agreed, self.origin) = if rifts.is_empty() { (theirs, vec![]) } else { (base, mine) };
         (self.lines, self.rifts) = (lines, rifts);

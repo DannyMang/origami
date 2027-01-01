@@ -84,8 +84,14 @@ impl Origami {
         self.rack.scroll_to_item(0, ScrollStrategy::Top);
     }
 
+    fn modal(&self) -> bool {
+        !["", "comments"].contains(&self.menu) && !self.sifting() && self.take.is_none()
+    }
+
     pub fn typed(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.desk.is_none() && self.prefs.orphan(&e.keystroke) {
+        let held = e.keystroke.modifiers;
+        let chord = held.platform || held.control || e.keystroke.key == "escape";
+        if self.desk.is_none() && self.prefs.orphan(&e.keystroke) || self.modal() && !chord {
             cx.stop_propagation();
         } else if self.heard && self.field() && text(&e.keystroke) {
             self.struck = Some(e.keystroke.clone());
@@ -284,6 +290,7 @@ impl Origami {
                 if !mem::take(&mut self.away) || self.finding.is_none() {
                     self.finding = self.finding.take().xor(Some(String::new()));
                 }
+                self.menu = "";
                 self.aim();
             }
             (true, "0") => self.reset(),
@@ -387,7 +394,7 @@ impl Origami {
                     "s" | "S" => self.act(Act::Split, cx),
                     "home" | "end" | "up" | "down" | "j" | "k" | "l" if self.take.is_some() || self.comparing() => {}
                     "home" => self.seek(0.),
-                    "end" => self.jump(self.tl.duration),
+                    "end" => self.jump(self.long()),
                     "j" => self.seek(self.t - 1.),
                     "k" if self.player.is_some() => (self.player, self.rate) = (None, self.rate.min(1.)),
                     "l" if self.player.is_none() => self.play(),
@@ -438,7 +445,7 @@ impl Origami {
             "L" => self.seek(t + n),
             "w" | "b" => self.leap(k == "w", n as usize),
             "0" => self.seek(0.),
-            "$" | "G" => self.jump(self.tl.duration),
+            "$" | "G" => self.jump(self.long()),
             "g" | "m" | "'" | "z" => self.pending = k.chars().next(),
             "j" | "k" => {
                 let top = self.under().len().saturating_sub(1);
@@ -645,6 +652,109 @@ mod tests {
                 o.key(&KeyDownEvent { keystroke, is_held: false }, window, cx);
                 assert_eq!(o.menu, "", "{menu}");
             });
+        }
+    }
+
+    fn popup<'a>(cx: &'a mut gpui::TestAppContext, name: &str) -> (gpui::Entity<Origami>, &'a mut gpui::VisualTestContext) {
+        let path = crate::tests::scratch(name).join("edit.js");
+        std::fs::write(&path, LINKED).unwrap();
+        let (view, cx) = crate::tests::shown(cx, true, |o, cx| o.open(path, cx));
+        cx.simulate_resize(gpui::size(gpui::px(1512.), gpui::px(900.)));
+        crate::tests::settle(&view, cx);
+        (view, cx)
+    }
+
+    fn unfold(view: &gpui::Entity<Origami>, cx: &mut gpui::VisualTestContext, menu: &'static str) -> &'static str {
+        view.update(cx, |o, cx| {
+            (o.sel, o.unpicked, o.t, o.menu, o.cursor) = (Some(0), false, 1.5, menu, None);
+            (o.media.open, o.prefs.panel) = (menu == "views", true);
+            (o.motion, o.tie) = (["follow", "chip"].contains(&menu), Some((1, "opacity")));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        view.update(cx, |o, _| o.menu)
+    }
+
+    const LINKED: &str = "const a = text('a').for(2)\nconst b = text('b').for(2).at(3).opacity(a.opacity)\nstack(\n  a,\n  b,\n)";
+
+    // while a menu is open the letters and other plain keys do nothing, wherever the caret is, and act again once it is closed;
+    // a menu with a search field takes them itself, and the list of comments leaves them to the timeline
+    #[gpui::test]
+    fn open_menus_hold_the_keys(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = popup(cx, "menu-keys");
+        let state = |cx: &mut gpui::VisualTestContext| {
+            crate::tests::settle(&view, cx);
+            view.update(cx, |o, _| (o.lines.join("\n"), o.t, o.pen, o.menu, o.player.is_some()))
+        };
+        for menu in [
+            "clip",
+            "+",
+            "\u{22ef}",
+            "mic",
+            "projects",
+            "views",
+            "follow",
+            "chip",
+            "control-menu",
+        ] {
+            for caret in [None, Some((1, 2))] {
+                assert_eq!(unfold(&view, cx, menu), menu);
+                view.update(cx, |o, _| o.cursor = caret);
+                cx.simulate_keystrokes("a d j u s t r c space delete shift-backspace left enter");
+                assert_eq!(state(cx), (LINKED.into(), 1.5, false, menu, false), "{menu}");
+                cx.simulate_keystrokes("escape");
+                assert_eq!(state(cx), (LINKED.into(), 1.5, false, "", false), "{menu}");
+            }
+        }
+        for (menu, t) in [("comments", 0.5), ("", 0.5)] {
+            assert_eq!(unfold(&view, cx, menu), menu);
+            cx.simulate_keystrokes("j");
+            assert_eq!(state(cx).1, t);
+        }
+        view.update(cx, |o, _| (o.sel, o.t) = (Some(0), 1.));
+        cx.simulate_keystrokes("s");
+        assert_ne!(state(cx).0, LINKED);
+    }
+
+    // a menu that is no longer on screen, because its clip or link is gone or the window is too narrow for it, holds no keys
+    #[gpui::test]
+    fn hidden_menus_hold_no_keys(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = popup(cx, "menu-gone");
+        let unlinked = LINKED.replace(".opacity(a.opacity)", "");
+        let alone = LINKED.replace("  b,\n", "");
+        for (menu, left) in [("follow", Some(&alone)), ("chip", Some(&unlinked)), ("+", None)] {
+            for undone in [true, false] {
+                let write = |o: &mut Origami, src: &str| o.change(|o| o.lines = src.lines().map(String::from).collect());
+                view.update(cx, |o, _| {
+                    write(o, left.map_or(LINKED, |l| l));
+                    write(o, LINKED);
+                });
+                crate::tests::settle(&view, cx);
+                assert_eq!(unfold(&view, cx, menu), menu);
+                match left {
+                    None => cx.simulate_resize(gpui::size(gpui::px(700.), gpui::px(900.))),
+                    Some(_) if undone => cx.simulate_keystrokes("cmd-z"),
+                    Some(src) => view.update(cx, |o, _| std::fs::write(&o.script, src).unwrap()),
+                }
+                (0..3).for_each(|_| crate::tests::settle(&view, cx));
+                cx.simulate_keystrokes("left");
+                let seen = view.update(cx, |o, _| (o.menu, (o.t * 30.).round()));
+                assert_eq!(seen, ("", 44.), "{menu} {undone}");
+                cx.simulate_resize(gpui::size(gpui::px(1512.), gpui::px(900.)));
+            }
+        }
+    }
+
+    // cmd+f over an open menu closes it and the letters after it go to the search
+    #[gpui::test]
+    fn find_opens_over_a_menu(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = popup(cx, "menu-find");
+        for (menu, chord) in [("+", "cmd-f"), ("clip", "ctrl-f"), ("projects", "cmd-f")] {
+            view.update(cx, |o, _| o.finding = None);
+            assert_eq!(unfold(&view, cx, menu), menu);
+            cx.simulate_keystrokes(&format!("{chord} a s"));
+            let seen = view.update(cx, |o, _| (o.menu, o.finding.clone(), o.lines.join("\n")));
+            assert_eq!(seen, ("", Some("as".into()), LINKED.into()), "{menu}");
         }
     }
 

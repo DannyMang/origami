@@ -611,10 +611,10 @@ impl Origami {
             makes(word, c.kind) || word == "captions" && c.kind == Kind::Text
         };
         let optional = matches!(c.kind, Kind::Text | Kind::Rect | Kind::Path);
-        let at = self.root(c, page.text).filter(|_| optional);
+        let made = || trail(&page.code, self.root_in(c, page)?).filter(fits);
         Code {
             place: self.seats(c, page),
-            made: at.and_then(|at| trail(&page.code, at)).filter(fits),
+            made: optional.then(made).flatten(),
         }
     }
 
@@ -708,19 +708,19 @@ impl Origami {
         let bred = bred(page, &item, "pos");
         let live = [&c.pos.0, &c.pos.1].map(|v| v.as_ref().map(still));
         let spans = [0, 1].map(|n| own.as_ref().and_then(|own| arg(text, own.start - 1, own.end, n)));
-        let (odd, far) = (row.unplain(c), self.far(c, "pos"));
+        let (odd, far) = (|| row.unplain(c), || self.far(c, "pos"));
         let free = own.is_some() || bred || live == [None; 2] || c.kind == Kind::Text && live == [None, Some(0.84)];
         let args = match &own {
             Some(_) => spans.map(|s| s.map_or("null", |(a, b)| &text[a..b]).to_string()),
-            None if live.iter().flatten().any(|v| v.is_nan()) => return Err(odd),
+            None if live.iter().flatten().any(|v| v.is_nan()) => return Err(odd()),
             None => live.map(|v| v.map_or("null".into(), short)),
         };
         let now = match (args[n].parse::<f64>(), live[n]) {
             (Ok(v), Some(l)) if free && (v - l).abs() < 1e-3 => v,
-            (Ok(_), _) => return Err(far),
-            _ if args[n] != "null" || args[0].ends_with(".pos") => return Err(odd),
+            (Ok(_), _) => return Err(far()),
+            _ if args[n] != "null" || args[0].ends_with(".pos") => return Err(odd()),
             (_, None) => self.centre(c, row.attr()),
-            _ => return Err(far),
+            _ => return Err(far()),
         };
         let end = last(text, &item);
         Ok(Pose {
@@ -750,16 +750,16 @@ impl Origami {
             (None, Some((own, made))) if own.is_some() || row.look == Look::Fit => (own, made),
             (own, _) => (own, item),
         };
-        let (live, odd) = ((row.now)(c), row.unplain(c));
+        let (live, odd) = ((row.now)(c), || row.unplain(c));
         let was = match &own {
             Some(arg) if row.look != Look::Switch => {
                 let (a, b) = bare(text, arg.start, arg.end);
-                text[a..b].parse::<f64>().map_err(|_| odd.clone())?
+                text[a..b].parse::<f64>().map_err(|_| odd())?
             }
             _ => row.start(),
         };
         if live.is_nan() {
-            return Err(odd);
+            return Err(odd());
         }
         let mut site = Site {
             end: last(text, &item),
@@ -770,11 +770,11 @@ impl Origami {
             own,
             mutes,
         };
-        let far = self.far(c, row.call);
+        let far = || self.far(c, row.call);
         match row.look {
             Look::Switch if row.call == "mute" && live == 1. && site.own.is_none() => {
                 let silent = find(text, &item, "volume").is_some_and(|a| text[a].trim().parse() == Ok(0.));
-                site.now = if silent { 0. } else { return Err(far) };
+                site.now = if silent { 0. } else { return Err(far()) };
             }
             Look::Switch => {}
             Look::Plain | Look::Adds | Look::Turn => {
@@ -789,14 +789,14 @@ impl Origami {
                     _ => was.clamp(lo, hi),
                 };
                 if (seen - live).abs() > 1e-6 {
-                    return Err(far);
+                    return Err(far());
                 }
                 site.keep = bred || twice;
             }
             _ => {
                 let hidden = matches!(row.look, Look::Grow | Look::Clear) && live == 0.;
                 if (silent && site.mutes.is_empty() || hidden) && was != 0. {
-                    return Err(far);
+                    return Err(far());
                 }
                 site.times = if was == 0. || live == 0. { 1. } else { live / was };
                 site.now = if silent { 0. } else { site.was * site.times };
@@ -1130,8 +1130,7 @@ impl Origami {
         });
         self.base = self.lines.clone();
         if self.turning.is_some() {
-            self.past.push(self.lines.clone());
-            self.future.clear();
+            self.log(self.lines.clone());
         }
         Some(from)
     }
@@ -1605,9 +1604,7 @@ impl Origami {
         let items = items.track_scroll(self.rack.clone()).h(px(count.min(FACES) as f32 * 30.));
         let list = view::card().occlude().w(px(wide)).p(px(6.)).flex().flex_col().text_color(rgb(TEXT));
         let list = list.debug_selector(|| "faces".into()).child(find).child(items);
-        anchored()
-            .snap_to_window_with_margin(px(8.))
-            .child(enter(list, "face", ENTER, true))
+        anchored().snap_to_window_with_margin(px(8.)).child(self.unroll(list, "face"))
     }
 
     fn lettering(all: &[Clip]) -> Option<String> {
@@ -1850,7 +1847,7 @@ impl Origami {
         anchored()
             .anchor(Corner::BottomRight)
             .snap_to_window_with_margin(px(8.))
-            .child(enter(list, "control", ENTER, true))
+            .child(self.unroll(list, "control"))
     }
 
     pub fn hiding(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -1865,7 +1862,7 @@ impl Origami {
         let (w, h) = (f32::from(window.viewport_size().width), f32::from(window.viewport_size().height));
         let (x, y) = (f32::from(self.pin.x).min(w - 218.), f32::from(self.pin.y).min(h - 80.));
         let list = Self::list(items).w(px(210.)).left(px(x)).top(px(y)).bottom_auto();
-        Some(enter(list, "control-menu", ENTER, true))
+        Some(self.unroll(list, "control-menu"))
     }
 
     fn card(&self, n: usize, on: bool, cx: &Context<Self>) -> Stateful<Div> {
@@ -1950,7 +1947,7 @@ impl Origami {
             (name.to_string(), None, live, live.then(|| Box::new(turn) as _))
         });
         let side = group("side", side.collect(), Some(whole as usize), self.moved).debug_selector(|| "adjust-side".into());
-        let secs = self.tl.duration.round() as u64;
+        let secs = self.long().round() as u64;
         let (name, long) = match &all[..] {
             [] if !whole => Default::default(),
             [] => (label(&self.script).0, format!("{}:{:02}", secs / 60, secs % 60)),
@@ -3563,6 +3560,67 @@ mod tests {
         });
         rest(&view, cx);
         assert_eq!(said(&view, cx).0, src);
+    }
+
+    // muting music that goes on after the picture leaves the timeline as long as it was, and playback, the end key and the
+    // clock go there too; the length of the video that is exported still ends with the last thing seen or heard
+    #[gpui::test]
+    fn muting_keeps_the_length(cx: &mut TestAppContext) {
+        let src = "stack(\n  color(\"#111\").for(1),\n  sound(\"a.wav\"),\n)";
+        let (view, cx) = open(cx, "mute-length", src);
+        reset(&view, cx, src, &[1]);
+        let seen = |cx: &mut VisualTestContext| {
+            cx.simulate_keystrokes("end");
+            view.update(cx, |o, _| (o.span(), o.end(), o.t, o.tail()))
+        };
+        let was = seen(cx);
+        assert_eq!((was.0, was.3), (4., 4.));
+        view.update(cx, |o, _| o.dictate(o.holding(), vec![(n("mute"), Some(1.))]));
+        rest(&view, cx);
+        assert_eq!((seen(cx), said(&view, cx).0.contains(".mute()")), (was, true));
+        view.update_in(cx, |o, window, cx| {
+            assert_eq!((o.tl.duration, o.score().duration), (1., 4.));
+            o.t = 2.;
+            o.play();
+            o.tick(window, cx);
+            assert!(o.player.is_some() && o.t >= 2.);
+            o.player = None;
+        });
+    }
+
+    // words typed into a caption in the code and not saved yet leave it selected when a control changes it in the same read,
+    // whatever the words hold and however the script is laid out
+    #[gpui::test]
+    fn typed_words_keep_the_selection(cx: &mut TestAppContext) {
+        let one = "caption(\"caption\").for(3)";
+        let src = format!("stack(\n  color(\"#111\").for(4),\n  {one},\n)");
+        let (view, cx) = open(cx, "typed-words", &src);
+        for src in [
+            src.clone(),
+            format!("stack(color(\"#111\").for(4), {one})"),
+            format!("stack(\n  color(\"#111\").for(4),\n  stack(\n    {one},\n  ),\n)"),
+            format!("cat(\n  color(\"#111\").for(4),\n  {one},\n)"),
+        ] {
+            for words in ["wait for it", "wait (for) it, and/or [not]", "it's"] {
+                for slid in [false, true] {
+                    reset(&view, cx, &src, &[1]);
+                    view.update(cx, |o, _| {
+                        o.draft(|o| {
+                            let row = o.lines.iter().position(|l| l.contains("caption(")).unwrap();
+                            o.lines[row] = o.lines[row].replace("(\"caption\")", &format!("(\"{words}\")"));
+                        });
+                        (!slid).then(|| o.store());
+                    });
+                    if slid {
+                        drag(&view, cx, "adjust-size", &[0.1, 0.2]);
+                    }
+                    rest(&view, cx);
+                    let now = view.update(cx, |o, _| (o.opened().map(|c| c.src.clone()), o.unpicked));
+                    assert_eq!(now, (Some(words.into()), false), "{src} {slid} {}", said(&view, cx).0);
+                    assert_eq!(said(&view, cx).0.contains("size: "), slid);
+                }
+            }
+        }
     }
 
     // while the button is held the picture has no colour changes and the script, undo and the file stay as they are;

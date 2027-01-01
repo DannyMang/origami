@@ -171,12 +171,14 @@ fn found(path: &str, at: u32, text: &str, lined: bool, plain: &str) -> Option<Ty
     FILES.lock().unwrap().remove(path);
     let id = id(path, at);
     let (mut asked, had) = fonts
-        .pop(&id)
-        .map_or_else(|| ((' '..='~').collect(), false), |f| (f.1, f.0.1.is_some()));
+        .get(&id)
+        .map_or_else(|| ((' '..='~').chain(['\n']).collect(), false), |f| (f.1.clone(), f.0.1.is_some()));
+    drop(fonts);
     asked.extend(text.chars());
     let load = |p: &str, at| few(fs::read(p).ok()?, at, &asked, lined || had);
-    let font = id.and_then(|_| load(path, at)).or_else(|| load(plain, 0))?;
-    fonts.put(id, (font.clone(), asked, HashMap::new()));
+    let vetted = id.filter(|_| origami_lang::vet(path, at, asked.iter().collect(), lined || had));
+    let font = vetted.and_then(|_| load(path, at)).or_else(|| load(plain, 0))?;
+    FONTS.lock().unwrap().put(id, (font.clone(), asked, HashMap::new()));
     Some(font)
 }
 
@@ -350,6 +352,11 @@ fn laid(
             from = cut;
         }
         layout.append(&fonts, &TextStyle::with_user_data(&c.src[from..b], size as f32, f, from));
+    }
+    let all = layout.glyphs().iter();
+    if all.clone().map(|g| g.width as u64 * g.height as u64).sum::<u64>() > 1 << 28 {
+        let most = all.fold((0, 0), |m, g| (g.width.max(m.0), g.height.max(m.1)));
+        return (vec![], most.0, most.1);
     }
     let rows: Vec<(usize, usize)> = layout.lines().into_iter().flatten().map(|l| (l.glyph_start, l.glyph_end)).collect();
     let (mut pen, mut xs) = (0f32, vec![]);

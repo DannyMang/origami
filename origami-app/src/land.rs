@@ -119,8 +119,8 @@ impl Origami {
     }
 
     pub fn tail(&self) -> f64 {
-        let ended = (self.tl.duration - self.t) * self.fps() < 1.5;
-        if ended { self.tl.duration } else { self.t }
+        let ended = (self.long() - self.t) * self.fps() < 1.5;
+        if ended { self.long() } else { self.t }
     }
 
     pub fn insert(&mut self, paths: &[PathBuf], part: Part, cx: &mut Context<Self>) {

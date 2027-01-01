@@ -213,7 +213,7 @@ The Adjust tab beside Assets changes the outlined clip: the one you clicked, or 
 | Opacity | `opacity`, from 0 to 100 % |
 | In the frame: Fit, Fill | Fill makes a video or image cover the frame, with `scale`. Shown when its shape is not the project's |
 | Volume | `volume`, from 0 to 200 %. The line on the clip in the timeline sets the same value, and changing either one turns a muted clip on again |
-| Mute | `mute` |
+| Mute | `mute`. The clip keeps its place on the timeline. The exported video ends with the last clip that is seen or heard |
 | Speed | `speed`, from 0.25x to 4x with 1x in the middle |
 | Backwards | `reverse` |
 | Exposure, Contrast, Saturation, Temperature, Tint | the [colour](color.html) method of that name |

@@ -52,14 +52,14 @@ impl Origami {
 
     pub fn glide(&mut self, x: Pixels, window: &Window) {
         let part = ((f32::from(x) - Self::rail(window)) / RAIL).clamp(0., 1.);
-        self.seek(part as f64 * self.tl.duration);
+        self.seek(part as f64 * self.long());
     }
 
     pub fn bar(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
         if !self.scrubbing && self.stir.elapsed() > Duration::from_secs(2) {
             return None;
         }
-        let done = (self.t / self.tl.duration.max(1e-3)) as f32;
+        let done = (self.t / self.long().max(1e-3)) as f32;
         let button = |d: Stateful<Div>| d.w(px(24.)).px_0().justify_center().flex_none();
         let time = |t: f64| div().w(px(64.)).flex_none().flex().justify_center().child(stamp(t));
         let rail = div()
@@ -92,7 +92,7 @@ impl Origami {
             .child(button(self.tool(play, cx, |t, _, _| t.toggle())))
             .child(time(self.t))
             .child(rail)
-            .child(time(self.tl.duration))
+            .child(time(self.long()))
             .child(button(self.tool(corners(false), cx, |t, _, _| t.fullscreen())));
         let left = (f32::from(window.viewport_size().width) - WIDE) / 2.;
         Some(div().absolute().bottom(px(28.)).left(px(left)).child(bar))

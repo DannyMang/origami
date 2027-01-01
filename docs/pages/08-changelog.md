@@ -6,6 +6,7 @@ What changed in each version of Origami. The launch screen shows the version you
 
 ### Dec 30
 
+- A font file made to use up memory or time when it is drawn is replaced by the plain font. Before Origami draws with a font from outside the system folder, a separate process loads it, and is stopped at 512 MB or after 20 seconds.
 - The clip you click stays selected while you step through frames, play or move the playhead, so Delete, Adjust and the other clip commands keep working on it. Esc or a click on an empty part of the timeline lets it go. Before, moving the playhead away from it dropped the selection, and Delete could remove the next clip. `s` still cuts at the playhead, also when that is in another clip. See [Cut, copy and split clips](editor.html#cut-copy-and-split-clips).
 - cmd+a selects every clip while you are not typing in the code or a field, and cmd+t dissolves every cut between the selected clips in one step. A cut that cannot be dissolved is skipped, and the status bar says how many. See [Dissolve two clips](editor.html#dissolve-two-clips).
 - The player of a video or sound in Assets can mark a part of the file: press i and o, or drag the ends of the bar, and Enter, Add this part or dragging the picture puts only that part on the timeline. While the player is open, space, the arrows and Enter act on it. Before, they acted on the timeline, and a file could only be added whole. See [Assets](editor.html#assets).
@@ -56,6 +57,10 @@ What changed in each version of Origami. The launch screen shows the version you
 - A clip that cannot go to the track it is dragged to says why in the status bar.
 - A dropped file, a paste, a new title, caption or drawn shape and a voiceover no longer break a script whose lines are indented, that has several statements on one line, or that ends in a function. Before, `stack(` could be written in front of a `const`, and the script stopped with a `SyntaxError`. When a script has no safe place for the new clip, it stays as it was and the status bar says so.
 - The bar with keep mine and use disk says that your code differs from the file on disk. Before, it said that the file had changed while you were editing, also after a crash or force quit when nothing had touched it.
+- A caption or text stays selected when its words are changed in the code, whatever they are, also when a control in Adjust is dragged before the script is saved. Before, Adjust could jump to Project.
+- A clip keeps its track when the gap before it is closed or when it is dragged along that track. Before, it could jump back to a track it had been on earlier.
+- Muting music that goes on after the picture no longer makes the timeline shorter. The exported video still ends with the last clip that is seen or heard.
+- While a menu is open, letters and other plain keys do nothing in the project. Before, they moved the playhead or cut a clip behind the menu. Esc closes the menu.
 
 ### Dec 29
 
@@ -63,7 +68,7 @@ What changed in each version of Origami. The launch screen shows the version you
 - The dot of a fade sits where the fade ends, or where a fade out begins, and dragging it by a second changes the fade by a second. Before, it sat halfway along the curve and the fade changed twice as fast as the drag.
 - A new Adjust tab beside Assets changes a clip with sliders and buttons: Fit or Fill, volume, mute, speed, backwards and five colour values. With several clips selected it changes all of them, and its Project side sets the project's shape, size and frames per second. See [Adjust](editor.html#adjust).
 - The controls in the Adjust tab can be chosen. "+ Add control" adds Blur, Vibrance, Highlights, Shadows, Whites, Blacks or Faded film, and a right-click on a control hides it or restores the first set. The choice is kept for all projects and never changes a script. See [Choose the controls](editor.html#choose-the-controls).
-- A muted sound stays on the timeline, so it can be selected and turned on again. Its waveform is flat, and it still does not make the video longer. Before, it disappeared from the timeline.
+- A muted sound stays on the timeline, so it can be selected and turned on again. Its waveform is flat, and it still does not make the exported video longer. Before, it disappeared from the timeline.
 - A selected text, caption, image, video or shape can be resized by its corners in the picture. The opposite corner stays in place. Text changes its `size` and stays sharp, everything else changes its `scale`. See [Resize by a corner](motion.html#resize-by-a-corner).
 - A shape that grows from its middle still does after it is dragged in the picture. Before, the first drag made it grow from its top left corner.
 - Files can be added without a mouse: Tab goes to Assets, the arrows pick a file and Enter puts it at the playhead. Pressing Enter for several files lines them up. See [Assets](editor.html#assets).

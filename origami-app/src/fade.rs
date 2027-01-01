@@ -198,7 +198,7 @@ impl Origami {
             let grab = cx.listener(move |this, e: &MouseDownEvent, window, cx| {
                 if this.mouse {
                     this.drag = Some((Grab::Fade(out, e.position.y, now), d.clone(), this.at(e.position.x, window), 0.));
-                    (this.base, this.held) = (this.lines.clone(), Some(this.tl.duration));
+                    (this.base, this.held) = (this.lines.clone(), Some(this.long()));
                 }
                 cx.stop_propagation();
             });

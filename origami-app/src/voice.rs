@@ -2,7 +2,6 @@ use crate::{
     Origami,
     clip::{short, split},
     edit::links,
-    feel::{ENTER, enter},
     knob::close,
     pulse,
     tune::blank,
@@ -339,7 +338,7 @@ impl Origami {
             cx,
             move |t, _, _| open(t),
         )
-        .children((self.menu == "mic").then(|| deferred(enter(Self::list(items).left_0(), "mic", ENTER, true))))
+        .children((self.menu == "mic").then(|| deferred(self.unroll(Self::list(items).left_0(), "mic"))))
     }
 
     pub fn growing(&self) -> Option<Div> {

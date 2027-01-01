@@ -1,7 +1,7 @@
 use crate::detach::{base, owner};
 use origami_lang::{Clip, Kind, Val};
 use std::{
-    collections::{HashMap, HashSet, hash_map::DefaultHasher},
+    collections::{BTreeMap, HashMap, HashSet, hash_map::DefaultHasher},
     hash::{Hash, Hasher},
 };
 
@@ -15,6 +15,9 @@ pub type Lanes<'a> = Vec<Vec<(&'a Clip, bool)>>;
 pub struct Tracks {
     last: Vec<(Mark, Seat)>,
     seen: HashMap<u64, Vec<Seat>>,
+    steps: BTreeMap<usize, (u64, Vec<Seat>)>,
+    pub back: Option<usize>,
+    pub own: Option<usize>,
     rev: Option<usize>,
     aims: Vec<(Mark, usize)>,
     held: Vec<(Mark, usize)>,
@@ -150,7 +153,9 @@ fn seat(rows: &mut Rows, c: &Clip, want: usize, frame: f64, how: How) -> usize {
 
 impl Tracks {
     fn wants(&self, new: &[Mark]) -> Vec<(u8, Seat)> {
-        if let Some(seats) = self.seen.get(&hash(new)) {
+        let (now, back) = (hash(new), self.back.and_then(|s| self.steps.get(&s)));
+        let known = back.filter(|s| s.0 == now).map(|s| &s.1).or_else(|| self.seen.get(&now));
+        if let Some(seats) = known.filter(|_| self.own.is_none()) {
             return seats.iter().map(|s| (0, *s)).collect();
         }
         let (mut a, mut b): (Vec<usize>, Vec<usize>) = ((0..new.len()).collect(), (0..self.last.len()).collect());
@@ -200,6 +205,10 @@ impl Tracks {
         if to.is_some() || !self.aims.is_empty() {
             (self.aims, self.rev) = (to.map(|(c, lane)| (mark(c), lane)).into_iter().collect(), None);
         }
+    }
+
+    pub fn fork(&mut self, step: usize) {
+        self.steps.split_off(&step);
     }
 
     pub fn aimed_at(&self) -> Option<usize> {
@@ -281,7 +290,7 @@ impl Tracks {
         (marks.into_iter().zip(wants.into_iter().map(|w| w.1)).collect(), rows)
     }
 
-    pub fn keep(&mut self, clips: &[Clip], fps: f64, rev: usize) {
+    pub fn keep(&mut self, clips: &[Clip], fps: f64, rev: usize, step: Option<usize>) {
         if self.rev == Some(rev) {
             return;
         }
@@ -289,12 +298,22 @@ impl Tracks {
         if self.seen.len() > 200 {
             self.seen.clear();
         }
-        let (marks, seats): (Vec<Mark>, _) = self.last.iter().copied().unzip();
+        let (marks, seats): (Vec<Mark>, Vec<Seat>) = self.last.iter().copied().unzip();
         if marks.iter().any(|m| self.aimed(m).is_some()) {
             self.aims.clear();
             self.held.clear();
         }
-        self.seen.insert(hash(marks), seats);
+        let now = hash(marks);
+        self.own = self.own.filter(|r| *r == rev);
+        if let Some(step) = step {
+            self.back = None;
+            self.steps.insert(step, (now, seats.clone()));
+            if self.steps.len() > 200 {
+                let (first, last) = (*self.steps.keys().next().unwrap(), *self.steps.keys().last().unwrap());
+                self.steps.remove(if step - first < last - step { &last } else { &first });
+            }
+        }
+        self.seen.insert(now, seats);
     }
 
     pub fn lay<'a>(&self, clips: &'a [Clip], linked: &'a [Clip], ghosts: impl Iterator<Item = &'a Clip>, fps: f64) -> [Lanes<'a>; 2] {
@@ -576,7 +595,7 @@ mod tests {
             };
             let (was, now) = (made(1.), made(0.8));
             let mut tracks = super::Tracks::default();
-            tracks.keep(&was, 30., 1);
+            tracks.keep(&was, 30., 1, None);
             let at = tests::spent();
             assert_eq!(tracks.lay(&now, &[], [].iter(), 30.)[0].len(), 1);
             tests::spent() - at
@@ -660,7 +679,7 @@ mod tests {
             let src = items.iter().map(item).collect::<Vec<_>>().join(", ");
             std::fs::write(&path, format!("stack({src})")).unwrap();
             let clips = origami_lang::eval(&path, false, origami_engine::footprint).unwrap().clips;
-            tracks.keep(&clips, 30., rev);
+            tracks.keep(&clips, 30., rev, None);
             let [lanes, _] = tracks.lay(&clips, &[], [].iter(), 30.);
             let names = |l: &Vec<(&origami_lang::Clip, bool)>| l.iter().map(|c| c.0.label.clone()).collect::<String>();
             lanes.iter().map(names).collect::<Vec<_>>()

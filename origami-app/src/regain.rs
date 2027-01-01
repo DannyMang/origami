@@ -1,15 +1,33 @@
-use crate::{clip::plain, shelf::diff};
+use crate::{clip::plain, shelf::diff, tune::blank};
 use origami_lang::Clip;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub struct Page<'a> {
     pub lines: &'a [String],
     pub clips: &'a [Clip],
 }
 
-fn tweaked(a: &str, b: &str) -> bool {
-    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
-    let head = a.iter().zip(&b).take_while(|(a, b)| a == b).count();
+fn parts(line: &str) -> [Vec<u8>; 2] {
+    let (line, mut said) = (plain(line), false);
+    let (code, mut parts) = (blank(line), [vec![], vec![]]);
+    for (l, c) in line.bytes().zip(code.bytes()) {
+        let quote = b"\"'`".contains(&c);
+        said ^= quote;
+        parts[(said && !quote) as usize].push(l);
+        if quote && !said {
+            parts[1].push(0);
+        }
+    }
+    parts
+}
+
+fn bare(line: &str) -> Vec<u8> {
+    let [code, _] = parts(line);
+    code
+}
+
+fn tweaked(a: &[u8], b: &[u8]) -> bool {
+    let head = a.iter().zip(b).take_while(|(a, b)| a == b).count();
     let tail = a[head..]
         .iter()
         .rev()
@@ -17,8 +35,8 @@ fn tweaked(a: &str, b: &str) -> bool {
         .take_while(|(a, b)| a == b)
         .count();
     let (a, b) = (&a[head..a.len() - tail], &b[head..b.len() - tail]);
-    let any = |set: &str| a.iter().chain(b).any(|c| set.contains(*c));
-    !any("/") && (a.is_empty() || b.is_empty() || !any("()[]{},"))
+    let any = |set: &[u8]| a.iter().chain(b).any(|c| set.contains(c));
+    !any(b"/") && (a.is_empty() || b.is_empty() || !any(b"()[]{},"))
 }
 
 pub fn rows(old: &[String], new: &[String]) -> Vec<Option<usize>> {
@@ -46,15 +64,47 @@ pub fn rows(old: &[String], new: &[String]) -> Vec<Option<usize>> {
         }
     }
     let lone = gaps.values().map(|g| g[0].len().max(g[1].len())).sum::<usize>() == 1;
+    let mut said: HashMap<Vec<u8>, [Vec<(usize, usize)>; 2]> = HashMap::new();
+    let mut told: HashMap<usize, Vec<Vec<u8>>> = HashMap::new();
+    for (gap, sides) in &gaps {
+        for (side, lines) in [&a, &b].into_iter().enumerate() {
+            for i in &sides[side] {
+                let [_, words] = parts(lines[*i]);
+                if words.iter().any(|c| *c != 0) {
+                    told.entry(*gap).or_default().push(words.clone());
+                    said.entry(words).or_default()[side].push((*gap, *i));
+                }
+            }
+        }
+    }
+    let uneven = said.iter().filter(|(_, [from, on])| from.len() != on.len());
+    let mut odd: Vec<Vec<u8>> = uneven.map(|(words, _)| words.clone()).collect();
+    while let Some(words) = odd.pop() {
+        for (gap, _) in said.remove(&words).into_iter().flatten().flatten() {
+            odd.extend(told.remove(&gap).unwrap_or_default());
+        }
+    }
+    let mut done = HashSet::new();
+    for all in said.values() {
+        if let ([(from, i)], [(on, j)]) = (&all[0][..], &all[1][..]) {
+            to[*i] = Some(*j).filter(|_| lone || from == on && tweaked(&bare(a[*i]), &bare(b[*j])));
+            done.extend([(0, *i), (1, *j)]);
+        }
+    }
+    for (side, lines) in gaps.values_mut().flat_map(|g| g.iter_mut().enumerate()) {
+        lines.retain(|l| !done.contains(&(side, *l)));
+    }
     for [from, on] in gaps.values().filter(|g| g[0].len() * g[1].len() < 1 << 16) {
-        if from.len() == on.len() && from.iter().zip(on).all(|(i, j)| tweaked(a[*i], b[*j])) {
+        let same = |(i, j): (&usize, &usize)| tweaked(a[*i].as_bytes(), b[*j].as_bytes());
+        let [was, now] = [(from, &a), (on, &b)].map(|(all, l)| all.iter().map(|i| bare(l[*i])).collect::<Vec<_>>());
+        if from.len() == on.len() && from.iter().zip(on).all(same) {
             from.iter().zip(on).for_each(|(i, j)| to[*i] = Some(*j));
             continue;
         }
-        for i in from {
-            let mut fits = on.iter().filter(|j| lone || tweaked(a[*i], b[**j]));
-            if let (Some(j), None) = (fits.next(), fits.next())
-                && from.iter().filter(|i| lone || tweaked(a[**i], b[*j])).count() == 1
+        for (i, a) in from.iter().zip(&was) {
+            let mut fits = on.iter().zip(&now).filter(|(_, b)| lone || tweaked(a, b));
+            if let (Some((j, b)), None) = (fits.next(), fits.next())
+                && was.iter().filter(|a| lone || tweaked(a, b)).count() == 1
             {
                 to[*i] = Some(*j);
             }
@@ -70,7 +120,7 @@ pub fn steady(old: &Page, new: &Page, rows: &[Option<usize>]) -> bool {
     let whole = (0..a.len()).all(|i| rows[i].is_some() || more(&a[i]))
         && (0..b.len()).all(|j| more(&b[j]) || kept.iter().any(|k| k.1 == j))
         && kept.windows(2).all(|k| k[0].1 < k[1].1)
-        && kept.iter().all(|(i, j)| tweaked(plain(&a[*i]), plain(&b[*j])));
+        && kept.iter().all(|(i, j)| tweaked(&bare(&a[*i]), &bare(&b[*j])));
     let home = |(o, n): (&Clip, &Clip)| {
         let to = (o.home as usize).checked_sub(1).and_then(|i| rows.get(i).copied().flatten());
         o.kind == n.kind && to.is_some_and(|j| j + 1 == n.home as usize)
@@ -124,7 +174,7 @@ pub fn regain(old: &Page, new: &Page, rows: &[Option<usize>], z: u32) -> Option<
     let on = |c: &&Clip| c.kind == was.kind && row(c.home) == Some(home);
     let news: Vec<&Clip> = new.clips.iter().filter(on).collect();
     if let ([_], [one]) = (&olds[..], &news[..]) {
-        let edited = own || one.name() == was.name() || tweaked(plain(&old.lines[row(was.home)?]), plain(&new.lines[home]));
+        let edited = own || one.name() == was.name() || tweaked(&bare(&old.lines[row(was.home)?]), &bare(&new.lines[home]));
         return edited.then_some(one.z);
     }
     let line = to(was.line)?;
@@ -209,6 +259,56 @@ mod tests {
             }
         }
         assert!(kept * 10 > all * 8, "{kept} of {all}");
+    }
+
+    // two captions in a row that swap their words are followed by the words; with a line between them, or when the words
+    // changed as well, neither is taken for the other
+    #[test]
+    fn swapped_words_are_followed() {
+        let script = scratch("regain-swap").join("edit.js");
+        std::fs::write(&script, "").unwrap();
+        let read = |first: &str, between: &str, second: &str| {
+            let src =
+                format!("stack(\n  caption(\"{first}\").for(1),\n{between}  caption(\"{second}\").for(1).at(1),\n  rect(9, 9).for(2),\n)");
+            let tl = origami_lang::peek(&script, &src, origami_engine::footprint).unwrap();
+            (src.lines().map(String::from).collect::<Vec<_>>(), tl)
+        };
+        let far = "  color(\"#111\").for(2),\n";
+        for (a, b) in [("it (is) a", "b, or"), ("one", "two")] {
+            let got = found(&read(a, "", b), &read(b, "", a));
+            assert_eq!((got[0], got[1]), (Some(1), Some(0)), "{a}");
+            let got = found(&read(a, far, b), &read(b, far, a));
+            assert_eq!((got[0], got[2]), (None, None), "{a}");
+        }
+        let got = found(&read("it (is) a", "", "b, or"), &read("b, or (so)", "", "it [is] a, b"));
+        assert_eq!((got[0], got[1]), (None, None));
+    }
+
+    // two shapes or captions that are all given new colours or words in one read keep their places, also when one now has what
+    // the other had, and also when other lines swap theirs in the same read
+    #[test]
+    fn handed_on_words_keep_their_places() {
+        let script = scratch("regain-shift").join("edit.js");
+        std::fs::write(&script, "").unwrap();
+        let rect = |c: &str| format!("rect(9, 9, {{ color: \"{c}\" }}).for(2)");
+        let caption = |c: &str| format!("caption(\"{c}\").for(1)");
+        let read = |rows: &[String]| {
+            let rows: Vec<String> = rows.iter().enumerate().map(|(i, r)| format!("  {r}.at({i}),")).collect();
+            let src = format!("stack(\n{}\n)", rows.join("\n"));
+            let tl = origami_lang::peek(&script, &src, origami_engine::footprint).unwrap();
+            (src.lines().map(String::from).collect::<Vec<_>>(), tl)
+        };
+        let still = "color(\"#111\").for(3)".to_string();
+        for [a, b, c] in [["#f00", "#00f", "#0f0"].map(rect), ["a", "b", "c"].map(caption)] {
+            let got = found(&read(&[a.clone(), b.clone()]), &read(&[b.clone(), c.clone()]));
+            assert_eq!(got, [Some(0), Some(1)], "{a}");
+            let got = found(&read(&[a.clone(), still.clone(), b.clone()]), &read(&[b.clone(), still.clone(), c]));
+            assert_eq!(got, [Some(0), Some(1), Some(2)], "{a}");
+            let (x, y) = (caption("x"), caption("y"));
+            let old = read(&[a.clone(), b.clone(), still.clone(), x]);
+            let got = found(&old, &read(&[b, a.clone(), still.clone(), y]));
+            assert_eq!(got, [Some(1), Some(0), Some(2), Some(3)], "{a}");
+        }
     }
 
     // a clip picked beside its look-alike is the one delete takes after its move is undone, after its own code is typed over,

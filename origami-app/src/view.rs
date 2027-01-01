@@ -411,6 +411,11 @@ impl Origami {
             .children(self.dots(c, wide, &ring, cx))
     }
 
+    pub fn unroll(&self, list: Div, id: &'static str) -> AnyElement {
+        self.aired.set(id);
+        enter(list, id, ENTER, true)
+    }
+
     pub fn lull(&mut self) {
         self.caret = self.anchor.or(self.cursor);
         (self.cursor, self.anchor) = (None, None);
@@ -491,10 +496,10 @@ impl Origami {
         };
         self.tool(label, cx, move |t, _, _| t.menu = if t.shut == label { "" } else { label })
             .id(label)
-            .children((self.menu == label).then(|| deferred(enter(list(), label, ENTER, true))))
+            .children((self.menu == label).then(|| deferred(self.unroll(list(), label))))
     }
 
-    fn tools(&self, tl: &Timeline, wide: f32, window: &Window, cx: &mut Context<Self>) -> Div {
+    fn tools(&self, wide: f32, window: &Window, cx: &mut Context<Self>) -> Div {
         let pace = match self.rate {
             0.5 => "0.5x",
             2. => "2x",
@@ -569,7 +574,7 @@ impl Origami {
                 .child(self.menu("+", add, window, cx))
         });
         let clock = (wide >= 900.).then(|| {
-            self.tool(format!("{} / {}", self.timecode(), stamp(tl.duration)), cx, |t, _, cx| {
+            self.tool(format!("{} / {}", self.timecode(), stamp(self.long())), cx, |t, _, cx| {
                 let s = ((t.t * t.fps()).round() / t.fps() * 1000. + 1e-6).floor() / 1000.;
                 cx.write_to_clipboard(ClipboardItem::new_string(s.to_string()));
                 t.note = format!("copied {s}");
@@ -822,7 +827,7 @@ impl Origami {
             .bg(rgb(PANEL))
             .border_t_1()
             .border_color(rgb(BORDER))
-            .child(self.tools(tl, wide, window, cx))
+            .child(self.tools(wide, window, cx))
             .child(
                 div()
                     .flex()
@@ -1872,6 +1877,12 @@ impl Render for Origami {
         .children(self.dialog(cx))
         .children(self.starter(cx))
         .children(self.doubter(cx))
+        .map(|root| {
+            if self.aired.take() != self.menu {
+                self.menu = "";
+            }
+            root
+        })
     }
 }
 

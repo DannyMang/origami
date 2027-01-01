@@ -34,7 +34,7 @@ impl Origami {
     }
 
     pub fn opening(&self) -> f64 {
-        let (long, secs) = (self.tl.duration, self.prefs.text);
+        let (long, secs) = (self.long(), self.prefs.text);
         match (long - self.t) * self.fps() > 1.5 + 1e-6 {
             true => self.t,
             false => (long - secs).clamp(0., self.t),

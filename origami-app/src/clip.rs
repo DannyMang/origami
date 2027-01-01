@@ -1,7 +1,6 @@
 use crate::{
     Origami,
     carry::packed,
-    feel::{ENTER, enter},
     fold::depth,
     keys::{secs, stamp},
     later::Act,
@@ -745,7 +744,7 @@ impl Origami {
         let (w, h) = (f32::from(window.viewport_size().width), f32::from(window.viewport_size().height));
         let (x, y) = (f32::from(self.pin.x).min(w - 228.), f32::from(self.pin.y));
         let list = Self::list(items).w(px(220.)).left(px(x)).bottom(px(h - y));
-        Some(enter(list, "clip", ENTER, true))
+        Some(self.unroll(list, "clip"))
     }
 }
 

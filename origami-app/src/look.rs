@@ -238,7 +238,7 @@ fn seen(c: &Clip) -> bool {
 impl Origami {
     pub fn homes(&self, c: &Clip, page: &Page) -> Result<Homes, String> {
         let seats = self.seats(c, page);
-        if let Some((maker, calls)) = self.made(c, page.text, &page.code).filter(|_| self.sure() == usize::MAX) {
+        if let Some((maker, calls)) = self.made_in(c, page).filter(|_| self.sure() == usize::MAX) {
             let ways = self.ways(&page.code, maker);
             let path = self.route(c, page.text, calls, &ways, "change");
             if let Ok(path) = path
@@ -340,7 +340,9 @@ impl Origami {
         let text = self.lines.join("\n");
         let page = Page::new(&text);
         let (mut gone, mut on, mut why) = (vec![], vec![], None);
-        let names: Vec<String> = tones(&Grade::default()).keys().cloned().chain(EFFECTS.map(String::from)).collect();
+        let known = tones(&Grade::default());
+        let names = known.keys().map(String::as_str).chain(EFFECTS);
+        let names: Vec<&str> = names.filter(|name| text.contains(&format!(".{name}("))).collect();
         for c in &all {
             let (homes, shared) = match self.homes(c, &page) {
                 Ok(homes) => homes,
