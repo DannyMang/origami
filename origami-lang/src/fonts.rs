@@ -23,6 +23,12 @@ pub fn bare(name: &str) -> bool {
     !name.contains('/') && Path::new(name).extension().is_none()
 }
 
+pub fn kind(path: &Path) -> Option<usize> {
+    KINDS
+        .iter()
+        .position(|k| path.extension().is_some_and(|e| e.eq_ignore_ascii_case(k)))
+}
+
 fn installed() -> impl Iterator<Item = PathBuf> {
     let home = PathBuf::from(env::var("HOME").unwrap_or_default()).join("Library/Fonts");
     let system = ["/System/Library/Fonts", "/System/Library/Fonts/Supplemental", "/Library/Fonts"].map(PathBuf::from);
@@ -107,7 +113,6 @@ fn known() -> Arc<Known> {
 }
 
 fn gather<'a>(places: impl Iterator<Item = &'a Path>) -> Known {
-    let kind = |p: &Path| KINDS.iter().position(|k| p.extension().is_some_and(|e| e.eq_ignore_ascii_case(k)));
     let mut files: Vec<_> = places
         .enumerate()
         .flat_map(|(n, dir)| inside(dir).map(move |p| (n, p)))

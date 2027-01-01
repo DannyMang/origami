@@ -2,6 +2,7 @@ use crate::{
     Origami,
     clip::{Spot, between, cut, short},
     keys::secs,
+    several::{mark, same},
     site::{amend, args, blank, chain, lists, outer},
     tracks::{bars, pictured},
 };
@@ -13,6 +14,7 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     mem,
     path::Path,
+    sync::Arc,
 };
 
 const NEAR: f64 = 1e-4;
@@ -92,6 +94,7 @@ fn shut(
     gone: &HashSet<u32>,
     goals: &Goals,
     trim: Option<Cut>,
+    current: bool,
 ) -> Result<String, String> {
     let read = |src: &str| {
         let tl = peek(script, src, footprint).map_err(|e| format!("nothing changed, the script would stop: {e}"))?;
@@ -99,9 +102,11 @@ fn shut(
     };
     let near = |a: f64, b: f64| (a - b).abs() < NEAR;
     let old: Vec<f64> = clips.iter().map(|c| between(c).start).collect();
-    let seen = read(was)?;
-    if seen.len() != old.len() || !seen.iter().zip(&old).all(|(a, b)| near(a.0, *b)) {
-        return Err("the timeline is still behind the code, nothing changed: save it and try again".into());
+    if !current {
+        let seen = read(was)?;
+        if seen.len() != old.len() || !seen.iter().zip(&old).all(|(a, b)| near(a.0, *b)) {
+            return Err("the timeline is still behind the code, nothing changed: save it and try again".into());
+        }
     }
     let (kept, starts): (Vec<&Clip>, Vec<f64>) = clips.iter().zip(old).filter(|(c, _)| !gone.contains(&c.z)).unzip();
     let says = |c: &Clip, why: &str| format!("{} on line {} {why}, so nothing changed", c.name(), c.line);
@@ -323,8 +328,15 @@ impl Origami {
         if held.is_some() {
             (self.sel, self.unpicked) = (None, true);
         }
+        let told = (Arc::as_ptr(&self.tl) as usize, mark(&self.lines));
+        let unsure = ["model", "random", "Date", "catch"].iter().any(|w| old.contains(w));
+        let seen = self.read.as_ref().filter(|r| (r.0, r.1) == told && !unsure);
+        let seen = seen.map(|r| r.2.clone());
         let (work, sel) = (
-            async move { shut(&script, (&old, new), &clips.clips, &gone, &goals, cut) },
+            async move {
+                let current = seen.is_some_and(|s| same(&clips, &s)) && clips.found(&script);
+                shut(&script, (&old, new), &clips.clips, &gone, &goals, cut, current)
+            },
             self.sel,
         );
         self.checks += 1;
@@ -802,7 +814,15 @@ mod tests {
         let check = |was: &str, new: &str, len: f64| {
             let clips = origami_lang::peek(&script, was, origami_engine::footprint).unwrap().clips;
             let cut = Some((clips[0].z, len, 0.));
-            super::shut(&script, (was, new.into()), &clips, &Default::default(), &Default::default(), cut)
+            super::shut(
+                &script,
+                (was, new.into()),
+                &clips,
+                &Default::default(),
+                &Default::default(),
+                cut,
+                false,
+            )
         };
         let twice = "const a = text('a').for(2)\nstack(a, a.at(2))";
         let odd = |got: Result<String, String>| got.unwrap_err().contains("cannot be trimmed here");
@@ -813,5 +833,169 @@ mod tests {
         let beside = "stack(text('a').for(4), text('b'))";
         let new = beside.replace("for(4)", "for(1)");
         assert_eq!(check(beside, &new, 1.), Ok(new));
+    }
+
+    // the old code is read again only when the timeline may not come from it
+    #[test]
+    fn reads_the_old_code_only_in_doubt() {
+        let script = scratch("ripple-doubt").join("edit.js");
+        std::fs::write(&script, "").unwrap();
+        let new = "stack(text('a').for(1))";
+        let clips = origami_lang::peek(&script, new, origami_engine::footprint).unwrap().clips;
+        let close = |was: &str, current| {
+            let none = (&Default::default(), &Default::default());
+            super::shut(&script, (was, new.into()), &clips, none.0, none.1, None, current)
+        };
+        assert!(
+            close("stack(text('a').for(1).at(3))", false)
+                .unwrap_err()
+                .contains("still behind the code")
+        );
+        assert!(close("stop(", false).is_err());
+        assert_eq!(close("stop(", true), Ok(new.into()));
+    }
+
+    // when a film is replaced by a longer one, a gap is not closed by the old lengths: not before the script is read
+    // again, and not when typing that was taken back kept it from being read
+    #[gpui::test]
+    fn a_replaced_film_closes_no_gap(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, "replaced");
+        let src = "cat(video('v.mp4'), text('b').for(1), text('c').for(1))";
+        for typed in [false, true] {
+            let film = |cx: &mut VisualTestContext, long: u32| {
+                let path = view.update(cx, |o, _| o.script.with_file_name("v.mp4"));
+                film(&path, &format!("color=red:s=64x36:r=30:d={long}"), &[]);
+            };
+            film(cx, 4);
+            write(&view, cx, &format!("{src} "));
+            write(&view, cx, src);
+            if typed {
+                view.update(cx, |o, _| o.draft(|o| o.lines.push("// more".into())));
+                settle(&view, cx);
+                film(cx, 7);
+                settle(&view, cx);
+                view.update(cx, |o, _| o.undo());
+                settle(&view, cx);
+            } else {
+                film(cx, 7);
+            }
+            view.update(cx, |o, cx| {
+                o.note.clear();
+                (o.sel, o.many) = (Some(1), vec![1]);
+                o.excise(cx);
+            });
+            cx.run_until_parked();
+            let (text, note) = view.update(cx, |o, _| (o.lines.join("\n"), o.note.clone()));
+            assert_eq!(text, src, "{typed}");
+            assert!(note.contains("still behind the code"), "{typed}: {note}");
+        }
+    }
+
+    // a film named without its extension may turn into another file, so the script is read again before a gap is closed
+    #[gpui::test]
+    fn short_names_are_read_again(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, "short-names");
+        let dir = view.update(cx, |o, _| o.script.parent().unwrap().to_path_buf());
+        film(&dir.join("long.mp4"), "color=red:s=64x36:r=30:d=7", &[]);
+        for films in ["video('v')", "video('v.mp4').for(1), video('v')"] {
+            let src = format!("cat({films}, text('b').for(1), text('c').for(1))");
+            write(&view, cx, &format!("{src} "));
+            write(&view, cx, &src);
+            std::fs::copy(dir.join("long.mp4"), dir.join("v")).unwrap();
+            view.update(cx, |o, cx| {
+                let b = o.tl.clips.iter().find(|c| c.src == "b").unwrap().z;
+                (o.sel, o.many) = (Some(b), vec![b]);
+                o.excise(cx);
+            });
+            cx.run_until_parked();
+            let (text, note) = view.update(cx, |o, _| (o.lines.join("\n"), o.note.clone()));
+            assert_eq!(text, src);
+            assert!(note.contains("still behind the code"), "{films}: {note}");
+            std::fs::remove_file(dir.join("v")).unwrap();
+        }
+    }
+
+    // a script that goes on without a missing file is read again before a gap is closed, as the file may have come since
+    #[gpui::test]
+    fn caught_files_are_looked_for_again(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, "caught");
+        let src = "let a\ntry { a = video('late.mp4') } catch { a = color('#111').for(4) }\ncat(a, text('b').for(1), text('c').for(1))";
+        write(&view, cx, &format!("{src} "));
+        write(&view, cx, src);
+        let late = view.update(cx, |o, _| o.script.with_file_name("late.mp4"));
+        film(&late, "color=red:s=64x36:r=30:d=7", &[]);
+        view.update(cx, |o, cx| {
+            (o.sel, o.many) = (Some(1), vec![1]);
+            o.excise(cx);
+        });
+        cx.run_until_parked();
+        let (text, note) = view.update(cx, |o, _| (o.lines.join("\n"), o.note.clone()));
+        assert_eq!(text, src);
+        assert!(note.contains("still behind the code"), "{note}");
+    }
+
+    // a font named without its extension still leaves the script read only once: this one hides a clock from the check above, and a
+    // second read of the old code would see another time and refuse
+    #[gpui::test]
+    fn named_fonts_are_read_once(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, "named-fonts");
+        for font in ["Helvetica", "Helvetica Neue"] {
+            let late = "2 + globalThis['Da' + 'te'].now() % 1000 / 1000";
+            let src = format!("stack(text('a', {{ font: '{font}' }}).for(1), text('b').for(1).at({late}), text('c').for(1).at(6))");
+            write(&view, cx, &format!("{src} "));
+            write(&view, cx, &src);
+            view.update(cx, |o, cx| {
+                (o.sel, o.many) = (Some(1), vec![1]);
+                o.excise(cx);
+            });
+            cx.run_until_parked();
+            let (text, note) = view.update(cx, |o, _| (o.lines.join("\n"), o.note.clone()));
+            assert!(!text.contains("text('b')"), "{font}: {note}");
+        }
+    }
+
+    // a script that draws random numbers, or reads the clock, is always read again before a gap is closed
+    #[gpui::test]
+    fn unsure_scripts_are_read_again(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, "unsure");
+        for at in ["2 + Math.random()", "2 + Date.now() % 1000 / 1000"] {
+            let src = format!("stack(text('a').for(1), text('b').for(1).at({at}), text('c').for(1).at(6))");
+            write(&view, cx, &src);
+            view.update(cx, |o, cx| {
+                (o.sel, o.many) = (Some(1), vec![1]);
+                o.excise(cx);
+            });
+            cx.run_until_parked();
+            let (text, note) = view.update(cx, |o, _| (o.lines.join("\n"), o.note.clone()));
+            assert_eq!(text, src);
+            assert!(note.contains("still behind the code"), "{note}");
+        }
+    }
+
+    // every kind of file a script reads counts: after any one of them is written again, or is gone, the timeline is not
+    // current, and a later read makes it current
+    #[gpui::test]
+    fn every_file_read_counts(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, "kinds");
+        let dir = view.update(cx, |o, _| o.script.parent().unwrap().to_path_buf());
+        film(&dir.join("i.png"), "color=red:s=64x36:d=1", &["-frames:v", "1"]);
+        std::fs::copy("/System/Library/Fonts/Supplemental/Arial.ttf", dir.join("f.ttf")).unwrap();
+        std::fs::write(dir.join("c.srt"), "1\n00:00:00,000 --> 00:00:01,000\nhi\n").unwrap();
+        let cube: String = (0..8).map(|i| format!("{} {} {}\n", i & 1, i >> 1 & 1, i >> 2)).collect();
+        std::fs::write(dir.join("l.cube"), format!("LUT_3D_SIZE 2\n{cube}")).unwrap();
+        let src = "stack(video('v.mp4').look('l.cube'), image('i.png').for(1), sound('s.wav'), captions('c.srt'), \
+                   text('t', { font: 'f.ttf' }).for(1))";
+        write(&view, cx, src);
+        let same = |cx: &mut VisualTestContext| view.update(cx, |o, _| crate::several::same(&o.tl, &o.read.as_ref().unwrap().2));
+        assert!(!same(cx));
+        for (i, name) in ["v.mp4", "l.cube", "i.png", "s.wav", "c.srt", "f.ttf"].into_iter().enumerate() {
+            write(&view, cx, &format!("{src}{}", " ".repeat(i % 2 + 1)));
+            assert!(same(cx), "{name}");
+            let (path, aside) = (dir.join(name), dir.join("aside"));
+            std::fs::rename(&path, &aside).unwrap();
+            assert!(!same(cx), "{name} gone");
+            std::fs::copy(&aside, &path).unwrap();
+            assert!(!same(cx), "{name}");
+        }
     }
 }

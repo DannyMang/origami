@@ -452,6 +452,8 @@ impl Clip {
     }
 }
 
+pub type Used = (u32, PathBuf, String);
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Timeline {
     pub fps: u32,
@@ -467,7 +469,7 @@ pub struct Timeline {
     pub note: String,
     pub clips: Vec<Clip>,
     #[serde(skip)]
-    pub files: Vec<(u32, PathBuf)>,
+    pub files: Vec<Used>,
 }
 
 fn line<'a, D: Deserializer<'a>>(d: D) -> Result<u32, D::Error> {

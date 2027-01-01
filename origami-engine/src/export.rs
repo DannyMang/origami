@@ -819,7 +819,7 @@ pub fn audio_args(tl: &Timeline, t: f64, rate: u32, speed: f64) -> Vec<String> {
 
 pub fn guard(tl: &Timeline, out: &str) -> Result<()> {
     let id = |p: &Path| fs::metadata(p).map(|m| (m.dev(), m.ino())).ok();
-    if let Some((line, file)) = id(out.as_ref()).and_then(|o| tl.files.iter().find(|(_, f)| id(f) == Some(o))) {
+    if let Some((line, file, _)) = id(out.as_ref()).and_then(|o| tl.files.iter().find(|(_, f, _)| id(f) == Some(o))) {
         bail!(
             "export to {out} would overwrite {}, which line {line} reads: pick another name",
             file.display()
