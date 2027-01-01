@@ -834,6 +834,86 @@ mod tests {
         );
     }
 
+    fn behind(cx: &mut TestAppContext, act: &str, want: &str) {
+        let (view, cx) = open(cx, &format!("asked-{act}"));
+        let src = "stack(\n  color('#111').for(4),\n  text('b').for(1),\n  color('#222').for(9),\n)";
+        for pick in ["Cancel", "Save", "Discard"] {
+            view.update(cx, |o, _| o.dirty = false);
+            write(&view, cx, src, Some(0), 1.);
+            view.update_in(cx, |o, window, cx| {
+                o.prefs.snap = false;
+                o.draft(|o| o.lines[2] = "  text('typed').for(1),".into());
+                match act {
+                    "split" => o.act(Act::Split, cx),
+                    "edge" => {
+                        let c = o.tl.clips[0].clone();
+                        let x = |o: &Origami, t: f64| gpui::px(o.lead() + (t / o.per_px(window)) as f32);
+                        o.grab(&c, x(o, 4.), window);
+                        o.vouch(cx);
+                        o.drag_to(x(o, 5.), window);
+                        o.release();
+                    }
+                    "rate" => o.park(Act::Frame("fps", 0)),
+                    _ => o.act(Act::Trim(act == "start"), cx),
+                }
+                o.unsaved("Save them?", window, cx, |o, _, _| o.note = "went on".into());
+                cx.notify();
+            });
+            cx.run_until_parked();
+            assert!(cx.has_pending_prompt(), "{act}");
+            let (lines, dirty) = view.read_with(cx, |o, _| (o.lines.join("\n"), o.dirty));
+            assert!(dirty && lines == src.replace("'b'", "'typed'"), "{act}: {lines}");
+            let left = std::fs::read_to_string(view.read_with(cx, |o, _| o.script.clone())).unwrap();
+            assert_eq!(left.trim_end(), src, "{act}");
+            cx.simulate_prompt_answer(pick);
+            for _ in 0..10 {
+                cx.executor().advance_clock(std::time::Duration::from_millis(20));
+                settle(&view, cx);
+            }
+            let left = std::fs::read_to_string(view.read_with(cx, |o, _| o.script.clone())).unwrap();
+            match pick {
+                "Discard" => assert_eq!(left.trim_end(), src, "{act}"),
+                _ => assert!(left.contains(want) && left.contains("typed"), "{act} {pick}: {left}"),
+            }
+            let (note, waits) = view.update(cx, |o, _| {
+                o.later.clear();
+                (o.note.clone(), o.queued())
+            });
+            assert!(!waits && (pick == "Cancel") == (note != "went on"), "{act} {pick}: {note}");
+        }
+    }
+
+    // while closing asks about unsaved typing a split saves nothing; cancel lets it go on, save writes it with the typing, and
+    // discard leaves the file as it was
+    #[gpui::test]
+    fn splits_wait_for_the_question(cx: &mut TestAppContext) {
+        behind(cx, "split", "for(3)");
+    }
+
+    // a trim from the start to the playhead waits for the question about unsaved typing like a split
+    #[gpui::test]
+    fn start_trims_wait_for_the_question(cx: &mut TestAppContext) {
+        behind(cx, "start", "for(3)");
+    }
+
+    // a trim from the playhead to the end waits for the question about unsaved typing like a split
+    #[gpui::test]
+    fn end_trims_wait_for_the_question(cx: &mut TestAppContext) {
+        behind(cx, "end", "'#111').for(1");
+    }
+
+    // a dragged edge waits for the question about unsaved typing like a split
+    #[gpui::test]
+    fn edges_wait_for_the_question(cx: &mut TestAppContext) {
+        behind(cx, "edge", "for(5");
+    }
+
+    // a change that was already waiting when the question about unsaved typing opened stays waiting until it is answered
+    #[gpui::test]
+    fn waiting_changes_wait_for_the_question(cx: &mut TestAppContext) {
+        behind(cx, "rate", "fps: 24");
+    }
+
     // a cut waiting for unsaved code to be read stays on the clip it was aimed at: another clip picked, or none, or a save in that
     // moment does not move it, and when the code changed, the clips traded places or another project was opened nothing is cut
     #[gpui::test]

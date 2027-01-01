@@ -214,8 +214,8 @@ struct Site {
 }
 
 pub struct Held {
-    tl: Arc<Timeline>,
-    all: Vec<Clip>,
+    pub tl: Arc<Timeline>,
+    pub all: Vec<Clip>,
 }
 
 pub type Hold = Option<Rc<Held>>;
@@ -983,7 +983,7 @@ impl Origami {
         self.note = if many > 1 { format!("{why} \u{b7} nothing changed") } else { why };
     }
 
-    fn grasped(&mut self, held: Hold) -> Option<Vec<Clip>> {
+    pub fn grasped(&mut self, held: Hold) -> Option<Vec<Clip>> {
         if self.locked() {
             return None;
         }
@@ -1067,9 +1067,13 @@ impl Origami {
     }
 
     pub fn lengthen(&mut self, held: Hold, secs: f64) {
-        if self.waits() {
+        if self.waits() || self.dirty {
             return self.park(Act::Length(held, secs));
         }
+        self.relength(held, secs);
+    }
+
+    pub fn relength(&mut self, held: Hold, secs: f64) {
         let Some(c) = self.grasped(held).and_then(|all| all.into_iter().next()) else {
             return;
         };
@@ -2788,6 +2792,130 @@ mod tests {
         let two = "stack(\n  text('a').for(1),\n  text('b').for(1),\n)";
         reset(&view, cx, two, &[0, 1]);
         assert_eq!(typed(&view, cx, "adjust-length", "9 enter"), (two.into(), 0, String::new()));
+    }
+
+    // cmd+s in any box of adjust saves the script first and then sets what was typed on what was saved, also when that same value
+    // was typed over in the code; a value the box refuses still saves
+    #[gpui::test]
+    fn saving_from_a_box_saves(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, "box-save", "stack(color('#203040').for(4))");
+        let path = view.update(cx, |o, _| o.script.clone());
+        let v = "stack(\n  video('v.mp4').volume(0.5).speed(2).exposure(1).rotate(10),\n)";
+        let t = "stack(\n  text('hi', { size: 20 }).for(3),\n)";
+        for (src, old, new, field, keys, want) in [
+            (v, "volume(0.5)", "volume(0.8)", "adjust-volume-value", "2 5", "volume(0.25)"),
+            (v, "speed(2)", "speed(3)", "adjust-speed-value", "4", "speed(4)"),
+            (v, "exposure(1)", "exposure(2)", "adjust-exposure-value", "3", "exposure(3)"),
+            (v, "rotate(10)", "rotate(20)", "adjust-rotate-value", "4 5", "rotate(45)"),
+            (v, "rotate(10)", "rotate(20)", "adjust-volume-value", "z z", "volume(0.5)"),
+            (t, "size: 20", "size: 30", "adjust-size-value", "5 0", "size: 50"),
+        ] {
+            view.update(cx, |o, _| o.dirty = false);
+            reset(&view, cx, src, &[0]);
+            view.update(cx, |o, _| {
+                o.draft(|o| o.lines = src.replace(old, new).lines().map(String::from).collect())
+            });
+            cx.run_until_parked();
+            let (now, ..) = typed(&view, cx, field, &format!("{keys} cmd-s"));
+            let disk = fs::read_to_string(&path).unwrap();
+            assert!(now.contains(want) && disk.trim_end() == now, "{field} {keys}: {now} {disk}");
+            assert!(keys != "z z" || now.contains(new), "{now}");
+            assert!(view.update(cx, |o, _| !o.dirty), "{field} {keys}");
+        }
+    }
+
+    // a length typed for a clip whose code was typed over and not saved changes nothing and says to save. Typing elsewhere gives
+    // what the same length gives once saved, for the clip its box was opened on whatever is clicked or saved meanwhile, and
+    // nothing when the code changed or another project was opened; while closing asks to save, it waits for the answer
+    #[gpui::test]
+    fn typed_lengths_keep_unsaved_typing(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, "length-typed", "stack(color('#203040').for(4))");
+        let path = view.update(cx, |o, _| o.script.clone());
+        let mut ran = |src: &str, (old, new): (&str, &str), saved: bool, way: &str| {
+            let text = src.replacen(old, new, 1);
+            view.update(cx, |o, _| o.dirty = false);
+            reset(&view, cx, if saved { &text } else { src }, &[0]);
+            view.update(cx, |o, _| {
+                if !saved {
+                    o.draft(|o| o.lines = text.lines().map(String::from).collect());
+                }
+                o.past = Default::default();
+            });
+            cx.run_until_parked();
+            let spot = at(cx, "adjust-length").center();
+            click(cx, spot, 1);
+            cx.simulate_keystrokes("2");
+            view.update_in(cx, |o, window, cx| {
+                o.enact();
+                if way == "early" {
+                    (o.many, o.sel) = (vec![], Some(1));
+                }
+                o.resume(window, cx);
+                match way {
+                    "pick" => (o.many, o.sel) = (vec![], Some(1)),
+                    "save" => o.store(),
+                    "type" => o.draft(|o| o.lines.push("// more".into())),
+                    "open" => o.open(path.with_file_name("other.js"), cx),
+                    "ask" => o.leave(window, cx),
+                    _ => {}
+                }
+            });
+            rest(&view, cx);
+            if way == "ask" {
+                assert_eq!(said(&view, cx).0, text);
+                cx.simulate_prompt_answer("Cancel");
+                rest(&view, cx);
+            }
+            let (now, steps, note) = said(&view, cx);
+            let sel = view.update(cx, |o, _| o.sel);
+            (
+                now,
+                steps,
+                note,
+                fs::read_to_string(&path).unwrap().trim_end().to_string(),
+                sel,
+                text,
+            )
+        };
+        let stack = "stack(\n  video('v.mp4').trim(0, 3).at(1),\n  text('b').for(1),\n)";
+        let cat = "cat(\n  video('v.mp4').trim(0, 3),\n  text('b').for(1),\n)";
+        for src in [stack, cat] {
+            for typed in [
+                ("trim(0, 3)", "trim(1, 4)"),
+                ("trim(0, 3)", "trim(0, 1)"),
+                ("'v.mp4')", "'v.mp4').speed(2)"),
+            ] {
+                let (now, steps, note, disk, _, text) = ran(src, typed, false, "");
+                assert_eq!((now, steps, disk.as_str()), (text, 0, src), "{typed:?}");
+                assert_eq!(note, "save the script first: this clip has unsaved changes", "{typed:?}");
+            }
+            let typed = ("'b'", "'typed'");
+            let want = ran(src, typed, true, "");
+            assert!(
+                want.0.contains("trim(0.000, 2.000)") && want.0.contains("typed") && want.1 == 1,
+                "{}",
+                want.0
+            );
+            for way in ["", "early", "pick", "save", "ask"] {
+                let got = ran(src, typed, false, way);
+                assert_eq!((&got.0, got.1, &got.2, &got.3), (&want.0, 1, &want.2, &want.0), "{way}");
+                assert_eq!(got.4, Some(["early", "pick"].contains(&way) as u32), "{way}");
+            }
+        }
+        let meanwhile = "the script changed meanwhile, so the length stays as it was";
+        let (now, _, note, _, _, text) = ran(stack, ("'b'", "'typed'"), false, "type");
+        assert_eq!((now, note.as_str()), (text + "\n// more", meanwhile));
+        let (now, _, note, ..) = ran(stack, ("'b')", "'b'"), false, "");
+        assert!(
+            now.contains("trim(0, 3)") && note.starts_with("nothing changed, the script would stop"),
+            "{note}"
+        );
+        fs::write(path.with_file_name("other.js"), stack.replace("'b'", "'typed'")).unwrap();
+        let (now, _, note, disk, ..) = ran(stack, ("'b'", "'typed'"), false, "open");
+        assert_eq!(
+            (now, note.as_str(), disk.as_str()),
+            (stack.replace("'b'", "'typed'"), meanwhile, stack)
+        );
     }
 
     // a colour code or an opacity typed in the picker is one undo step, enter applies it, escape and a wrong value keep the

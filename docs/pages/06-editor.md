@@ -107,7 +107,7 @@ When a change cannot be written safely, the script is left alone and the status 
 - One call makes several clips, such as one in a loop. The message names the line and how many clips it makes. Write the clip out on its own to change it alone.
 - The clip sits inside another clip's call, as a matte does. The menu items then say the line holds more than the clip.
 - The code has unsaved lines added or removed. Press cmd+s first.
-- You press `s`, or trim to the playhead, and unsaved code changes the clip itself, such as another `trim` or text, moves it in time, or adds or removes lines above it. Press cmd+s first. Unsaved code that does not run, such as a half-typed line anywhere in the script, stops it too. Other unsaved changes do not. Dragging the left or right edge of a clip waits for the same check.
+- You press `s`, or trim to the playhead, and unsaved code changes the clip itself, such as another `trim` or text, moves it in time, or adds or removes lines above it. Press cmd+s first. Unsaved code that does not run, such as a half-typed line anywhere in the script, stops it too. Other unsaved changes do not. Dragging the left or right edge of a clip and typing its length in [Adjust](#adjust) wait for the same check.
 - A clip that is looped and then cut short, as in `.loop(3).for(2.5)`, cannot be trimmed by dragging.
 - A video or sound held with `.for` cannot be split.
 
@@ -349,7 +349,7 @@ Click a gutter arrow to hide a block or a run of definitions. cmd+opt+[ folds at
 cmd+s saves the code you type. Everything done with the mouse saves by itself: sliders, timeline drags, the tools and the Motion tab. That writes the whole script, including code you typed and had not saved.
 
 - When a save cannot be written, such as onto a full disk or a read-only file, the status bar says why and the code stays on screen as unsaved.
-- Opening another script in the window, closing it or quitting with unsaved changes asks first: Save, Discard or Cancel. Quitting asks in each window that has unsaved changes.
+- Opening another script in the window, closing it or quitting with unsaved changes asks first: Save, Discard or Cancel. Quitting asks in each window that has unsaved changes. Save also writes a length still in its box in [Adjust](#adjust), if it is a number above 0. If code that does not run or an edit just before it stops that, the window stays open and the status bar says why.
 - Unsaved code survives a crash, a force quit and a power cut. The next time you open the script, it comes back with a bar that asks: keep mine saves it, use disk drops it.
 
 ## Edit in another program

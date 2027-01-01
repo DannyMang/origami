@@ -1,6 +1,6 @@
 use crate::{
     Origami,
-    adjust::{Dye, Hold, Sets},
+    adjust::{Dye, Held, Hold, Sets},
     clip::uneven,
     edit::same,
     keys::pressed,
@@ -10,7 +10,9 @@ use crate::{
 use gpui::{Context, KeyDownEvent, Window};
 use origami_engine::footprint;
 use origami_lang::{Clip, peek};
-use std::{mem, path::PathBuf};
+use std::{future::Future, mem, path::PathBuf, rc::Rc};
+
+pub type Verdict = Box<dyn FnOnce(&mut Origami, &mut Context<Origami>)>;
 
 pub enum Act {
     Delete,
@@ -66,8 +68,56 @@ fn alike(c: &Clip, (was, old): (&[Clip], &[String]), (now, new): (&[Clip], &[Str
 }
 
 impl Origami {
+    fn weigh<T: Send + 'static>(
+        &mut self,
+        cx: &mut Context<Self>,
+        work: impl Future<Output = T> + Send + 'static,
+        done: impl FnOnce(&mut Self, T, &mut Context<Self>) + 'static,
+    ) {
+        self.checks += 1;
+        let spurned = self.spurned;
+        Self::job(cx, work, move |this, found, cx| {
+            let verdict = move |this: &mut Self, cx: &mut Context<Self>| {
+                if this.spurned == spurned {
+                    done(this, found, cx);
+                }
+            };
+            this.verdicts.push(Box::new(verdict));
+            if !this.parting {
+                this.answered(true, cx);
+            }
+        });
+    }
+
+    pub fn answered(&mut self, stays: bool, cx: &mut Context<Self>) {
+        self.parting = false;
+        if !stays {
+            self.spurned += 1;
+            self.later.clear();
+            (self.drag, self.edging) = (None, None);
+        }
+        for verdict in mem::take(&mut self.verdicts) {
+            self.checks -= 1;
+            self.tried(true, |this| verdict(this, cx));
+        }
+        cx.notify();
+    }
+
+    fn tried(&mut self, counts: bool, act: impl FnOnce(&mut Self)) {
+        let (lines, note) = (self.lines.clone(), self.note.clone());
+        act(self);
+        let stuck = counts && self.lines == lines && self.note != note && !self.note.is_empty();
+        if let Some(why) = self.refused.as_mut().filter(|_| stuck) {
+            why.clone_from(&self.note);
+        }
+    }
+
     pub fn queued(&self) -> bool {
         !self.later.is_empty() || self.checks > 0
+    }
+
+    pub fn pending(&self) -> bool {
+        self.queued() && !self.adding()
     }
 
     pub fn waits(&self) -> bool {
@@ -118,7 +168,7 @@ impl Origami {
             Act::Put(path, part) => self.put_down(path, part, cx),
             Act::Undo => self.undo(),
             Act::Adjust(held, sets) => self.obey(held, sets),
-            Act::Length(held, secs) => self.lengthen(held, secs),
+            Act::Length(held, secs) => self.measured(held, secs, cx),
             Act::Dye(held, i, dye) => self.infuse(held, i, dye),
             Act::Face(held, name) => self.reface(held, name),
             Act::Frame(what, n) => self.reframe(what, n),
@@ -138,10 +188,8 @@ impl Origami {
         let (script, was, old, t) = (self.script.clone(), self.lines.clone(), self.agreed.clone(), self.t);
         let (file, text, tl, new) = (script.clone(), was.join("\n"), self.tl.clone(), was.clone());
         self.unpicked = false;
-        self.checks += 1;
         let work = async move { peek(&file, &text, footprint).map(|now| (alike(&c, (&tl.clips, &old), (&now.clips, &new)), c)) };
-        Self::job(cx, work, move |this, found, cx| {
-            this.checks -= 1;
+        self.weigh(cx, work, move |this, found, cx| {
             match found {
                 _ if this.script != script || this.lines != was => this.uncut(head),
                 Ok((Some(_), c)) if this.dirty => this.cut_at(head, &c, t, cx),
@@ -167,9 +215,7 @@ impl Origami {
         self.edging = Some(Edge::Waits);
         let (script, was, old, tl) = (self.script.clone(), self.lines.clone(), self.agreed.clone(), self.tl.clone());
         let (file, text) = (script.clone(), was.join("\n"));
-        self.checks += 1;
-        Self::job(cx, async move { peek(&file, &text, footprint) }, move |this, now, cx| {
-            this.checks -= 1;
+        self.weigh(cx, async move { peek(&file, &text, footprint) }, move |this, now, cx| {
             let held = matches!(this.edging, Some(Edge::Waits));
             let (free, (grab, c, t0, dt)) = match (this.edging.take(), this.drag.take()) {
                 (Some(Edge::Waits), Some(drag)) => (true, drag),
@@ -215,6 +261,41 @@ impl Origami {
         });
     }
 
+    fn measured(&mut self, held: Hold, secs: f64, cx: &mut Context<Self>) {
+        if !self.dirty {
+            return self.relength(held, secs);
+        }
+        let Some(c) = self.grasped(held).and_then(|all| all.into_iter().next()) else {
+            return;
+        };
+        let (script, was, old, held) = (
+            self.script.clone(),
+            self.lines.clone(),
+            self.agreed.clone(),
+            Rc::new(Held {
+                tl: self.tl.clone(),
+                all: vec![c.clone()],
+            }),
+        );
+        let (file, text, tl, new) = (script.clone(), was.join("\n"), self.tl.clone(), was.clone());
+        let work = async move { peek(&file, &text, footprint).map(|now| (alike(&c, (&tl.clips, &old), (&now.clips, &new)), c)) };
+        self.weigh(cx, work, move |this, found, cx| {
+            match found {
+                _ if this.script != script || this.lines != was => {
+                    this.note = "the script changed meanwhile, so the length stays as it was".into();
+                }
+                _ if !this.dirty => this.later.insert(0, Act::Length(Some(held), secs)),
+                Ok((Some(now), c)) => {
+                    this.strange &= now.z != c.z;
+                    this.relength(Some(held), secs);
+                }
+                Ok((None, c)) => this.note = this.typed_over(&c, "trim"),
+                Err(e) => this.note = format!("nothing changed, the script would stop: {e}"),
+            }
+            cx.notify();
+        });
+    }
+
     fn uncut(&mut self, head: Option<bool>) {
         let done = if head.is_some() { "trimmed" } else { "split" };
         self.note = format!("the script changed meanwhile, so nothing was {done}");
@@ -240,22 +321,23 @@ impl Origami {
     }
 
     pub fn resume(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.reading || self.checks > 0 {
+        if self.reading || self.checks > 0 || self.parting {
             return;
         }
         let mut rest = mem::take(&mut self.later).into_iter().peekable();
         while let Some(act) = rest.next_if(|a| !self.waits() || self.words.is_some() && matches!(a, Act::Key(_))) {
-            match act {
-                Act::Key(e) if !self.posed() => self.key(&e, window, cx),
-                Act::Undo => self.undo(),
-                Act::Adjust(held, sets) => self.obey(held, sets),
-                Act::Length(held, secs) => self.lengthen(held, secs),
-                Act::Dye(held, i, dye) => self.infuse(held, i, dye),
-                Act::Face(held, name) => self.reface(held, name),
-                Act::Frame(what, n) => self.reframe(what, n),
-                act if !self.full && !self.field() && !self.posed() => self.act(act, cx),
+            self.tried(!matches!(act, Act::Copy(false)), |this| match act {
+                Act::Key(e) if !this.posed() => this.key(&e, window, cx),
+                Act::Cut(..) => this.act(act, cx),
+                Act::Undo => this.undo(),
+                Act::Adjust(held, sets) => this.obey(held, sets),
+                Act::Length(held, secs) => this.measured(held, secs, cx),
+                Act::Dye(held, i, dye) => this.infuse(held, i, dye),
+                Act::Face(held, name) => this.reface(held, name),
+                Act::Frame(what, n) => this.reframe(what, n),
+                act if !this.full && !this.field() && !this.posed() => this.act(act, cx),
                 _ => {}
-            }
+            });
         }
         self.later.extend(rest);
     }

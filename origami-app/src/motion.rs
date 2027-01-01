@@ -1027,7 +1027,10 @@ impl Origami {
                 self.enact();
                 return self.spent = true;
             }
-            "s" if cmd => return self.enact(),
+            "s" if cmd => {
+                self.store();
+                return self.enact();
+            }
             "a" if cmd => return e.all = true,
             "v" if cmd => pasted(cx),
             _ if cmd => return,

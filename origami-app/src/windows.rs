@@ -19,7 +19,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const PACE: Duration = Duration::from_millis(16);
+pub const PACE: Duration = Duration::from_millis(16);
 const NAP: Duration = Duration::from_millis(50);
 const REST: Duration = Duration::from_secs(3);
 
@@ -78,7 +78,7 @@ pub fn raise(cx: &mut App, prefs: Prefs, frame: Bounds<Pixels>, script: PathBuf,
             window.on_window_should_close(cx, move |window, cx| {
                 let ask = |this: &mut Origami, cx: &mut Context<Origami>| {
                     this.seal(false);
-                    let busy = this.dirty || this.export.is_some();
+                    let busy = this.dirty || this.pending() || this.export.is_some();
                     match busy {
                         true => this.leave(window, cx),
                         false => drop(this.keep(cx)),
@@ -491,5 +491,438 @@ mod tests {
         let mut window = gpui::VisualTestContext::from_window(view.into(), cx);
         assert!(!window.simulate_close());
         assert!(cx.has_pending_prompt());
+    }
+
+    // a length still in its box when the window closes is not lost: with nothing unsaved it is written and the window closes, with
+    // unsaved typing save saves that first and then writes the length, and when the code does not run the window stays and says
+    // why; discard writes neither and cancel keeps the window with the length written
+    #[gpui::test]
+    fn closing_keeps_a_typed_length(cx: &mut TestAppContext) {
+        let src = "stack(\n  color('#111').for(4),\n  text('b').for(1),\n)";
+        let both = src.replace("for(4)", "for(2.00)").replace("'b'", "'typed'");
+        let typed = ("'b'", "'typed'");
+        for (i, (old, new), pick, disk, open) in [
+            (0, ("", ""), "", src.replace("for(4)", "for(2.00)"), None),
+            (1, typed, "Save", both.clone(), None),
+            (2, typed, "Discard", src.into(), None),
+            (3, typed, "Cancel", both, Some("")),
+            (4, ("for(4)", "for(3)"), "Save", src.replace("for(4)", "for(2.00)"), None),
+            (5, ("'b')", "'b'"), "Save", src.replace("'b')", "'b'"), Some("never closed")),
+        ] {
+            for late in [false, true] {
+                let path = fs::canonicalize(crate::tests::scratch(&format!("close-length-{i}-{late}"))).unwrap();
+                let path = path.join("edit.js");
+                fs::write(&path, src).unwrap();
+                let frame = Bounds::new(point(px(0.), px(0.)), size(px(1200.), px(800.)));
+                cx.update(|cx| raise(cx, Prefs::default(), frame, path.clone(), false)).unwrap();
+                cx.run_until_parked();
+                let view = cx.update(|cx| cx.windows()[0].downcast::<Origami>().unwrap());
+                let wait = |cx: &mut TestAppContext| {
+                    for _ in 0..20 {
+                        cx.executor().advance_clock(Duration::from_millis(20));
+                        cx.run_until_parked();
+                    }
+                };
+                wait(cx);
+                view.update(cx, |o, _, cx| {
+                    (o.adjust, o.prefs.panel) = (true, true);
+                    o.pick(0);
+                    if !old.is_empty() {
+                        o.draft(|o| o.lines = src.replacen(old, new, 1).lines().map(String::from).collect());
+                    }
+                    cx.notify();
+                })
+                .unwrap();
+                wait(cx);
+                let mut window = gpui::VisualTestContext::from_window(view.into(), cx);
+                let at = window.debug_bounds("adjust-length").unwrap().center();
+                window.simulate_click(at, gpui::Modifiers::default());
+                window.simulate_keystrokes("2");
+                assert_eq!(window.simulate_close(), pick.is_empty(), "{new} {pick}");
+                if late {
+                    wait(cx);
+                }
+                if !pick.is_empty() {
+                    cx.simulate_prompt_answer(pick);
+                }
+                wait(cx);
+                let left = fs::read_to_string(&path).unwrap();
+                assert_eq!(left.trim_end(), disk, "{new} {pick} {late}");
+                if pick.is_empty() {
+                    cx.update_window(view.into(), |_, window, _| window.remove_window()).unwrap();
+                    cx.run_until_parked();
+                }
+                let note = view.update(cx, |o, window, _| {
+                    window.remove_window();
+                    o.dirty = false;
+                    o.note.clone()
+                });
+                match open {
+                    Some(why) => assert!(note.as_ref().is_ok_and(|n| n.contains(why)), "{new} {pick} {late} {note:?}"),
+                    None => assert!(note.is_err(), "{new} {pick} {late} {note:?}"),
+                }
+                cx.run_until_parked();
+            }
+        }
+    }
+
+    const ROWS: &str = "stack(\n  color('#111').for(4),\n  text('b').for(1),\n)";
+
+    fn wait(cx: &mut TestAppContext) {
+        for _ in 0..30 {
+            cx.executor().advance_clock(Duration::from_millis(20));
+            cx.run_until_parked();
+        }
+    }
+
+    fn staged(cx: &mut TestAppContext, name: &str, text: &str) -> (gpui::WindowHandle<Origami>, PathBuf) {
+        let path = fs::canonicalize(crate::tests::scratch(name)).unwrap().join("edit.js");
+        fs::write(&path, ROWS).unwrap();
+        let frame = Bounds::new(point(px(0.), px(0.)), size(px(1200.), px(800.)));
+        cx.update(|cx| raise(cx, Prefs::default(), frame, path.clone(), false)).unwrap();
+        wait(cx);
+        let view = cx.update(|cx| cx.windows()[0].downcast::<Origami>().unwrap());
+        view.update(cx, |o, _, cx| {
+            (o.adjust, o.prefs.panel, o.t) = (true, true, 1.);
+            o.pick(0);
+            if text != ROWS {
+                o.draft(|o| o.lines = text.lines().map(String::from).collect());
+            }
+            cx.notify();
+        })
+        .unwrap();
+        wait(cx);
+        (view, path)
+    }
+
+    fn fill(cx: &mut TestAppContext, view: gpui::WindowHandle<Origami>, keys: &str) {
+        let mut window = gpui::VisualTestContext::from_window(view.into(), cx);
+        let at = window.debug_bounds("adjust-length").unwrap().center();
+        window.simulate_click(at, gpui::Modifiers::default());
+        window.simulate_keystrokes(keys);
+    }
+
+    // cmd+s in the length box saves the script whatever the box holds, also when the clip has unsaved typing or the code does not
+    // run, and the length is then written on what was saved
+    #[gpui::test]
+    fn saving_from_the_length_box_saves(cx: &mut TestAppContext) {
+        for (i, (old, new, keys, want)) in [
+            ("for(4)", "for(3)", "2", "for(2.00)"),
+            ("'b'", "'typed'", "2", "for(2.00)"),
+            ("'b'", "'typed'", "4", "for(4)"),
+            ("'b'", "'typed'", "0", "for(4)"),
+            ("'b')", "'b'", "2", "for(4)"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let text = ROWS.replacen(old, new, 1);
+            let (view, path) = staged(cx, &format!("length-save-{i}"), &text);
+            fill(cx, view, &format!("{keys} cmd-s"));
+            wait(cx);
+            let want = text.replace(if i == 0 { "for(3)" } else { "for(4)" }, want);
+            assert_eq!(fs::read_to_string(&path).unwrap().trim_end(), want, "{new} {keys}");
+            let (dirty, note) = view
+                .update(cx, |o, window, _| {
+                    window.remove_window();
+                    (o.dirty, o.note.clone())
+                })
+                .unwrap();
+            assert!(!dirty && !note.contains("save the script"), "{new} {keys} {note}");
+            cx.run_until_parked();
+        }
+    }
+
+    fn leaving_after_a_save_drops_nothing(cx: &mut TestAppContext, act: &str) {
+        cx.update(menu::install);
+        for way in ["close", "quit", "other", "new"] {
+            for (old, new) in [("'b'", "'typed'"), ("for(4)", "for(3)"), ("'b')", "'b'")] {
+                if act != "length" && new != "'typed'" {
+                    continue;
+                }
+                let text = ROWS.replacen(old, new, 1);
+                let (view, path) = staged(cx, &format!("leave-{act}-{way}-{}", new.len()), &text);
+                let other = path.with_file_name("other.js");
+                fs::write(&other, ROWS.replace("'b'", "'other'")).unwrap();
+                if act == "length" {
+                    fill(cx, view, "2");
+                }
+                view.update(cx, |o, window, cx| {
+                    match act {
+                        "length" => o.enact(),
+                        "split" => o.act(crate::later::Act::Split, cx),
+                        _ => o.act(crate::later::Act::Trim(false), cx),
+                    }
+                    o.store();
+                    match way {
+                        "other" => o.switch(other, window, cx),
+                        "new" => {
+                            o.create();
+                            let b = o.begin.as_mut().unwrap();
+                            (b.name, b.dir) = ("fresh".into(), path.parent().unwrap().into());
+                            o.found(window, cx);
+                        }
+                        _ => {}
+                    }
+                })
+                .unwrap();
+                match way {
+                    "close" => assert!(!gpui::VisualTestContext::from_window(view.into(), cx).simulate_close()),
+                    "quit" => cx.update(|cx| cx.dispatch_action(&menu::Quit)),
+                    _ => {}
+                }
+                assert!(!cx.has_pending_prompt(), "{act} {way} {new}");
+                wait(cx);
+                let left = fs::read_to_string(&path).unwrap();
+                let now = view.update(cx, |o, window, _| {
+                    window.remove_window();
+                    (o.script.clone(), o.note.clone(), o.err.clone())
+                });
+                if new == "'b'" {
+                    assert_eq!(left.trim_end(), text, "{act} {way}");
+                    assert!(now.is_ok_and(|n| n.0 == path && !n.2.is_empty()), "{act} {way}");
+                } else {
+                    let want = if act == "length" { "'#111').for(2.00)" } else { "'#111').for(1" };
+                    assert!(
+                        left.contains(want) && (new != "'typed'" || left.contains(new)),
+                        "{act} {way} {new}: {left}"
+                    );
+                    match way {
+                        "close" | "quit" => assert!(now.is_err(), "{act} {way} {new} {now:?}"),
+                        _ => assert!(
+                            now.as_ref().is_ok_and(|n| n.0 != path && n.1.is_empty()),
+                            "{act} {way} {new} {now:?}"
+                        ),
+                    }
+                }
+                cx.run_until_parked();
+            }
+        }
+    }
+
+    // closing, quitting, opening another script or creating a project right after a save first writes the length that still waits,
+    // without asking; when the code does not run the window stays and says why
+    #[gpui::test]
+    fn leaving_writes_a_waiting_length(cx: &mut TestAppContext) {
+        leaving_after_a_save_drops_nothing(cx, "length");
+    }
+
+    // leaving right after a save first makes the split that still waits
+    #[gpui::test]
+    fn leaving_makes_a_waiting_split(cx: &mut TestAppContext) {
+        leaving_after_a_save_drops_nothing(cx, "split");
+    }
+
+    // leaving right after a save first makes the trim that still waits
+    #[gpui::test]
+    fn leaving_makes_a_waiting_trim(cx: &mut TestAppContext) {
+        leaving_after_a_save_drops_nothing(cx, "trim");
+    }
+
+    // a length typed right after a split can name a clip the split has changed: save then keeps the split and the typing, and the
+    // window stays and says that the length was not written
+    #[gpui::test]
+    fn closing_tells_of_a_length_lost_to_a_split(cx: &mut TestAppContext) {
+        let (view, path) = staged(cx, "length-split", &ROWS.replace("'b'", "'typed'"));
+        fill(cx, view, "2");
+        view.update(cx, |o, _, cx| o.act(crate::later::Act::Split, cx)).unwrap();
+        assert!(!gpui::VisualTestContext::from_window(view.into(), cx).simulate_close());
+        cx.simulate_prompt_answer("Save");
+        wait(cx);
+        let left = fs::read_to_string(&path).unwrap();
+        assert!(left.contains("for(3)") && left.contains("'typed'"), "{left}");
+        let note = view.update(cx, |o, _, _| o.note.clone()).unwrap();
+        assert!(note.contains("changed in the meantime"), "{note}");
+        assert!(gpui::VisualTestContext::from_window(view.into(), cx).simulate_close());
+    }
+
+    fn discarded_typing_stays_discarded(cx: &mut TestAppContext, act: &str) {
+        for late in [false, true] {
+            let (view, path) = staged(cx, &format!("spurned-{act}-{late}"), &ROWS.replace("'b'", "'typed'"));
+            if act == "length" {
+                fill(cx, view, "2");
+            }
+            view.update(cx, |o, window, cx| {
+                o.export = Some(std::sync::Arc::new(std::sync::Mutex::new((String::new(), false))));
+                match act {
+                    "length" => {
+                        o.enact();
+                        o.resume(window, cx);
+                    }
+                    "split" => o.act(crate::later::Act::Split, cx),
+                    "trim" => o.act(crate::later::Act::Trim(true), cx),
+                    _ => {
+                        let c = o.tl.clips[0].clone();
+                        let x = |o: &Origami, t: f64| px(o.lead() + (t / o.per_px(window)) as f32);
+                        o.grab(&c, x(o, 4.), window);
+                        o.vouch(cx);
+                        o.drag_to(x(o, 3.), window);
+                        o.release();
+                    }
+                }
+                o.leave(window, cx);
+            })
+            .unwrap();
+            if late {
+                wait(cx);
+            }
+            cx.simulate_prompt_answer("Discard");
+            wait(cx);
+            assert!(cx.has_pending_prompt(), "{act} {late}");
+            cx.simulate_prompt_answer("Cancel");
+            wait(cx);
+            assert_eq!(fs::read_to_string(&path).unwrap(), ROWS, "{act} {late}");
+            view.update(cx, |o, window, _| {
+                assert!(!o.queued() && o.edging.is_none() && o.drag.is_none(), "{act} {late}");
+                o.export = None;
+                window.remove_window();
+            })
+            .unwrap();
+            cx.run_until_parked();
+        }
+    }
+
+    // with nothing unsaved, a window closes at once while files are still being added, also when a length waits for them
+    #[gpui::test]
+    fn adding_files_does_not_hold_the_window(cx: &mut TestAppContext) {
+        let (view, path) = staged(cx, "adding-close", ROWS);
+        fill(cx, view, "2");
+        view.update(cx, |o, _, _| {
+            o.media.adding = true;
+            o.falling.push((vec![path.with_file_name("none.mp4")], Default::default()));
+        })
+        .unwrap();
+        assert!(gpui::VisualTestContext::from_window(view.into(), cx).simulate_close());
+    }
+
+    // a copy waiting when a window closes does not keep it open, and when a split before it was refused the window stays with that
+    // reason and not with what was copied
+    #[gpui::test]
+    fn a_copy_is_no_refusal(cx: &mut TestAppContext) {
+        use crate::later::Act;
+        for (own, text) in [(false, ROWS.into()), (true, ROWS.replace("for(4)", "for(3)"))] {
+            let (view, path) = staged(cx, &format!("close-copy-{own}"), &text);
+            view.update(cx, |o, _, cx| {
+                o.act(if own { Act::Split } else { Act::Twin }, cx);
+                o.act(Act::Copy(false), cx);
+                assert!(o.queued());
+            })
+            .unwrap();
+            assert!(!gpui::VisualTestContext::from_window(view.into(), cx).simulate_close());
+            if own {
+                cx.simulate_prompt_answer("Save");
+            }
+            wait(cx);
+            let note = view.update(cx, |o, _, _| o.note.clone());
+            let left = fs::read_to_string(&path).unwrap();
+            match own {
+                true => assert!(
+                    left.trim_end() == text && note.is_ok_and(|n| n.contains("unsaved changes")),
+                    "{left}"
+                ),
+                false => assert!(left.matches("'#111'").count() == 2 && note.is_err(), "{left} {note:?}"),
+            }
+        }
+    }
+
+    // closing again while the first close still waits does not hide why an edit was refused, and that reason does not hold a later
+    // close that waits for something else
+    #[gpui::test]
+    fn closing_twice_keeps_the_reason(cx: &mut TestAppContext) {
+        use crate::later::Act;
+        let (view, path) = staged(cx, "close-twice", &ROWS.replace("for(4)", "for(3)"));
+        view.update(cx, |o, window, cx| {
+            o.act(Act::Split, cx);
+            o.store();
+            o.leave(window, cx);
+            o.leave(window, cx);
+        })
+        .unwrap();
+        wait(cx);
+        let note = view.update(cx, |o, _, _| o.note.clone());
+        assert!(note.as_ref().is_ok_and(|n| n.contains("unsaved changes")), "{note:?}");
+        view.update(cx, |o, window, cx| {
+            o.act(Act::Twin, cx);
+            o.act(Act::Trim(false), cx);
+            assert!(o.queued());
+            o.leave(window, cx);
+        })
+        .unwrap();
+        wait(cx);
+        assert!(view.update(cx, |_, _, _| ()).is_err());
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("color('#111').for(1),") && text.contains("for(3).at(1)"), "{text}");
+    }
+
+    // an edit refused right after the close was pressed keeps the window open with its reason, and no reason is kept once a close
+    // has ended, was pressed again at the question, or was cancelled there
+    #[gpui::test]
+    fn closing_tells_of_an_edit_refused_at_once(cx: &mut TestAppContext) {
+        use crate::later::Act;
+        let (view, _) = staged(cx, "close-at-once", ROWS);
+        view.update(cx, |o, window, cx| {
+            o.t = 0.;
+            o.later.push(Act::Split);
+            o.leave(window, cx);
+            o.resume(window, cx);
+            assert!(!o.queued() && !o.note.is_empty());
+        })
+        .unwrap();
+        wait(cx);
+        let kept = view.update(cx, |o, _, _| (o.note.clone(), o.refused.clone()));
+        assert!(kept.as_ref().is_ok_and(|k| k.0.contains("split") && k.1.is_none()), "{kept:?}");
+        view.update(cx, |o, window, cx| {
+            o.draft(|o| o.lines.push("// more".into()));
+            o.later.push(Act::Split);
+            o.leave(window, cx);
+            o.leave(window, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Cancel");
+        wait(cx);
+        assert!(view.update(cx, |o, _, _| o.refused.is_none() && o.dirty).unwrap());
+    }
+
+    // text typed just after a close that waits for a trim is not saved without asking
+    #[gpui::test]
+    fn typing_after_a_close_is_asked_about(cx: &mut TestAppContext) {
+        use crate::later::Act;
+        let (view, path) = staged(cx, "close-typed", ROWS);
+        view.update(cx, |o, window, cx| {
+            o.act(Act::Twin, cx);
+            o.act(Act::Trim(false), cx);
+            o.leave(window, cx);
+            o.draft(|o| o.lines.push("// more".into()));
+        })
+        .unwrap();
+        wait(cx);
+        let left = fs::read_to_string(&path).unwrap();
+        let dirty = view.update(cx, |o, _, _| o.dirty).unwrap();
+        assert!(cx.has_pending_prompt() && dirty && !left.contains("more"), "{left}");
+    }
+
+    // typing that was discarded is not saved by a length entered before, when the export question after it is cancelled
+    #[gpui::test]
+    fn a_length_leaves_discarded_typing(cx: &mut TestAppContext) {
+        discarded_typing_stays_discarded(cx, "length");
+    }
+
+    // typing that was discarded is not saved by a split pressed before
+    #[gpui::test]
+    fn a_split_leaves_discarded_typing(cx: &mut TestAppContext) {
+        discarded_typing_stays_discarded(cx, "split");
+    }
+
+    // typing that was discarded is not saved by a trim pressed before
+    #[gpui::test]
+    fn a_trim_leaves_discarded_typing(cx: &mut TestAppContext) {
+        discarded_typing_stays_discarded(cx, "trim");
+    }
+
+    // typing that was discarded is not saved by an edge dragged before, and edges can be dragged again
+    #[gpui::test]
+    fn an_edge_leaves_discarded_typing(cx: &mut TestAppContext) {
+        discarded_typing_stays_discarded(cx, "edge");
     }
 }
