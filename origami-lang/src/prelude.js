@@ -471,15 +471,16 @@
   const words = (k, size, pos, wide) => leaf((s, o = {}) => {
     must(s != null && (s.$ || !['object', 'function'].includes(typeof s)), `${k} is written ${k}("hello", { size: 72, color: "#ffffff" })`)
     if (typeof o !== 'object') throw new Error(lined(`options are written { size: 72, color: "#ffffff" }`))
-    picks(k, o, ['size', 'color', 'font', 'background', 'align', 'width'])
+    picks(k, o, ['size', 'color', 'font', 'background', 'outline', 'outlineWidth', 'align', 'width'])
     const wrap = o.width === undefined ? wide : o.width
     must(wrap == null || typeof wrap === 'number' && wrap > 0 && wrap <= 4, 'width is a share of the frame\'s width, like 0.8')
     if (!['left', 'center', 'right'].includes(o.align ?? 'center')) throw new Error(lined(`align is "left", "center" or "right"`))
     must(o.size == null || Number.isFinite(o.size) && o.size >= 0, 'size takes a number, 0 or more')
+    must(o.outlineWidth == null || Number.isFinite(o.outlineWidth) && o.outlineWidth >= 0, 'outlineWidth takes a number, 0 or more')
     const font = o.font == null ? undefined : typeface(o.font)
     const out = {
       kind: 'text', src: String(s), video: true, audio: false, size: o.size ?? size, color: paint(o.color ?? '#ffffff'), font: font ? font[0] : '', pos, label: String(s),
-      background: o.background == null ? o.background : paint(o.background), align: o.align, wrap,
+      background: o.background == null ? o.background : paint(o.background), outline: o.outline == null ? '' : paint(o.outline), outlineWidth: o.outlineWidth, align: o.align, wrap,
     }
     if (font?.[1]) out.face = +font[1]
     return out
@@ -965,12 +966,13 @@
     const parts = c.parts?.map(p => ({ from: p.from, to: p.to, opacity: sample(c, p.opacity), x: sample(c, p.x), y: sample(c, p.y), scale: sample(c, p.scale), rotate: sample(c, p.rotate) })), points = c.points?.map(q => q.map(v => sample(c, v))), fx = c.fx?.map(f => drawn(c, f))
     const depth = c.depth == null ? undefined : sample(c, c.depth, deep), pitch = sample(c, (c.aim ? c.rotateX : tilt(c)) ?? 0, deep), yaw = sample(c, c.rotateY ?? 0, deep), bones = kid ? undefined : rig(c)
     const dash = c.dash?.map(v => sample(c, v)), focus = c.focus == null ? undefined : sample(c, c.focus, deep), aim = c.aim?.map(v => sample(c, v, deep))
+    const size = c.fov ? 18 * W[1] / W[0] / Math.tan(c.fov / 2) : c.size ?? (c.kind === 'text' ? Math.min(...W) * 44 / 1080 : 0)
     if (kid && !within) return
     return {
       line: c.line, kind: c.kind, src: unless(c.src, ''), w: unless(c.kind === 'group' ? W[0] : c.w ?? 0, 0), h: unless(c.kind === 'group' ? W[1] : c.h ?? 0, 0), id: unless(c.id, 0), into: unless(c.into, 0), start: unless(o.start, 0), end: o.end, src_in: unless(c.in, 0), speed: unless(c.speed, 1), reverse: c.back || undefined, z: unless(z, 0),
       scale: unless(scale, 1), pos, gain: unless(c.gain, 1), fade: zeros(c.fade.slice(0, 2).map(f => Math.min(f, c.end - c.start))), bend: c.fade[2], veils: dims(o, false), dissolves: dims(o, true), handles: c.handles, label: c.label, home: unless(c.home, 0), col: unless(c.col ?? 0, 0), total: unless(c.total ?? 0, 0),
-      video: unless(c.video, true), audio: unless(c.audio, false), size: unless(c.fov ? 18 * W[1] / W[0] / Math.tan(c.fov / 2) : c.size ?? (c.kind === 'text' ? Math.min(...W) * 44 / 1080 : 0), 0), color: unless(c.color ?? '', ''), font: unless(c.font ?? '', ''), face: c.face, grade: c.grade,
-      radius: unless(c.radius ?? 0, 0), ends: zeros(c.ends ?? [0, 0, 0, 0]), background: unless(c.background ?? '', ''), align: unless(c.align ?? '', ''), wrap: unless((c.wrap ?? 0) * W[0], 0),
+      video: unless(c.video, true), audio: unless(c.audio, false), size: unless(size, 0), color: unless(c.color ?? '', ''), font: unless(c.font ?? '', ''), face: c.face, grade: c.grade,
+      radius: unless(c.radius ?? 0, 0), ends: zeros(c.ends ?? [0, 0, 0, 0]), background: unless(c.background ?? '', ''), outline: unless(c.outline ?? '', ''), outline_width: c.outline ? c.outlineWidth ?? size / 16 : undefined, align: unless(c.align ?? '', ''), wrap: unless((c.wrap ?? 0) * W[0], 0),
       opacity: unless(opacity, 1), rotate: unless(rotate, 0), shown: unless(shown, 1),
       parts,
       blend: unless(c.blend ?? '', ''), step: unless(c.step ?? 0, 0), matte: c.matte, native: c.native, points, curve: c.curve,
@@ -1009,7 +1011,7 @@
   const extent = (d, n, scale, axis) => {
     within++
     try {
-      return __measure(JSON.stringify(ir({ __proto__: base, ...d, start: 0, end: n, cuts: null, scale, pos: null, opacity: 1, rotate: 0, shown: 1, parts: null, parent: null, depth: null, rotateX: 0, rotateY: 0 }, 0)), ...W, axis)
+      return __measure(JSON.stringify(ir({ __proto__: base, ...d, start: 0, end: n, cuts: null, scale, pos: null, opacity: 1, rotate: 0, shown: 1, parts: null, outline: '', parent: null, depth: null, rotateX: 0, rotateY: 0 }, 0)), ...W, axis)
     } finally {
       within--
     }

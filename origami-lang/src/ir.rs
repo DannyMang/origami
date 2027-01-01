@@ -187,6 +187,16 @@ pub struct Joint {
     pub yaw: Val,
 }
 
+impl Fx {
+    fn vals_mut(&mut self) -> Vec<&mut Val> {
+        match self {
+            Self::Levels(..) => vec![],
+            Self::Lens(v) | Self::Blur(v) | Self::Noise(_, v) | Self::Fractal { seed: v, .. } | Self::Roughen { seed: v, .. } => vec![v],
+            Self::Displace { amount, seed, .. } => vec![amount, seed],
+        }
+    }
+}
+
 impl Joint {
     pub fn vals(&self) -> [&Val; 7] {
         [&self.x, &self.y, &self.z, &self.scale, &self.rotate, &self.pitch, &self.yaw]
@@ -227,6 +237,10 @@ fn yes() -> bool {
 
 fn first(face: &u32) -> bool {
     *face == 0
+}
+
+fn nil(v: &f64) -> bool {
+    *v == 0.
 }
 
 fn flat(v: &Val) -> bool {
@@ -296,6 +310,10 @@ pub struct Clip {
     pub ends: [f64; 4],
     #[serde(default)]
     pub background: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub outline: String,
+    #[serde(default, skip_serializing_if = "nil")]
+    pub outline_width: f64,
     #[serde(default)]
     pub align: String,
     #[serde(default)]
@@ -378,6 +396,31 @@ impl Clip {
     pub fn name(&self) -> String {
         let plain = |c: char| if c.is_control() { ' ' } else { c };
         self.label.chars().take(40).map(plain).collect()
+    }
+
+    pub fn unplaced(&self) -> Clip {
+        let mut c = self.clone();
+        (c.line, c.home, c.col, c.far, c.bend.2, c.bounds) = (0, 0, 0, 0, 0, OnceLock::new());
+        c.veils.iter_mut().for_each(|v| v.5.2 = 0);
+        let own = [&mut c.scale, &mut c.opacity, &mut c.rotate, &mut c.shown, &mut c.pitch, &mut c.yaw];
+        let some = [&mut c.pos.0, &mut c.pos.1, &mut c.depth, &mut c.focus];
+        let parts = c.parts.iter_mut();
+        let rig = c.rig.iter_mut();
+        let all = own
+            .into_iter()
+            .chain(some.into_iter().flatten())
+            .chain(c.aim.iter_mut().flatten())
+            .chain(c.dash.iter_mut())
+            .chain(c.points.iter_mut().flat_map(|p| [&mut p.0, &mut p.1]))
+            .chain(parts.flat_map(|p| [&mut p.opacity, &mut p.x, &mut p.y, &mut p.scale, &mut p.rotate]))
+            .chain(rig.flat_map(|j| [&mut j.x, &mut j.y, &mut j.z, &mut j.scale, &mut j.rotate, &mut j.pitch, &mut j.yaw]))
+            .chain(c.fx.iter_mut().flat_map(Fx::vals_mut));
+        for v in all {
+            if let Val::Frames(line, ..) = v {
+                *line = 0;
+            }
+        }
+        c
     }
 
     pub fn projected(&self) -> bool {

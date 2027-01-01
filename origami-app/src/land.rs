@@ -59,13 +59,16 @@ fn refusal(path: &Path, why: &str) -> String {
     format!("{} was not added: {why}", path.file_name().unwrap_or_default().to_string_lossy())
 }
 
-fn named(path: &Path, kind: &str, lines: &[String]) -> String {
-    let stem = path.file_stem().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
+pub fn worded(stem: &str, kind: &str) -> String {
+    let stem = stem.to_ascii_lowercase();
     let words: Vec<&str> = stem.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).collect();
-    let base = match words.first() {
+    match words.first() {
         Some(w) if !w.starts_with(|c: char| c.is_ascii_digit()) => words.join("_"),
         _ => [kind].into_iter().chain(words).collect::<Vec<_>>().join("_"),
-    };
+    }
+}
+
+pub fn unused(base: String, lines: &[String]) -> String {
     let used: HashSet<&str> = lines
         .iter()
         .flat_map(|l| l.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')))
@@ -73,6 +76,10 @@ fn named(path: &Path, kind: &str, lines: &[String]) -> String {
     let taken = |n: &str| used.contains(n) || RESERVED.split_whitespace().any(|r| r == n) || DEFS.iter().any(|d| d.name == n);
     let name = |i: usize| if i == 1 { base.clone() } else { format!("{base}_{i}") };
     (1..).map(name).find(|n| !taken(n)).unwrap_or(base)
+}
+
+fn named(path: &Path, kind: &str, lines: &[String]) -> String {
+    unused(worded(&path.file_stem().unwrap_or_default().to_string_lossy(), kind), lines)
 }
 
 pub fn call(p: &Path, kind: &str, dir: &Path, secs: f64) -> String {

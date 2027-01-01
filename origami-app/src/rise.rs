@@ -398,7 +398,10 @@ mod tests {
             let on = o.tracks.on(&o.tl.clips, 30.);
             let seen = |on: &[usize]| o.tl.clips.iter().filter(|c| c.video).map(|c| on[c.z as usize]).collect::<Vec<_>>();
             assert_eq!(seen(&on), seen(&Tracks::default().on(&o.tl.clips, 30.)), "{}", o.lines.join("\n"));
-            let linked: Vec<_> = o.tl.clips.iter().filter(|c| crate::tracks::heard(c)).cloned().collect();
+            let linked: Vec<_> = crate::tracks::bars(&o.tl.clips)
+                .into_iter()
+                .map(|i| o.tl.clips[i].clone())
+                .collect();
             let lanes = o.tracks.lay(&o.tl.clips, &linked, [].iter(), 30.);
             assert!(lanes.iter().flatten().all(|l| !l.is_empty()), "{}", o.lines.join("\n"));
             let seats = o.tl.clips.iter().map(|c| (c.start, on[c.z as usize])).collect();
@@ -425,7 +428,10 @@ mod tests {
         );
         assert_eq!((&now.1[..], now.2), (&[(1., 0), (0., 1), (0., 2), (9., 0)][..], was.2 + 1));
         view.update(cx, |o, _| {
-            let linked: Vec<_> = o.tl.clips.iter().filter(|c| crate::tracks::heard(c)).cloned().collect();
+            let linked: Vec<_> = crate::tracks::bars(&o.tl.clips)
+                .into_iter()
+                .map(|i| o.tl.clips[i].clone())
+                .collect();
             let [_, sounds] = o.tracks.lay(&o.tl.clips, &linked, [].iter(), 30.);
             let heard: Vec<(&str, f64)> = sounds.iter().map(|l| (&*l[0].0.label, l[0].0.start)).collect();
             assert_eq!(heard, [("a", 1.), ("a", 0.), ("voice", 0.)]);

@@ -52,17 +52,17 @@ pub const DEFS: &[Def] = &[
     ),
     global(
         "text",
-        "words, { size, color, font, background, align, width }",
-        "Draws text, centered. background is a colour behind the words; align is \"left\", \"center\" or \"right\"; width is the widest a row may be as a share of the frame, like 0.8, and longer text wraps.",
+        "words, { size, color, font, background, outline, outlineWidth, align, width }",
+        "Draws text, centered. background is a colour behind the words; outline is a colour drawn around the letters, outlineWidth pixels wide; align is \"left\", \"center\" or \"right\"; width is the widest a row may be as a share of the frame, like 0.8, and longer text wraps.",
     ),
     global(
         "caption",
-        "words, { size, color, font, background, align, width }",
+        "words, { size, color, font, background, outline, outlineWidth, align, width }",
         "Draws smaller text near the bottom, wrapped at 0.9 of the frame's width; width: null keeps it on one row.",
     ),
     global(
         "captions",
-        "path, { size, color, font, background, align, width }",
+        "path, { size, color, font, background, outline, outlineWidth, align, width }",
         "Loads every caption from an .srt file. The options style every caption.",
     ),
     global(

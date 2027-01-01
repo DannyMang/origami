@@ -165,7 +165,7 @@ pub fn cents(t: f64) -> f64 {
     (t * 100.).round() / 100.
 }
 
-pub fn added(lines: &mut Vec<String>, name: &str, call: &str, at: f64) -> usize {
+pub fn define(lines: &mut Vec<String>, name: &str, call: &str) {
     let text = lines.join("\n");
     let code = blank(&text);
     let media = |s: &Range<usize>| {
@@ -175,6 +175,10 @@ pub fn added(lines: &mut Vec<String>, name: &str, call: &str, at: f64) -> usize 
     let after = statements(&code).into_iter().rfind(media).map_or(0, |s| row(&code, s.end) + 1);
     let def = seam(lines, after.min(last(lines).unwrap_or(lines.len())));
     lines.insert(def, format!("const {name} = {call}"));
+}
+
+pub fn added(lines: &mut Vec<String>, name: &str, call: &str, at: f64) -> usize {
+    define(lines, name, call);
     let item = if at > 0. {
         format!("{name}.at({})", short(at))
     } else {

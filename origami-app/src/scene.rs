@@ -108,7 +108,10 @@ pub fn stem(path: &str) -> String {
 }
 
 pub fn title(attr: &str) -> &str {
-    ATTRS.iter().find(|a| a.0 == attr).map_or(attr, |a| a.1)
+    match attr {
+        "outlineWidth" => "outline width",
+        _ => ATTRS.iter().find(|a| a.0 == attr).map_or(attr, |a| a.1),
+    }
 }
 
 pub fn hit(slots: &[(u32, &'static str, f32)], y: f32) -> Option<(u32, &'static str)> {

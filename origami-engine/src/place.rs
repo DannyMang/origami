@@ -98,16 +98,19 @@ pub fn within([x0, y0, x1, y1]: [f64; 4], (tw, th): (usize, usize)) -> [usize; 4
 
 pub fn footprint(all: &[Clip], size: (f64, f64)) -> Vec<(f64, f64)> {
     text::learn(all);
-    let placed = all.iter().map(|c| place(c, size, 1.));
-    placed.map(|(w, h, ..)| (w, h)).collect()
+    let placed = all.iter().map(|c| (place(c, size, 1.), 2. * text::spill(c, 1.) as f64));
+    placed.map(|((w, h, ..), over)| (w + over, h + over)).collect()
 }
 
 pub fn inky(c: &Clip) -> bool {
     matches!(c.kind, Kind::Text | Kind::Rect | Kind::Line | Kind::Path | Kind::Star)
 }
 
-pub fn unseen(c: &Clip, frame: (f64, f64), (tw, th): (f64, f64), f: f64) -> bool {
-    let (at, whole) = (seat(c, frame, (tw, th), f), [0, 0, tw as usize, th as usize]);
+pub fn unseen(c: &Clip, frame: (f64, f64), (tw, th): (f64, f64), over: f64, f: f64) -> bool {
+    let (at, whole) = (
+        seat(c, frame, (tw - 2. * over, th - 2. * over), f),
+        [0, 0, tw as usize, th as usize],
+    );
     let size = (frame.0 as usize, frame.1 as usize);
     let [x0, y0, x1, y1] = reach(size, (tw, th), grown(c, f), c.rotate.mid(f), at, whole);
     x0 == x1 || y0 == y1

@@ -1,3 +1,4 @@
+use crate::detach::{base, owner};
 use origami_lang::{Clip, Kind, Val};
 use std::{
     collections::{HashMap, HashSet, hash_map::DefaultHasher},
@@ -21,6 +22,34 @@ pub struct Tracks {
 
 pub fn heard(c: &Clip) -> bool {
     c.kind == Kind::Video && c.audio
+}
+
+pub fn bars(clips: &[Clip]) -> Vec<usize> {
+    let quiet = |c: &Clip| c.video && heard(c) && c.gain == 0.;
+    let part = |c: &Clip| (c.src_in, c.src_in + (c.end - c.start) * c.speed);
+    let mut apart = HashMap::<(&str, &str), Vec<(f64, f64)>>::new();
+    for c in clips.iter().filter(|c| c.kind == Kind::Sound) {
+        if let (Some(name), (from, to)) = (owner(&c.label), part(c))
+            && to - from > 1e-3
+        {
+            apart.entry((&c.src, name)).or_default().push((from, to));
+        }
+    }
+    for all in apart.values_mut() {
+        all.sort_by(|a, b| a.0.total_cmp(&b.0));
+        all.iter_mut().fold(f64::MIN, |far, s| {
+            s.1 = s.1.max(far);
+            s.1
+        });
+    }
+    let detached = |c: &Clip| {
+        let ((from, to), name) = (part(c), base(&c.label));
+        let sounds = apart.get(&(c.src.as_str(), name.as_str())).filter(|_| to - from > 1e-3);
+        let far = |all: &Vec<(f64, f64)>| Some(all[all.partition_point(|s| to - s.0 > 1e-3).checked_sub(1)?].1);
+        sounds.and_then(far).is_some_and(|far| far - from > 1e-3)
+    };
+    let shown = |c: &Clip| heard(c) && !(quiet(c) && !apart.is_empty() && detached(c));
+    (0..clips.len()).filter(|i| shown(&clips[*i])).collect()
 }
 
 pub fn pictured(c: &Clip) -> bool {
@@ -197,7 +226,7 @@ impl Tracks {
         let marks: Vec<Mark> = clips.iter().map(mark).collect();
         let aims: Vec<Option<usize>> = marks.iter().map(|m| self.aimed(m)).collect();
         let (mut wants, mut rows) = (self.wants(&marks), [vec![], vec![]]);
-        let linked = (0..clips.len()).filter(|i| heard(&clips[*i])).map(|i| (i, 1));
+        let linked = bars(clips).into_iter().map(|i| (i, 1));
         let mut order: Vec<(usize, usize)> = linked.chain((0..clips.len()).map(|i| (i, 0))).collect();
         let films = clips.iter().scan(0, |n, c| {
             *n += footage(c) as usize;
@@ -272,8 +301,8 @@ impl Tracks {
         let frame = 1. / fps - 1e-6;
         let (seats, mut rows) = self.seats(clips, frame);
         let mut lanes: [Lanes; 2] = [vec![vec![]; rows[0].len()], vec![vec![]; rows[1].len()]];
-        let sources = clips.iter().zip(&seats).filter(|(c, _)| heard(c));
-        for (c, (_, (_, (lane, _)))) in linked.iter().zip(sources) {
+        let sources = bars(clips).into_iter().map(|i| &seats[i]);
+        for (c, (_, (lane, _))) in linked.iter().zip(sources) {
             lanes[1][lane[1].unwrap()].push((c, false));
         }
         for (c, (_, (lane, _))) in clips.iter().zip(&seats) {
@@ -293,6 +322,7 @@ impl Tracks {
 mod tests {
     use crate::{Origami, tests};
     use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px, size};
+    use origami_lang::{Clip, Kind};
 
     fn open<'a>(cx: &'a mut TestAppContext, name: &str, src: &str) -> (Entity<Origami>, &'a mut VisualTestContext) {
         let path = tests::scratch(name).join("edit.js");
@@ -386,7 +416,7 @@ mod tests {
             view.update(cx, |o, _| halve(o));
             tests::settle(&view, cx);
             view.update(cx, |o, _| {
-                let linked: Vec<_> = o.tl.clips.iter().filter(|c| super::heard(c)).cloned().collect();
+                let linked: Vec<_> = super::bars(&o.tl.clips).into_iter().map(|i| o.tl.clips[i].clone()).collect();
                 let [_, audio] = o.tracks.lay(&o.tl.clips, &linked, [].iter(), 30.);
                 let on: Vec<Vec<u32>> = audio.iter().map(|l| l.iter().map(|c| c.0.z).collect()).collect();
                 assert_eq!(on, [vec![0, 1], vec![2]], "{}", o.lines.join("\n"));
@@ -422,7 +452,7 @@ mod tests {
         view.update(cx, |o, _| o.change(|o| o.lines.insert(2, "  video('a.mp4').at(1),".into())));
         tests::settle(&view, cx);
         view.update(cx, |o, _| {
-            let linked: Vec<_> = o.tl.clips.iter().filter(|c| super::heard(c)).cloned().collect();
+            let linked: Vec<_> = super::bars(&o.tl.clips).into_iter().map(|i| o.tl.clips[i].clone()).collect();
             let [_, audio] = o.tracks.lay(&o.tl.clips, &linked, [].iter(), 30.);
             let names: Vec<_> = audio.iter().map(|l| &*l[0].0.label).collect();
             assert_eq!(names, ["voice", "a"]);
@@ -481,11 +511,54 @@ mod tests {
             view.update(cx, |o, _| o.change(|o| o.lines = src.lines().map(String::from).collect()));
             tests::settle(&view, cx);
             view.update(cx, |o, _| {
-                let linked: Vec<_> = o.tl.clips.iter().filter(|c| super::heard(c)).cloned().collect();
+                let linked: Vec<_> = super::bars(&o.tl.clips).into_iter().map(|i| o.tl.clips[i].clone()).collect();
                 let [_, audio] = o.tracks.lay(&o.tl.clips, &linked, [].iter(), 30.);
                 assert_eq!(audio.iter().map(|l| &*l[0].0.label).collect::<Vec<_>>(), want);
             });
         }
+    }
+
+    // which sound bars hide is found quickly for thousands of videos and sounds, and as comparing each pair would say
+    #[test]
+    fn many_detached_sounds_stay_quick() {
+        let path = tests::scratch("tracks-apart").join("edit.js");
+        std::fs::write(&path, "text('v').for(1)").unwrap();
+        let one = origami_lang::eval(&path, false, origami_engine::footprint).unwrap().clips.remove(0);
+        let clip = |kind, label: &str, from: f64, to: f64| Clip {
+            kind,
+            label: label.into(),
+            src: "v.mp4".into(),
+            audio: true,
+            gain: 0.,
+            src_in: from,
+            end: to - from,
+            ..one.clone()
+        };
+        let mut seed = 7_u64;
+        let mut roll = |n: u64| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((seed >> 33) % n) as f64
+        };
+        for _ in 0..200 {
+            let mut part = |kind, label: &str| {
+                let from = roll(40) / 2.;
+                clip(kind, label, from, from + [0., 0.0005, 0.5, 1., 4.][roll(5) as usize])
+            };
+            let films: Vec<Clip> = (0..12).map(|_| part(Kind::Video, "v")).collect();
+            let sounds: Vec<Clip> = (0..5).map(|i| part(Kind::Sound, ["v_sound", "v_sound_2"][i % 2])).collect();
+            let over = |a: &Clip, b: &Clip| (a.src_in + a.end).min(b.src_in + b.end) - a.src_in.max(b.src_in) > 1e-3;
+            let want: Vec<usize> = (0..12).filter(|i| !sounds.iter().any(|s| over(&films[*i], s))).collect();
+            assert_eq!(super::bars(&[films, sounds].concat()), want);
+        }
+        let many = |kind, label: &str, by: f64| {
+            (0..20000)
+                .map(|i| clip(kind, label, i as f64 + by, i as f64 + by + 0.4))
+                .collect::<Vec<_>>()
+        };
+        let all = [many(Kind::Video, "v", 0.), many(Kind::Sound, "v_sound", 0.5)].concat();
+        let at = tests::spent();
+        assert_eq!(super::bars(&all).len(), 20000);
+        assert!(tests::spent() - at < 0.05);
     }
 
     // trimming a clip that is looped thousands of times costs about twice as much for twice the copies

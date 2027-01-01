@@ -449,7 +449,7 @@ fn slot(s: &str, calls: &[Call], name: &str) -> Option<Slot> {
         let (a, b) = arg(s, maker.1, maker.2, (name == "height") as usize)?;
         return new(a, b, String::new(), "");
     }
-    if let "size" | "color" | "font" | "background" | "radius" | "width" = name {
+    if let "size" | "color" | "font" | "background" | "outline" | "outlineWidth" | "radius" | "width" = name {
         if maker.2 < maker.1 {
             return None;
         }

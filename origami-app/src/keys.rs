@@ -298,6 +298,11 @@ impl Origami {
             (true, "z") => self.undo(),
             (true, "=" | "+") => self.scale(1.),
             (true, "-") => self.scale(-1.),
+            (true, "v") if key.modifiers.alt => {
+                if free && self.mouse {
+                    self.act(Act::Dress, cx);
+                }
+            }
             (true, "v") if self.cursor.is_some() => self.paste(cx),
             (true, "a") if self.cursor.is_some() => self.all(),
             (true, "c" | "x") if self.cursor.is_some() => {

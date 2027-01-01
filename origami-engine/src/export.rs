@@ -362,7 +362,8 @@ fn graph(
             format!("enable='gte(t+1e-6,{})*lt(t+1e-6,{})'", c.start, c.end),
         );
         let n = inputs(&ins);
-        let (tw, th, x, y) = place(c, size, k);
+        let ((tw, th, x, y), over) = (place(c, size, k), text::spill(c, k) as f64);
+        let (tw, th, x, y) = (tw + 2. * over, th + 2. * over, x - over, y - over);
         let whole = c.fade == (0., 0.) && (tw, th, x, y) == (size.0, size.1, 0., 0.);
         let bare = c.grade.as_ref().is_none_or(|g| g.vignette.is_none());
         let solid = c.kind == Kind::Color && text::rgba(&c.src)[3] == 255 && whole && bare && fills == b0;
@@ -840,7 +841,8 @@ fn encode(tl: &Timeline, out: &str, o: &Opts, soft: bool, mut progress: impl FnM
     }
     let (k, size) = sized(tl, o);
     if let Some(c) = tl.clips.iter().filter(|c| !c.projected() && c.kind != Kind::Group).find(|c| {
-        let (w, h, ..) = place(c, (size.0 as f64, size.1 as f64), k);
+        let ((w, h, ..), over) = (place(c, (size.0 as f64, size.1 as f64), k), 2. * text::spill(c, k) as f64);
+        let (w, h) = (w + over, h + over);
         w.max(h) > 16384. || w * h > 64e6_f64.max((size.0 * size.1) as f64) || (w + 128.) * (h + 128.) >= (1 << 28) as f64
     }) {
         let fix = if c.flat() {
@@ -1047,6 +1049,29 @@ pub mod tests {
     }
 
     thread_local!(pub static BARE: Cell<bool> = const { Cell::new(false) });
+
+    // an outlined text at its own place is exported as the preview shows it, at full and at half size
+    #[test]
+    fn an_outline_exports_as_shown() {
+        let dir = scratch("outline-export");
+        let text = "text('Way\\nfox', { size: 60, outline: '#000000', outlineWidth: 6 }).pos(0.1, 0.1)";
+        let tl = script(
+            &dir,
+            &format!("settings({{ size: [320, 180] }})\nstack(color('#808080'), {text}).for(0.2)"),
+        );
+        for (height, size) in [(0, (320, 180)), (90, (160, 90))] {
+            let out = dir.join(format!("{height}.mp4")).to_string_lossy().to_string();
+            let opts = Opts {
+                height,
+                ..Default::default()
+            };
+            render(&tl, &out, &opts, |_| {}).unwrap();
+            let (film, seen) = (grays(&out), Preview::default().frame(&tl, 0., size));
+            let off = film.iter().zip(seen.chunks(4)).filter(|(a, b)| a.abs_diff(b[0]) > 60).count();
+            let dark = film[..size.0 * size.1].iter().filter(|v| **v < 30).count();
+            assert!(off * 100 < size.0 * size.1 && dark * 20 > size.0 * size.1, "{height} {off} {dark}");
+        }
+    }
 
     // without a hardware H.264 encoder an export comes out in software, plain and engine-drawn, with every frame and
     // a size that follows the quality

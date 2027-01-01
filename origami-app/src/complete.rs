@@ -7,6 +7,7 @@ use crate::{
 };
 use gpui::{App, Context, Div, Font, FontStyle, FontWeight, MouseButton, Styled, Window, div, font, prelude::*, px, rgb, rgba};
 pub use origami_engine::DEFS;
+use origami_engine::LARGEST_FONT;
 use std::{
     collections::{BTreeMap, HashSet},
     fs, mem,
@@ -78,6 +79,7 @@ pub fn family(dir: &Path, name: &str, cx: &App) -> Font {
     let load = || {
         let (path, family, weight, slant) = origami_lang::lineage(dir, name)?;
         if path.starts_with(dir) {
+            fs::metadata(&path).ok().filter(|m| m.is_file() && m.len() < LARGEST_FONT)?;
             let _ = cx.text_system().add_fonts(vec![fs::read(path).ok()?.into()]);
         }
         let style = if slant { FontStyle::Italic } else { FontStyle::Normal };
@@ -455,6 +457,19 @@ mod tests {
         let system = |file: &str| called(&format!("/System/Library/Fonts/{file}.ttc"), 0);
         assert_eq!([system("Menlo"), system("Avenir Next")], ["Menlo", "Avenir Next Bold"]);
         assert!(at("text(\"a\", { font: \"").len() > 20 && at("text(\"a\", { font: \"../").contains(&"src/".to_string()));
+    }
+
+    // a project's font shows names in its own look, but a file as large as the engine refuses is not read for it
+    #[gpui::test]
+    fn huge_fonts_are_not_read(cx: &mut gpui::TestAppContext) {
+        let dir = crate::tests::scratch("complete-font");
+        for name in ["small.ttf", "huge.ttf"] {
+            fs::copy("/System/Library/Fonts/Supplemental/Arial.ttf", dir.join(name)).unwrap();
+        }
+        let file = fs::OpenOptions::new().write(true).open(dir.join("huge.ttf")).unwrap();
+        file.set_len(LARGEST_FONT).unwrap();
+        let shown = |name| cx.read(|cx| family(&dir, name, cx).family);
+        assert_eq!([shown("small"), shown("huge")], ["Arial", FONT]);
     }
 
     // inside a file path a folder reached through a link is offered as a folder, a link to a file or to nothing as a file, and
