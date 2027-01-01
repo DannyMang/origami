@@ -329,7 +329,7 @@ impl Origami {
             (self.sel, self.unpicked) = (None, true);
         }
         let told = (Arc::as_ptr(&self.tl) as usize, mark(&self.lines));
-        let unsure = ["model", "random", "Date"].iter().any(|w| old.contains(w));
+        let unsure = ["model", "random", "Date", "catch"].iter().any(|w| old.contains(w));
         let seen = self.read.as_ref().filter(|r| (r.0, r.1) == told && !unsure);
         let seen = seen.map(|r| r.2.clone());
         let (work, sel) = (
@@ -913,6 +913,25 @@ mod tests {
             assert!(note.contains("still behind the code"), "{films}: {note}");
             std::fs::remove_file(dir.join("v")).unwrap();
         }
+    }
+
+    // a script that goes on without a missing file is read again before a gap is closed, as the file may have come since
+    #[gpui::test]
+    fn caught_files_are_looked_for_again(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, "caught");
+        let src = "let a\ntry { a = video('late.mp4') } catch { a = color('#111').for(4) }\ncat(a, text('b').for(1), text('c').for(1))";
+        write(&view, cx, &format!("{src} "));
+        write(&view, cx, src);
+        let late = view.update(cx, |o, _| o.script.with_file_name("late.mp4"));
+        film(&late, "color=red:s=64x36:r=30:d=7", &[]);
+        view.update(cx, |o, cx| {
+            (o.sel, o.many) = (Some(1), vec![1]);
+            o.excise(cx);
+        });
+        cx.run_until_parked();
+        let (text, note) = view.update(cx, |o, _| (o.lines.join("\n"), o.note.clone()));
+        assert_eq!(text, src);
+        assert!(note.contains("still behind the code"), "{note}");
     }
 
     // a font named without its extension still leaves the script read only once: this one hides a clock from the check above, and a
