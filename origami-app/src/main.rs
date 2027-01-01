@@ -287,7 +287,7 @@ struct Origami {
     parting: bool,
     verdicts: Vec<later::Verdict>,
     spurned: usize,
-    refused: String,
+    refused: Option<String>,
     ship: Option<ship::Ship>,
     doubt: Option<doubt::Doubt>,
     begin: Option<begin::Begin>,
@@ -714,8 +714,8 @@ impl Origami {
                 if let Some((line, said)) = lint::unclosed(&self.lines).filter(|_| cut) {
                     (self.bad, self.err) = (line as _, said);
                 }
-                if waited {
-                    self.refused.clone_from(&self.err);
+                if let Some(why) = self.refused.as_mut().filter(|_| waited) {
+                    why.clone_from(&self.err);
                 }
                 self.unfold((self.bad as usize).saturating_sub(1));
             }
@@ -1317,7 +1317,7 @@ fn fresh(focus: FocusHandle, recent: Vec<PathBuf>) -> Origami {
         parting: false,
         verdicts: vec![],
         spurned: 0,
-        refused: String::new(),
+        refused: None,
         ship: None,
         doubt: None,
         begin: None,

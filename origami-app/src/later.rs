@@ -106,8 +106,9 @@ impl Origami {
     fn tried(&mut self, counts: bool, act: impl FnOnce(&mut Self)) {
         let (lines, note) = (self.lines.clone(), self.note.clone());
         act(self);
-        if counts && self.lines == lines && self.note != note && !self.note.is_empty() {
-            self.refused.clone_from(&self.note);
+        let stuck = counts && self.lines == lines && self.note != note && !self.note.is_empty();
+        if let Some(why) = self.refused.as_mut().filter(|_| stuck) {
+            why.clone_from(&self.note);
         }
     }
 

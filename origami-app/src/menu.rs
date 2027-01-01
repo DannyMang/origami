@@ -18,7 +18,7 @@ use gpui::{
 use std::{
     env,
     ffi::OsStr,
-    fs, mem,
+    fs,
     path::{Path, PathBuf},
     sync::Mutex,
 };
@@ -529,9 +529,9 @@ impl Origami {
                 let waited = pick == 0 && this.queued();
                 if waited {
                     this.note.clear();
-                    this.refused.clear();
+                    this.refused.get_or_insert_default();
                 }
-                if waited && this.dirty {
+                if waited && asked && this.dirty {
                     this.store();
                 }
                 this.answered(pick != 1, cx);
@@ -545,12 +545,13 @@ impl Origami {
                 cx.background_executor().timer(PACE).await;
             }
             this.update_in(cx, |this, window, cx| {
-                if waited && (this.parting || this.script != script) {
-                    return cx.notify();
-                }
-                if waited && !this.refused.is_empty() {
-                    this.note = mem::take(&mut this.refused);
-                    return cx.notify();
+                if waited {
+                    let why = this.refused.take().filter(|_| !this.parting && this.script == script);
+                    let Some(why) = why else { return cx.notify() };
+                    if !why.is_empty() {
+                        this.note = why;
+                        return cx.notify();
+                    }
                 }
                 if !asked && this.dirty {
                     return this.unsaved(&detail, window, cx, then);

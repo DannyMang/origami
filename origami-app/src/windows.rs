@@ -825,6 +825,53 @@ mod tests {
         }
     }
 
+    // closing again while the first close still waits does not hide why an edit was refused, and that reason does not hold a later
+    // close that waits for something else
+    #[gpui::test]
+    fn closing_twice_keeps_the_reason(cx: &mut TestAppContext) {
+        use crate::later::Act;
+        let (view, path) = staged(cx, "close-twice", &ROWS.replace("for(4)", "for(3)"));
+        view.update(cx, |o, window, cx| {
+            o.act(Act::Split, cx);
+            o.store();
+            o.leave(window, cx);
+            o.leave(window, cx);
+        })
+        .unwrap();
+        wait(cx);
+        let note = view.update(cx, |o, _, _| o.note.clone());
+        assert!(note.as_ref().is_ok_and(|n| n.contains("unsaved changes")), "{note:?}");
+        view.update(cx, |o, window, cx| {
+            o.act(Act::Twin, cx);
+            o.act(Act::Trim(false), cx);
+            assert!(o.queued());
+            o.leave(window, cx);
+        })
+        .unwrap();
+        wait(cx);
+        assert!(view.update(cx, |_, _, _| ()).is_err());
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("color('#111').for(1),") && text.contains("for(3).at(1)"), "{text}");
+    }
+
+    // text typed just after a close that waits for a trim is not saved without asking
+    #[gpui::test]
+    fn typing_after_a_close_is_asked_about(cx: &mut TestAppContext) {
+        use crate::later::Act;
+        let (view, path) = staged(cx, "close-typed", ROWS);
+        view.update(cx, |o, window, cx| {
+            o.act(Act::Twin, cx);
+            o.act(Act::Trim(false), cx);
+            o.leave(window, cx);
+            o.draft(|o| o.lines.push("// more".into()));
+        })
+        .unwrap();
+        wait(cx);
+        let left = fs::read_to_string(&path).unwrap();
+        let dirty = view.update(cx, |o, _, _| o.dirty).unwrap();
+        assert!(cx.has_pending_prompt() && dirty && !left.contains("more"), "{left}");
+    }
+
     // typing that was discarded is not saved by a length entered before, when the export question after it is cancelled
     #[gpui::test]
     fn a_length_leaves_discarded_typing(cx: &mut TestAppContext) {
