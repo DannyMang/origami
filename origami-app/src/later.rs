@@ -98,15 +98,17 @@ impl Origami {
         }
         for verdict in mem::take(&mut self.verdicts) {
             self.checks -= 1;
-            self.tried(|this| verdict(this, cx));
+            self.tried(true, |this| verdict(this, cx));
         }
         cx.notify();
     }
 
-    fn tried(&mut self, act: impl FnOnce(&mut Self)) {
+    fn tried(&mut self, counts: bool, act: impl FnOnce(&mut Self)) {
         let (lines, note) = (self.lines.clone(), self.note.clone());
         act(self);
-        self.refused |= self.lines == lines && self.note != note && !self.note.is_empty();
+        if counts && self.lines == lines && self.note != note && !self.note.is_empty() {
+            self.refused.clone_from(&self.note);
+        }
     }
 
     pub fn queued(&self) -> bool {
@@ -323,7 +325,7 @@ impl Origami {
         }
         let mut rest = mem::take(&mut self.later).into_iter().peekable();
         while let Some(act) = rest.next_if(|a| !self.waits() || self.words.is_some() && matches!(a, Act::Key(_))) {
-            self.tried(|this| match act {
+            self.tried(!matches!(act, Act::Copy(false)), |this| match act {
                 Act::Key(e) if !this.posed() => this.key(&e, window, cx),
                 Act::Cut(..) => this.act(act, cx),
                 Act::Undo => this.undo(),

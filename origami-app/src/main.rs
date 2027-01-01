@@ -287,7 +287,7 @@ struct Origami {
     parting: bool,
     verdicts: Vec<later::Verdict>,
     spurned: usize,
-    refused: bool,
+    refused: String,
     ship: Option<ship::Ship>,
     doubt: Option<doubt::Doubt>,
     begin: Option<begin::Begin>,
@@ -693,8 +693,7 @@ impl Origami {
                 self.refresh(cx);
             }
             Err(e) => {
-                self.refused |= !self.later.is_empty();
-                self.later.clear();
+                let waited = !mem::take(&mut self.later).is_empty();
                 (self.media.next, self.home) = (None, None);
                 self.boot = None;
                 let text = e.to_string();
@@ -714,6 +713,9 @@ impl Origami {
                 let cut = !self.dirty && self.err.ends_with("abrupt end");
                 if let Some((line, said)) = lint::unclosed(&self.lines).filter(|_| cut) {
                     (self.bad, self.err) = (line as _, said);
+                }
+                if waited {
+                    self.refused.clone_from(&self.err);
                 }
                 self.unfold((self.bad as usize).saturating_sub(1));
             }
@@ -1315,7 +1317,7 @@ fn fresh(focus: FocusHandle, recent: Vec<PathBuf>) -> Origami {
         parting: false,
         verdicts: vec![],
         spurned: 0,
-        refused: false,
+        refused: String::new(),
         ship: None,
         doubt: None,
         begin: None,

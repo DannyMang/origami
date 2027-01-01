@@ -868,7 +868,7 @@ mod tests {
             cx.simulate_prompt_answer(pick);
             for _ in 0..10 {
                 cx.executor().advance_clock(std::time::Duration::from_millis(20));
-                cx.run_until_parked();
+                settle(&view, cx);
             }
             let left = std::fs::read_to_string(view.read_with(cx, |o, _| o.script.clone())).unwrap();
             match pick {

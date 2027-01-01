@@ -494,13 +494,11 @@ mod tests {
     }
 
     // a length still in its box when the window closes is not lost: with nothing unsaved it is written and the window closes, with
-    // unsaved typing elsewhere save writes both, and when it cannot be written the window stays and says why; discard writes
-    // neither and cancel keeps the window with the length written
+    // unsaved typing save saves that first and then writes the length, and when the code does not run the window stays and says
+    // why; discard writes neither and cancel keeps the window with the length written
     #[gpui::test]
     fn closing_keeps_a_typed_length(cx: &mut TestAppContext) {
         let src = "stack(\n  color('#111').for(4),\n  text('b').for(1),\n)";
-        let refused = "save the script first: this clip has unsaved changes";
-        let stop = "nothing changed, the script would stop";
         let both = src.replace("for(4)", "for(2.00)").replace("'b'", "'typed'");
         let typed = ("'b'", "'typed'");
         for (i, (old, new), pick, disk, open) in [
@@ -508,8 +506,8 @@ mod tests {
             (1, typed, "Save", both.clone(), None),
             (2, typed, "Discard", src.into(), None),
             (3, typed, "Cancel", both, Some("")),
-            (4, ("for(4)", "for(3)"), "Save", src.into(), Some(refused)),
-            (5, ("'b')", "'b'"), "Save", src.into(), Some(stop)),
+            (4, ("for(4)", "for(3)"), "Save", src.replace("for(4)", "for(2.00)"), None),
+            (5, ("'b')", "'b'"), "Save", src.replace("'b')", "'b'"), Some("never closed")),
         ] {
             for late in [false, true] {
                 let path = fs::canonicalize(crate::tests::scratch(&format!("close-length-{i}-{late}"))).unwrap();
@@ -560,7 +558,7 @@ mod tests {
                     o.note.clone()
                 });
                 match open {
-                    Some(why) => assert!(note.as_ref().is_ok_and(|n| n.starts_with(why)), "{new} {pick} {late}"),
+                    Some(why) => assert!(note.as_ref().is_ok_and(|n| n.contains(why)), "{new} {pick} {late} {note:?}"),
                     None => assert!(note.is_err(), "{new} {pick} {late} {note:?}"),
                 }
                 cx.run_until_parked();
@@ -795,6 +793,36 @@ mod tests {
         })
         .unwrap();
         assert!(gpui::VisualTestContext::from_window(view.into(), cx).simulate_close());
+    }
+
+    // a copy waiting when a window closes does not keep it open, and when a split before it was refused the window stays with that
+    // reason and not with what was copied
+    #[gpui::test]
+    fn a_copy_is_no_refusal(cx: &mut TestAppContext) {
+        use crate::later::Act;
+        for (own, text) in [(false, ROWS.into()), (true, ROWS.replace("for(4)", "for(3)"))] {
+            let (view, path) = staged(cx, &format!("close-copy-{own}"), &text);
+            view.update(cx, |o, _, cx| {
+                o.act(if own { Act::Split } else { Act::Twin }, cx);
+                o.act(Act::Copy(false), cx);
+                assert!(o.queued());
+            })
+            .unwrap();
+            assert!(!gpui::VisualTestContext::from_window(view.into(), cx).simulate_close());
+            if own {
+                cx.simulate_prompt_answer("Save");
+            }
+            wait(cx);
+            let note = view.update(cx, |o, _, _| o.note.clone());
+            let left = fs::read_to_string(&path).unwrap();
+            match own {
+                true => assert!(
+                    left.trim_end() == text && note.is_ok_and(|n| n.contains("unsaved changes")),
+                    "{left}"
+                ),
+                false => assert!(left.matches("'#111'").count() == 2 && note.is_err(), "{left} {note:?}"),
+            }
+        }
     }
 
     // typing that was discarded is not saved by a length entered before, when the export question after it is cancelled
